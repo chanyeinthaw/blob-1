@@ -79,10 +79,6 @@ pub fn parse_respond(answer: &str) -> bool {
     answer.eq_ignore_ascii_case("respond")
 }
 
-const CHANNEL_TRIAGE_PROMPT: &str = "You decide whether an AI assistant in a group chat channel should answer the latest incoming messages. Reply with one word, RESPOND or IGNORE. Reply RESPOND only when a message clearly talks to the assistant: it names it, asks it a question or request directly, or continues a conversation with it. Never chime in uninvited. If people are talking to each other, or it is unclear, reply IGNORE.";
-
-const THREAD_TRIAGE_PROMPT: &str = "You decide whether an AI assistant in a chat thread should answer the latest incoming messages. Reply with one word, RESPOND or IGNORE. In a thread, lean toward RESPOND: reply RESPOND when a message is a follow-up, question, feedback or request that could be meant for the assistant. Reply IGNORE only when people are clearly talking among themselves or no reply is needed.";
-
 /// Shared pre-messenger response gate powered by the utility model.
 /// Decides whether an unaddressed group/thread message (or burst of messages)
 /// is meant for the assistant before typing indicators, reactions, or waking
@@ -91,13 +87,18 @@ pub async fn decide_respond(
     utility: &Utility,
     instructions: Option<&str>,
     bot_id: Option<&str>,
+    bot_name: Option<&str>,
     history: &[messenger::Fetched],
     burst: &[messenger::Inbound],
 ) -> bool {
     let Some(first) = burst.first() else {
         return false;
     };
+    let bot_name = bot_name.map(str::trim).filter(|s| !s.is_empty());
     let mut sections = Vec::new();
+    if let Some(name) = bot_name {
+        sections.push(format!("Assistant name: {name}"));
+    }
     if let Some(instructions) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
         let snippet: String = instructions.chars().take(300).collect();
         sections.push(format!("Assistant instructions:\n{snippet}"));
@@ -167,42 +168,47 @@ pub async fn decide_respond(
     }
     let prompt = sections.join("\n\n");
     let is_thread = first.place.thread.is_some();
-    let system = if is_thread {
-        THREAD_TRIAGE_PROMPT
-    } else {
-        CHANNEL_TRIAGE_PROMPT
+    let (identity, target) = match bot_name {
+        Some(name) => (format!("the AI assistant {name}"), name),
+        None => ("an AI assistant".to_owned(), "the assistant"),
     };
-    let criteria: &[(&str, &str)] = if is_thread {
-        &[
-            (
-                "RESPOND",
-                "Any incoming message in the burst is a follow-up, question, feedback, or request plausibly meant for the assistant in this thread.",
+    let (system, respond_desc, ignore_desc) = if is_thread {
+        (
+            format!(
+                "You decide whether {identity} in a chat thread should answer the latest incoming messages. Reply with one word, RESPOND or IGNORE. In a thread, lean toward RESPOND: reply RESPOND if any incoming message is a follow-up, question, feedback or request that could be meant for {target}. Reply IGNORE only when every incoming message is people clearly talking among themselves, explicitly addressing another person or another [bot]/assistant by name, or needs no reply from {target}."
             ),
-            (
-                "IGNORE",
-                "All incoming messages in the burst are people clearly talking purely among themselves or no reply from the assistant is needed.",
+            format!(
+                "Any incoming message in the burst is a follow-up, question, feedback, or request plausibly meant for {target} in this thread."
             ),
-        ]
+            format!(
+                "All incoming messages in the burst are people clearly talking among themselves, explicitly addressing another person or another bot/assistant by name, or no reply from {target} is needed."
+            ),
+        )
     } else {
-        &[
-            (
-                "RESPOND",
-                "Any incoming message in the burst is clearly addressed to the assistant, asks it a direct question/request, or continues an active conversation with it.",
+        (
+            format!(
+                "You decide whether {identity} in a group chat channel should answer the latest incoming messages. Reply with one word, RESPOND or IGNORE. Reply RESPOND if any incoming message is clearly addressed to {target}, asks {target} a direct question or request, or continues a conversation with {target}. Never chime in uninvited. Reply IGNORE when every incoming message is people talking to each other, addressing another person or another [bot]/assistant by name, talking about {target} in third person, or unclear."
             ),
-            (
-                "IGNORE",
-                "All incoming messages in the burst are people talking to each other, talking about the assistant in third person, or ambiguous chatter not directed at the assistant.",
+            format!(
+                "Any incoming message in the burst is clearly addressed to {target}, asks {target} a direct question/request, or continues an active conversation with {target}."
             ),
-        ]
+            format!(
+                "All incoming messages in the burst are people talking to each other, addressing another person or another bot/assistant by name, talking about {target} in third person, or ambiguous chatter not directed at {target}."
+            ),
+        )
     };
+    let criteria = [
+        ("RESPOND", respond_desc.as_str()),
+        ("IGNORE", ignore_desc.as_str()),
+    ];
     // Prefer the fast decision model with calibrated probability thresholds;
     // fall back to the utility LLM if no decision model is configured or it errors.
     match utility
         .choose(
             &prompt,
             ChoiceQuestion {
-                instructions: system,
-                criteria,
+                instructions: &system,
+                criteria: &criteria,
             },
         )
         .await
@@ -217,7 +223,7 @@ pub async fn decide_respond(
         }
     }
     utility
-        .generate(system, &prompt)
+        .generate(&system, &prompt)
         .await
         .is_ok_and(|answer| parse_respond(&answer))
 }
@@ -362,10 +368,26 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !decide_respond(&borderline, None, None, &[], &[sample_inbound(None)]).await
+            !decide_respond(
+                &borderline,
+                None,
+                None,
+                Some("Sunday"),
+                &[],
+                &[sample_inbound(None)]
+            )
+            .await
         );
         assert!(
-            decide_respond(&borderline, None, None, &[], &[sample_inbound(Some("t1"))]).await
+            decide_respond(
+                &borderline,
+                None,
+                None,
+                Some("Sunday"),
+                &[],
+                &[sample_inbound(Some("t1"))]
+            )
+            .await
         );
 
         // When Decision model errors, falls back cleanly to Utility LLM.
@@ -377,6 +399,7 @@ mod tests {
         assert!(
             decide_respond(
                 &failing_with_fallback,
+                None,
                 None,
                 None,
                 &[],

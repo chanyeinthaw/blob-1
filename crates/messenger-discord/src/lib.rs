@@ -60,6 +60,7 @@ pub(crate) struct Inner {
     token: String,
     http: Client,
     user: tokio::sync::OnceCell<Id<UserMarker>>,
+    user_name: tokio::sync::OnceCell<String>,
     ready: std::sync::atomic::AtomicBool,
     directory: tokio::sync::Mutex<Option<(std::time::Instant, Directory)>>,
     recent: std::sync::Mutex<std::collections::HashMap<String, RecentChannel>>,
@@ -394,6 +395,7 @@ impl Inner {
             http: Client::new(token.clone()),
             token,
             user: tokio::sync::OnceCell::new(),
+            user_name: tokio::sync::OnceCell::new(),
             ready: std::sync::atomic::AtomicBool::new(false),
             directory: tokio::sync::Mutex::new(None),
             recent: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -775,6 +777,12 @@ impl Lookup for Discord {
         self.current()
             .ok()
             .and_then(|inner| inner.user.get().map(ToString::to_string))
+    }
+
+    fn self_name(&self) -> Option<String> {
+        self.current()
+            .ok()
+            .and_then(|inner| inner.user_name.get().cloned())
     }
 
     fn recent_history(

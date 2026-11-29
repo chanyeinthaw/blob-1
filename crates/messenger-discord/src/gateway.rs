@@ -118,6 +118,16 @@ async fn run(
             Some(Ok(Event::Ready(ready))) => {
                 bot = Some(ready.user.id);
                 let _ = inner.user.set(ready.user.id);
+                let display_name = ready
+                    .user
+                    .global_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(ready.user.name.trim());
+                if !display_name.is_empty() {
+                    let _ = inner.user_name.set(display_name.to_owned());
+                }
                 inner.clear_recent();
                 inner
                     .ready

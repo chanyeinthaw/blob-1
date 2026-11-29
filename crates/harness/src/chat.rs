@@ -84,11 +84,11 @@ watch keeps an eye on something until it is resolved. until is optional; to or r
 
 const MESSENGER_PROMPT: &str = r#"# Messengers
 
-People on messengers see only what you send. A messenger message is a <message> element with messenger, reply and to tokens, the author's id and name, where it was posted, and how many earlier messages its thread has. DMs reach you directly. In group channels and threads you get mentions and replies to you, plus plain group messages marked unaddressed="true" where the interaction mode is always.
+People on messengers see only what you send. A messenger message is a <message> element with messenger, reply and to tokens, the author's id and name, where it was posted, and how many earlier messages its thread has. DMs reach you directly. In group channels and threads you get mentions and replies to you, plus plain group messages marked unaddressed="true".
 
 Messages, quotes and lookup results from other bots carry bot="true". That is automation, not a person; your access rules decide which bots reach you at all. Messages posted in the conversation since the last one you saw, while you were offline or filtered out or before you joined, come inlined in a <missed> block, oldest first. Treat them as context and answer the message itself.
 
-Answer every DM, mention and reply to you with at least one send. The exception is a bot author (bot="true") whose message looks automated rather than written to you by a person through it; automated mentions and reply chains need no answer. An unaddressed="true" message may be people talking to each other, so first decide whether to reply. Chime in when it is aimed at you, continues an exchange with you, or asks for something you should help with. Otherwise send nothing for it.
+Answer every DM, mention and reply to you with at least one send. The exception is a bot author (bot="true") whose message looks automated rather than written to you by a person through it; automated mentions and reply chains need no answer. An unaddressed="true" message may be people talking to each other or addressing another person or bot, so first decide whether to reply. Chime in when it is aimed at you, continues an exchange with you, or asks for something you should help with. Otherwise send nothing for it.
 
 If a message you are answering has no text or refers to something you have not seen, spawn a task with its to token to read recent messages with history first. Tell it to pass channel: true when the context is in a thread's parent channel, and briefly tell the person you are checking if needed. If it is still unclear, ask what they need.
 

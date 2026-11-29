@@ -1717,9 +1717,9 @@ async fn admit_approved(
             author: inbound.author,
             to,
             inline,
-            // Auto-respond approvals already passed the utility-model gate, so
-            // only explicit `always` overrides ask the main model to re-judge.
-            unaddressed: !inbound.addressed && !auto_responded,
+            // Keep `unaddressed` true for auto-responded messages too so the
+            // main model can still stay quiet if the intake gate false-positives.
+            unaddressed: !inbound.addressed,
             location: inbound.location,
             earlier: inbound.earlier,
             quote: inbound.quote,
@@ -1938,6 +1938,7 @@ async fn admit_batch(
                 .instructions()?
                 .or_else(|| Some(harness::DEFAULT_INSTRUCTIONS.into()));
             let bot_id = discord.self_id();
+            let bot_name = discord.self_name();
             let cached_history = discord.recent_history(&place, Some(&first_msg_id), 10);
             let warm_hold = cached_history
                 .is_none()
@@ -1984,6 +1985,7 @@ async fn admit_batch(
                     utility,
                     instructions.as_deref(),
                     bot_id.as_deref(),
+                    bot_name.as_deref(),
                     &prompt_history,
                     &live_snapshot,
                 )
@@ -4907,6 +4909,9 @@ mod tests {
             fn self_id(&self) -> Option<String> {
                 Some("bot42".into())
             }
+            fn self_name(&self) -> Option<String> {
+                Some("SupportBot".into())
+            }
             async fn message(
                 &self,
                 _place: &Place,
@@ -5046,7 +5051,7 @@ mod tests {
             addressed,
         };
 
-        // Utility returns RESPOND -> admitted with unaddressed=false and [assistant] history label.
+        // Utility returns RESPOND -> admitted with unaddressed=true, Assistant name, and [assistant] history label.
         let calls = Arc::new(AtomicUsize::new(0));
         let last_prompt = Arc::new(Mutex::new(String::new()));
         let respond_utility = harness::Utility::new(StubLlm {
@@ -5065,14 +5070,13 @@ mod tests {
         .unwrap()
         .expect("admitted by auto-respond");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(last_prompt
-            .lock()
-            .unwrap()
-            .contains("[assistant] SupportBot: Try restarting the service."));
+        let prompt = last_prompt.lock().unwrap().clone();
+        assert!(prompt.starts_with("Assistant name: SupportBot\n\n"));
+        assert!(prompt.contains("[assistant] SupportBot: Try restarting the service."));
         assert!(matches!(
             meta,
             storage::Meta::Message {
-                unaddressed: false,
+                unaddressed: true,
                 ..
             }
         ));

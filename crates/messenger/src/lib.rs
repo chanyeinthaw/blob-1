@@ -84,6 +84,10 @@ pub trait Lookup: Send + Sync {
     fn self_id(&self) -> Option<String> {
         None
     }
+    /// Connected bot display name when known, so shared triage knows who it is.
+    fn self_name(&self) -> Option<String> {
+        None
+    }
     /// Returns cached recent history before `before` (oldest -> newest, up to `limit`)
     /// for a channel/thread the bot is actively participating in, avoiding a REST call.
     fn recent_history(
