@@ -239,7 +239,9 @@ function BrowserTabCard(props: BrowserTabCardProps) {
                 size="icon-sm"
                 aria-label="Close tab"
                 disabled={props.disabled}
-              />
+              >
+                <X />
+              </Button>
             }
             tooltip="Close tab"
             title="Close this tab?"

@@ -58,6 +58,8 @@ fn main() -> ExitCode {
         }
     };
 
+    clear_singleton_lock(&profiles_dir);
+
     let shared: SharedState = Arc::new(Mutex::new(BrowserState::new(profiles_dir.clone())));
     let shutdown_signal = Shutdown::new(shared.clone());
 
@@ -103,6 +105,19 @@ fn main() -> ExitCode {
     run_message_loop();
     shutdown();
     ExitCode::SUCCESS
+}
+
+/// Removes Chromium's single-instance lock links. They name the host that made
+/// them, so a lock left by an old container hostname makes Chromium refuse to
+/// start. Serve runs one companion per data dir, so no live owner can hold it.
+fn clear_singleton_lock(dir: &std::path::Path) {
+    for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+        match std::fs::remove_file(dir.join(name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => eprintln!("cannot remove stale {name}: {error}"),
+        }
+    }
 }
 
 fn cef_string(path: &std::path::Path) -> CefString {
