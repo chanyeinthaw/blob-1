@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use environment::node::{NodeReply, NodeRequest};
-use environment::{Environment, SkillBundle, SkillEntry, ToolCall, ToolError, ToolResult};
+use environment::{
+    Environment, MonitorEvents, SkillBundle, SkillEntry, ToolCall, ToolError, ToolResult,
+};
 use tokio::sync::watch;
 
 /// Bash can run long; skill calls are quick metadata/file touches.
@@ -26,6 +28,17 @@ pub trait NodeDirectory: Send + Sync {
         request: NodeRequest,
         enrollment: Option<&[u8]>,
     ) -> Result<NodeReply, ToolError>;
+    /// Starts a monitor on the env's live node and returns the receiver its
+    /// `NodeFrame::Monitor` frames feed. Implementations register the route
+    /// before sending `StartMonitor`, so early lines can't be lost.
+    async fn start_monitor(
+        &self,
+        env: &str,
+        workspace: &str,
+        monitor: &str,
+        command: &str,
+        enrollment: Option<&[u8]>,
+    ) -> Result<MonitorEvents, ToolError>;
     /// Watch the enrollment ID routed for `env` (`None` = unrouted).
     /// Identity, not just liveness, so consumers catch re-enrollment under
     /// the same name.
@@ -41,6 +54,19 @@ impl<T: NodeDirectory + ?Sized> NodeDirectory for std::sync::Arc<T> {
         enrollment: Option<&[u8]>,
     ) -> Result<NodeReply, ToolError> {
         (**self).call(env, request, enrollment).await
+    }
+
+    async fn start_monitor(
+        &self,
+        env: &str,
+        workspace: &str,
+        monitor: &str,
+        command: &str,
+        enrollment: Option<&[u8]>,
+    ) -> Result<MonitorEvents, ToolError> {
+        (**self)
+            .start_monitor(env, workspace, monitor, command, enrollment)
+            .await
     }
 
     fn availability(&self, env: &str) -> watch::Receiver<Option<Vec<u8>>> {
@@ -134,6 +160,31 @@ fn unexpected(reply: NodeReply) -> ToolError {
 
 #[async_trait::async_trait]
 impl<D: NodeDirectory> Environment for RemoteEnvironment<D> {
+    async fn start_monitor(&self, id: &str, command: &str) -> Result<MonitorEvents, ToolError> {
+        let start = self.directory.start_monitor(
+            &self.env,
+            &self.workspace,
+            id,
+            command,
+            self.enrollment.as_deref(),
+        );
+        match tokio::time::timeout(self.skills_timeout, start).await {
+            Ok(result) => result,
+            Err(_) => Err(ToolError::Io("environment request timed out".into())),
+        }
+    }
+
+    async fn stop_monitor(&self, id: &str) -> Result<(), ToolError> {
+        let request = NodeRequest::StopMonitor {
+            workspace: self.workspace.clone(),
+            monitor: id.to_owned(),
+        };
+        match self.call(request, self.skills_timeout).await? {
+            NodeReply::StopMonitor => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
     async fn write_secret(
         &self,
         name: &str,
@@ -263,6 +314,19 @@ mod tests {
             self.requests.send((env.to_owned(), request, tx)).unwrap();
             rx.await
                 .map_err(|_| ToolError::Io("environment offline".into()))
+        }
+
+        async fn start_monitor(
+            &self,
+            _env: &str,
+            _workspace: &str,
+            _monitor: &str,
+            _command: &str,
+            _enrollment: Option<&[u8]>,
+        ) -> Result<MonitorEvents, ToolError> {
+            Err(ToolError::Invalid(
+                "monitors are not available in the stub directory".into(),
+            ))
         }
 
         fn availability(&self, _env: &str) -> watch::Receiver<Option<Vec<u8>>> {

@@ -18,6 +18,17 @@ fn raw_webhook(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawWebhookRow> {
     ))
 }
 
+fn raw_pending_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<PendingEvent> {
+    Ok(PendingEvent {
+        id: row.get(0)?,
+        source: row.get(1)?,
+        name: row.get(2)?,
+        for_token: row.get(3)?,
+        payload: row.get(4)?,
+        created_at: row.get(5)?,
+    })
+}
+
 impl SqliteStorage {
     fn hydrate_webhook(&self, row: RawWebhookRow) -> Result<Webhook, StoreError> {
         let (id, name, stored_token, enabled, created_at, last_triggered_at) = row;
@@ -296,19 +307,27 @@ impl CallbackStore for SqliteStorage {
                  ORDER BY id ASC
                  LIMIT 1",
                 [],
-                |row| {
-                    Ok(PendingEvent {
-                        id: row.get(0)?,
-                        source: row.get(1)?,
-                        name: row.get(2)?,
-                        for_token: row.get(3)?,
-                        payload: row.get(4)?,
-                        created_at: row.get(5)?,
-                    })
-                },
+                raw_pending_event,
             )
             .optional()
             .map_err(backend)
+    }
+
+    fn pending_events(&self) -> Result<Vec<PendingEvent>, StoreError> {
+        let conn = self.lock();
+        let mut query = conn
+            .prepare(
+                "SELECT id, source, name, for_token, payload, created_at
+                 FROM pending_events
+                 ORDER BY id ASC",
+            )
+            .map_err(backend)?;
+        let rows = query
+            .query_map([], raw_pending_event)
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend);
+        rows
     }
 
     fn delete_pending_event(&self, id: i64) -> Result<(), StoreError> {

@@ -15,7 +15,7 @@ use environment::node::{
     Hello, NodeFrame, NodeReply, NodeRequest, PrimaryFrame, IDLE_TIMEOUT, NODE_PROTOCOL_VERSION,
     PING_INTERVAL,
 };
-use environment::ToolError;
+use environment::{MonitorEvent, MonitorEvents, ToolError};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -54,7 +54,26 @@ pub struct EnvironmentInfo {
     pub online: bool,
 }
 
-/// One live `/ws/node` socket. `env` is `Some` once the session is
+/// The environment route a live session currently holds. Keeping the
+/// enrollment with the name lets monitor frames resolve to the exact
+/// registration generation they belong to.
+#[derive(Debug, Clone)]
+struct Bound {
+    name: String,
+    enrollment: Vec<u8>,
+}
+
+/// Primary-side monitor route: env name plus enrollment, then the wire's
+/// workspace/monitor pair.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MonitorKey {
+    env: String,
+    enrollment: Vec<u8>,
+    workspace: String,
+    monitor: String,
+}
+
+/// One live `/ws/node` socket. `bound` is `Some` once the session is
 /// authenticated for an environment name.
 struct Session {
     hello: Hello,
@@ -62,7 +81,7 @@ struct Session {
     key_hash: Vec<u8>,
     connected_at: i64,
     /// The environment name this session's route is installed under.
-    bound: Mutex<Option<String>>,
+    bound: Mutex<Option<Bound>>,
     /// Frames (already serialized) to the node; `Close` ends the writer task.
     tx: mpsc::Sender<Message>,
     /// Out-of-band socket kill — set when the frame queue can't carry a
@@ -85,6 +104,9 @@ pub struct NodeRegistry {
     /// identity lets consumers notice a re-enrollment under the same name,
     /// which a bool flap can coalesce away.
     env_watch: DashMap<String, watch::Sender<Option<Vec<u8>>>>,
+    /// Monitor routes registered by `RemoteEnvironment::start_monitor`,
+    /// keyed by the pinned enrollment as well as the wire identifiers.
+    monitors: DashMap<MonitorKey, mpsc::UnboundedSender<MonitorEvent>>,
     /// Serializes every route change, watch publication, and kill with
     /// `call`'s waiter registration. Acquire before `Session::bound`. Arc'd
     /// so `RequestGuard` can serialize its out-of-band kill too.
@@ -99,6 +121,7 @@ impl NodeRegistry {
             sessions: DashMap::new(),
             env_sessions: DashMap::new(),
             env_watch: DashMap::new(),
+            monitors: DashMap::new(),
             route_lock: Arc::new(Mutex::new(())),
         });
         let weak = Arc::downgrade(&registry);
@@ -266,6 +289,11 @@ impl NodeRegistry {
                                     let _ = waiter.send(reply);
                                 }
                             }
+                            Ok(NodeFrame::Monitor {
+                                workspace,
+                                monitor,
+                                event,
+                            }) => self.route_monitor(&session, workspace, monitor, event),
                             Ok(NodeFrame::Pong) => {}
                             Err(_) => {}
                         }
@@ -483,8 +511,11 @@ impl NodeRegistry {
             .filter(|env| !env.credential.is_empty() && env.credential == session.key_hash);
 
         let mut bound = session.bound.lock().unwrap();
-        if let Some(previous) = bound.take_if(|name| accepted.is_none_or(|env| env.name != *name)) {
-            self.unroute(&previous, session);
+        if let Some(previous) = bound.take_if(|bound| {
+            accepted.is_none_or(|env| env.name != bound.name || env.enrollment != bound.enrollment)
+        }) {
+            self.end_monitors(session, &previous);
+            self.unroute(&previous.name, session);
         }
         let Some(env) = accepted else {
             let waiting = row.as_ref().is_some_and(|env| env.credential.is_empty())
@@ -495,7 +526,10 @@ impl NodeRegistry {
             return false;
         };
         let newly_bound = bound.is_none();
-        *bound = Some(env.name.clone());
+        *bound = Some(Bound {
+            name: env.name.clone(),
+            enrollment: env.enrollment.clone(),
+        });
         drop(bound);
 
         // A route left under this name by a session whose row moved is
@@ -537,6 +571,89 @@ impl NodeRegistry {
         }
     }
 
+    /// Routes one node monitor frame to the registration for this session's
+    /// current env/enrollment. An `Exit` removes its route before forwarding,
+    /// which makes teardown's synthetic `Exit` mutually exclusive with it.
+    fn route_monitor(
+        &self,
+        session: &Arc<Session>,
+        workspace: String,
+        monitor: String,
+        event: MonitorEvent,
+    ) {
+        let Some(bound) = session.bound.lock().unwrap().clone() else {
+            return;
+        };
+        let key = MonitorKey {
+            env: bound.name,
+            enrollment: bound.enrollment,
+            workspace,
+            monitor,
+        };
+        if matches!(event, MonitorEvent::Exit { .. }) {
+            if let Some((_, sender)) = self.monitors.remove(&key) {
+                let _ = sender.send(event);
+            }
+            return;
+        }
+        let drop_route = match self.monitors.get(&key) {
+            Some(sender) => sender.send(event).is_err(),
+            None => false,
+        };
+        if drop_route {
+            self.monitors.remove(&key);
+        }
+    }
+
+    /// Ends every monitor registered for `bound` because its route is going
+    /// away. The node is asked to stop them best-effort too: enrollment loss
+    /// does not always mean the websocket itself is already dead.
+    fn end_monitors(&self, session: &Arc<Session>, bound: &Bound) {
+        let keys: Vec<_> = self
+            .monitors
+            .iter()
+            .filter(|entry| {
+                entry.key().env == bound.name && entry.key().enrollment == bound.enrollment
+            })
+            .map(|entry| entry.key().clone())
+            .collect();
+        for key in keys {
+            if let Some((_, sender)) = self.monitors.remove(&key) {
+                queue_stop_monitor(session, &key.workspace, &key.monitor);
+                let _ = sender.send(MonitorEvent::Exit {
+                    code: None,
+                    stderr_tail: "environment disconnected".into(),
+                });
+            }
+        }
+    }
+
+    /// Whether `session` still owns the pinned accepted route. Caller holds
+    /// `route_lock`, making this atomic with the waiter/registration insert.
+    fn valid_route_locked(
+        &self,
+        session: &Arc<Session>,
+        env: &str,
+        enrollment: Option<&[u8]>,
+    ) -> bool {
+        !*session.kill.borrow()
+            && self
+                .store
+                .environment_for_node(&session.hello.node_id)
+                .ok()
+                .flatten()
+                .is_some_and(|row| {
+                    row.name == env
+                        && !row.credential.is_empty()
+                        && row.credential == session.key_hash
+                        && Some(row.enrollment.as_slice()) == enrollment
+                })
+            && self
+                .env_sessions
+                .get(env)
+                .is_some_and(|s| Arc::ptr_eq(&s, session))
+    }
+
     /// Drops `name`'s route if `session` holds it and publishes it offline.
     fn unroute(&self, name: &str, session: &Arc<Session>) {
         if self
@@ -555,8 +672,9 @@ impl NodeRegistry {
         self.sessions
             .remove_if(&session.hello.node_id, |_, s| Arc::ptr_eq(s, session));
         let _route = self.route_lock.lock().unwrap();
-        if let Some(name) = session.bound.lock().unwrap().take() {
-            self.unroute(&name, session);
+        if let Some(bound) = session.bound.lock().unwrap().take() {
+            self.end_monitors(session, &bound);
+            self.unroute(&bound.name, session);
         }
         session.requests.clear();
     }
@@ -748,24 +866,7 @@ impl environment_remote::NodeDirectory for NodeRegistry {
         // is the pinned enrollment.
         {
             let _route = self.route_lock.lock().unwrap();
-            let still_valid = self
-                .store
-                .environment_for_node(&session.hello.node_id)
-                .ok()
-                .flatten()
-                .is_some_and(|row| {
-                    row.name == env
-                        && !row.credential.is_empty()
-                        && row.credential == session.key_hash
-                        && Some(row.enrollment.as_slice()) == enrollment
-                });
-            if *session.kill.borrow()
-                || !still_valid
-                || !self
-                    .env_sessions
-                    .get(env)
-                    .is_some_and(|s| Arc::ptr_eq(&s, &session))
-            {
+            if !self.valid_route_locked(&session, env, enrollment) {
                 return Err(offline());
             }
             session.requests.insert(id, (Instant::now(), tx));
@@ -790,8 +891,114 @@ impl environment_remote::NodeDirectory for NodeRegistry {
         reply
     }
 
+    async fn start_monitor(
+        &self,
+        env: &str,
+        workspace: &str,
+        monitor: &str,
+        command: &str,
+        enrollment: Option<&[u8]>,
+    ) -> Result<MonitorEvents, ToolError> {
+        let offline = || ToolError::Io(format!("environment '{env}' offline"));
+        let Some(pin) = enrollment else {
+            return Err(offline());
+        };
+        let Some(session) = self.env_sessions.get(env).map(|s| s.clone()) else {
+            return Err(offline());
+        };
+        let key = MonitorKey {
+            env: env.to_owned(),
+            enrollment: pin.to_vec(),
+            workspace: workspace.to_owned(),
+            monitor: monitor.to_owned(),
+        };
+        let (events, receiver) = mpsc::unbounded_channel();
+        {
+            let _route = self.route_lock.lock().unwrap();
+            if !self.valid_route_locked(&session, env, enrollment) {
+                return Err(offline());
+            }
+            if self.monitors.contains_key(&key) {
+                return Err(ToolError::Invalid(format!(
+                    "monitor '{monitor}' is already running"
+                )));
+            }
+            self.monitors.insert(key.clone(), events);
+        }
+
+        // Any cancellation or transport failure retracts the route and asks
+        // the node to stop a monitor whose reply never reached us. A definite
+        // node reply disables that cleanup: an application-level error means
+        // no new monitor was started (importantly, a duplicate id must not
+        // stop the monitor that already owns it).
+        let mut registration = MonitorRegistrationGuard {
+            registry: self,
+            key,
+            stop: Some((session, workspace.to_owned(), monitor.to_owned())),
+            armed: true,
+        };
+        let reply = self
+            .call(
+                env,
+                NodeRequest::StartMonitor {
+                    workspace: workspace.to_owned(),
+                    monitor: monitor.to_owned(),
+                    command: command.to_owned(),
+                },
+                enrollment,
+            )
+            .await;
+        if reply.is_ok() {
+            registration.stop = None;
+        }
+        match reply {
+            Ok(NodeReply::StartMonitor) => {
+                registration.armed = false;
+                Ok(receiver)
+            }
+            Ok(NodeReply::Error { error }) => Err(ToolError::Io(error)),
+            Ok(_) => Err(ToolError::Io("unexpected reply from node".into())),
+            Err(error) => Err(error),
+        }
+    }
+
     fn availability(&self, env: &str) -> watch::Receiver<Option<Vec<u8>>> {
         self.env_sender(env).subscribe()
+    }
+}
+
+/// Retracts a monitor route whose start future did not succeed. `stop` is
+/// kept only while the outcome is ambiguous; a definite node reply never
+/// stops another monitor that legitimately owns the same id.
+struct MonitorRegistrationGuard<'a> {
+    registry: &'a NodeRegistry,
+    key: MonitorKey,
+    stop: Option<(Arc<Session>, String, String)>,
+    armed: bool,
+}
+
+impl Drop for MonitorRegistrationGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.registry.monitors.remove(&self.key);
+        if let Some((session, workspace, monitor)) = self.stop.take() {
+            queue_stop_monitor(&session, &workspace, &monitor);
+        }
+    }
+}
+
+/// Fire-and-forget stop. The reply has no waiter and is ignored if it arrives;
+/// this is only cleanup for an ambiguous or invalidated start.
+fn queue_stop_monitor(session: &Arc<Session>, workspace: &str, monitor: &str) {
+    let id = session.next_id.fetch_add(1, Ordering::Relaxed);
+    let request = NodeRequest::StopMonitor {
+        workspace: workspace.to_owned(),
+        monitor: monitor.to_owned(),
+    };
+    if let Ok(text) = serde_json::to_string(&PrimaryFrame::Request { id, request }) {
+        let _ = session.tx.try_send(Message::Text(text.into()));
     }
 }
 
@@ -850,4 +1057,168 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .expect("system time before epoch")
         .as_secs() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use environment_remote::NodeDirectory;
+
+    fn live_session() -> (
+        Arc<NodeRegistry>,
+        Arc<Session>,
+        mpsc::Receiver<Message>,
+        Vec<u8>,
+    ) {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "blob-1-nodes-monitor-test-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(SqliteStorage::open(dir.join("agent.db"), None).unwrap());
+        let key_hash = b"monitor-test-key".to_vec();
+        store
+            .upsert_pending_node("node", "host", "test", &key_hash, now())
+            .unwrap();
+        let environment = store
+            .accept_pending_node("node", "test", &key_hash)
+            .unwrap()
+            .unwrap();
+
+        let registry = NodeRegistry::new(store);
+        let (tx, rx) = mpsc::channel(8);
+        let (kill, _) = watch::channel(false);
+        let session = Arc::new(Session {
+            hello: Hello {
+                node_id: "node".into(),
+                hostname: "host".into(),
+                version: "test".into(),
+                protocol: NODE_PROTOCOL_VERSION,
+                node_key: "monitor-test-key".into(),
+                workspaces: "/tmp".into(),
+            },
+            key_hash,
+            connected_at: now(),
+            bound: Mutex::new(None),
+            tx,
+            kill,
+            requests: DashMap::new(),
+            next_id: AtomicU64::new(0),
+        });
+        registry.sessions.insert("node".to_owned(), session.clone());
+        {
+            let _route = registry.route_lock.lock().unwrap();
+            assert!(registry.reconcile_locked(&session));
+        }
+        (registry, session, rx, environment.enrollment)
+    }
+
+    async fn next_request(rx: &mut mpsc::Receiver<Message>) -> (u64, NodeRequest) {
+        let message = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let Message::Text(text) = message else {
+            panic!("expected text request frame");
+        };
+        let PrimaryFrame::Request { id, request } =
+            serde_json::from_str::<PrimaryFrame>(&text).unwrap()
+        else {
+            panic!("expected request frame");
+        };
+        (id, request)
+    }
+
+    fn complete(session: &Session, id: u64, reply: NodeReply) {
+        let Some((_, (_, waiter))) = session.requests.remove(&id) else {
+            panic!("request {id} is not in flight");
+        };
+        waiter.send(reply).map_err(|_| ()).unwrap();
+    }
+
+    /// Monitor frames route by env/enrollment/workspace/id; early lines are
+    /// buffered, a node Exit retires the route, and teardown synthesizes the
+    /// only Exit a still-open monitor ever sees.
+    #[tokio::test]
+    async fn monitor_frames_route_and_disconnect_finishes_stream_once() {
+        let (registry, session, mut outbound, enrollment) = live_session();
+        // Reconcile queues the invite before any request traffic.
+        let _ = outbound.recv().await.unwrap();
+
+        let pin = enrollment.clone();
+        let start_registry = registry.clone();
+        let first = tokio::spawn(async move {
+            start_registry
+                .start_monitor("test", "ws", "mon", "echo hi", Some(pin.as_slice()))
+                .await
+        });
+        let (id, request) = next_request(&mut outbound).await;
+        assert!(
+            matches!(request, NodeRequest::StartMonitor { workspace, monitor, command }
+                if workspace == "ws" && monitor == "mon" && command == "echo hi")
+        );
+        registry.route_monitor(
+            &session,
+            "ws".into(),
+            "mon".into(),
+            MonitorEvent::Line {
+                line: "early".into(),
+            },
+        );
+        complete(&session, id, NodeReply::StartMonitor);
+        let mut events = first.await.unwrap().unwrap();
+        assert_eq!(
+            events.recv().await,
+            Some(MonitorEvent::Line {
+                line: "early".into()
+            })
+        );
+
+        registry.route_monitor(
+            &session,
+            "ws".into(),
+            "mon".into(),
+            MonitorEvent::Exit {
+                code: Some(0),
+                stderr_tail: String::new(),
+            },
+        );
+        assert_eq!(
+            events.recv().await,
+            Some(MonitorEvent::Exit {
+                code: Some(0),
+                stderr_tail: String::new()
+            })
+        );
+        assert!(events.recv().await.is_none());
+
+        let pin = enrollment.clone();
+        let start_registry = registry.clone();
+        let second = tokio::spawn(async move {
+            start_registry
+                .start_monitor("test", "ws", "mon", "echo again", Some(pin.as_slice()))
+                .await
+        });
+        let (id, request) = next_request(&mut outbound).await;
+        assert!(
+            matches!(request, NodeRequest::StartMonitor { monitor, command, .. }
+                if monitor == "mon" && command == "echo again")
+        );
+        complete(&session, id, NodeReply::StartMonitor);
+        let mut events = second.await.unwrap().unwrap();
+
+        registry.disconnect(&session);
+        assert_eq!(
+            events.recv().await,
+            Some(MonitorEvent::Exit {
+                code: None,
+                stderr_tail: "environment disconnected".into()
+            })
+        );
+        assert!(events.recv().await.is_none());
+    }
 }

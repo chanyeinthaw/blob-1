@@ -220,6 +220,30 @@ pub enum ToolError {
     Io(String),
 }
 
+/// What a background monitor reports. Every stdout line is one `Line`; the
+/// stream ends with exactly one `Exit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum MonitorEvent {
+    Line {
+        line: String,
+    },
+    Exit {
+        /// `None` when killed (stopped, connection lost) instead of exiting.
+        code: Option<i32>,
+        /// The last few lines the command wrote to stderr.
+        stderr_tail: String,
+    },
+}
+
+/// Receives a monitor's events; dropping it does not stop the command
+/// (`stop_monitor` does).
+pub type MonitorEvents = tokio::sync::mpsc::UnboundedReceiver<MonitorEvent>;
+
 #[async_trait::async_trait]
 pub trait Environment: Send + Sync {
     async fn managed_skills(&self) -> Result<BTreeMap<String, (String, bool)>, ToolError>;
@@ -235,6 +259,13 @@ pub trait Environment: Send + Sync {
     /// Reads a user-owned skill folder's files, paths relative to the folder.
     async fn read_detected_skill(&self, folder: &str) -> Result<Vec<SkillFile>, ToolError>;
     async fn execute(&self, call: ToolCall) -> Result<ToolResult, ToolError>;
+    /// Starts `command` with `bash -c` in the workspace, in its own process
+    /// group, and streams its stdout lines. `id` is unique per environment
+    /// while the monitor runs.
+    async fn start_monitor(&self, id: &str, command: &str) -> Result<MonitorEvents, ToolError>;
+    /// Kills a running monitor's whole process group; its stream then ends
+    /// with `Exit { code: None, .. }`. Unknown ids are not an error.
+    async fn stop_monitor(&self, id: &str) -> Result<(), ToolError>;
     /// Writes a secret's value to a private file outside the workspace that
     /// the environment deletes after `ttl`; returns the file's absolute path.
     async fn write_secret(
@@ -268,6 +299,12 @@ impl Environment for std::sync::Arc<dyn Environment> {
     }
     async fn execute(&self, call: ToolCall) -> Result<ToolResult, ToolError> {
         (**self).execute(call).await
+    }
+    async fn start_monitor(&self, id: &str, command: &str) -> Result<MonitorEvents, ToolError> {
+        (**self).start_monitor(id, command).await
+    }
+    async fn stop_monitor(&self, id: &str) -> Result<(), ToolError> {
+        (**self).stop_monitor(id).await
     }
     async fn write_secret(
         &self,

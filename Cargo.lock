@@ -919,6 +919,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]
@@ -927,6 +928,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "environment",
+ "libc",
  "serde_json",
  "tokio",
 ]

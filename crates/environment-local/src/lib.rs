@@ -1,16 +1,18 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use environment::{
-    parse_frontmatter, valid_skill_name, Environment, Replacement, SkillBundle, SkillEntry,
-    ToolCall, ToolError, ToolInput, ToolResult, SKILL_FILE,
+    parse_frontmatter, valid_skill_name, Environment, MonitorEvent, MonitorEvents, Replacement,
+    SkillBundle, SkillEntry, ToolCall, ToolError, ToolInput, ToolResult, SKILL_FILE,
 };
+use tokio::io::AsyncReadExt;
 use tokio::time::{sleep_until, Instant};
 
 const MAX_LINES: usize = 2000;
@@ -19,17 +21,227 @@ const TAIL_KEEP_BYTES: usize = 2 * MAX_BYTES;
 const TAIL_TRIM_AT: usize = 4 * MAX_BYTES;
 const MAX_TIMEOUT_SECS: f64 = 2_147_483.647;
 const EXIT_STDIO_GRACE: Duration = Duration::from_millis(100);
+const MONITOR_LINE_CAP: usize = 4 * 1024;
+const MONITOR_TRUNCATED: &str = "… [truncated]";
+const STDERR_TAIL_LINES: usize = 20;
+const STOP_KILL_GRACE: Duration = Duration::from_secs(2);
 
 struct ProcessGroup(Option<u32>);
 
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
-            let _ = std::process::Command::new("kill")
-                .args(["-KILL", "--", &format!("-{pid}")])
-                .status();
+            signal_process_group(pid, libc::SIGKILL);
         }
     }
+}
+
+/// Shared handle for stopping a monitor's process group. `stopped` doubles as
+/// the supervisor's signal to report `Exit { code: None }` even if the shell
+/// exits cleanly while the stop is in flight.
+struct MonitorControl {
+    pgid: u32,
+    stopped: AtomicBool,
+}
+
+impl MonitorControl {
+    /// Graceful stop: SIGTERM now, SIGKILL if the group survives the grace.
+    fn terminate(self: &Arc<Self>) {
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        signal_process_group(self.pgid, libc::SIGTERM);
+        let control = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(STOP_KILL_GRACE).await;
+            if process_group_exists(control.pgid) {
+                signal_process_group(control.pgid, libc::SIGKILL);
+            }
+        });
+    }
+
+    /// Shutdown path: there may be no runtime left to escalate later, so a
+    /// dropped environment hard-kills immediately rather than orphaning work.
+    fn kill_now(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        signal_process_group(self.pgid, libc::SIGKILL);
+    }
+}
+
+impl Drop for LocalEnvironment {
+    fn drop(&mut self) {
+        let monitors = self
+            .monitors
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for control in monitors.values() {
+            control.kill_now();
+        }
+    }
+}
+
+fn signal_process_group(pgid: u32, signal: libc::c_int) {
+    // Negative pid targets the whole group; errors (normally ESRCH after the
+    // group already exited) are expected and carry no useful recovery path.
+    unsafe {
+        libc::kill(-(pgid as libc::pid_t), signal);
+    }
+}
+
+fn process_group_exists(pgid: u32) -> bool {
+    let result = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Incremental byte-line decoder for monitor pipes. Lines are capped before
+/// UTF-8 lossiness so a single unterminated write can't grow memory.
+#[derive(Default)]
+struct LineDecoder {
+    pending: Vec<u8>,
+    skipping: bool,
+    truncated: bool,
+}
+
+impl LineDecoder {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for (index, byte) in chunk.iter().enumerate() {
+            if *byte == b'\n' {
+                self.segment(&chunk[start..index]);
+                lines.push(self.finish_line());
+                start = index + 1;
+            }
+        }
+        self.segment(&chunk[start..]);
+        lines
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        if self.pending.is_empty() && !self.truncated {
+            return None;
+        }
+        Some(self.finish_line())
+    }
+
+    fn segment(&mut self, segment: &[u8]) {
+        if self.skipping {
+            return;
+        }
+        let capacity = MONITOR_LINE_CAP.saturating_sub(self.pending.len());
+        if segment.len() > capacity {
+            self.pending.extend_from_slice(&segment[..capacity]);
+            self.skipping = true;
+            self.truncated = true;
+        } else {
+            self.pending.extend_from_slice(segment);
+        }
+    }
+
+    fn finish_line(&mut self) -> String {
+        let mut bytes = std::mem::take(&mut self.pending);
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+        let mut line = String::from_utf8_lossy(&bytes).into_owned();
+        if self.truncated {
+            line.push_str(MONITOR_TRUNCATED);
+        }
+        self.skipping = false;
+        self.truncated = false;
+        line
+    }
+}
+
+fn push_stderr_tail(tail: &mut VecDeque<String>, line: String) {
+    if tail.len() == STDERR_TAIL_LINES {
+        tail.pop_front();
+    }
+    tail.push_back(line);
+}
+
+/// Owns one monitor child and its pipes. `Exit` is sent exactly once, after
+/// the shell itself exits; short stdio draining mirrors the bash tool so the
+/// final write isn't raced away, without letting descendants hold the monitor
+/// open forever.
+async fn run_monitor(
+    mut child: tokio::process::Child,
+    mut stdout: tokio::process::ChildStdout,
+    mut stderr: tokio::process::ChildStderr,
+    control: Arc<MonitorControl>,
+    id: String,
+    events: tokio::sync::mpsc::UnboundedSender<MonitorEvent>,
+    monitors: Arc<Mutex<HashMap<String, Arc<MonitorControl>>>>,
+) {
+    let mut stdout_open = true;
+    let mut stderr_open = true;
+    let mut stdout_lines = LineDecoder::default();
+    let mut stderr_lines = LineDecoder::default();
+    let mut stderr_tail = VecDeque::new();
+    let mut status = None;
+    let mut grace = None;
+    let mut stdout_buf = vec![0; 8192];
+    let mut stderr_buf = vec![0; 8192];
+
+    loop {
+        if status.is_some() && !stdout_open && !stderr_open {
+            break;
+        }
+        tokio::select! {
+            read = stdout.read(&mut stdout_buf), if stdout_open => {
+                match read {
+                    Ok(0) | Err(_) => {
+                        stdout_open = false;
+                        if let Some(line) = stdout_lines.finish() {
+                            let _ = events.send(MonitorEvent::Line { line });
+                        }
+                    }
+                    Ok(read) => {
+                        for line in stdout_lines.feed(&stdout_buf[..read]) {
+                            let _ = events.send(MonitorEvent::Line { line });
+                        }
+                    }
+                }
+            }
+            read = stderr.read(&mut stderr_buf), if stderr_open => {
+                match read {
+                    Ok(0) | Err(_) => {
+                        stderr_open = false;
+                        if let Some(line) = stderr_lines.finish() {
+                            push_stderr_tail(&mut stderr_tail, line);
+                        }
+                    }
+                    Ok(read) => {
+                        for line in stderr_lines.feed(&stderr_buf[..read]) {
+                            push_stderr_tail(&mut stderr_tail, line);
+                        }
+                    }
+                }
+            }
+            exited = child.wait(), if status.is_none() => {
+                let Ok(exited) = exited else {
+                    break;
+                };
+                status = Some(exited);
+                grace = Some(Instant::now() + EXIT_STDIO_GRACE);
+            }
+            _ = sleep_until(grace.unwrap_or_else(Instant::now)), if grace.is_some() => break,
+        }
+    }
+
+    let code = if control.stopped.load(Ordering::SeqCst) {
+        None
+    } else {
+        status.and_then(|status| status.code())
+    };
+    let stderr_tail = stderr_tail.into_iter().collect::<Vec<_>>().join("\n");
+    // The shell may exit while children it backgrounded (`cmd &`) keep the
+    // process group alive; the monitor is over, so nothing of it may outlive
+    // its entry, which is the only handle stop and drop have.
+    if let Some(control) = monitors.lock().unwrap().remove(&id) {
+        signal_process_group(control.pgid, libc::SIGKILL);
+    }
+    let _ = events.send(MonitorEvent::Exit { code, stderr_tail });
 }
 
 pub struct LocalEnvironment {
@@ -40,6 +252,9 @@ pub struct LocalEnvironment {
     shared_dir: PathBuf,
     /// Where `write_secret` puts its files; `None` disables secrets.
     secrets_dir: Option<PathBuf>,
+    /// Live monitor id → its process-group control. Supervisors remove their
+    /// own entry after sending `Exit`; `Drop` hard-kills everything still here.
+    monitors: Arc<Mutex<HashMap<String, Arc<MonitorControl>>>>,
 }
 
 impl LocalEnvironment {
@@ -67,6 +282,7 @@ impl LocalEnvironment {
             managed_dir: canonical(managed_dir)?,
             shared_dir: canonical(shared_dir)?,
             secrets_dir: None,
+            monitors: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -314,9 +530,7 @@ impl LocalEnvironment {
                     timed_out = true;
                     exited_before_timeout = exited_after;
                     if let Some(pid) = pid {
-                        let _ = std::process::Command::new("kill")
-                            .args(["-KILL", "--", &format!("-{pid}")])
-                            .status();
+                        signal_process_group(pid, libc::SIGKILL);
                     }
                 }
             }
@@ -678,6 +892,58 @@ fn write_secret_file(dir: &Path, name: &str, value: &str) -> Result<PathBuf, Too
 
 #[async_trait::async_trait]
 impl Environment for LocalEnvironment {
+    async fn start_monitor(&self, id: &str, command: &str) -> Result<MonitorEvents, ToolError> {
+        // The lock is held across spawn only to make the duplicate-id check
+        // and registration atomic; spawning a pipe-backed child is synchronous
+        // and does not meaningfully block the runtime.
+        let mut monitors = self.monitors.lock().unwrap();
+        if monitors.contains_key(id) {
+            return Err(ToolError::Invalid(format!(
+                "monitor '{id}' is already running"
+            )));
+        }
+        let mut child = tokio::process::Command::new("bash")
+            .arg("-c")
+            .arg(command)
+            .env_remove("BLOB_1_APP_KEY")
+            .current_dir(&self.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(io_error)?;
+        let stdout = child.stdout.take().expect("monitor stdout is piped");
+        let stderr = child.stderr.take().expect("monitor stderr is piped");
+        let pgid = child.id().expect("a spawned monitor child has a pid");
+        let control = Arc::new(MonitorControl {
+            pgid,
+            stopped: AtomicBool::new(false),
+        });
+        monitors.insert(id.to_owned(), Arc::clone(&control));
+        drop(monitors);
+
+        let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(run_monitor(
+            child,
+            stdout,
+            stderr,
+            control,
+            id.to_owned(),
+            events,
+            Arc::clone(&self.monitors),
+        ));
+        Ok(receiver)
+    }
+
+    async fn stop_monitor(&self, id: &str) -> Result<(), ToolError> {
+        let control = self.monitors.lock().unwrap().get(id).cloned();
+        if let Some(control) = control {
+            control.terminate();
+        }
+        Ok(())
+    }
+
     async fn write_secret(
         &self,
         name: &str,

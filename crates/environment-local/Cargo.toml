@@ -9,3 +9,4 @@ async-trait.workspace = true
 environment.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
+libc = "0.2"

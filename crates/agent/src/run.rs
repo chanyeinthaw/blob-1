@@ -889,6 +889,7 @@ async fn chat_harness(
     pinned_workspace: Option<harness::PinnedWorkspace>,
     environment: Arc<dyn environment::Environment>,
     models: ModelFactory,
+    event_notify: Arc<tokio::sync::Notify>,
     mcp: mcp::Mcp,
     browser: Option<&crate::browser::Browser>,
 ) -> Result<Chat> {
@@ -910,6 +911,8 @@ async fn chat_harness(
                 Err(_) => false,
             },
         );
+    let monitor_environment = environment.clone();
+    let monitor_store: Arc<dyn storage::CallbackStore> = bot_store.clone();
     let harness = ChatHarness::new(
         environment,
         bot_store.clone(),
@@ -938,6 +941,11 @@ async fn chat_harness(
         None => harness,
     };
     Ok(harness
+        .with_monitors(harness::MonitorTools::new(
+            monitor_environment,
+            monitor_store,
+            move || event_notify.notify_one(),
+        ))
         .with_secrets(harness::SecretTools::new(
             bot_store.clone(),
             global_store.clone(),
@@ -958,6 +966,78 @@ fn private_temp_dir(prefix: &str) -> Result<PathBuf> {
     let dir = std::env::temp_dir().join(format!("{prefix}-{}", hex::encode(nonce)));
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     Ok(dir)
+}
+
+/// Settles a finished turn's outbox rows. `ids` are the rows the turn saw,
+/// in order: the event that started it (if any), then each monitor line
+/// steered into it. Steering is consumed first-in-first-out, so the monitor
+/// lines still in the steering queue are the last of `ids`. Those copies are
+/// dropped and their rows kept, so SQLite delivers them once to a later turn;
+/// on success the consumed rows are deleted, on failure none are. Returns
+/// the unconsumed non-monitor steering for the caller to re-queue.
+fn settle_turn_events(
+    harness: &Chat,
+    store: &SqliteStorage,
+    ids: &mut Vec<i64>,
+    succeeded: bool,
+) -> std::result::Result<Vec<(String, Option<storage::Meta>)>, storage::StoreError> {
+    let (monitor, other): (Vec<_>, Vec<_>) =
+        harness.take_steering().into_iter().partition(|(_, meta)| {
+            matches!(meta, Some(storage::Meta::Event { source, .. }) if source == "monitor")
+        });
+    let consumed = ids.len().saturating_sub(monitor.len());
+    if succeeded {
+        for id in &ids[..consumed] {
+            store.delete_pending_event(*id)?;
+        }
+    }
+    ids.clear();
+    Ok(other)
+}
+
+/// Runs one CLI chat turn while steering monitor events committed to the
+/// pending-events outbox into it. Rows stay queued until the turn succeeds;
+/// on failure they are retried by the next turn.
+async fn run_cli_turn<F>(
+    harness: &Chat,
+    store: &Arc<SqliteStorage>,
+    event_notify: &tokio::sync::Notify,
+    active_events: &mut Vec<i64>,
+    run: F,
+) -> std::result::Result<String, harness::HarnessError>
+where
+    F: std::future::Future<Output = std::result::Result<String, harness::HarnessError>>,
+{
+    tokio::pin!(run);
+    loop {
+        let outbox = event_notify.notified();
+        tokio::pin!(outbox);
+        outbox.as_mut().enable();
+        tokio::select! {
+            result = &mut run => {
+                for (text, meta) in settle_turn_events(harness, store, active_events, result.is_ok())? {
+                    harness.steer_message(text, meta);
+                }
+                return result;
+            }
+            _ = &mut outbox => {
+                for ev in store.pending_events()? {
+                    if ev.source != "monitor" || active_events.contains(&ev.id) {
+                        continue;
+                    }
+                    active_events.push(ev.id);
+                    harness.steer_message(
+                        ev.payload,
+                        Some(storage::Meta::Event {
+                            source: ev.source,
+                            name: ev.name,
+                            for_message: ev.for_token,
+                        }),
+                    );
+                }
+            }
+        }
+    }
 }
 
 pub async fn chat(
@@ -986,21 +1066,24 @@ pub async fn chat(
     );
     sync_skills(&store, &environment).await?;
     let pinned_workspace = harness::PinnedWorkspace::open(workspace)?;
+    let event_notify = Arc::new(tokio::sync::Notify::new());
     let harness = chat_harness(
         store.clone(),
-        store,
+        store.clone(),
         DEFAULT_BOT_ID.to_owned(),
         workspace,
         Some(pinned_workspace),
         environment,
         models,
+        event_notify.clone(),
         mcp,
         None,
     )
     .await?;
     let mut failure = None;
+    let mut active_events = Vec::new();
     let signal_text = tokio::select! {
-        answer = harness.run(&prompt) => {
+        answer = run_cli_turn(&harness, &store, &event_notify, &mut active_events, harness.run(&prompt)) => {
             match answer {
                 Ok(answer) => println!("{answer}"),
                 Err(error) => failure = Some(error),
@@ -1011,12 +1094,41 @@ pub async fn chat(
         _ = terminate.recv() => Some("terminated"),
     };
     let mut signal_text = signal_text;
-    while signal_text.is_none() && (harness.tasks_running() || harness.has_work()) {
+    while signal_text.is_none() {
+        let next = store.next_pending_event()?.map(|ev| {
+            active_events.push(ev.id);
+            (
+                ev.payload,
+                storage::Meta::Event {
+                    source: ev.source,
+                    name: ev.name,
+                    for_message: ev.for_token,
+                },
+            )
+        });
+        if next.is_none() && !harness.has_work() {
+            if !harness.tasks_running() && !harness.monitors_running() {
+                break;
+            }
+            let outbox = event_notify.notified();
+            tokio::pin!(outbox);
+            outbox.as_mut().enable();
+            signal_text = tokio::select! {
+                _ = harness.work() => None,
+                _ = &mut outbox => None,
+                _ = interrupt.recv() => Some("interrupted"),
+                _ = terminate.recv() => Some("terminated"),
+            };
+            continue;
+        }
+        let run = async {
+            match next {
+                Some((text, meta)) => harness.run_message(text, Some(meta)).await,
+                None => harness.resume().await,
+            }
+        };
         signal_text = tokio::select! {
-            answer = async {
-                harness.work().await;
-                harness.resume().await
-            } => {
+            answer = run_cli_turn(&harness, &store, &event_notify, &mut active_events, run) => {
                 match answer {
                     Ok(answer) if !answer.is_empty() => println!("{answer}"),
                     Ok(_) => {}
@@ -1031,6 +1143,7 @@ pub async fn chat(
             _ = terminate.recv() => Some("terminated"),
         };
     }
+    harness.shutdown().await;
     mcp_shutdown.shutdown().await;
     let _ = environment_local::clear_secrets(&secrets_dir);
     match signal_text {
@@ -2975,6 +3088,7 @@ pub async fn serve_bot(
         pinned_workspace.clone(),
         environment,
         models.clone(),
+        live_chat.outbox_notify(),
         mcp.clone(),
         Some(&browser),
     )
@@ -3593,14 +3707,14 @@ pub async fn serve_bot(
         let outbox_wait = outbox_notify.notified();
         tokio::pin!(outbox_wait);
         outbox_wait.as_mut().enable();
-        let mut active_pending_event_id: Option<i64> = None;
+        let mut active_pending_event_ids = Vec::new();
         let next = if let Some(next) = pending.pop_front() {
             Some(next)
         } else if let Some(ev) = store.next_pending_event()? {
             if backoff {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             }
-            active_pending_event_id = Some(ev.id);
+            active_pending_event_ids.push(ev.id);
             Some((
                 ev.payload,
                 Some(storage::Meta::Event {
@@ -3638,16 +3752,15 @@ pub async fn serve_bot(
             harness.steer_message(text, meta);
         }
         let mut shutting_down = false;
+        let mut succeeded = false;
         loop {
             tokio::select! {
                 result = &mut run => {
                     turn_active.store(false, std::sync::atomic::Ordering::Relaxed);
                     backoff = result.is_err();
+                    succeeded = result.is_ok();
                     match result {
                         Ok(answer) => {
-                            if let Some(ev_id) = active_pending_event_id {
-                                store.delete_pending_event(ev_id)?;
-                            }
                             if !answer.is_empty() {
                                 println!("{answer}");
                             }
@@ -3666,6 +3779,27 @@ pub async fn serve_bot(
                         break 'serve listener_err;
                     },
                 },
+                _ = &mut outbox_wait => {
+                    // Monitor lines committed while a turn is running steer that
+                    // turn. Their rows stay durable until the turn succeeds, as
+                    // they do for events that started the turn.
+                    for ev in store.pending_events()? {
+                        if ev.source != "monitor" || active_pending_event_ids.contains(&ev.id) {
+                            continue;
+                        }
+                        active_pending_event_ids.push(ev.id);
+                        harness.steer_message(
+                            ev.payload,
+                            Some(storage::Meta::Event {
+                                source: ev.source,
+                                name: ev.name,
+                                for_message: ev.for_token,
+                            }),
+                        );
+                    }
+                    outbox_wait.as_mut().set(outbox_notify.notified());
+                    outbox_wait.as_mut().enable();
+                }
                 _ = shutdown.changed() => {
                     shutting_down = true;
                     break;
@@ -3680,7 +3814,9 @@ pub async fn serve_bot(
             break Ok(());
         }
         messengers.quiet();
-        for (text, meta) in harness.take_steering().into_iter().rev() {
+        let steering =
+            settle_turn_events(&harness, &store, &mut active_pending_event_ids, succeeded)?;
+        for (text, meta) in steering.into_iter().rev() {
             pending.push_front((text, meta));
         }
         for (_, meta) in &pending {

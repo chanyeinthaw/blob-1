@@ -730,6 +730,18 @@ impl Meta {
                 "<reminder task=\"{}\" running=\"{}\" last_activity=\"{}\"{}>\n{body}\n</reminder>",
                 attribute(task), attribute(running), attribute(last_activity), for_attribute(for_message)
             ),
+            // Monitor pending events store the monitor id in `name`; their
+            // model input exposes it as `id` rather than a webhook-style name.
+            Self::Event {
+                source,
+                name,
+                for_message,
+            } if source == "monitor" => format!(
+                "<event source=\"monitor\" id=\"{}\"{}{}>\n{body}\n</event>",
+                attribute(name),
+                for_attribute(for_message),
+                time_attribute(time)
+            ),
             Self::Event {
                 source,
                 name,
@@ -2833,6 +2845,9 @@ pub trait CallbackStore: Send + Sync {
         payload: &str,
     ) -> Result<Option<Callback>, StoreError>;
     fn next_pending_event(&self) -> Result<Option<PendingEvent>, StoreError>;
+    /// All queued events, oldest first. The bot loop uses this to steer a
+    /// live turn without re-reading rows already steered into it.
+    fn pending_events(&self) -> Result<Vec<PendingEvent>, StoreError>;
     fn delete_pending_event(&self, id: i64) -> Result<(), StoreError>;
     /// Enqueues a system-originated event (e.g. environment notices) that the
     /// bot loop consumes like a callback wake.
@@ -2874,6 +2889,9 @@ impl<T: CallbackStore + ?Sized> CallbackStore for Arc<T> {
     }
     fn next_pending_event(&self) -> Result<Option<PendingEvent>, StoreError> {
         (**self).next_pending_event()
+    }
+    fn pending_events(&self) -> Result<Vec<PendingEvent>, StoreError> {
+        (**self).pending_events()
     }
     fn delete_pending_event(&self, id: i64) -> Result<(), StoreError> {
         (**self).delete_pending_event(id)

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{SkillBundle, SkillEntry, ToolCall, ToolResult};
+use crate::{MonitorEvent, SkillBundle, SkillEntry, ToolCall, ToolResult};
 
 pub const NODE_PROTOCOL_VERSION: u32 = 1;
 
@@ -62,6 +62,17 @@ pub enum NodeRequest {
         workspace: String,
         folder: String,
     },
+    /// Starts a monitor; its events then arrive as `NodeFrame::Monitor`
+    /// frames tagged with `monitor`, independent of this request's reply.
+    StartMonitor {
+        workspace: String,
+        monitor: String,
+        command: String,
+    },
+    StopMonitor {
+        workspace: String,
+        monitor: String,
+    },
     ReadDetectedSkill {
         workspace: String,
         folder: String,
@@ -91,6 +102,8 @@ pub enum NodeReply {
         entries: Vec<SkillEntry>,
     },
     RemoveDetectedSkill,
+    StartMonitor,
+    StopMonitor,
     ReadDetectedSkill {
         files: Vec<crate::SkillFile>,
     },
@@ -132,6 +145,17 @@ pub enum PrimaryFrame {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum NodeFrame {
-    Result { id: u64, reply: NodeReply },
+    Result {
+        id: u64,
+        reply: NodeReply,
+    },
+    /// A running monitor's line or exit. When the socket drops, the primary
+    /// ends every monitor of that node with `Exit { code: None }` and the node
+    /// kills them.
+    Monitor {
+        workspace: String,
+        monitor: String,
+        event: MonitorEvent,
+    },
     Pong,
 }

@@ -48,9 +48,20 @@ The bot is one chat that never ends. It coordinates and talks; tasks do the work
 - Input: every outside input is one XML element with escaped text: `<message>` (carries `time="Day YYYY-MM-DD HH:MM <TZ>"` in `clock.timezone`, falling back to `UTC`, both on live arrival and `zoom(id, 1)`), `<report>`, `<reminder>`, `<scheduled>`, `<checkin>`, `<event>` (also carries `time="..."`)
 - Final reply `NO_UPDATES` ends a messenger turn silently.
 - Voice: the prompts require one-entity speech — the bot owns task work in the first person and never attributes statements to a task or a model unless the person asks.
-- Tools: `zoom`, `date`, `spawn`, `models`, `tasks`, `tell`, `stop`, `send` (when messengers are configured), `request_secret`, plus calendar (`schedule`, `unschedule`, `schedules`) and watch (`watch`, `unwatch`, `watches`) tools; connected MCP servers are listed in the chat prompt so chat can delegate them to background tasks
+- Tools: `zoom`, `date`, `spawn`, `models`, `tasks`, `tell`, `stop`, `send` (when messengers are configured), `request_secret`, monitor (`monitor`, `monitors`, `unmonitor`), plus calendar (`schedule`, `unschedule`, `schedules`) and watch (`watch`, `unwatch`, `watches`) tools; connected MCP servers are listed in the chat prompt so chat can delegate them to background tasks
 - Prompt caching: `ChatHarness` and `SessionHarness` pass a stable per-workspace/session `prompt_cache_key` on OpenAI Responses (`llm-rig`), and keeping MCP behind static `mcp_search` + `mcp_execute` in tasks avoids mutating the `tools` list mid-turn.
 - CLI: `agent chat <message>` (one message, then waits for its tasks to report)
+
+## Monitors
+
+Chat-owned background shell commands for waiting and watching, rather than doing work.
+
+- Code: `crates/harness/src/monitor.rs` (tools, registry, flood control, expiry), `crates/harness/src/chat.rs` (chat wiring), `crates/agent/src/run.rs` (outbox wake and live-turn steering), `crates/environment/src/lib.rs` (`start_monitor`/`stop_monitor` interface), `crates/environment-local/src/lib.rs`, `crates/environment-remote/src/lib.rs`, `crates/environment-node/src/lib.rs` (execution and streaming)
+- Tools (chat only): `monitor {command, description}` starts a command in the working directory and returns `mon-N` at once; `monitors {}` lists id, description, command, age and lines delivered; `unmonitor {id}` stops one
+- Every stdout line becomes one `<event source="monitor" id="mon-N">line</event>` input through `pending_events`, waking an idle bot loop or steering a running turn. The command's exit is one final `[exit N]` event (`[killed]` when there is no exit code), with the stderr tail for non-zero exits
+- A monitor is stopped with a final explanatory event when it emits more than 30 lines in a rolling 60 seconds or reaches its 1-hour lifetime; the expiry event includes its command so chat can re-arm it
+- Monitors are in-memory only: shutdown or dropping the chat harness stops them, and they do not restart after a process restart
+- Table: `pending_events` (transport only; no monitor table)
 
 ## Instructions
 

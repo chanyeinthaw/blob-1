@@ -11,7 +11,7 @@ use environment::node::{
     Hello, NodeFrame, NodeReply, NodeRequest, PrimaryFrame, IDLE_TIMEOUT, MAX_FRAME_BYTES,
     NODE_PROTOCOL_VERSION,
 };
-use environment::{Environment, ToolError};
+use environment::{Environment, MonitorEvents, ToolError};
 use environment_local::LocalEnvironment;
 use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
@@ -199,6 +199,11 @@ pub struct NodeShared {
 /// apply can't grow memory or starve the queue silently.
 const SKILLS_QUEUE: usize = 64;
 
+/// `(workspace, monitor)` → the workspace environment that owns it. Session
+/// teardown stops everything still present; completed forwarders remove
+/// themselves so a long-lived socket doesn't accumulate entries.
+type Monitors = Arc<Mutex<HashMap<(String, String), Arc<LocalEnvironment>>>>;
+
 impl NodeShared {
     fn new(root: PathBuf) -> Self {
         let envs = Arc::new(Mutex::new(HashMap::new()));
@@ -319,6 +324,7 @@ pub async fn run_session(
     let skill_jobs = Arc::new(Mutex::new(
         HashMap::<u64, Arc<std::sync::atomic::AtomicBool>>::new(),
     ));
+    let monitors: Monitors = Arc::new(Mutex::new(HashMap::new()));
 
     let mut result = Ok(());
     // Silence past IDLE_TIMEOUT (the primary pings every 30s) ends the
@@ -357,10 +363,25 @@ pub async fn run_session(
                 // reaped here since tasks no longer remove themselves.
                 let mut tasks = tasks.lock().unwrap();
                 tasks.retain(|_, handle| !handle.is_finished());
-                let handle = tokio::spawn(async move {
-                    let reply = dispatch(&root, &envs, request).await;
-                    let _ = out.send(NodeFrame::Result { id, reply });
-                });
+                let handle = match request {
+                    NodeRequest::StartMonitor {
+                        workspace,
+                        monitor,
+                        command,
+                    } => {
+                        let monitors = monitors.clone();
+                        tokio::spawn(async move {
+                            start_monitor(
+                                root, envs, monitors, out, id, workspace, monitor, command,
+                            )
+                            .await;
+                        })
+                    }
+                    request => tokio::spawn(async move {
+                        let reply = dispatch(&root, &envs, request).await;
+                        let _ = out.send(NodeFrame::Result { id, reply });
+                    }),
+                };
                 tasks.insert(id, handle);
             }
             PrimaryFrame::Cancel { id } => {
@@ -376,16 +397,104 @@ pub async fn run_session(
             }
         }
     }
-    writer.abort();
     for (_, handle) in tasks.lock().unwrap().drain() {
         handle.abort();
     }
+    // A dead primary can't consume any more events. Stop every monitor this
+    // session started; the cached workspace environments themselves outlive
+    // the redial, so they won't do it on their own.
+    let running: Vec<_> = monitors.lock().unwrap().drain().collect();
+    for ((_, monitor), env) in running {
+        let _ = env.stop_monitor(&monitor).await;
+    }
+    writer.abort();
     // Queued-but-unstarted skills jobs must not mutate the node-wide dir
     // after this socket is gone — a started op still runs to completion.
     for (_, flag) in skill_jobs.lock().unwrap().drain() {
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     result
+}
+
+/// Starts a monitor on its workspace environment and streams its events on
+/// the session socket. The request reply is queued before the forwarder is
+/// spawned, so the primary always sees acceptance before the first event.
+async fn start_monitor(
+    root: PathBuf,
+    envs: Arc<Mutex<HashMap<String, Arc<LocalEnvironment>>>>,
+    monitors: Monitors,
+    out: mpsc::UnboundedSender<NodeFrame>,
+    id: u64,
+    workspace: String,
+    monitor: String,
+    command: String,
+) {
+    let env = match local_env(&root, &envs, &workspace).await {
+        Ok(env) => env,
+        Err(error) => {
+            let _ = out.send(NodeFrame::Result {
+                id,
+                reply: NodeReply::Error {
+                    error: error.to_string(),
+                },
+            });
+            return;
+        }
+    };
+    let events = match env.start_monitor(&monitor, &command).await {
+        Ok(events) => events,
+        Err(error) => {
+            let _ = out.send(NodeFrame::Result {
+                id,
+                reply: NodeReply::Error {
+                    error: error.to_string(),
+                },
+            });
+            return;
+        }
+    };
+    let _ = out.send(NodeFrame::Result {
+        id,
+        reply: NodeReply::StartMonitor,
+    });
+    monitors
+        .lock()
+        .unwrap()
+        .insert((workspace.clone(), monitor.clone()), env);
+    tokio::spawn(forward_monitor(events, out, monitors, workspace, monitor));
+}
+
+/// Serializes one monitor's events in stream order. If the socket writer is
+/// gone the entry stays for session teardown to stop; a naturally exhausted
+/// stream removes itself.
+async fn forward_monitor(
+    mut events: MonitorEvents,
+    out: mpsc::UnboundedSender<NodeFrame>,
+    monitors: Monitors,
+    workspace: String,
+    monitor: String,
+) {
+    let finished = loop {
+        let Some(event) = events.recv().await else {
+            break true;
+        };
+        if out
+            .send(NodeFrame::Monitor {
+                workspace: workspace.clone(),
+                monitor: monitor.clone(),
+                event,
+            })
+            .is_err()
+        {
+            break false;
+        }
+    };
+    if finished {
+        monitors
+            .lock()
+            .unwrap()
+            .remove(&(workspace.clone(), monitor.clone()));
+    }
 }
 
 /// Whether a request mutates or reads the node-wide managed-skills dir.
@@ -415,6 +524,8 @@ async fn dispatch(
         | NodeRequest::SkillCatalog { workspace }
         | NodeRequest::RemoveDetectedSkill { workspace, .. }
         | NodeRequest::ReadDetectedSkill { workspace, .. }
+        | NodeRequest::StartMonitor { workspace, .. }
+        | NodeRequest::StopMonitor { workspace, .. }
         | NodeRequest::WriteSecret { workspace, .. } => workspace.clone(),
     };
     let env = match local_env(root, envs, &workspace).await {
@@ -450,6 +561,13 @@ async fn dispatch(
             .read_detected_skill(&folder)
             .await
             .map(|files| NodeReply::ReadDetectedSkill { files }),
+        NodeRequest::StartMonitor { .. } => Err(ToolError::Invalid(
+            "start monitor must be handled by the node session".into(),
+        )),
+        NodeRequest::StopMonitor { monitor, .. } => env
+            .stop_monitor(&monitor)
+            .await
+            .map(|()| NodeReply::StopMonitor),
         NodeRequest::WriteSecret {
             name,
             value,
