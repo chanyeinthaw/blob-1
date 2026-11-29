@@ -708,6 +708,27 @@ export const requests = {
     }),
     reply: NoPayload,
   },
+  'browser.navigate': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String, url: Schema.String }),
+    reply: NoPayload,
+  },
+  'browser.back': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String }),
+    reply: NoPayload,
+  },
+  'browser.forward': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String }),
+    reply: NoPayload,
+  },
+  'browser.reload': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String }),
+    reply: NoPayload,
+  },
+  /** The page's selected text, for copying to the user's own clipboard. */
+  'browser.copy': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String }),
+    reply: Schema.Struct({ text: Schema.String }),
+  },
   'environments.list': { payload: NoPayload, reply: Environments },
   'environments.accept': {
     payload: Schema.Struct({

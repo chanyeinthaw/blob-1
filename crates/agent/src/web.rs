@@ -1344,6 +1344,43 @@ async fn dispatch(
                     .await?;
                 Ok(json!({}))
             }
+            "browser.navigate" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                let url = get("url")?.trim();
+                if url.is_empty() {
+                    return Err(invalid().into());
+                }
+                // A bare host or path from the address bar gets https://.
+                let url = if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") {
+                    url.to_owned()
+                } else {
+                    format!("https://{url}")
+                };
+                ctx.browser
+                    .navigate(bot_id, client.socket, get("tab")?, url)
+                    .await?;
+                Ok(json!({}))
+            }
+            "browser.copy" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                let text = ctx
+                    .browser
+                    .selection(bot_id, client.socket, get("tab")?)
+                    .await?;
+                Ok(json!({ "text": text }))
+            }
+            "browser.back" | "browser.forward" | "browser.reload" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                let action = match request_type {
+                    "browser.back" => crate::browser::HistoryAction::Back,
+                    "browser.forward" => crate::browser::HistoryAction::Forward,
+                    _ => crate::browser::HistoryAction::Reload,
+                };
+                ctx.browser
+                    .history(bot_id, client.socket, get("tab")?, action)
+                    .await?;
+                Ok(json!({}))
+            }
             "browser.resize" => {
                 resolve_bot(ctx, payload, bot_id).await?;
                 let width = payload_u32(payload, "width")?;

@@ -107,7 +107,7 @@ pub fn build(
         sections.push(section);
     }
     if browser {
-        sections.push("Browser tools open tabs in the bot's persistent profile, snapshot them, act on snapshot refs, evaluate JavaScript and take screenshots.".into());
+        sections.push("Browser tools work in tabs of the bot's own profile, where logins persist. Snapshot a page to read it, act on the refs it gives, run JavaScript, or take a screenshot. The user can watch any tab and take control of it from the chat page. When a page asks for a login, a code, a captcha or a payment confirmation, stop there. Open the tab with keep so it stays after you finish, and say in your report which tab it is and what the user has to do in it.".into());
     }
     sections.join("\n\n")
 }

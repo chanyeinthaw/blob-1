@@ -24,9 +24,9 @@ pub type FrameSink = Arc<dyn Fn(Vec<u8>) -> bool + Send + Sync>;
 const MAX_KEPT_TABS_PER_BOT: usize = 5;
 const MAX_STREAM_WIDTH: u32 = 1920;
 const MAX_STREAM_HEIGHT: u32 = 1200;
-pub const USER_CONTROL_ERROR: &str = "the user is controlling this tab; wait until they release it";
+pub const USER_CONTROL_ERROR: &str = "The user is controlling this tab. Wait until they release it.";
 pub const LEASED_TAB_ERROR: &str =
-    "tab is in use by another task; try again later or open your own tab";
+    "Another task is using this tab. Try again later, or open your own tab.";
 const KEPT_TAB_CAP_ERROR: &str = "a bot can keep at most 5 browser tabs open";
 
 /// Companion state the web UI shows.
@@ -116,6 +116,14 @@ struct Viewer {
     pending: Option<RelayFrame>,
 }
 
+/// A live-view toolbar button.
+#[derive(Debug, Clone, Copy)]
+pub enum HistoryAction {
+    Back,
+    Forward,
+    Reload,
+}
+
 struct TabState {
     bot_id: String,
     profile: String,
@@ -130,6 +138,10 @@ struct TabState {
     /// acknowledged to the companion when this set becomes empty; frames that
     /// were handed to every viewer immediately never enter the map.
     frame_waiters: HashMap<u64, HashSet<SocketId>>,
+    /// Newest streamed JPEG, served as the thumbnail while the tab streams:
+    /// a clipped, scaled screenshot makes Chromium re-render the page at
+    /// thumbnail size, which shows up as flicker in the live stream.
+    last_frame: Option<Arc<Vec<u8>>>,
 }
 
 impl TabState {
@@ -794,7 +806,21 @@ impl Browser {
 
     /// Returns a small JPEG thumbnail for the web panel.
     pub async fn thumbnail(&self, bot_id: &str, tab: &str) -> Result<Vec<u8>, String> {
-        self.check_bot_tab(bot_id, tab)?;
+        // While someone watches the tab, its newest frame is the thumbnail;
+        // capturing one would make the live stream flicker.
+        let streamed = {
+            let tabs = self.inner.tabs.lock().expect("browser tabs mutex poisoned");
+            let state = tabs
+                .get(tab)
+                .filter(|state| state.bot_id == bot_id)
+                .ok_or_else(|| format!("unknown tab '{tab}'"))?;
+            (!state.viewers.is_empty())
+                .then(|| state.last_frame.clone())
+                .flatten()
+        };
+        if let Some(jpeg) = streamed {
+            return Ok(jpeg.as_ref().clone());
+        }
         let reply = self
             .request(&Request::Thumbnail {
                 tab: tab.to_owned(),
@@ -805,15 +831,6 @@ impl Browser {
             return Err("browser companion returned an unexpected reply for thumbnail".into());
         };
         Ok(jpeg)
-    }
-
-    fn check_bot_tab(&self, bot_id: &str, tab: &str) -> Result<(), String> {
-        let tabs = self.inner.tabs.lock().expect("browser tabs mutex poisoned");
-        if tabs.get(tab).is_some_and(|state| state.bot_id == bot_id) {
-            Ok(())
-        } else {
-            Err(format!("unknown tab '{tab}'"))
-        }
     }
 
     /// Takes user control. The generation bumps even when the same socket
@@ -890,6 +907,72 @@ impl Browser {
         })
         .await?;
         Ok(())
+    }
+
+    /// Loads `url` in the tab from the live view's address bar; only the
+    /// controlling socket may navigate.
+    pub async fn navigate(
+        &self,
+        bot_id: &str,
+        socket: SocketId,
+        tab: &str,
+        url: String,
+    ) -> Result<(), String> {
+        self.check_controller(bot_id, socket, tab)?;
+        self.request(&Request::Navigate {
+            tab: tab.to_owned(),
+            url,
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Back, forward or reload from the live view's toolbar; only the
+    /// controlling socket may use them.
+    pub async fn history(
+        &self,
+        bot_id: &str,
+        socket: SocketId,
+        tab: &str,
+        action: HistoryAction,
+    ) -> Result<(), String> {
+        self.check_controller(bot_id, socket, tab)?;
+        let expression = match action {
+            HistoryAction::Back => "history.back()",
+            HistoryAction::Forward => "history.forward()",
+            HistoryAction::Reload => "location.reload()",
+        };
+        self.request(&Request::Evaluate {
+            tab: tab.to_owned(),
+            expression: expression.to_owned(),
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// The page's selected text, for copying from the live view to the
+    /// user's own clipboard; only the controlling socket may read it.
+    pub async fn selection(
+        &self,
+        bot_id: &str,
+        socket: SocketId,
+        tab: &str,
+    ) -> Result<String, String> {
+        self.check_controller(bot_id, socket, tab)?;
+        // Follows focus into same-origin iframes (cross-origin ones can't be
+        // read from the page); text fields keep their selection out of
+        // getSelection().
+        let expression = "(() => { let d = document; while (d.activeElement && d.activeElement.tagName === 'IFRAME') { let inner = null; try { inner = d.activeElement.contentDocument; } catch (_) {} if (!inner) break; d = inner; } const a = d.activeElement; if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') && typeof a.selectionStart === 'number') return a.value.slice(a.selectionStart, a.selectionEnd); return String(d.getSelection() ?? ''); })()";
+        let reply = self
+            .request(&Request::Evaluate {
+                tab: tab.to_owned(),
+                expression: expression.to_owned(),
+            })
+            .await?;
+        match reply {
+            Reply::Evaluated { value } => Ok(value.as_str().unwrap_or_default().to_owned()),
+            _ => Err("browser companion returned an unexpected reply for copy".into()),
+        }
     }
 
     /// Resizes the viewport; only the controlling socket may resize.
@@ -1378,6 +1461,7 @@ impl TabState {
             generation: 0,
             viewers: HashMap::new(),
             frame_waiters: HashMap::new(),
+            last_frame: None,
         }
     }
 
@@ -1398,6 +1482,7 @@ impl TabState {
             generation: 0,
             viewers: HashMap::new(),
             frame_waiters: HashMap::new(),
+            last_frame: None,
         }
     }
 }
@@ -1886,6 +1971,7 @@ fn handle_frame(
             let _ = tx.send(ClientFrame::FrameAck { tab, frame });
             return;
         };
+        state.last_frame = Some(relay.jpeg.clone());
         if state.viewers.is_empty() {
             acks.push(frame);
         } else {

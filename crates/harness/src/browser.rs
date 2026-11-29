@@ -362,7 +362,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: Cow::Borrowed("browser_open"),
         description: Cow::Borrowed(
-            "Open a tab in this bot's browser profile, optionally at url. Returns the tab id, url and title. The tab closes when this task ends. Set keep to true only for a page that should stay open across tasks, such as a dashboard or a logged-in app you will come back to. A kept tab stays open until someone closes it, and other tasks can use it. Keep at most a few: each open tab costs memory.",
+            "Open a tab in this bot's browser profile, at url if given. Returns the tab id, url and title. The tab closes when this task ends. Set keep only for a page that should outlive the task, such as a dashboard or a logged-in app you will come back to. A kept tab stays open until someone closes it, and other tasks can use it. Each open tab costs memory, so keep only a few.",
         ),
         input_schema: Cow::Borrowed(
             r#"{"type":"object","properties":{"url":{"type":"string","description":"URL to load; omit for a blank tab"},"keep":{"type":"boolean","description":"Keep the tab open across tasks"}}}"#,
@@ -371,7 +371,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: Cow::Borrowed("browser_navigate"),
         description: Cow::Borrowed(
-            "Navigate one of this task's browser tabs to a URL and wait for the load.",
+            "Load a URL in a tab you can use and wait for the page to finish loading.",
         ),
         input_schema: Cow::Borrowed(
             r#"{"type":"object","properties":{"tab":{"type":"string"},"url":{"type":"string"}},"required":["tab","url"]}"#,
@@ -380,7 +380,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: Cow::Borrowed("browser_snapshot"),
         description: Cow::Borrowed(
-            "Read a browser tab as an indented text tree. Actionable elements carry refs for browser_act; take a fresh snapshot after navigation or page changes.",
+            "Read a tab as an indented text tree. Elements you can act on carry refs for browser_act. Take a new snapshot after a navigation or any change on the page, since old refs stop working.",
         ),
         input_schema: Cow::Borrowed(
             r#"{"type":"object","properties":{"tab":{"type":"string"}},"required":["tab"]}"#,
@@ -389,7 +389,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: Cow::Borrowed("browser_act"),
         description: Cow::Borrowed(
-            "Act on a snapshot ref: click, type, press a key, select an option, or hover. For type pass exactly one of text or secret (the name of one of this bot's secrets); secret values are typed without entering the conversation.",
+            "Click, type, press a key, select an option or hover on a snapshot ref. To type, give text or secret, never both. A secret is the name of one of this bot's secrets; its value is typed without appearing in the conversation.",
         ),
         input_schema: Cow::Borrowed(
             r#"{"type":"object","properties":{"tab":{"type":"string"},"ref":{"type":"string"},"action":{"type":"string","enum":["click","type","press","select","hover"]},"text":{"type":"string","description":"Text to type"},"secret":{"type":"string","description":"Name of a stored secret to type"},"submit":{"type":"boolean","description":"Press Enter after typing"},"key":{"type":"string","description":"Key for press, such as Enter, Tab, Escape, ArrowDown"},"value":{"type":"string","description":"Option value or label for select"}},"required":["tab","ref","action"]}"#,
@@ -398,7 +398,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: Cow::Borrowed("browser_evaluate"),
         description: Cow::Borrowed(
-            "Evaluate a JavaScript expression in a browser tab's main frame and return its JSON value.",
+            "Run a JavaScript expression in a tab's main frame and return its JSON value.",
         ),
         input_schema: Cow::Borrowed(
             r#"{"type":"object","properties":{"tab":{"type":"string"},"expression":{"type":"string"}},"required":["tab","expression"]}"#,
@@ -407,7 +407,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: Cow::Borrowed("browser_screenshot"),
         description: Cow::Borrowed(
-            "Capture a browser tab as a PNG image. Set fullPage to capture beyond the viewport.",
+            "Take a PNG of a tab. Set fullPage to include the whole page, not just what fits on screen.",
         ),
         input_schema: Cow::Borrowed(
             r#"{"type":"object","properties":{"tab":{"type":"string"},"fullPage":{"type":"boolean"}},"required":["tab"]}"#,
@@ -416,14 +416,14 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: Cow::Borrowed("browser_tabs"),
         description: Cow::Borrowed(
-            "List the tabs you can use: this task's own tabs and the bot's kept tabs, with id, url, title, and whether a kept tab is free, used by another task, or controlled by the user.",
+            "List the tabs you can use. That means your own tabs and the bot's kept tabs, with id, url and title. A kept tab also shows whether it is free, used by another task, or controlled by the user.",
         ),
         input_schema: Cow::Borrowed(r#"{"type":"object","properties":{}}"#),
     },
     ToolSpec {
         name: Cow::Borrowed("browser_close"),
         description: Cow::Borrowed(
-            "Close a tab. Close a kept tab only when nobody needs it anymore; other tasks may rely on it.",
+            "Close a tab. Close a kept tab only when nobody needs it anymore, since other tasks may rely on it.",
         ),
         input_schema: Cow::Borrowed(
             r#"{"type":"object","properties":{"tab":{"type":"string"}},"required":["tab"]}"#,

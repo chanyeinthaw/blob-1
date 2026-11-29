@@ -1246,6 +1246,21 @@ const botBrowserReply = (root: MockRoot, botId: string): Effect.Effect<BotBrowse
 /** Tabs the mock's single socket is watching, for `BrowserTab.watching`. */
 const watchedBrowserTabs = new Set<string>()
 
+/** Fails unless the mock socket controls `tabId`. */
+const mockControlledTab = (
+  rootRef: Ref.Ref<MockRoot>,
+  botId: string | undefined,
+  botGeneration: number | undefined,
+  tabId: string,
+) =>
+  Effect.gen(function* () {
+    const root = yield* Ref.get(rootRef)
+    const bot = yield* browserBot(root, botId, botGeneration)
+    const tab = bot.browserTabs.find(entry => entry.tab === tabId)
+    if (tab === undefined) return yield* Effect.fail(`Unknown browser tab ${tabId}`)
+    if (tab.control !== 'you') return yield* Effect.fail('You do not control this tab')
+  })
+
 const publicBrowserTab = (tab: MockBrowserTab): BrowserTab => ({
   tab: tab.tab,
   profile: tab.profile,
@@ -1477,6 +1492,11 @@ type LegacyRequestType = Exclude<
   | 'browser.control.release'
   | 'browser.input'
   | 'browser.resize'
+  | 'browser.navigate'
+  | 'browser.back'
+  | 'browser.forward'
+  | 'browser.reload'
+  | 'browser.copy'
   | 'bot.skills.list'
   | 'bot.skills.setMode'
   | 'bot.skills.remove'
@@ -2551,6 +2571,51 @@ const botControlHandlers = {
       return {}
     }),
 
+  'browser.navigate': (
+    { botId, botGeneration, tab: tabId, url }: RequestPayload<'browser.navigate'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      const tab = bot.browserTabs.find(entry => entry.tab === tabId)
+      if (tab === undefined) return yield* Effect.fail(`Unknown browser tab ${tabId}`)
+      if (tab.control !== 'you') return yield* Effect.fail('You do not control this tab')
+      const target = url.includes('://') ? url : `https://${url}`
+      yield* Ref.set(
+        rootRef,
+        updateBrowserTabs(root, bot.id, tabs =>
+          tabs.map(entry =>
+            entry.tab === tabId ? { ...entry, url: target, title: target } : entry,
+          ),
+        ),
+      )
+      return {}
+    }),
+
+  'browser.back': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.back'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) => mockControlledTab(rootRef, botId, botGeneration, tabId).pipe(Effect.as({})),
+
+  'browser.forward': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.forward'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) => mockControlledTab(rootRef, botId, botGeneration, tabId).pipe(Effect.as({})),
+
+  'browser.reload': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.reload'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) => mockControlledTab(rootRef, botId, botGeneration, tabId).pipe(Effect.as({})),
+
+  'browser.copy': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.copy'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    mockControlledTab(rootRef, botId, botGeneration, tabId).pipe(
+      Effect.as({ text: 'mock selection' }),
+    ),
+
   'browser.resize': (
     { botId, botGeneration, tab: tabId, width, height }: RequestPayload<'browser.resize'>,
     rootRef: Ref.Ref<MockRoot>,
@@ -2896,6 +2961,11 @@ const botControlHandlers = {
       | 'browser.control.release'
       | 'browser.input'
       | 'browser.resize'
+      | 'browser.navigate'
+      | 'browser.back'
+      | 'browser.forward'
+      | 'browser.reload'
+      | 'browser.copy'
       | 'bot.skills.list'
       | 'bot.skills.setMode'
       | 'bot.skills.remove'

@@ -3,6 +3,7 @@ import type { BrowserTab, InputEvent } from '@blob-1/contracts'
 import { useAtomValue } from '@effect/atom-react'
 import { Effect } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
+import { ArrowLeft, ArrowRight, RotateCw } from 'lucide-react'
 import {
   type ClipboardEvent,
   type CompositionEvent,
@@ -15,12 +16,17 @@ import {
 } from 'react'
 
 import { Button } from '~/components/ui/button'
+import { Input } from '~/components/ui/input'
+import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
 import { connectionAtom } from '~/features/session/connection'
 import { useBotApi } from '~/lib/useBotApi'
 import { cn } from '~/lib/utils'
 
 const MULTI_CLICK_MS = 500
 const MULTI_CLICK_SLOP_PX = 4
+
+/** The remote browser runs on Linux, where shortcuts use Ctrl: on a Mac, Cmd is sent as Ctrl. */
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
 
 const modifiersOf = (event: {
   readonly altKey: boolean
@@ -29,9 +35,13 @@ const modifiersOf = (event: {
   readonly shiftKey: boolean
 }): number =>
   (event.altKey ? 1 : 0) |
-  (event.ctrlKey ? 2 : 0) |
-  (event.metaKey ? 4 : 0) |
+  (event.ctrlKey || (isMac && event.metaKey) ? 2 : 0) |
+  (event.metaKey && !isMac ? 4 : 0) |
   (event.shiftKey ? 8 : 0)
+
+/** The platform's shortcut modifier: Cmd on a Mac, Ctrl elsewhere. */
+const shortcutKey = (event: KeyboardEvent<HTMLTextAreaElement>): boolean =>
+  isMac ? event.metaKey : event.ctrlKey
 
 const mouseButton = (button: number): 'left' | 'middle' | 'right' | 'none' =>
   button === 0 ? 'left' : button === 1 ? 'middle' : button === 2 ? 'right' : 'none'
@@ -49,6 +59,13 @@ interface ActivePress {
 const isPasteShortcut = (event: KeyboardEvent<HTMLTextAreaElement>): boolean =>
   ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') ||
   (event.shiftKey && event.key === 'Insert')
+
+/** Copy or cut: the selection lives in the remote page, so it is fetched, not forwarded. */
+const clipboardShortcut = (event: KeyboardEvent<HTMLTextAreaElement>): 'copy' | 'cut' | null => {
+  if (!shortcutKey(event) || event.altKey) return null
+  const key = event.key.toLowerCase()
+  return key === 'c' ? 'copy' : key === 'x' ? 'cut' : null
+}
 
 /** Paints newest-first JPEG frames, decoding one at a time so slow frames never queue up. */
 function createFramePainter(canvas: HTMLCanvasElement) {
@@ -516,16 +533,77 @@ export function BrowserLiveView(props: BrowserLiveViewProps) {
     }
   }, [api, controlling, tabId])
 
+  // Copies the remote page's selection to this computer's clipboard. The
+  // write starts inside the key press, with the text arriving later through a
+  // ClipboardItem promise, because Safari only allows clipboard writes during
+  // the user's gesture. A cut deletes the selection only after the copy worked.
+  const [copyFailed, setCopyFailed] = useState(false)
+  useEffect(() => {
+    if (!copyFailed) return
+    const timer = window.setTimeout(() => setCopyFailed(false), 3000)
+    return () => window.clearTimeout(timer)
+  }, [copyFailed])
+  const copySelection = (cut: boolean) => {
+    if (api === null) return
+    const text = Effect.runPromise(api.request('browser.copy', { tab: tabId })).then(reply => {
+      // An empty selection leaves the clipboard as it was.
+      if (reply.text === '') throw new Error('nothing selected')
+      return reply.text
+    })
+    const item = new ClipboardItem({
+      'text/plain': text.then(value => new Blob([value], { type: 'text/plain' })),
+    })
+    navigator.clipboard
+      .write([item])
+      .then(() => {
+        if (!cut) return
+        const backspace = {
+          key: 'Backspace',
+          code: 'Backspace',
+          keyCode: 8,
+          text: null,
+          modifiers: 0,
+        }
+        sendInput({ kind: 'key', action: 'down', ...backspace })
+        sendInput({ kind: 'key', action: 'up', ...backspace })
+      })
+      .catch(() => {
+        // Nothing selected is not a failure worth showing.
+        void text.then(
+          () => setCopyFailed(true),
+          () => {},
+        )
+      })
+  }
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (!controllingRef.current || isPasteShortcut(event)) return
     event.preventDefault()
+    // On a Mac, Cmd itself is not forwarded; it becomes Ctrl on the next key.
+    if (isMac && event.key === 'Meta') return
+    const clipboard = clipboardShortcut(event)
+    if (clipboard !== null) {
+      copySelection(clipboard === 'cut')
+      return
+    }
     sendInput(keyInput(event, 'down'))
   }
 
   const onKeyUp = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (!controllingRef.current || isPasteShortcut(event)) return
     event.preventDefault()
+    if ((isMac && event.key === 'Meta') || clipboardShortcut(event) !== null) return
     sendInput(keyInput(event, 'up'))
+  }
+
+  // The address bar shows the tab's URL unless the user is editing it.
+  const [addressDraft, setAddressDraft] = useState<string | null>(null)
+  const navigateTo = (url: string) => {
+    if (api === null || url.trim() === '') return
+    sendIgnored(api.request('browser.navigate', { tab: tabId, url: url.trim() }))
+  }
+  const historyAction = (type: 'browser.back' | 'browser.forward' | 'browser.reload') => {
+    if (api !== null) sendIgnored(api.request(type, { tab: tabId }))
   }
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -554,7 +632,64 @@ export function BrowserLiveView(props: BrowserLiveViewProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
-        <p className="mr-auto min-w-0 truncate text-sm text-muted-foreground">{stateText}</p>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {(
+            [
+              ['browser.back', 'Back', ArrowLeft],
+              ['browser.forward', 'Forward', ArrowRight],
+              ['browser.reload', 'Reload', RotateCw],
+            ] as const
+          ).map(([type, label, Icon]) => (
+            <Tooltip key={type}>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={label}
+                    disabled={!controlling}
+                    onClick={() => historyAction(type)}
+                  >
+                    <Icon />
+                  </Button>
+                }
+              />
+              <TooltipContent>{label}</TooltipContent>
+            </Tooltip>
+          ))}
+        </div>
+        <form
+          className="min-w-40 flex-1"
+          onSubmit={event => {
+            event.preventDefault()
+            if (addressDraft !== null) navigateTo(addressDraft)
+            setAddressDraft(null)
+            inputRef.current?.focus()
+          }}
+        >
+          <Input
+            aria-label="Address"
+            value={addressDraft ?? props.tab.url}
+            disabled={!controlling}
+            onChange={event => setAddressDraft(event.target.value)}
+            onFocus={event => {
+              setAddressDraft(props.tab.url)
+              event.target.select()
+            }}
+            onBlur={() => setAddressDraft(null)}
+            onKeyDown={event => {
+              if (event.key === 'Escape') {
+                setAddressDraft(null)
+                event.currentTarget.blur()
+              }
+            }}
+            className="h-8 font-mono text-xs"
+          />
+        </form>
+        <p className="min-w-0 truncate text-sm text-muted-foreground">
+          {copyFailed ? 'Copy failed' : stateText}
+        </p>
         {control === 'you' ? (
           <Button type="button" variant="outline" size="sm" onClick={props.onReleaseControl}>
             Release control
