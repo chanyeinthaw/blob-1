@@ -22,7 +22,7 @@ const MAX_ENCODED_NAME_LEN: usize = 80;
 pub const TOOL: ToolSpec = ToolSpec {
     name: Cow::Borrowed("share"),
     description: Cow::Borrowed(
-        "Create a public link to a file in the workspace so users can read long replies, reports, Markdown, HTML, or other generated files without hitting chat length limits. Give either path (an existing file inside the workspace) or content (written under shares/ as Markdown by default unless filename specifies another extension). Returns the public URL.",
+        "Create a public link to a workspace file, so people can read long replies, reports or other generated files without chat length limits. Give path, an existing file in the workspace, or content, written under shares/ as Markdown unless filename has another extension. Returns the public URL.",
     ),
     input_schema: Cow::Borrowed(
         r#"{"type":"object","properties":{"path":{"type":"string","description":"Relative path to an existing file inside the workspace"},"content":{"type":"string","description":"File content to write into workspace/shares/ and publish"},"filename":{"type":"string","description":"Optional filename when passing content (defaults to .md when no extension is given, e.g. report.md or chart.html)"}}}"#,

@@ -79,9 +79,9 @@ pub fn parse_respond(answer: &str) -> bool {
     answer.eq_ignore_ascii_case("respond")
 }
 
-const CHANNEL_TRIAGE_PROMPT: &str = "You are a fast response gate deciding whether an AI assistant in a group chat channel should respond to the latest incoming message(s). Reply with one word: RESPOND or IGNORE. Reply RESPOND only when any incoming message is clearly talking to the assistant (addressing it by name, asking it a direct question/request, or continuing an active conversation with it). Do not be proactive or chime in uninvited. If people are talking to each other or it is ambiguous, reply IGNORE.";
+const CHANNEL_TRIAGE_PROMPT: &str = "You decide whether an AI assistant in a group chat channel should answer the latest incoming messages. Reply with one word, RESPOND or IGNORE. Reply RESPOND only when a message clearly talks to the assistant: it names it, asks it a question or request directly, or continues a conversation with it. Never chime in uninvited. If people are talking to each other, or it is unclear, reply IGNORE.";
 
-const THREAD_TRIAGE_PROMPT: &str = "You are a fast response gate deciding whether an AI assistant in a chat thread should respond to the latest incoming message(s). Reply with one word: RESPOND or IGNORE. Because this is a thread, lean toward RESPOND whenever any incoming message is a follow-up, question, feedback, or request that could plausibly be meant for the assistant. Reply IGNORE only when people are clearly talking purely among themselves or no reply is needed.";
+const THREAD_TRIAGE_PROMPT: &str = "You decide whether an AI assistant in a chat thread should answer the latest incoming messages. Reply with one word, RESPOND or IGNORE. In a thread, lean toward RESPOND: reply RESPOND when a message is a follow-up, question, feedback or request that could be meant for the assistant. Reply IGNORE only when people are clearly talking among themselves or no reply is needed.";
 
 /// Shared pre-messenger response gate powered by the utility model.
 /// Decides whether an unaddressed group/thread message (or burst of messages)
@@ -222,7 +222,7 @@ pub async fn decide_respond(
         .is_ok_and(|answer| parse_respond(&answer))
 }
 
-const INLINE_DECISION_PROMPT: &str = "Decide how a team chat bot should answer this message. Reply 'inline' for a quick question, greeting or short answer; reply 'thread' if it will need work, several messages, files or a longer discussion. Reply with one word.";
+const INLINE_DECISION_PROMPT: &str = "Decide how a team chat bot should answer this message. Reply 'inline' for a quick question, greeting or short answer, or 'thread' when it needs work, several messages, files or a longer discussion. Reply with one word.";
 
 /// Decides whether a plain-channel Discord message should be answered inline
 /// (`true`) or in a new thread (`false`). Prefers the Decision model and falls

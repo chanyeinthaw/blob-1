@@ -969,12 +969,12 @@ fn private_temp_dir(prefix: &str) -> Result<PathBuf> {
 }
 
 /// Settles a finished turn's outbox rows. `ids` are the rows the turn saw,
-/// in order: the event that started it (if any), then each monitor line
-/// steered into it. Steering is consumed first-in-first-out, so the monitor
+/// in order: the event that started it (if any), then each job line
+/// steered into it. Steering is consumed first-in-first-out, so the job
 /// lines still in the steering queue are the last of `ids`. Those copies are
 /// dropped and their rows kept, so SQLite delivers them once to a later turn;
 /// on success the consumed rows are deleted, on failure none are. Returns
-/// the unconsumed non-monitor steering for the caller to re-queue.
+/// the unconsumed non-job steering for the caller to re-queue.
 fn settle_turn_events(
     harness: &Chat,
     store: &SqliteStorage,
@@ -983,7 +983,7 @@ fn settle_turn_events(
 ) -> std::result::Result<Vec<(String, Option<storage::Meta>)>, storage::StoreError> {
     let (monitor, other): (Vec<_>, Vec<_>) =
         harness.take_steering().into_iter().partition(|(_, meta)| {
-            matches!(meta, Some(storage::Meta::Event { source, .. }) if source == "monitor")
+            matches!(meta, Some(storage::Meta::Event { source, .. }) if source == "job")
         });
     let consumed = ids.len().saturating_sub(monitor.len());
     if succeeded {
@@ -995,7 +995,7 @@ fn settle_turn_events(
     Ok(other)
 }
 
-/// Runs one CLI chat turn while steering monitor events committed to the
+/// Runs one CLI chat turn while steering job events committed to the
 /// pending-events outbox into it. Rows stay queued until the turn succeeds;
 /// on failure they are retried by the next turn.
 async fn run_cli_turn<F>(
@@ -1022,7 +1022,7 @@ where
             }
             _ = &mut outbox => {
                 for ev in store.pending_events()? {
-                    if ev.source != "monitor" || active_events.contains(&ev.id) {
+                    if ev.source != "job" || active_events.contains(&ev.id) {
                         continue;
                     }
                     active_events.push(ev.id);
@@ -3784,7 +3784,7 @@ pub async fn serve_bot(
                     // turn. Their rows stay durable until the turn succeeds, as
                     // they do for events that started the turn.
                     for ev in store.pending_events()? {
-                        if ev.source != "monitor" || active_pending_event_ids.contains(&ev.id) {
+                        if ev.source != "job" || active_pending_event_ids.contains(&ev.id) {
                             continue;
                         }
                         active_pending_event_ids.push(ev.id);

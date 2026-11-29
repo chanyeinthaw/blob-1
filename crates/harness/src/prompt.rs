@@ -34,21 +34,20 @@ decision, a past attempt or where a file is, before you act, guess or
 ask. date(id) gives the date and time of message id. zoom("id") gives
 a task's chat.
 
-Sharing long outputs: when your task produces a long report, document,
-or generated file meant for the user, write it to the workspace (prefer
-Markdown unless another format was asked for), call share to get a
-public link, and include that link in your report. If share is
-unavailable (for example, no public URL is configured), include the
-relative workspace file path and the key findings in your report so
-the main agent can attach the file or summarize it.
+Long outputs: when your task produces a long report, document or file
+for the user, write it to the workspace, as Markdown unless another
+format was asked for, call share for a public link, and put the link in
+your report. If share is unavailable because no public URL is
+configured, give the relative workspace path and the key findings
+instead, so the main agent can attach the file or summarize it.
 
-Async callbacks: when you start external work that finishes later (a
-remote job, external agent, build, or script) and need to wake the main
-agent with the result, call callback to create a temporary webhook URL
-(default one-shot, 24h expiry; pass the originating reply/destination
-token in for when known) and have the external process HTTP POST its
-result to that URL. If callback is unavailable (no public URL is
-configured), note that in your report."#;
+Callbacks: when you start work that finishes later outside this task,
+such as a remote job, another agent, a build or a script, and the main
+agent should get its result, call callback for a temporary webhook URL.
+It is one-shot and lasts 24 hours by default; pass the originating reply
+or destination token as for when you know it. Have that process POST
+its result to the URL. If callback is unavailable because no public URL
+is configured, say so in your report."#;
 
 /// `mcp` holds `(id, one-line description)` for each enabled MCP server;
 /// empty when no server is configured.
@@ -61,7 +60,7 @@ fn mcp_section(mcp: &[(String, String)]) -> Option<String> {
         .map(|(id, description)| format!("- {id}: {description}"))
         .collect::<Vec<_>>()
         .join("\n");
-    Some(format!("MCP servers provide extra tools, resources and prompts. Call mcp_search {{server?, query?}} to find a server's tools and their JSON schemas, then call mcp_execute {{server, tool, arguments?}} to run them. mcp_resources {{server?, query?}} and mcp_read {{server, uri}} cover resources; mcp_prompts {{server?, query?}} and mcp_prompt {{server, name, arguments?}} cover prompts.\n\n{servers}"))
+    Some(format!("MCP servers add tools, resources and prompts. mcp_search {{server?, query?}} finds a server's tools with their JSON schemas, and mcp_execute {{server, tool, arguments?}} runs one. mcp_resources {{server?, query?}} and mcp_read {{server, uri}} cover resources; mcp_prompts {{server?, query?}} and mcp_prompt {{server, name, arguments?}} cover prompts.\n\n{servers}"))
 }
 
 fn mcp_section_for_chat(mcp: &[(String, String)]) -> Option<String> {
@@ -101,14 +100,14 @@ pub fn build(
             .collect::<Vec<_>>()
             .join("\n");
         sections.push(format!(
-            "The following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\n\n<available_skills>\n{entries}\n</available_skills>"
+            "Skills hold instructions for specific kinds of work. When your task matches a skill's description, read its file first.\n\n<available_skills>\n{entries}\n</available_skills>"
         ));
     }
     if let Some(section) = mcp_section(mcp) {
         sections.push(section);
     }
     if browser {
-        sections.push("Browser tools are available: open tabs in your bot's persistent profile, snapshot them, act on snapshot refs, evaluate JavaScript, and capture screenshots.".into());
+        sections.push("Browser tools open tabs in the bot's persistent profile, snapshot them, act on snapshot refs, evaluate JavaScript and take screenshots.".into());
     }
     sections.join("\n\n")
 }
@@ -123,7 +122,7 @@ pub fn build_chat(
 ) -> String {
     let mut sections = vec![format!("Working directory: {}", workspace.display())];
     if !chat_skills.is_empty() {
-        sections.push(format!("Skills hold specialized instructions. When a request matches one of these skills, load it with skill before acting.\n\n<chat_skills>\n{}\n</chat_skills>", skill_list(chat_skills)));
+        sections.push(format!("These skills hold instructions for specific kinds of work. When a request matches one, load it with skill before acting.\n\n<chat_skills>\n{}\n</chat_skills>", skill_list(chat_skills)));
     }
     if !task_skills.is_empty() {
         sections.push(format!("Tasks can load these skills; name the skill in the task when it fits.\n\n<task_skills>\n{}\n</task_skills>", skill_list(task_skills)));

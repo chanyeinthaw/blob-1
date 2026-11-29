@@ -730,14 +730,14 @@ impl Meta {
                 "<reminder task=\"{}\" running=\"{}\" last_activity=\"{}\"{}>\n{body}\n</reminder>",
                 attribute(task), attribute(running), attribute(last_activity), for_attribute(for_message)
             ),
-            // Monitor pending events store the monitor id in `name`; their
-            // model input exposes it as `id` rather than a webhook-style name.
+            // Job pending events store the job id in `name`; their model input
+            // exposes it as `id` rather than a webhook-style name.
             Self::Event {
                 source,
                 name,
                 for_message,
-            } if source == "monitor" => format!(
-                "<event source=\"monitor\" id=\"{}\"{}{}>\n{body}\n</event>",
+            } if source == "job" => format!(
+                "<event source=\"job\" id=\"{}\"{}{}>\n{body}\n</event>",
                 attribute(name),
                 for_attribute(for_message),
                 time_attribute(time)

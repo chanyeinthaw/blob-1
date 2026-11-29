@@ -20,7 +20,7 @@ const MAX_MAX_USES: u32 = 20;
 pub const TOOL: ToolSpec = ToolSpec {
     name: Cow::Borrowed("callback"),
     description: Cow::Borrowed(
-        "Create a temporary inbound callback webhook URL that wakes the main agent when an external async job or agent HTTP POSTs a result to it. Default is one-shot (max_uses: 1) and expires after 24 hours (ttl_minutes: 1440, max 10080 / 7 days). Pass the originating reply/destination token (e.g. m12 or d5) in for when known so the main agent knows where to report back. Returns the callback URL.",
+        "Create a temporary webhook URL that wakes the main agent when an outside job or agent POSTs a result to it. It is one-shot and lasts 24 hours by default (max_uses 1, ttl_minutes 1440, up to 10080 for 7 days). Pass the originating reply or destination token, such as m12 or d5, as for when known, so the main agent knows where to report. Returns the URL.",
     ),
     input_schema: Cow::Borrowed(
         r#"{"type":"object","properties":{"name":{"type":"string","description":"Short label for the callback (e.g. 'pr-build' or 'research-thread')"},"for":{"type":"string","description":"Optional originating reply or destination token (m… or d…)"},"ttl_minutes":{"type":"integer","minimum":1,"maximum":10080,"description":"Expiry in minutes (default 1440 = 24h, max 10080 = 7d)"},"max_uses":{"type":"integer","minimum":1,"maximum":20,"description":"Maximum POST hits before expiry (default 1 = one-shot, max 20)"}},"required":["name"]}"#,

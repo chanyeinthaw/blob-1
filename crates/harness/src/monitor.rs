@@ -16,26 +16,29 @@ const LIFETIME: Duration = Duration::from_secs(60 * 60);
 const NOISE_WINDOW: Duration = Duration::from_secs(60);
 const NOISE_LIMIT: usize = 30;
 
+/// Lines kept for a job's exit event when it does not stream.
+const OUTPUT_TAIL_LINES: usize = 20;
+
 pub const TOOLS: &[ToolSpec] = &[
     ToolSpec {
-        name: Cow::Borrowed("monitor"),
+        name: Cow::Borrowed("job"),
         description: Cow::Borrowed(
-            "Run any shell command in the background in the working directory and return its monitor id immediately. Every stdout line wakes you as an event, so the command itself must decide what is worth a line: never stream raw logs or whole API responses. Filter with grep --line-buffered, aggregate with awk per interval, or poll with while sleep N; do ...; done and print only on change or threshold. Use line-buffered output. Monitors stop after 1 hour (re-arm if still needed) or when they print more than 30 lines a minute. Stop monitors you no longer need with unmonitor. Prefer tasks for actual work and monitors for waiting or watching.",
+            "Run a shell command in the background in the working directory; returns its job id at once. By default you hear back once, when it exits, with the exit code and the last lines of its output. Set stream to true to watch something live instead: then every stdout line wakes you as an event, so the command must decide what is worth a line. Filter with grep --line-buffered, aggregate with awk per interval, or poll with while sleep N; do ...; done and print only on change or threshold. Use line-buffered output, or lines arrive only at exit. A streaming job is stopped if it prints more than 30 lines a minute. Every job stops after 1 hour; start it again if still needed. Stop jobs you no longer need with stop_job. Use tasks for work that needs reasoning or tools; use jobs to run or watch commands.",
         ),
         input_schema: Cow::Borrowed(
-            r#"{"type":"object","properties":{"command":{"type":"string","description":"Shell command to run in the background"},"description":{"type":"string","description":"What this monitor is watching for"}},"required":["command","description"]}"#,
+            r#"{"type":"object","properties":{"command":{"type":"string","description":"Shell command to run in the background"},"description":{"type":"string","description":"What this job does or watches for"},"stream":{"type":"boolean","description":"Wake on every stdout line instead of once at exit"}},"required":["command","description"]}"#,
         ),
     },
     ToolSpec {
-        name: Cow::Borrowed("monitors"),
+        name: Cow::Borrowed("jobs"),
         description: Cow::Borrowed(
-            "List running monitors with id, description, command, age, and lines delivered.",
+            "List running jobs with id, description, command, whether they stream, age, and lines delivered.",
         ),
         input_schema: Cow::Borrowed(r#"{"type":"object","properties":{}}"#),
     },
     ToolSpec {
-        name: Cow::Borrowed("unmonitor"),
-        description: Cow::Borrowed("Stop a running monitor by id."),
+        name: Cow::Borrowed("stop_job"),
+        description: Cow::Borrowed("Stop a running job by id."),
         input_schema: Cow::Borrowed(
             r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         ),
@@ -46,6 +49,8 @@ pub const TOOLS: &[ToolSpec] = &[
 struct Start {
     command: String,
     description: String,
+    #[serde(default)]
+    stream: bool,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +61,9 @@ struct Id {
 struct Monitor {
     description: String,
     command: String,
+    stream: bool,
+    /// Last stdout lines of a job that does not stream, for its terminal result.
+    output_tail: VecDeque<String>,
     started: Instant,
     lines: u64,
 }
@@ -74,9 +82,10 @@ struct Shared {
     lifetime: Duration,
 }
 
-/// Chat-owned background shell monitors. Every stdout line is committed to
-/// the bot's pending-events outbox before the chat loop is woken, so delivery
-/// uses the same durable input path as webhooks and callbacks.
+/// Chat-owned background shell jobs. A streaming job commits every stdout
+/// line, and every job its exit, to the bot's pending-events outbox before
+/// waking the chat loop, the same durable input path webhooks and callbacks
+/// use.
 pub struct MonitorTools {
     shared: Arc<Shared>,
 }
@@ -111,22 +120,22 @@ impl MonitorTools {
 
     pub async fn execute(&self, name: &str, arguments: &str) -> Result<String, Error> {
         match name {
-            "monitor" => self.start(serde_json::from_str(arguments)?).await,
-            "monitors" => {
+            "job" => self.start(serde_json::from_str(arguments)?).await,
+            "jobs" => {
                 let _: serde_json::Value = serde_json::from_str(arguments)?;
                 Ok(self.list())
             }
-            "unmonitor" => self.stop(&serde_json::from_str::<Id>(arguments)?.id).await,
-            _ => Err("unknown monitor tool".into()),
+            "stop_job" => self.stop(&serde_json::from_str::<Id>(arguments)?.id).await,
+            _ => Err("unknown job tool".into()),
         }
     }
 
     async fn start(&self, args: Start) -> Result<String, Error> {
         if args.command.trim().is_empty() {
-            return Err("monitor command must not be blank".into());
+            return Err("job command must not be blank".into());
         }
         if args.description.trim().is_empty() {
-            return Err("monitor description must not be blank".into());
+            return Err("job description must not be blank".into());
         }
         let id = {
             let mut state = self
@@ -135,7 +144,7 @@ impl MonitorTools {
                 .lock()
                 .expect("monitor state mutex poisoned");
             state.next += 1;
-            format!("mon-{}", state.next)
+            format!("job-{}", state.next)
         };
         {
             let mut state = self
@@ -148,6 +157,8 @@ impl MonitorTools {
                 Monitor {
                     description: args.description,
                     command: args.command.clone(),
+                    stream: args.stream,
+                    output_tail: VecDeque::new(),
                     started: Instant::now(),
                     lines: 0,
                 },
@@ -177,9 +188,14 @@ impl MonitorTools {
             .contains_key(&id)
         {
             self.shared.environment.stop_monitor(&id).await?;
-            return Err("monitor stopped during startup".into());
+            return Err("job stopped during startup".into());
         }
-        tokio::spawn(run_monitor(self.shared.clone(), id.clone(), events));
+        tokio::spawn(run_monitor(
+            self.shared.clone(),
+            id.clone(),
+            args.stream,
+            events,
+        ));
         Ok(id)
     }
 
@@ -200,7 +216,7 @@ impl MonitorTools {
             .lock()
             .expect("monitor state mutex poisoned");
         if state.running.is_empty() {
-            return "no monitors".into();
+            return "no jobs".into();
         }
         let mut running: Vec<_> = state.running.iter().collect();
         running.sort_by_key(|(_, monitor)| monitor.started);
@@ -208,7 +224,8 @@ impl MonitorTools {
             .into_iter()
             .map(|(id, monitor)| {
                 format!(
-                    "{id}  age {}  lines {}  description: {}  command: {}",
+                    "{id}  {}  age {}  lines {}  description: {}  command: {}",
+                    if monitor.stream { "streaming" } else { "at exit" },
                     age(monitor.started),
                     monitor.lines,
                     monitor.description.escape_default(),
@@ -220,11 +237,11 @@ impl MonitorTools {
     }
 
     async fn stop(&self, id: &str) -> Result<String, Error> {
-        if take(&self.shared, id).is_none() {
-            return Err("monitor not found".into());
-        }
+        let Some(job) = take(&self.shared, id) else {
+            return Err("job not found".into());
+        };
         self.shared.environment.stop_monitor(id).await?;
-        Ok(format!("stopped {id}"))
+        Ok(with_output(format!("stopped {id}"), &job.output_tail))
     }
 
     /// Stops every running monitor. Called before memory shutdown so no line
@@ -295,7 +312,7 @@ fn emit(shared: &Shared, id: &str, payload: String) -> bool {
     let created_at = chrono::Utc::now().timestamp();
     match shared
         .store
-        .add_pending_event("monitor", id, None, &payload, created_at)
+        .add_pending_event("job", id, None, &payload, created_at)
     {
         Ok(_) => {
             (shared.wake)();
@@ -336,7 +353,7 @@ async fn stop_with_event(shared: &Shared, id: &str, payload: String) {
     emit(shared, id, payload);
 }
 
-async fn run_monitor(shared: Arc<Shared>, id: String, mut events: MonitorEvents) {
+async fn run_monitor(shared: Arc<Shared>, id: String, stream: bool, mut events: MonitorEvents) {
     let expires = tokio::time::sleep(shared.lifetime);
     tokio::pin!(expires);
     let mut recent = VecDeque::new();
@@ -348,7 +365,7 @@ async fn run_monitor(shared: Arc<Shared>, id: String, mut events: MonitorEvents)
                         "[expired after 1h] command: {}",
                         monitor.command.escape_default()
                     );
-                    stop_with_event(&shared, &id, payload).await;
+                    stop_with_event(&shared, &id, with_output(payload, &monitor.output_tail)).await;
                 }
                 return;
             }
@@ -359,6 +376,10 @@ async fn run_monitor(shared: Arc<Shared>, id: String, mut events: MonitorEvents)
                         // the process; lines emitted during that stop are silent.
                         if !running(&shared, &id) {
                             return;
+                        }
+                        if !stream {
+                            keep_output(&shared, &id, line);
+                            continue;
                         }
                         let now = Instant::now();
                         while recent
@@ -384,8 +405,8 @@ async fn run_monitor(shared: Arc<Shared>, id: String, mut events: MonitorEvents)
                         }
                     }
                     Some(MonitorEvent::Exit { code, stderr_tail }) => {
-                        if take(&shared, &id).is_some() {
-                            emit(&shared, &id, exit_event(code, &stderr_tail));
+                        if let Some(job) = take(&shared, &id) {
+                            emit(&shared, &id, exit_event(code, &job.output_tail, &stderr_tail));
                         }
                         return;
                     }
@@ -401,17 +422,47 @@ async fn run_monitor(shared: Arc<Shared>, id: String, mut events: MonitorEvents)
     }
 }
 
-fn exit_event(code: Option<i32>, stderr_tail: &str) -> String {
-    match code {
-        Some(0) => "[exit 0]".into(),
-        Some(code) => {
-            let tail = stderr_tail.trim_end();
-            if tail.is_empty() {
-                format!("[exit {code}]")
-            } else {
-                format!("[exit {code}]\nstderr tail:\n{tail}")
-            }
+/// `[exit N]` (`[killed]` without a code), then the job's last output lines
+/// when it did not stream, and the stderr tail when it failed.
+fn exit_event(code: Option<i32>, output_tail: &VecDeque<String>, stderr_tail: &str) -> String {
+    let event = with_output(
+        match code {
+            Some(code) => format!("[exit {code}]"),
+            None => "[killed]".into(),
+        },
+        output_tail,
+    );
+    let stderr = stderr_tail.trim_end();
+    if code.is_some_and(|code| code != 0) && !stderr.is_empty() {
+        format!("{event}\nstderr tail:\n{stderr}")
+    } else {
+        event
+    }
+}
+
+/// Appends a non-streaming job's buffered output to a terminal message.
+fn with_output(message: String, output_tail: &VecDeque<String>) -> String {
+    if output_tail.is_empty() {
+        return message;
+    }
+    let lines = Vec::from_iter(output_tail.iter().map(String::as_str)).join("\n");
+    format!("{message}\noutput tail:\n{lines}")
+}
+
+/// Buffers a non-streaming job's stdout line in its registry entry, so the
+/// exit, expiry and stop_job results can all report it.
+fn keep_output(shared: &Shared, id: &str, line: String) {
+    if let Some(job) = shared
+        .state
+        .lock()
+        .expect("monitor state mutex poisoned")
+        .running
+        .get_mut(id)
+    {
+        if job.output_tail.len() == OUTPUT_TAIL_LINES {
+            job.output_tail.pop_front();
         }
-        None => "[killed]".into(),
+        job.output_tail.push_back(line);
+        job.lines += 1;
     }
 }

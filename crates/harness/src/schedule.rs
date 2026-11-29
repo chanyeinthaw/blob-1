@@ -607,15 +607,15 @@ mod tests {
 
         // Monitor events use the pending-event name slot as their monitor id.
         let monitor_meta = Meta::Event {
-            source: "monitor".into(),
-            name: "mon-3".into(),
+            source: "job".into(),
+            name: "job-3".into(),
             for_message: None,
         };
         let rendered_monitor =
             storage::render_input(Some(&monitor_meta), 44, "a < line", Some(&formatted));
         assert_eq!(
             rendered_monitor,
-            "<event source=\"monitor\" id=\"mon-3\" time=\"Mon 2026-11-23 21:45 Asia/Tokyo\">\na &lt; line\n</event>"
+            "<event source=\"job\" id=\"job-3\" time=\"Mon 2026-11-23 21:45 Asia/Tokyo\">\na &lt; line\n</event>"
         );
     }
 }
