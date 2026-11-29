@@ -2373,6 +2373,17 @@ pub struct BrowserProfile {
     pub created_at: i64,
 }
 
+/// A bot-owned browser tab kept open across tasks. `id` is stable storage
+/// identity; the companion tab id changes when the browser restarts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserKeptTab {
+    pub id: String,
+    pub bot_id: String,
+    pub profile: String,
+    pub url: String,
+    pub created_at: i64,
+}
+
 /// A remote execution environment — a `blob-1 node` accepted by an admin.
 /// `credential` is sha256(node_key) and never leaves the store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2660,6 +2671,17 @@ pub trait BotStore: Send + Sync {
         bot_id: &str,
         profile: Option<&str>,
     ) -> Result<bool, StoreError>;
+    /// Kept browser tabs, either for one bot or for every bot when `bot_id` is `None`.
+    fn browser_kept_tabs(
+        &self,
+        bot_id: Option<&str>,
+    ) -> Result<Vec<BrowserKeptTab>, StoreError>;
+    fn browser_kept_tab(&self, id: &str) -> Result<Option<BrowserKeptTab>, StoreError>;
+    /// Creates a kept browser tab row; `false` means the id already exists.
+    fn add_browser_kept_tab(&self, tab: &BrowserKeptTab) -> Result<bool, StoreError>;
+    /// Tracks navigation so a browser restart reopens the current page.
+    fn update_browser_kept_tab_url(&self, id: &str, url: &str) -> Result<bool, StoreError>;
+    fn remove_browser_kept_tab(&self, id: &str) -> Result<bool, StoreError>;
     fn set_bot_mcp_server_enabled(
         &self,
         bot_id: &str,
@@ -2791,6 +2813,24 @@ impl<T: BotStore + ?Sized> BotStore for Arc<T> {
         profile: Option<&str>,
     ) -> Result<bool, StoreError> {
         (**self).set_bot_browser_profile(bot_id, profile)
+    }
+    fn browser_kept_tabs(
+        &self,
+        bot_id: Option<&str>,
+    ) -> Result<Vec<BrowserKeptTab>, StoreError> {
+        (**self).browser_kept_tabs(bot_id)
+    }
+    fn browser_kept_tab(&self, id: &str) -> Result<Option<BrowserKeptTab>, StoreError> {
+        (**self).browser_kept_tab(id)
+    }
+    fn add_browser_kept_tab(&self, tab: &BrowserKeptTab) -> Result<bool, StoreError> {
+        (**self).add_browser_kept_tab(tab)
+    }
+    fn update_browser_kept_tab_url(&self, id: &str, url: &str) -> Result<bool, StoreError> {
+        (**self).update_browser_kept_tab_url(id, url)
+    }
+    fn remove_browser_kept_tab(&self, id: &str) -> Result<bool, StoreError> {
+        (**self).remove_browser_kept_tab(id)
     }
     fn set_bot_mcp_server_enabled(
         &self,

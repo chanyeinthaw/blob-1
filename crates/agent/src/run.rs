@@ -2208,7 +2208,7 @@ impl BotRegistry {
         nodes: Arc<crate::nodes::NodeRegistry>,
         browser: crate::browser::Browser,
     ) -> Self {
-        Self {
+        let registry = Self {
             global_store,
             data_dir,
             app_key,
@@ -2220,7 +2220,16 @@ impl BotRegistry {
             browser,
             bots: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             changes: tokio::sync::broadcast::channel(256).0,
-        }
+        };
+        let changes = registry.changes.clone();
+        registry.browser.set_change_handler(Arc::new(move |bot_id| {
+            // No subscribers is the normal case without an open web UI.
+            let _ = changes.send(Change {
+                bot_id: bot_id.to_owned(),
+                topic: "browser",
+            });
+        }));
+        registry
     }
 
     /// Subscribes to bot data changes. Model tools, tasks, and the web all

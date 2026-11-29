@@ -21,7 +21,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use storage::{
@@ -851,7 +854,11 @@ fn schedule_reply(store: &SqliteStorage) -> crate::Result<Value> {
 
 fn discord_reply(bot: &crate::run::BotHandle) -> crate::Result<Value> {
     let store = &bot.store;
-    let home = match store.homes()?.into_iter().find(|h| h.messenger == "discord") {
+    let home = match store
+        .homes()?
+        .into_iter()
+        .find(|h| h.messenger == "discord")
+    {
         Some(h) => match h.target.strip_prefix("dm:") {
             Some(user) => json!({"kind":"dm","user":user}),
             None => json!({"kind":"channel","id":h.target}),
@@ -961,6 +968,52 @@ fn browser_status_reply(ctx: &WebContext) -> crate::Result<Value> {
     }))
 }
 
+fn browser_tab_json(tab: crate::browser::BrowserTab) -> Value {
+    json!({
+        "tab": tab.tab,
+        "profile": tab.profile,
+        "url": tab.page.url,
+        "title": tab.page.title,
+        "kept": tab.kept,
+        // The harness owner string carries a `task:` prefix; the web contract
+        // exposes the task id itself.
+        "task": tab
+            .task
+            .as_deref()
+            .map(|task| task.strip_prefix("task:").unwrap_or(task)),
+        "control": tab.control.as_str(),
+        "generation": tab.generation,
+        "watching": tab.watching,
+    })
+}
+
+fn browser_tabs_json(
+    ctx: &WebContext,
+    bot_id: &str,
+    socket: crate::browser::SocketId,
+) -> Vec<Value> {
+    ctx.browser
+        .tabs_for_bot(bot_id, socket)
+        .into_iter()
+        .map(browser_tab_json)
+        .collect()
+}
+
+fn payload_u32(payload: &Value, key: &str) -> Result<u32, String> {
+    let value = payload
+        .get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "Invalid payload".to_owned())?;
+    u32::try_from(value).map_err(|_| "Invalid payload".to_owned())
+}
+
+fn payload_u64(payload: &Value, key: &str) -> Result<u64, String> {
+    payload
+        .get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "Invalid payload".to_owned())
+}
+
 /// `bot.browser.get` payload: the bot's assigned profile, the available
 /// profiles, and the companion state.
 fn bot_browser_reply(ctx: &WebContext, bot_id: &str) -> crate::Result<Value> {
@@ -987,6 +1040,7 @@ async fn dispatch(
     request_type: &str,
     payload: &Value,
     headers: &HeaderMap,
+    client: &WebClient,
 ) -> crate::Result<Value> {
     let global = &ctx.store;
     let bot_id = payload
@@ -1167,7 +1221,9 @@ async fn dispatch(
                 let from = get("fromBotId")?;
                 let _guard = ctx.settings_lock.lock().await;
                 recheck_bot_generation(global, payload, bot_id, Some(bot.generation))?;
-                let source = global.bot(from)?.ok_or_else(|| format!("Unknown bot {from}"))?;
+                let source = global
+                    .bot(from)?
+                    .ok_or_else(|| format!("Unknown bot {from}"))?;
                 check_source_generation(payload, source.generation, from)?;
                 Ok(bot_skills_reply(
                     ctx.bots.import_bot_skills(bot_id, from, &names).await?,
@@ -1198,6 +1254,104 @@ async fn dispatch(
                 recheck_bot_generation(global, payload, bot_id, Some(bot.generation))?;
                 global.set_bot_mcp_server_enabled(bot_id, id, enabled)?;
                 bot_mcp_reply(global, bot_id)
+            }
+            "browser.tabs" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                let (state, _) = ctx.browser.state();
+                Ok(json!({
+                    "state": state.as_str(),
+                    "tabs": browser_tabs_json(ctx, bot_id, client.socket),
+                }))
+            }
+            "browser.thumbnail" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+                let jpeg = ctx.browser.thumbnail(bot_id, get("tab")?).await?;
+                Ok(json!({"jpeg": BASE64.encode(jpeg)}))
+            }
+            "browser.open" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                let url = match payload.get("url") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(url)) => Some(url.clone()),
+                    Some(_) => return Err(invalid().into()),
+                };
+                ctx.browser
+                    .open_kept(bot_id, client.socket, url)
+                    .await
+                    .map(browser_tab_json)
+                    .map_err(Into::into)
+            }
+            "browser.keep" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                ctx.browser
+                    .keep_tab(bot_id, client.socket, get("tab")?)
+                    .await
+                    .map(browser_tab_json)
+                    .map_err(Into::into)
+            }
+            "browser.close" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                ctx.browser.close_tab(bot_id, get("tab")?).await?;
+                Ok(json!({"tabs": browser_tabs_json(ctx, bot_id, client.socket)}))
+            }
+            "browser.watch" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                let tab = get("tab")?;
+                let width = payload_u32(payload, "width")?;
+                let height = payload_u32(payload, "height")?;
+                let writer = client.writer.clone();
+                let sink: crate::browser::FrameSink =
+                    Arc::new(move |frame| writer.send_binary(frame));
+                ctx.browser
+                    .watch(bot_id, client.socket, sink, tab, width, height)
+                    .await?;
+                Ok(json!({}))
+            }
+            "browser.unwatch" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                ctx.browser.unwatch(client.socket, get("tab")?).await?;
+                Ok(json!({}))
+            }
+            "browser.ack" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                let frame = payload_u64(payload, "frame")?;
+                ctx.browser.ack(client.socket, get("tab")?, frame).await;
+                Ok(json!({}))
+            }
+            "browser.control.take" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                ctx.browser
+                    .control_take(bot_id, client.socket, get("tab")?)
+                    .map(browser_tab_json)
+                    .map_err(Into::into)
+            }
+            "browser.control.release" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                ctx.browser
+                    .control_release(bot_id, client.socket, get("tab")?)
+                    .await
+                    .map(browser_tab_json)
+                    .map_err(Into::into)
+            }
+            "browser.input" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                let event = payload.get("event").cloned().ok_or_else(invalid)?;
+                let event = serde_json::from_value::<browser_protocol::InputEvent>(event)
+                    .map_err(|_| invalid())?;
+                ctx.browser
+                    .input(bot_id, client.socket, get("tab")?, event)
+                    .await?;
+                Ok(json!({}))
+            }
+            "browser.resize" => {
+                resolve_bot(ctx, payload, bot_id).await?;
+                let width = payload_u32(payload, "width")?;
+                let height = payload_u32(payload, "height")?;
+                ctx.browser
+                    .resize(bot_id, client.socket, get("tab")?, width, height)
+                    .await?;
+                Ok(json!({}))
             }
             "browser.status" => browser_status_reply(ctx),
             "browser.profiles.add" => {
@@ -2321,26 +2475,138 @@ async fn handle(
     request_type: &str,
     payload: Value,
     headers: &HeaderMap,
+    client: &WebClient,
 ) -> Result<Value, String> {
-    dispatch(ctx, request_type, &payload, headers)
+    dispatch(ctx, request_type, &payload, headers, client)
         .await
         .map_err(|e| e.to_string())
 }
+const SOCKET_BUFFER_LIMIT: usize = 8 * 1024 * 1024;
+static NEXT_SOCKET_ID: AtomicU64 = AtomicU64::new(1);
+
+/// One web socket's serialized writer plus an approximate count of bytes
+/// queued behind it. Live frames use the count for their 8 MiB backpressure
+/// cutoff; small JSON control messages are always allowed through.
+#[derive(Clone)]
+struct SocketWriter {
+    tx: tokio::sync::mpsc::UnboundedSender<(Message, usize)>,
+    queued: Arc<AtomicUsize>,
+}
+
+impl SocketWriter {
+    fn send(&self, message: Message, bytes: usize) -> bool {
+        self.queued.fetch_add(bytes, Ordering::SeqCst);
+        if self.tx.send((message, bytes)).is_err() {
+            self.queued.fetch_sub(bytes, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    fn send_text(&self, text: String) -> bool {
+        let bytes = text.len();
+        self.send(Message::Text(text.into()), bytes)
+    }
+
+    fn send_binary(&self, bytes: Vec<u8>) -> bool {
+        let len = bytes.len();
+        let mut queued = self.queued.load(Ordering::SeqCst);
+        loop {
+            let Some(next) = queued.checked_add(len) else {
+                return false;
+            };
+            if next > SOCKET_BUFFER_LIMIT {
+                return false;
+            }
+            match self
+                .queued
+                .compare_exchange(queued, next, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => break,
+                Err(actual) => queued = actual,
+            }
+        }
+        if self.tx.send((Message::Binary(bytes.into()), len)).is_err() {
+            self.queued.fetch_sub(len, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    fn close(&self, frame: CloseFrame) {
+        let text = frame.reason.len() + 5;
+        let _ = self.send(Message::Close(Some(frame)), text);
+    }
+}
+
+#[derive(Clone)]
+struct WebClient {
+    socket: crate::browser::SocketId,
+    writer: SocketWriter,
+}
+
+async fn answer_socket_request(
+    ctx: Context,
+    id: String,
+    kind: String,
+    payload: Value,
+    headers: HeaderMap,
+    client: WebClient,
+) {
+    let reply = match handle(&ctx, &kind, payload, &headers, &client).await {
+        Ok(payload) => json!({"id": id, "ok": true, "payload": payload}),
+        Err(error) => json!({"id": id, "ok": false, "error": error}),
+    };
+    let _ = client.writer.send_text(reply.to_string());
+}
+
 async fn socket_loop(socket: WebSocket, ctx: Context, headers: HeaderMap, push_changes: bool) {
     let (mut sender, mut receiver) = socket.split();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Message, usize)>();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let writer_queued = queued.clone();
     let writer = tokio::spawn(async move {
-        while let Some(message) = rx.recv().await {
-            if sender.send(message).await.is_err() {
+        while let Some((message, bytes)) = rx.recv().await {
+            let result = sender.send(message).await;
+            writer_queued.fetch_sub(bytes, Ordering::SeqCst);
+            if result.is_err() {
                 break;
             }
         }
     });
+    let client = WebClient {
+        socket: NEXT_SOCKET_ID.fetch_add(1, Ordering::Relaxed),
+        writer: SocketWriter { tx, queued },
+    };
+    ctx.browser.socket_open(client.socket);
+    // Input and resize must reach the companion in socket receive order: key
+    // down/up pairs break when independent tasks reorder them. One per-socket
+    // worker serializes just these high-frequency control requests.
+    let (ordered_tx, mut ordered_rx) =
+        tokio::sync::mpsc::unbounded_channel::<(String, String, Value)>();
+    let ordered = {
+        let ctx = ctx.clone();
+        let headers = headers.clone();
+        let client = client.clone();
+        tokio::spawn(async move {
+            while let Some((id, kind, payload)) = ordered_rx.recv().await {
+                answer_socket_request(
+                    ctx.clone(),
+                    id,
+                    kind,
+                    payload,
+                    headers.clone(),
+                    client.clone(),
+                )
+                .await;
+            }
+        })
+    };
     let pusher = push_changes.then(|| {
         tokio::spawn(push_changes_loop(
             ctx.clone(),
             headers.clone(),
-            tx.clone(),
+            client.writer.clone(),
         ))
     });
     while let Some(Ok(message)) = receiver.next().await {
@@ -2350,13 +2616,11 @@ async fn socket_loop(socket: WebSocket, ctx: Context, headers: HeaderMap, push_c
             _ => continue,
         };
         if !matches!(authenticated(&ctx, &headers), Ok(Some(_))) {
-            let _ = tx.send(Message::Close(Some(CloseFrame {
+            client.writer.close(CloseFrame {
                 code: 4401,
                 reason: "unauthorized".into(),
-            })));
-            drop(tx);
-            let _ = writer.await;
-            return;
+            });
+            break;
         }
         let frame = text
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -2367,21 +2631,29 @@ async fn socket_loop(socket: WebSocket, ctx: Context, headers: HeaderMap, push_c
             });
         let Some((id, kind, payload)) = frame else {
             let reply = json!({"id": "", "ok": false, "error": "Invalid request"});
-            let _ = tx.send(Message::Text(reply.to_string().into()));
+            let _ = client.writer.send_text(reply.to_string());
             continue;
         };
-        let tx = tx.clone();
-        let ctx = ctx.clone();
-        let headers = headers.clone();
-        tokio::spawn(async move {
-            let reply = match handle(&ctx, &kind, payload, &headers).await {
-                Ok(payload) => json!({"id": id, "ok": true, "payload": payload}),
-                Err(error) => json!({"id": id, "ok": false, "error": error}),
-            };
-            let _ = tx.send(Message::Text(reply.to_string().into()));
-        });
+        if matches!(kind.as_str(), "browser.input" | "browser.resize") {
+            if ordered_tx.send((id, kind, payload)).is_err() {
+                break;
+            }
+            continue;
+        }
+        tokio::spawn(answer_socket_request(
+            ctx.clone(),
+            id,
+            kind,
+            payload,
+            headers.clone(),
+            client.clone(),
+        ));
     }
-    drop(tx);
+    drop(ordered_tx);
+    ordered.abort();
+    let _ = ordered.await;
+    ctx.browser.socket_closed(client.socket).await;
+    drop(client);
     if let Some(pusher) = pusher {
         pusher.abort();
     }
@@ -2392,11 +2664,7 @@ async fn socket_loop(socket: WebSocket, ctx: Context, headers: HeaderMap, push_c
 /// A burst (one row per write, a schedule plus its watch, a run's usage rows)
 /// collapses into one frame per bot and topic after a short quiet window,
 /// which also lets the triggering transaction commit before clients refetch.
-async fn push_changes_loop(
-    ctx: Context,
-    headers: HeaderMap,
-    tx: tokio::sync::mpsc::UnboundedSender<Message>,
-) {
+async fn push_changes_loop(ctx: Context, headers: HeaderMap, writer: SocketWriter) {
     use tokio::sync::broadcast::error::{RecvError, TryRecvError};
     let mut changes = ctx.bots.changes();
     loop {
@@ -2423,7 +2691,7 @@ async fn push_changes_loop(
         }
         for change in batch {
             let frame = json!({"type": "changed", "botId": change.bot_id, "topic": change.topic});
-            if tx.send(Message::Text(frame.to_string().into())).is_err() {
+            if !writer.send_text(frame.to_string()) {
                 return;
             }
         }
@@ -2769,7 +3037,11 @@ fn secret_gone() -> Response {
     )
 }
 
-fn secret_form_page(status: StatusCode, request: &storage::SecretRequest, error: Option<&str>) -> Response {
+fn secret_form_page(
+    status: StatusCode,
+    request: &storage::SecretRequest,
+    error: Option<&str>,
+) -> Response {
     let title = request.label.as_deref().unwrap_or(&request.name);
     let error = error
         .map(|error| format!("<p>{}</p>", storage::escape(error)))
@@ -2836,11 +3108,7 @@ async fn secret_submit(
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
     prepared.wake();
-    secret_page(
-        StatusCode::OK,
-        "Saved",
-        "<p>You can close this page.</p>",
-    )
+    secret_page(StatusCode::OK, "Saved", "<p>You can close this page.</p>")
 }
 
 async fn assets(uri: Uri) -> Response {
@@ -2963,7 +3231,7 @@ mod public_file_tests {
             None,
             mcp.clone(),
             crate::nodes::NodeRegistry::new(store.clone()),
-            crate::browser::Browser::start(&dir),
+            crate::browser::Browser::start(&dir, store.clone()),
         );
         bots.register_default_for_test().await.unwrap();
         let ctx = WebContext {
@@ -2974,7 +3242,7 @@ mod public_file_tests {
             avatar_lock: tokio::sync::Mutex::new(()),
             mcp,
             public_url: Some(public_url("https://blob-1.example.com").unwrap()),
-            browser: crate::browser::Browser::start(&dir),
+            browser: crate::browser::Browser::start(&dir, store.clone()),
         };
 
         let md_resp = serve_public_file(&ctx, &md_id, false).await;
@@ -3073,7 +3341,7 @@ mod public_file_tests {
             None,
             mcp.clone(),
             ctx_nodes(store.clone()),
-            crate::browser::Browser::start(&dir),
+            crate::browser::Browser::start(&dir, store.clone()),
         );
         bots.register_default_for_test().await.unwrap();
         let ctx = Arc::new(WebContext {
@@ -3084,7 +3352,7 @@ mod public_file_tests {
             avatar_lock: tokio::sync::Mutex::new(()),
             mcp,
             public_url: Some(public_url("https://blob-1.example.com").unwrap()),
-            browser: crate::browser::Browser::start(&dir),
+            browser: crate::browser::Browser::start(&dir, store.clone()),
         });
 
         // Unknown token -> 404.

@@ -1,6 +1,7 @@
-import { Array, Duration, Effect, Layer, Random, Ref, Schema, Stream, Struct } from 'effect'
+import { Array, Duration, Effect, Layer, PubSub, Random, Ref, Schema, Stream, Struct } from 'effect'
 
-import { Transport } from './api.ts'
+import { type DataChange, Transport } from './api.ts'
+import { encodeBrowserFrame, parseBrowserFrame } from './browserFrames.ts'
 import {
   type BotBrowser,
   type BotMcpState,
@@ -8,6 +9,8 @@ import {
   type BotSkillsState,
   type BotSummary,
   type BrowserStatus,
+  type BrowserTab,
+  type BrowserTabs,
   type CheckinConfig,
   type DecisionSlot,
   Discord,
@@ -1042,6 +1045,39 @@ const githubRepoFromUrl = (raw: string): string | null => {
   }
 }
 
+type MockBrowserTab = Omit<BrowserTab, 'watching'> &
+  Readonly<{
+    viewportWidth: number
+    viewportHeight: number
+  }>
+
+const seedBrowserTabs = (profile: string): ReadonlyArray<MockBrowserTab> => [
+  {
+    tab: 'tab-kept',
+    profile,
+    url: 'https://example.com/',
+    title: 'Example Domain',
+    kept: true,
+    task: null,
+    control: 'unclaimed',
+    generation: 0,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  },
+  {
+    tab: 'tab-task',
+    profile,
+    url: 'https://github.com/cognition/blob-1',
+    title: 'blob-1 repository',
+    kept: false,
+    task: 'task-42',
+    control: 'agent',
+    generation: 0,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  },
+]
+
 type BotRecord = Readonly<{
   id: string
   name: string
@@ -1050,6 +1086,7 @@ type BotRecord = Readonly<{
   generation: number
   disabledMcp: ReadonlyArray<string>
   browserProfile: string | null
+  browserTabs: ReadonlyArray<MockBrowserTab>
   managedSkills: ReadonlyArray<SkillInfo>
   detectedSkills: ReadonlyArray<SkillInfo>
   skillModes: Readonly<Record<string, BotSkillMode>>
@@ -1112,6 +1149,7 @@ const seedRoot = (): MockRoot => {
         generation: 0,
         disabledMcp: [],
         browserProfile: 'personal',
+        browserTabs: seedBrowserTabs('personal'),
         managedSkills: seedManagedSkills,
         detectedSkills: seedDetectedSkills,
         skillModes: {},
@@ -1205,6 +1243,139 @@ const botBrowserReply = (root: MockRoot, botId: string): Effect.Effect<BotBrowse
   })
 }
 
+/** Tabs the mock's single socket is watching, for `BrowserTab.watching`. */
+const watchedBrowserTabs = new Set<string>()
+
+const publicBrowserTab = (tab: MockBrowserTab): BrowserTab => ({
+  tab: tab.tab,
+  profile: tab.profile,
+  url: tab.url,
+  title: tab.title,
+  kept: tab.kept,
+  task: tab.task,
+  control: tab.control,
+  generation: tab.generation,
+  watching: watchedBrowserTabs.has(tab.tab),
+})
+
+const browserTabsReply = (bot: BotRecord): BrowserTabs => ({
+  state: 'ready',
+  tabs: bot.browserTabs.map(publicBrowserTab),
+})
+
+const browserBot = (
+  root: MockRoot,
+  rawBotId: string | undefined,
+  botGeneration: number | undefined,
+): Effect.Effect<BotRecord, string> => {
+  const botId = rawBotId ?? DEFAULT_BOT_ID
+  const bot = root.bots.find(entry => entry.id === botId)
+  return bot === undefined
+    ? Effect.fail(`Unknown bot ${botId}`)
+    : checkGeneration(bot, botGeneration).pipe(Effect.as(bot))
+}
+
+const updateBrowserTabs = (
+  root: MockRoot,
+  botId: string,
+  update: (tabs: ReadonlyArray<MockBrowserTab>) => ReadonlyArray<MockBrowserTab>,
+): MockRoot =>
+  Struct.evolve(root, {
+    bots: bots =>
+      bots.map(bot => (bot.id === botId ? Struct.evolve(bot, { browserTabs: update }) : bot)),
+  })
+
+const colorSeed = (text: string): number => {
+  let hash = 0
+  for (const char of text) hash = (hash * 31 + char.charCodeAt(0)) % 360
+  return hash
+}
+
+/** Draws a small deterministic page so thumbnails and live frames visibly belong to their tab. */
+const paintMockBrowserPage = (
+  canvas: HTMLCanvasElement,
+  tab: MockBrowserTab,
+  sequence: number,
+): void => {
+  const context = canvas.getContext('2d')
+  if (context === null) return
+  const { width, height } = canvas
+  const hue = colorSeed(tab.tab)
+  context.fillStyle = `hsl(${hue} 38% 12%)`
+  context.fillRect(0, 0, width, height)
+  context.fillStyle = `hsl(${hue} 32% 18%)`
+  context.fillRect(0, 0, width, Math.max(34, height * 0.11))
+  context.fillStyle = `hsl(${hue} 24% 28%)`
+  context.beginPath()
+  context.roundRect(width * 0.04, height * 0.035, width * 0.92, Math.max(18, height * 0.045), 8)
+  context.fill()
+  context.fillStyle = 'white'
+  context.font = `${Math.max(11, width / 45)}px sans-serif`
+  context.fillText(tab.url, width * 0.06, Math.max(22, height * 0.065), width * 0.86)
+  context.font = `600 ${Math.max(24, width / 18)}px sans-serif`
+  context.fillText(tab.title, width * 0.08, height * 0.34, width * 0.84)
+  context.fillStyle = `hsl(${hue} 62% 52%)`
+  context.beginPath()
+  context.roundRect(width * 0.08, height * 0.45, width * 0.34, height * 0.12, 10)
+  context.fill()
+  context.fillStyle = `hsl(${(hue + 70) % 360} 58% 42%)`
+  context.beginPath()
+  context.roundRect(width * 0.48, height * 0.45, width * 0.42, height * 0.12, 10)
+  context.fill()
+  context.fillStyle = `hsl(${hue} 32% 24%)`
+  for (let row = 0; row < 4; row += 1) {
+    context.beginPath()
+    context.roundRect(
+      width * 0.08,
+      height * (0.66 + row * 0.065),
+      width * (0.72 - row * 0.09),
+      Math.max(5, height * 0.018),
+      5,
+    )
+    context.fill()
+  }
+  const x = width * (0.78 + Math.sin(sequence / 3) * 0.08)
+  const y = height * (0.29 + Math.cos(sequence / 4) * 0.04)
+  context.fillStyle = 'white'
+  context.beginPath()
+  context.arc(x, y, Math.max(5, width / 90), 0, Math.PI * 2)
+  context.fill()
+}
+
+const mockThumbnail = (tab: MockBrowserTab): string => {
+  const canvas = document.createElement('canvas')
+  canvas.width = 320
+  canvas.height = 200
+  paintMockBrowserPage(canvas, tab, 0)
+  return canvas.toDataURL('image/jpeg', 0.72).split(',')[1] ?? ''
+}
+
+const canvasJpeg = (canvas: HTMLCanvasElement): Promise<ArrayBuffer | null> =>
+  new Promise(resolve => {
+    canvas.toBlob(
+      blob => {
+        if (blob === null) {
+          resolve(null)
+        } else {
+          blob.arrayBuffer().then(resolve, () => resolve(null))
+        }
+      },
+      'image/jpeg',
+      0.72,
+    )
+  })
+
+const findMockBrowserTab = (
+  root: MockRoot,
+  tabId: string,
+): { readonly bot: BotRecord; readonly tab: MockBrowserTab } | null => {
+  for (const bot of root.bots) {
+    const tab = bot.browserTabs.find(entry => entry.tab === tabId)
+    if (tab !== undefined) return { bot, tab }
+  }
+  return null
+}
+
 const botSkillsReply = (root: MockRoot, botId: string): Effect.Effect<BotSkillsState, string> => {
   const bot = root.bots.find(entry => entry.id === botId)
   if (bot === undefined) return Effect.fail(`Unknown bot ${botId}`)
@@ -1294,6 +1465,18 @@ type LegacyRequestType = Exclude<
   | 'browser.profiles.remove'
   | 'bot.browser.get'
   | 'bot.browser.set'
+  | 'browser.tabs'
+  | 'browser.thumbnail'
+  | 'browser.open'
+  | 'browser.keep'
+  | 'browser.close'
+  | 'browser.watch'
+  | 'browser.unwatch'
+  | 'browser.ack'
+  | 'browser.control.take'
+  | 'browser.control.release'
+  | 'browser.input'
+  | 'browser.resize'
   | 'bot.skills.list'
   | 'bot.skills.setMode'
   | 'bot.skills.remove'
@@ -1933,6 +2116,7 @@ const botControlHandlers = {
             generation: root.nextGeneration,
             disabledMcp: [],
             browserProfile: null,
+            browserTabs: [],
             managedSkills: [],
             detectedSkills: seedDetectedSkills,
             skillModes: {},
@@ -2174,6 +2358,220 @@ const botControlHandlers = {
       })
       yield* Ref.set(rootRef, next)
       return yield* botBrowserReply(next, botId)
+    }),
+
+  'browser.tabs': (
+    { botId, botGeneration }: RequestPayload<'browser.tabs'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      return browserTabsReply(bot)
+    }),
+
+  'browser.thumbnail': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.thumbnail'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      const tab = bot.browserTabs.find(entry => entry.tab === tabId)
+      if (tab === undefined) return yield* Effect.fail(`Unknown browser tab ${tabId}`)
+      return { jpeg: mockThumbnail(tab) }
+    }),
+
+  'browser.open': (
+    { botId, botGeneration, url: rawUrl }: RequestPayload<'browser.open'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      if (bot.browserProfile === null) {
+        return yield* Effect.fail('Choose a browser profile first')
+      }
+      const url = rawUrl?.trim() || 'https://example.com/'
+      let title = url
+      try {
+        title = new URL(url).hostname
+      } catch {
+        return yield* Effect.fail('Enter a valid URL')
+      }
+      const tab: MockBrowserTab = {
+        tab: `tab-${crypto.randomUUID().slice(0, 8)}`,
+        profile: bot.browserProfile,
+        url,
+        title,
+        kept: true,
+        task: null,
+        control: 'unclaimed',
+        generation: 0,
+        viewportWidth: 1280,
+        viewportHeight: 800,
+      }
+      yield* Ref.set(
+        rootRef,
+        updateBrowserTabs(root, bot.id, tabs => [...tabs, tab]),
+      )
+      return publicBrowserTab(tab)
+    }),
+
+  'browser.keep': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.keep'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      const tab = bot.browserTabs.find(entry => entry.tab === tabId)
+      if (tab === undefined) return yield* Effect.fail(`Unknown browser tab ${tabId}`)
+      const nextTab: MockBrowserTab = { ...tab, kept: true, task: null }
+      yield* Ref.set(
+        rootRef,
+        updateBrowserTabs(root, bot.id, tabs =>
+          tabs.map(entry => (entry.tab === tabId ? nextTab : entry)),
+        ),
+      )
+      return publicBrowserTab(nextTab)
+    }),
+
+  'browser.close': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.close'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      if (!bot.browserTabs.some(entry => entry.tab === tabId)) {
+        return yield* Effect.fail(`Unknown browser tab ${tabId}`)
+      }
+      const next = updateBrowserTabs(root, bot.id, tabs =>
+        tabs.filter(entry => entry.tab !== tabId),
+      )
+      yield* Ref.set(rootRef, next)
+      const nextBot = next.bots.find(entry => entry.id === bot.id)
+      return { tabs: nextBot === undefined ? [] : browserTabsReply(nextBot).tabs }
+    }),
+
+  'browser.watch': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.watch'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      if (!bot.browserTabs.some(entry => entry.tab === tabId)) {
+        return yield* Effect.fail(`Unknown browser tab ${tabId}`)
+      }
+      watchedBrowserTabs.add(tabId)
+      return {}
+    }),
+
+  'browser.unwatch': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.unwatch'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      if (!bot.browserTabs.some(entry => entry.tab === tabId)) {
+        return yield* Effect.fail(`Unknown browser tab ${tabId}`)
+      }
+      watchedBrowserTabs.delete(tabId)
+      yield* Ref.set(
+        rootRef,
+        updateBrowserTabs(root, bot.id, tabs =>
+          tabs.map(entry =>
+            entry.tab === tabId && entry.control === 'you'
+              ? { ...entry, control: 'unclaimed' as const, generation: entry.generation + 1 }
+              : entry,
+          ),
+        ),
+      )
+      return {}
+    }),
+
+  'browser.ack': (_payload: RequestPayload<'browser.ack'>, _rootRef: Ref.Ref<MockRoot>) =>
+    Effect.succeed({}),
+
+  'browser.control.take': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.control.take'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      const tab = bot.browserTabs.find(entry => entry.tab === tabId)
+      if (tab === undefined) return yield* Effect.fail(`Unknown browser tab ${tabId}`)
+      const nextTab: MockBrowserTab = { ...tab, control: 'you', generation: tab.generation + 1 }
+      yield* Ref.set(
+        rootRef,
+        updateBrowserTabs(root, bot.id, tabs =>
+          tabs.map(entry => (entry.tab === tabId ? nextTab : entry)),
+        ),
+      )
+      return publicBrowserTab(nextTab)
+    }),
+
+  'browser.control.release': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.control.release'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      const tab = bot.browserTabs.find(entry => entry.tab === tabId)
+      if (tab === undefined) return yield* Effect.fail(`Unknown browser tab ${tabId}`)
+      const nextTab: MockBrowserTab = {
+        ...tab,
+        control: 'unclaimed',
+        generation: tab.generation + 1,
+      }
+      yield* Ref.set(
+        rootRef,
+        updateBrowserTabs(root, bot.id, tabs =>
+          tabs.map(entry => (entry.tab === tabId ? nextTab : entry)),
+        ),
+      )
+      return publicBrowserTab(nextTab)
+    }),
+
+  'browser.input': (
+    { botId, botGeneration, tab: tabId }: RequestPayload<'browser.input'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      const tab = bot.browserTabs.find(entry => entry.tab === tabId)
+      if (tab === undefined) return yield* Effect.fail(`Unknown browser tab ${tabId}`)
+      if (tab.control !== 'you') return yield* Effect.fail('You do not control this tab')
+      return {}
+    }),
+
+  'browser.resize': (
+    { botId, botGeneration, tab: tabId, width, height }: RequestPayload<'browser.resize'>,
+    rootRef: Ref.Ref<MockRoot>,
+  ) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const bot = yield* browserBot(root, botId, botGeneration)
+      const tab = bot.browserTabs.find(entry => entry.tab === tabId)
+      if (tab === undefined) return yield* Effect.fail(`Unknown browser tab ${tabId}`)
+      if (tab.control !== 'you') return yield* Effect.fail('You do not control this tab')
+      yield* Ref.set(
+        rootRef,
+        updateBrowserTabs(root, bot.id, tabs =>
+          tabs.map(entry =>
+            entry.tab === tabId
+              ? { ...entry, viewportWidth: Math.max(1, width), viewportHeight: Math.max(1, height) }
+              : entry,
+          ),
+        ),
+      )
+      return {}
     }),
 
   'bot.mcp.get': (
@@ -2486,6 +2884,18 @@ const botControlHandlers = {
       | 'browser.profiles.remove'
       | 'bot.browser.get'
       | 'bot.browser.set'
+      | 'browser.tabs'
+      | 'browser.thumbnail'
+      | 'browser.open'
+      | 'browser.keep'
+      | 'browser.close'
+      | 'browser.watch'
+      | 'browser.unwatch'
+      | 'browser.ack'
+      | 'browser.control.take'
+      | 'browser.control.release'
+      | 'browser.input'
+      | 'browser.resize'
       | 'bot.skills.list'
       | 'bot.skills.setMode'
       | 'bot.skills.remove'
@@ -2713,16 +3123,79 @@ const latency = Random.nextIntBetween(150, 351).pipe(
   Effect.flatMap(ms => Effect.sleep(Duration.millis(ms))),
 )
 
+const browserMutationTypes: ReadonlySet<string> = new Set([
+  'browser.open',
+  'browser.keep',
+  'browser.close',
+  'browser.unwatch',
+  'browser.control.take',
+  'browser.control.release',
+])
+
+const browserMutationPayload = Schema.Struct({ botId: Schema.optional(Schema.String) })
+
 export const mockTransport: Layer.Layer<Transport> = Layer.effect(
   Transport,
   Effect.gen(function* () {
     const rootRef = yield* Ref.make(seedRoot())
+    const changes = yield* PubSub.unbounded<DataChange>()
 
     return Transport.of({
-      send: frame => latency.pipe(Effect.andThen(serve(rootRef, frame))),
+      send: frame =>
+        latency.pipe(
+          Effect.andThen(serve(rootRef, frame)),
+          Effect.tap(reply =>
+            reply.ok && browserMutationTypes.has(frame.type)
+              ? PubSub.publish(changes, {
+                  type: 'changed',
+                  botId:
+                    Schema.decodeUnknownSync(browserMutationPayload)(frame.payload).botId ??
+                    DEFAULT_BOT_ID,
+                  topic: 'browser',
+                })
+              : Effect.void,
+          ),
+        ),
+      subscribeBrowserFrames: (tabId, handler) => {
+        let stopped = false
+        let sequence = 0
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const emit = async () => {
+          if (stopped) return
+          const root = Effect.runSync(Ref.get(rootRef))
+          const found = findMockBrowserTab(root, tabId)
+          if (found !== null) {
+            const canvas = document.createElement('canvas')
+            canvas.width = 640
+            canvas.height = 400
+            paintMockBrowserPage(canvas, found.tab, sequence)
+            const jpeg = await canvasJpeg(canvas)
+            if (!stopped && jpeg !== null) {
+              sequence += 1
+              const encoded = encodeBrowserFrame(
+                {
+                  tab: tabId,
+                  frame: sequence,
+                  width: found.tab.viewportWidth,
+                  height: found.tab.viewportHeight,
+                },
+                jpeg,
+              )
+              const frame = parseBrowserFrame(encoded)
+              if (frame !== null) handler(frame)
+            }
+          }
+          if (!stopped) timer = setTimeout(() => void emit(), 700)
+        }
+        timer = setTimeout(() => void emit(), 0)
+        return () => {
+          stopped = true
+          if (timer !== undefined) clearTimeout(timer)
+        }
+      },
       status: Stream.make(true),
       unauthorized: Stream.empty,
-      changes: Stream.never,
+      changes: Stream.fromPubSub(changes),
     })
   }),
 )

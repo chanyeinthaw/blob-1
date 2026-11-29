@@ -927,7 +927,7 @@ async fn main() -> Result<()> {
             let mcp_for_web = mcp.clone();
             let mcp_shutdown = mcp.clone();
             let nodes = nodes::NodeRegistry::new(store.clone());
-            let browser = browser::Browser::start(&data_dir);
+            let browser = browser::Browser::start(&data_dir, store.clone());
             let registry = run::BotRegistry::new(
                 store.clone(),
                 data_dir.clone(),

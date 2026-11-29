@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Ref, Schema, Stream } from 'effect'
 
 import {
+  type BrowserFrameHeader,
   type ChangeFrame,
   type ReplyFrame,
   type ReplyPayload,
@@ -20,11 +21,17 @@ export class ApiError extends Schema.TaggedError<ApiError>()('ApiError', {
  */
 export type DataChange = ChangeFrame | { readonly type: 'resync' }
 
+/** One binary live-view frame: its decoded header plus the JPEG bytes after it. */
+export type BrowserFrame = BrowserFrameHeader & Readonly<{ jpeg: ArrayBuffer }>
+export type BrowserFrameHandler = (frame: BrowserFrame) => void
+
 export type ApiClient = Readonly<{
   request: <K extends RequestType>(
     type: K,
     payload: RequestPayload<K>,
   ) => Effect.Effect<ReplyPayload<K>, ApiError>
+  /** Subscribes to binary live frames for one tab; the return value unsubscribes. */
+  subscribeBrowserFrames: (tab: string, handler: BrowserFrameHandler) => () => void
   status: Stream.Stream<boolean>
   unauthorized: Stream.Stream<boolean>
   /** Server pushes that a bot's data changed; refetch what the topic covers. */
@@ -35,6 +42,7 @@ export class Api extends Context.Service<Api, ApiClient>()('@blob-1/client/api')
 
 export type TransportService = Readonly<{
   send: (frame: RequestFrame) => Effect.Effect<ReplyFrame, ApiError>
+  subscribeBrowserFrames: (tab: string, handler: BrowserFrameHandler) => () => void
   status: Stream.Stream<boolean>
   unauthorized: Stream.Stream<boolean>
   changes: Stream.Stream<DataChange>
@@ -70,6 +78,7 @@ const makeApi = Effect.gen(function* () {
 
   return Api.of({
     request,
+    subscribeBrowserFrames: transport.subscribeBrowserFrames,
     status: transport.status,
     unauthorized: transport.unauthorized,
     changes: transport.changes,

@@ -1,8 +1,10 @@
 use crate::{
     cef_layer::{close_all_browsers, post_ui, SharedState},
-    ops::handle_request,
+    ops::{ack_frame, handle_request, queue_input_event, queue_input_release, stop_all_streams},
 };
-use browser_protocol::{ClientFrame, ReplyResult, ServerFrame, MAX_FRAME_BYTES, PROTOCOL_VERSION};
+use browser_protocol::{
+    ClientFrame, Reply, ReplyResult, Request, ServerFrame, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+};
 use std::{
     fs,
     io::Read,
@@ -68,8 +70,12 @@ pub fn install_stdin_watch(shutdown: Shutdown) {
 
 fn prepare_socket(path: &Path) -> Result<StdUnixListener, String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("cannot create socket directory '{}': {error}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "cannot create socket directory '{}': {error}",
+                parent.display()
+            )
+        })?;
     }
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_socket() => {
@@ -84,14 +90,21 @@ fn prepare_socket(path: &Path) -> Result<StdUnixListener, String> {
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
-            return Err(format!("cannot inspect socket '{}': {error}", path.display()));
+            return Err(format!(
+                "cannot inspect socket '{}': {error}",
+                path.display()
+            ));
         }
     }
 
     let listener = StdUnixListener::bind(path)
         .map_err(|error| format!("cannot bind socket '{}': {error}", path.display()))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("cannot set socket permissions on '{}': {error}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| {
+        format!(
+            "cannot set socket permissions on '{}': {error}",
+            path.display()
+        )
+    })?;
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("cannot make socket nonblocking: {error}"))?;
@@ -114,6 +127,10 @@ pub fn spawn_socket_server(
             shutdown.trigger();
             return;
         };
+        shared
+            .lock()
+            .expect("browser state poisoned")
+            .install_runtime(runtime.handle().clone());
         runtime.block_on(async move {
             let listener = match UnixListener::from_std(std_listener) {
                 Ok(listener) => listener,
@@ -132,10 +149,7 @@ pub fn spawn_socket_server(
                         if let Some(previous) = connection.take() {
                             previous.abort();
                         }
-                        connection = Some(tokio::spawn(handle_connection(
-                            stream,
-                            shared.clone(),
-                        )));
+                        connection = Some(tokio::spawn(handle_connection(stream, shared.clone())));
                     }
                     Err(error) => {
                         eprintln!("Unix socket accept failed: {error}");
@@ -207,9 +221,34 @@ async fn write_loop(
     }
 }
 
+struct ConnectionCleanup {
+    shared: SharedState,
+    id: u64,
+}
+
+impl Drop for ConnectionCleanup {
+    fn drop(&mut self) {
+        self.shared
+            .lock()
+            .expect("browser state poisoned")
+            .unregister_client(self.id);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(stop_all_streams(self.shared.clone()));
+        }
+    }
+}
+
 async fn handle_connection(stream: tokio::net::UnixStream, shared: SharedState) {
     let (reader, writer) = stream.into_split();
     let (outgoing, receiver) = mpsc::channel::<ServerFrame>(64);
+    let connection_id = shared
+        .lock()
+        .expect("browser state poisoned")
+        .register_client(outgoing.clone());
+    let _cleanup = ConnectionCleanup {
+        shared: shared.clone(),
+        id: connection_id,
+    };
     let writer = tokio::spawn(write_loop(writer, receiver));
     let _writer = AbortOnDrop(writer);
     let mut reader = tokio::io::BufReader::new(reader);
@@ -271,7 +310,53 @@ async fn handle_connection(stream: tokio::net::UnixStream, shared: SharedState) 
                     // Cancellation is advisory in the protocol. The operation may
                     // finish and serve is free to ignore its reply.
                 }
+                ClientFrame::FrameAck { tab, frame } => {
+                    tokio::spawn(ack_frame(shared.clone(), tab, frame));
+                }
                 ClientFrame::Request { id, request } => {
+                    // Input order is significant, and request tasks otherwise race before
+                    // reaching the per-tab queue. Queue those commands from this read loop;
+                    // their replies still resolve asynchronously after Chromium accepts them.
+                    let queued_input = match &request {
+                        Request::Input { tab, event } => Some(
+                            queue_input_event(shared.clone(), tab.clone(), event.clone()).await,
+                        ),
+                        Request::ReleaseInput { tab } => {
+                            Some(queue_input_release(shared.clone(), tab.clone()).await)
+                        }
+                        _ => None,
+                    };
+                    if let Some(queued_input) = queued_input {
+                        match queued_input {
+                            Ok(outcome) => {
+                                let outgoing = outgoing.clone();
+                                tokio::spawn(async move {
+                                    let result = match outcome.await {
+                                        Ok(Ok(())) => ReplyResult::Ok(Reply::Done),
+                                        Ok(Err(error)) => ReplyResult::Error(error),
+                                        Err(_) => ReplyResult::Error(
+                                            "input worker finished without answering".to_owned(),
+                                        ),
+                                    };
+                                    let _ = outgoing.send(ServerFrame::Reply { id, result }).await;
+                                });
+                            }
+                            Err(error) => {
+                                if outgoing
+                                    .send(ServerFrame::Reply {
+                                        id,
+                                        result: ReplyResult::Error(error),
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
                     let outgoing = outgoing.clone();
                     let shared = shared.clone();
                     tokio::spawn(async move {

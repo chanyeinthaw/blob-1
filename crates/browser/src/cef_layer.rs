@@ -1,4 +1,4 @@
-use browser_protocol::{valid_profile_name, Page};
+use browser_protocol::{valid_profile_name, Page, ServerFrame};
 use cef::*;
 use serde_json::Value;
 use std::{
@@ -7,8 +7,12 @@ use std::{
     os::raw::c_int,
     path::PathBuf,
     sync::{Arc, Mutex, Weak},
+    time::Instant,
 };
-use tokio::sync::oneshot;
+use tokio::{
+    runtime::Handle,
+    sync::{mpsc, oneshot},
+};
 
 pub type SharedState = Arc<Mutex<BrowserState>>;
 pub type CdpOutcome = Result<Value, String>;
@@ -25,6 +29,34 @@ pub struct PendingCreation {
     pub sender: oneshot::Sender<Result<i32, String>>,
 }
 
+pub struct StreamState {
+    pub active: bool,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub next_frame: u64,
+    pub pending_acks: HashMap<u64, u64>,
+    pub recent_frames: VecDeque<Instant>,
+    pub motion: bool,
+    pub scale: f64,
+    pub activity_seq: u64,
+}
+
+impl StreamState {
+    fn new() -> Self {
+        Self {
+            active: false,
+            max_width: 1280,
+            max_height: 800,
+            next_frame: 0,
+            pending_acks: HashMap::new(),
+            recent_frames: VecDeque::new(),
+            motion: false,
+            scale: 1.0,
+            activity_seq: 0,
+        }
+    }
+}
+
 pub struct TabState {
     pub owner: String,
     pub profile: String,
@@ -33,6 +65,13 @@ pub struct TabState {
     pub _registration: Option<Registration>,
     pub refs: HashMap<String, i64>,
     pub page: Page,
+    pub viewport: (u32, u32),
+    pub stream: StreamState,
+}
+
+pub struct ClientLink {
+    pub id: u64,
+    pub sender: mpsc::Sender<ServerFrame>,
 }
 
 pub struct BrowserState {
@@ -45,6 +84,9 @@ pub struct BrowserState {
     pub load_seq: u64,
     pub load_ends: HashMap<i32, u64>,
     pub load_errors: HashMap<i32, (u64, String)>,
+    pub client: Option<ClientLink>,
+    pub next_connection: u64,
+    pub runtime: Option<Handle>,
 }
 
 impl BrowserState {
@@ -59,6 +101,34 @@ impl BrowserState {
             load_seq: 0,
             load_ends: HashMap::new(),
             load_errors: HashMap::new(),
+            client: None,
+            next_connection: 0,
+            runtime: None,
+        }
+    }
+
+    pub fn install_runtime(&mut self, runtime: Handle) {
+        self.runtime = Some(runtime);
+    }
+
+    pub fn register_client(&mut self, sender: mpsc::Sender<ServerFrame>) -> u64 {
+        self.next_connection += 1;
+        let id = self.next_connection;
+        self.client = Some(ClientLink { id, sender });
+        id
+    }
+
+    pub fn unregister_client(&mut self, id: u64) -> bool {
+        if self.client.as_ref().is_some_and(|client| client.id == id) {
+            self.client = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn emit(&mut self, frame: ServerFrame) {
+        if let Some(client) = &self.client {
+            let _ = client.sender.try_send(frame);
         }
     }
 
@@ -73,12 +143,55 @@ impl BrowserState {
     }
 
     pub fn note_title(&mut self, browser_id: i32, title: String) {
-        for tab in self.tabs.values_mut() {
-            if tab.browser_id == browser_id {
-                tab.page.title = title;
-                return;
-            }
+        let tab_id = self
+            .tabs
+            .iter()
+            .find_map(|(id, tab)| (tab.browser_id == browser_id).then_some(id.clone()));
+        let Some(tab_id) = tab_id else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(&tab_id) else {
+            return;
+        };
+        if tab.page.title == title {
+            return;
         }
+        tab.page.title = title;
+        let page = tab.page.clone();
+        self.emit(ServerFrame::TabUpdated { tab: tab_id, page });
+    }
+
+    pub fn note_page(&mut self, tab_id: &str, page: Page) {
+        let Some(tab) = self.tabs.get_mut(tab_id) else {
+            return;
+        };
+        if tab.page == page {
+            return;
+        }
+        tab.page = page.clone();
+        self.emit(ServerFrame::TabUpdated {
+            tab: tab_id.to_owned(),
+            page,
+        });
+    }
+
+    pub fn note_url(&mut self, browser_id: i32, url: String) {
+        let tab_id = self
+            .tabs
+            .iter()
+            .find_map(|(id, tab)| (tab.browser_id == browser_id).then_some(id.clone()));
+        let Some(tab_id) = tab_id else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(&tab_id) else {
+            return;
+        };
+        if tab.page.url == url {
+            return;
+        }
+        tab.page.url = url;
+        let page = tab.page.clone();
+        self.emit(ServerFrame::TabUpdated { tab: tab_id, page });
     }
 
     pub fn fail_pending_for_tab(&mut self, tab: &str, reason: &str) {
@@ -102,6 +215,8 @@ impl BrowserState {
         if let Some(tab) = tab {
             self.tabs.remove(&tab);
             self.fail_pending_for_tab(&tab, "tab closed");
+            crate::ops::remove_input_queue(&tab);
+            self.emit(ServerFrame::TabClosed { tab });
         }
     }
 }
@@ -119,7 +234,8 @@ fn create_profile_context(
     }
 
     let dir = state.profiles_dir.join(profile);
-    fs::create_dir_all(&dir).map_err(|error| format!("cannot create profile directory: {error}"))?;
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("cannot create profile directory: {error}"))?;
     let settings = RequestContextSettings {
         cache_path: cef_path(&dir),
         persist_session_cookies: 1,
@@ -204,6 +320,7 @@ pub fn take_tab(shared: &SharedState, tab: &str) -> Option<TabState> {
     let mut state = shared.lock().expect("browser state poisoned");
     let taken = state.tabs.remove(tab)?;
     state.fail_pending_for_tab(tab, "tab closed");
+    crate::ops::remove_input_queue(tab);
     Some(taken)
 }
 
@@ -295,7 +412,7 @@ wrap_client! {
 
     impl Client {
         fn render_handler(&self) -> Option<RenderHandler> {
-            Some(HeadlessRenderHandler::new())
+            Some(HeadlessRenderHandler::new(self.state.clone()))
         }
 
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
@@ -313,15 +430,31 @@ wrap_client! {
 }
 
 wrap_render_handler! {
-    struct HeadlessRenderHandler;
+    struct HeadlessRenderHandler {
+        state: Weak<Mutex<BrowserState>>,
+    }
 
     impl RenderHandler {
-        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+        fn view_rect(&self, browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+            let mut width = 1280;
+            let mut height = 800;
+            if let (Some(browser), Some(shared)) = (browser, self.state.upgrade()) {
+                if let Ok(state) = shared.try_lock() {
+                    if let Some(tab) = state
+                        .tabs
+                        .values()
+                        .find(|tab| tab.browser_id == browser.identifier())
+                    {
+                        width = tab.viewport.0 as i32;
+                        height = tab.viewport.1 as i32;
+                    }
+                }
+            }
             if let Some(rect) = rect {
                 rect.x = 0;
                 rect.y = 0;
-                rect.width = 1280;
-                rect.height = 800;
+                rect.width = width;
+                rect.height = height;
             }
         }
 
@@ -404,6 +537,8 @@ wrap_life_span_handler! {
                             url: "about:blank".to_owned(),
                             title: String::new(),
                         },
+                        viewport: (1280, 800),
+                        stream: StreamState::new(),
                     },
                 );
             let _ = pending.sender.send(Ok(browser_id));
@@ -493,6 +628,27 @@ wrap_display_handler! {
                 .expect("browser state poisoned")
                 .note_title(browser.identifier(), title);
         }
+
+        fn on_address_change(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            url: Option<&CefString>,
+        ) {
+            let (Some(browser), Some(frame), Some(shared)) =
+                (browser, frame, self.state.upgrade())
+            else {
+                return;
+            };
+            if frame.is_main() == 0 {
+                return;
+            }
+            let url = url.map(CefString::to_string).unwrap_or_default();
+            shared
+                .lock()
+                .expect("browser state poisoned")
+                .note_url(browser.identifier(), url);
+        }
     }
 }
 
@@ -502,6 +658,21 @@ wrap_dev_tools_message_observer! {
     }
 
     impl DevToolsMessageObserver {
+        fn on_dev_tools_event(
+            &self,
+            browser: Option<&mut Browser>,
+            method: Option<&CefString>,
+            params: Option<&[u8]>,
+        ) {
+            let (Some(browser), Some(shared)) = (browser, self.state.upgrade()) else {
+                return;
+            };
+            let method = method.map(CefString::to_string).unwrap_or_default();
+            if method == "Page.screencastFrame" {
+                crate::ops::screencast_frame_event(&shared, browser.identifier(), params);
+            }
+        }
+
         fn on_dev_tools_method_result(
             &self,
             _browser: Option<&mut Browser>,

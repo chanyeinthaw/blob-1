@@ -1,7 +1,7 @@
 use rusqlite::{params, types::Type, OptionalExtension};
 use storage::{
-    Bot, BotModels, BotStore, BrowserProfile, ConfigStore, Environment, EnvironmentStore, ModelRef,
-    ProviderId, ReasoningLevel, StoreError, DEFAULT_BOT_ID,
+    Bot, BotModels, BotStore, BrowserKeptTab, BrowserProfile, ConfigStore, Environment,
+    EnvironmentStore, ModelRef, ProviderId, ReasoningLevel, StoreError, DEFAULT_BOT_ID,
 };
 
 use crate::{backend, SqliteStorage};
@@ -17,6 +17,16 @@ fn parse_opt_reasoning(
             })
         })
         .transpose()
+}
+
+fn browser_kept_tab_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BrowserKeptTab> {
+    Ok(BrowserKeptTab {
+        id: row.get(0)?,
+        bot_id: row.get(1)?,
+        profile: row.get(2)?,
+        url: row.get(3)?,
+        created_at: row.get(4)?,
+    })
 }
 
 fn bot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
@@ -584,6 +594,69 @@ impl BotStore for SqliteStorage {
                 "UPDATE bots SET browser_profile = ?2 WHERE id = ?1",
                 params![bot_id, profile],
             )
+            .map_err(backend)?;
+        Ok(changed > 0)
+    }
+
+    fn browser_kept_tabs(
+        &self,
+        bot_id: Option<&str>,
+    ) -> Result<Vec<BrowserKeptTab>, StoreError> {
+        let conn = self.lock();
+        let sql = match bot_id {
+            Some(_) => {
+                "SELECT id, bot_id, profile, url, created_at FROM browser_kept_tabs WHERE bot_id = ?1 ORDER BY created_at, id"
+            }
+            None => {
+                "SELECT id, bot_id, profile, url, created_at FROM browser_kept_tabs ORDER BY bot_id, created_at, id"
+            }
+        };
+        let mut stmt = conn.prepare(sql).map_err(backend)?;
+        let rows = match bot_id {
+            Some(bot_id) => stmt.query_map([bot_id], browser_kept_tab_from_row),
+            None => stmt.query_map([], browser_kept_tab_from_row),
+        }
+        .map_err(backend)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(backend)
+    }
+
+    fn browser_kept_tab(&self, id: &str) -> Result<Option<BrowserKeptTab>, StoreError> {
+        self.lock()
+            .query_row(
+                "SELECT id, bot_id, profile, url, created_at FROM browser_kept_tabs WHERE id = ?1",
+                [id],
+                browser_kept_tab_from_row,
+            )
+            .optional()
+            .map_err(backend)
+    }
+
+    fn add_browser_kept_tab(&self, tab: &BrowserKeptTab) -> Result<bool, StoreError> {
+        let changed = self
+            .lock()
+            .execute(
+                "INSERT OR IGNORE INTO browser_kept_tabs (id, bot_id, profile, url, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![tab.id, tab.bot_id, tab.profile, tab.url, tab.created_at],
+            )
+            .map_err(backend)?;
+        Ok(changed > 0)
+    }
+
+    fn update_browser_kept_tab_url(&self, id: &str, url: &str) -> Result<bool, StoreError> {
+        let changed = self
+            .lock()
+            .execute(
+                "UPDATE browser_kept_tabs SET url = ?2 WHERE id = ?1",
+                params![id, url],
+            )
+            .map_err(backend)?;
+        Ok(changed > 0)
+    }
+
+    fn remove_browser_kept_tab(&self, id: &str) -> Result<bool, StoreError> {
+        let changed = self
+            .lock()
+            .execute("DELETE FROM browser_kept_tabs WHERE id = ?1", [id])
             .map_err(backend)?;
         Ok(changed > 0)
     }

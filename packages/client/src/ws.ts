@@ -1,6 +1,7 @@
 import { Effect, Layer, PubSub, Schema, Stream, SubscriptionRef } from 'effect'
 
-import { ApiError, type DataChange, Transport } from './api.ts'
+import { ApiError, type BrowserFrameHandler, type DataChange, Transport } from './api.ts'
+import { parseBrowserFrame } from './browserFrames.ts'
 import { ChangeFrame, ReplyFrame, type RequestFrame } from '@blob-1/contracts'
 
 /** Everything the server sends on `/ws`: request replies and `changed` pushes. */
@@ -22,6 +23,7 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
     const unauthorized = yield* SubscriptionRef.make(false)
     const changes = yield* PubSub.unbounded<DataChange>()
     const pending = new Map<string, Pending>()
+    const frameSubscribers = new Map<string, Set<BrowserFrameHandler>>()
     let socket: WebSocket | undefined
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined
     let attempts = 0
@@ -41,6 +43,7 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
     const connect = () => {
       const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
       const current = new WebSocket(`${protocol}//${location.host}/ws?changes=1`)
+      current.binaryType = 'arraybuffer'
       socket = current
       let opened = false
 
@@ -62,6 +65,17 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
         }
       })
       current.addEventListener('message', event => {
+        if (event.data instanceof ArrayBuffer) {
+          const frame = parseBrowserFrame(event.data)
+          if (frame === null) {
+            current.close()
+            return
+          }
+          for (const handler of frameSubscribers.get(frame.tab) ?? []) {
+            handler(frame)
+          }
+          return
+        }
         try {
           const frame = decodeServerFrame(JSON.parse(String(event.data)))
           if ('topic' in frame) {
@@ -144,6 +158,19 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
             pending.delete(frame.id)
           })
         }),
+      subscribeBrowserFrames: (tab, handler) => {
+        let handlers = frameSubscribers.get(tab)
+        if (handlers === undefined) {
+          handlers = new Set()
+          frameSubscribers.set(tab, handlers)
+        }
+        handlers.add(handler)
+        return () => {
+          const current = frameSubscribers.get(tab)
+          current?.delete(handler)
+          if (current?.size === 0) frameSubscribers.delete(tab)
+        }
+      },
       status: Stream.unwrap(
         Effect.acquireRelease(
           Effect.sync(() => {

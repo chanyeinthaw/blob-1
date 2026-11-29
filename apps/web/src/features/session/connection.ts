@@ -4,7 +4,7 @@ import { Effect, Stream } from 'effect'
 
 import { AppRuntime } from '~/lib/runtime'
 
-/** Whether the socket is open; subscribing opens it, so only the signed-in shell reads this. */
+/** Whether the socket is open; this atom owns the single status subscription that opens it. */
 export const connectionAtom = AppRuntime.atom(Stream.unwrap(Effect.map(Api, api => api.status)))
 
 /** Emits once the server rejects the session, e.g. after it expired. */

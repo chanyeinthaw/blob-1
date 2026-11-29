@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router'
 import { AtomMachine } from '@typeonce/effect-machine/reactivity'
 import { MachineState, useMachineResult } from '@typeonce/effect-machine-react'
 import { AsyncResult } from 'effect/reactivity'
-import { ArrowDown, ArrowUp, ChevronRight } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronRight, PanelRight } from 'lucide-react'
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -21,11 +21,14 @@ import remarkGfm from 'remark-gfm'
 import { BotAvatar, botAvatarUrl } from '~/components/BotAvatar'
 import { EmptyLine, PageError, panelClassName } from '~/components/layout/Page'
 import { Button } from '~/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
 import { useBotInstanceKey, useBotsRoot } from '~/features/bots/CreateBotDialog'
 import { machineAtomsForBot } from '~/lib/runtime'
 import { createPersistentMachineContext } from '~/lib/shellMachines'
 import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
+
+import { BrowserTabsPanel } from '~/features/browser/BrowserTabsPanel'
 
 import { WebChatEvents, type WebChatInput, WebChatMachine } from './webChatMachine'
 import { webChatAtomFor } from './webChatState'
@@ -53,7 +56,15 @@ export function WebChatPage(props: WebChatPageProps) {
   const bot = bots.find(entry => entry.id === props.botId)
   const botName = bot?.name ?? props.botId
 
-  const frame = { botId: props.botId, botName, instanceKey, imageUrl: bot && botAvatarUrl(bot) }
+  const [browserOpen, toggleBrowser] = useBrowserPanelOpen(instanceKey)
+  const frame = {
+    botId: props.botId,
+    botName,
+    instanceKey,
+    imageUrl: bot && botAvatarUrl(bot),
+    browserOpen,
+    toggleBrowser,
+  }
 
   return matchCached(result, {
     onInitial: () => (
@@ -91,8 +102,13 @@ function ChatFrame(props: ChatFrameProps) {
         botName={props.botName}
         instanceKey={props.instanceKey}
         imageUrl={props.imageUrl}
+        browserOpen={props.browserOpen}
+        toggleBrowser={props.toggleBrowser}
       />
-      {props.children}
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">{props.children}</div>
+        {props.browserOpen ? <BrowserTabsPanel instanceKey={props.instanceKey} /> : null}
+      </div>
     </div>
   )
 }
@@ -102,6 +118,8 @@ interface ChatHeaderProps {
   readonly botName: string
   readonly instanceKey: string
   readonly imageUrl: string | undefined
+  readonly browserOpen: boolean
+  readonly toggleBrowser: () => void
 }
 
 /** The bot's name over a fade, so messages scroll under it; it opens the bot's settings. */
@@ -124,8 +142,43 @@ function ChatHeader(props: ChatHeaderProps) {
           <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
         </Link>
       </div>
+      <div className="pointer-events-auto absolute top-2.5 right-3">
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={props.browserOpen ? 'Hide browser tabs' : 'Show browser tabs'}
+                aria-pressed={props.browserOpen}
+                onClick={props.toggleBrowser}
+                className={props.browserOpen ? 'bg-secondary' : undefined}
+              />
+            }
+          >
+            <PanelRight />
+          </TooltipTrigger>
+          <TooltipContent>
+            {props.browserOpen ? 'Hide browser tabs' : 'Show browser tabs'}
+          </TooltipContent>
+        </Tooltip>
+      </div>
     </div>
   )
+}
+
+/** Remembers the chat's browser panel per bot instance. */
+function useBrowserPanelOpen(instanceKey: string): readonly [boolean, () => void] {
+  const key = `browser-panel:${instanceKey}`
+  const [open, setOpen] = useState(() => window.localStorage.getItem(key) === '1')
+  const toggle = useCallback(() => {
+    setOpen(current => {
+      window.localStorage.setItem(key, current ? '0' : '1')
+      return !current
+    })
+  }, [key])
+  return [open, toggle]
 }
 
 interface ChatBodyProps {

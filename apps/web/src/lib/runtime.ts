@@ -26,9 +26,11 @@ export const MachineAtoms = AtomMachine.bind(AppRuntime)
 const isGlobalRequest = (type: RequestType): boolean =>
   type.startsWith('providers.') ||
   type.startsWith('mcp.') ||
-  type.startsWith('browser.') ||
   type.startsWith('bots.') ||
-  type.startsWith('environments.')
+  type.startsWith('environments.') ||
+  type === 'browser.status' ||
+  type === 'browser.profiles.add' ||
+  type === 'browser.profiles.remove'
 
 const scopedApiLayer = (
   botId: string,
@@ -54,8 +56,30 @@ const scopedApiLayer = (
     ),
   )
 
+const makeBotRuntime = (scopeKey: string) => {
+  const scope = botScopeFromInstanceKey(scopeKey)
+  const botLayer = Layer.mergeAll(
+    scopedApiLayer(scope.botId, scope.botGeneration).pipe(Layer.provide(sharedApiLayer)),
+    sessionLayer,
+    notifyLive,
+  )
+  return Atom.runtime(botLayer)
+}
+
+type BotRuntime = ReturnType<typeof makeBotRuntime>
 type BoundMachineAtoms = typeof MachineAtoms
+const botRuntimeCache = new Map<string, BotRuntime>()
 const botMachineAtomsCache = new Map<string, BoundMachineAtoms>()
+
+/** The per-bot atom runtime, also usable as an atom that resolves to that runtime's services. */
+export function botRuntimeFor(scopeKey: string): BotRuntime {
+  let runtime = botRuntimeCache.get(scopeKey)
+  if (runtime === undefined) {
+    runtime = makeBotRuntime(scopeKey)
+    botRuntimeCache.set(scopeKey, runtime)
+  }
+  return runtime
+}
 
 /** Extracts the raw bot slug from an immutable instance key (`<botId>@<generation>`). */
 export function botIdFromInstanceKey(instanceKey: string): string {
@@ -90,13 +114,7 @@ export function makeBotInstanceKey(botId: string, generation: number | undefined
 export function machineAtomsForBot(scopeKey: string): BoundMachineAtoms {
   let bound = botMachineAtomsCache.get(scopeKey)
   if (bound === undefined) {
-    const scope = botScopeFromInstanceKey(scopeKey)
-    const botLayer = Layer.mergeAll(
-      scopedApiLayer(scope.botId, scope.botGeneration).pipe(Layer.provide(sharedApiLayer)),
-      sessionLayer,
-      notifyLive,
-    )
-    bound = AtomMachine.bind(Atom.runtime(botLayer))
+    bound = AtomMachine.bind(botRuntimeFor(scopeKey))
     botMachineAtomsCache.set(scopeKey, bound)
   }
   return bound

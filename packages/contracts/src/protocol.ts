@@ -260,6 +260,76 @@ export const BotBrowser = Schema.Struct({
 })
 export type BotBrowser = typeof BotBrowser.Type
 
+export const BrowserTabControl = Schema.Literals(['agent', 'you', 'another', 'unclaimed'])
+export type BrowserTabControl = typeof BrowserTabControl.Type
+
+/** One browser tab visible to a bot, with control resolved relative to the requesting socket. */
+export const BrowserTab = Schema.Struct({
+  tab: Schema.String,
+  profile: Schema.String,
+  url: Schema.String,
+  title: Schema.String,
+  kept: Schema.Boolean,
+  task: Schema.NullOr(Schema.String),
+  control: BrowserTabControl,
+  generation: Schema.Finite,
+  /** This socket is a live viewer of the tab; false after the server drops the viewer. */
+  watching: Schema.Boolean,
+})
+export type BrowserTab = typeof BrowserTab.Type
+
+export const BrowserTabs = Schema.Struct({
+  state: BrowserState,
+  tabs: Schema.Array(BrowserTab),
+})
+export type BrowserTabs = typeof BrowserTabs.Type
+
+/** JSON header prepended to a binary live-view frame. Width and height are page CSS pixels. */
+export const BrowserFrameHeader = Schema.Struct({
+  tab: Schema.String,
+  frame: Schema.Finite,
+  width: Schema.Finite,
+  height: Schema.Finite,
+})
+export type BrowserFrameHeader = typeof BrowserFrameHeader.Type
+
+const InputModifiers = Schema.Finite
+
+/** Live-view input in page CSS pixels; modifiers use Alt=1, Ctrl=2, Meta=4, Shift=8. */
+export const InputEvent = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('mouse'),
+    action: Schema.Literals(['down', 'up', 'move']),
+    x: Schema.Finite,
+    y: Schema.Finite,
+    button: Schema.Literals(['left', 'middle', 'right', 'none']),
+    clickCount: Schema.Finite,
+    modifiers: InputModifiers,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('wheel'),
+    x: Schema.Finite,
+    y: Schema.Finite,
+    deltaX: Schema.Finite,
+    deltaY: Schema.Finite,
+    modifiers: InputModifiers,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('key'),
+    action: Schema.Literals(['down', 'up']),
+    key: Schema.String,
+    code: Schema.String,
+    keyCode: Schema.Finite,
+    text: Schema.optional(Schema.NullOr(Schema.String)),
+    modifiers: InputModifiers,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('text'),
+    text: Schema.String,
+  }),
+])
+export type InputEvent = typeof InputEvent.Type
+
 export const BotSkillMode = Schema.Literals(['both', 'chat', 'task', 'off'])
 export type BotSkillMode = typeof BotSkillMode.Type
 
@@ -582,6 +652,61 @@ export const requests = {
   'bot.browser.set': {
     payload: Schema.Struct({ ...botIdField, profile: Schema.NullOr(Schema.String) }),
     reply: BotBrowser,
+  },
+  'browser.tabs': { payload: BotScopedPayload, reply: BrowserTabs },
+  'browser.thumbnail': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String }),
+    reply: Schema.Struct({ jpeg: Schema.String }),
+  },
+  'browser.open': {
+    payload: Schema.Struct({ ...botIdField, url: Schema.optional(Schema.String) }),
+    reply: BrowserTab,
+  },
+  'browser.keep': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String }),
+    reply: BrowserTab,
+  },
+  'browser.close': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String }),
+    reply: Schema.Struct({ tabs: Schema.Array(BrowserTab) }),
+  },
+  'browser.watch': {
+    payload: Schema.Struct({
+      ...botIdField,
+      tab: Schema.String,
+      width: Schema.Finite,
+      height: Schema.Finite,
+    }),
+    reply: NoPayload,
+  },
+  'browser.unwatch': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String }),
+    reply: NoPayload,
+  },
+  'browser.ack': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String, frame: Schema.Finite }),
+    reply: NoPayload,
+  },
+  'browser.control.take': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String }),
+    reply: BrowserTab,
+  },
+  'browser.control.release': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String }),
+    reply: BrowserTab,
+  },
+  'browser.input': {
+    payload: Schema.Struct({ ...botIdField, tab: Schema.String, event: InputEvent }),
+    reply: NoPayload,
+  },
+  'browser.resize': {
+    payload: Schema.Struct({
+      ...botIdField,
+      tab: Schema.String,
+      width: Schema.Finite,
+      height: Schema.Finite,
+    }),
+    reply: NoPayload,
   },
   'environments.list': { payload: NoPayload, reply: Environments },
   'environments.accept': {
@@ -935,7 +1060,14 @@ export const ReplyFrame = Schema.Union([
 export type ReplyFrame = typeof ReplyFrame.Type
 
 /** Topics of bot data the server pushes `changed` frames for. */
-export const ChangeTopic = Schema.Literals(['schedule', 'usage', 'webhooks', 'secrets', 'chat'])
+export const ChangeTopic = Schema.Literals([
+  'schedule',
+  'usage',
+  'webhooks',
+  'secrets',
+  'chat',
+  'browser',
+])
 export type ChangeTopic = typeof ChangeTopic.Type
 
 /** Server push on `/ws?changes=1`: a bot's data under `topic` changed, so refetch it. */
