@@ -161,6 +161,7 @@ const seedState = (): State => ({
     days: ['mon', 'tue', 'wed', 'thu', 'fri'],
     startHour: 9,
     endHour: 22,
+    discordInbox: true,
   },
   watches: [
     {

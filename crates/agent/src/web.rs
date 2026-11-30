@@ -28,9 +28,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use storage::{
-    BotStore, CallbackStore, Checkin, CheckinStore, ConfigStore, McpServer, McpStore, McpTransport,
-    MessengerStore, PublicFileStore, ReasoningLevel, ScheduleStore, SecretStore, UsageStore,
-    WatchStore, WebAuthStore, WebhookStore, DEFAULT_BOT_ID,
+    BotStore, CallbackStore, Checkin, CheckinStore, ConfigStore, InboxStore, McpServer, McpStore,
+    McpTransport, MessengerStore, PublicFileStore, ReasoningLevel, ScheduleStore, SecretStore,
+    UsageStore, WatchStore, WebAuthStore, WebhookStore, DEFAULT_BOT_ID,
 };
 use storage_sqlite::SqliteStorage;
 
@@ -828,6 +828,7 @@ fn schedule_reply(store: &SqliteStorage) -> crate::Result<Value> {
             "days": days,
             "startHour": c.start_hour,
             "endHour": c.end_hour,
+            "discordInbox": c.discord_inbox,
         })
     });
     let watches = store
@@ -2285,17 +2286,26 @@ async fn dispatch(
                 if start_hour >= end_hour || end_hour > 24 {
                     return Err("End hour must be after start hour".into());
                 }
+                let discord_inbox = match payload.get("discordInbox") {
+                    None => true,
+                    Some(value) => value.as_bool().ok_or_else(invalid)?,
+                };
                 bot.store.set_checkin(&Checkin {
                     every,
                     days,
                     start_hour,
                     end_hour,
+                    discord_inbox,
                 })?;
+                if !discord_inbox {
+                    bot.store.clear_inbox_pending("discord")?;
+                }
                 Ok(schedule_reply(&bot.store)?)
             }
             "checkin.clear" => {
                 let bot = resolve_bot(ctx, payload, bot_id).await?;
                 bot.store.clear_checkin()?;
+                bot.store.clear_inbox_pending("discord")?;
                 Ok(schedule_reply(&bot.store)?)
             }
             "watch.add" => {

@@ -6,7 +6,7 @@ impl CheckinStore for SqliteStorage {
     fn checkin(&self) -> Result<Option<Checkin>, StoreError> {
         self.lock()
             .query_row(
-                "SELECT every, days, start_hour, end_hour FROM checkin WHERE id = 1",
+                "SELECT every, days, start_hour, end_hour, discord_inbox FROM checkin WHERE id = 1",
                 [],
                 |row| {
                     Ok(Checkin {
@@ -14,6 +14,7 @@ impl CheckinStore for SqliteStorage {
                         days: row.get(1)?,
                         start_hour: row.get(2)?,
                         end_hour: row.get(3)?,
+                        discord_inbox: row.get(4)?,
                     })
                 },
             )
@@ -21,7 +22,7 @@ impl CheckinStore for SqliteStorage {
             .map_err(backend)
     }
     fn set_checkin(&self, checkin: &Checkin) -> Result<(), StoreError> {
-        self.lock().execute("INSERT OR REPLACE INTO checkin (id, every, days, start_hour, end_hour) VALUES (1, ?1, ?2, ?3, ?4)", params![checkin.every, checkin.days, checkin.start_hour, checkin.end_hour]).map_err(backend)?;
+        self.lock().execute("INSERT OR REPLACE INTO checkin (id, every, days, start_hour, end_hour, discord_inbox) VALUES (1, ?1, ?2, ?3, ?4, ?5)", params![checkin.every, checkin.days, checkin.start_hour, checkin.end_hour, checkin.discord_inbox]).map_err(backend)?;
         Ok(())
     }
     fn clear_checkin(&self) -> Result<(), StoreError> {

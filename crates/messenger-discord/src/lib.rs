@@ -45,6 +45,10 @@ type PreFilter = Arc<
 /// `(parent_channel_id, thread_id)`.
 type ThreadSeen = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
+/// Callback invoked for every suitable gateway message before access-rule
+/// filtering, used by passive inbox collection.
+pub type MessageObserved = Arc<dyn Fn(messenger::InboxMessage) + Send + Sync>;
+
 /// The Discord messenger. It starts disconnected and swaps its HTTP client
 /// and gateway live when `connect` is called with a new token. Operations
 /// while disconnected fail with "Discord is not connected".
@@ -53,6 +57,7 @@ pub struct Discord {
     connection: watch::Sender<Connection>,
     pre_filter: std::sync::RwLock<Option<PreFilter>>,
     on_thread_seen: std::sync::RwLock<Option<ThreadSeen>>,
+    on_message: std::sync::RwLock<Option<MessageObserved>>,
 }
 
 /// One bot connection: its HTTP client plus the state the gateway fills in.
@@ -257,6 +262,7 @@ impl Discord {
             connection: watch::channel(Connection::Off).0,
             pre_filter: std::sync::RwLock::new(None),
             on_thread_seen: std::sync::RwLock::new(None),
+            on_message: std::sync::RwLock::new(None),
         }
     }
 
@@ -290,6 +296,25 @@ impl Discord {
             .clone()
         {
             cb(parent, thread);
+        }
+    }
+
+    /// Installs the passive inbox observer called before access-rule filtering.
+    pub fn set_on_message(&self, cb: MessageObserved) {
+        *self
+            .on_message
+            .write()
+            .expect("on_message lock poisoned") = Some(cb);
+    }
+
+    pub(crate) fn notify_message(&self, msg: messenger::InboxMessage) {
+        if let Some(cb) = self
+            .on_message
+            .read()
+            .expect("on_message lock poisoned")
+            .clone()
+        {
+            cb(msg);
         }
     }
 

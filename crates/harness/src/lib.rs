@@ -1,6 +1,7 @@
 pub mod browser;
 pub mod callback;
 pub mod chat;
+pub mod inbox;
 pub mod messenger;
 pub mod monitor;
 pub mod schedule;

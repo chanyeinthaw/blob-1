@@ -4,7 +4,7 @@ use std::time::Instant;
 use environment::Environment;
 use memory::{Meta, ReportStatus};
 use messenger::Mark;
-use storage::{MemoryStore, Message, SessionId, SessionStore, TaskChoice};
+use storage::{InboxStore, MemoryStore, Message, SessionId, SessionStore, TaskChoice};
 
 use crate::{
     chat::{Inner, Models, Shared, SpawnTask},
@@ -205,7 +205,7 @@ pub(crate) async fn spawn<E, S, M, F: Models>(
 ) -> Result<Vec<String>, Error>
 where
     E: Environment + 'static,
-    S: SessionStore + MemoryStore + Clone + 'static,
+    S: SessionStore + MemoryStore + InboxStore + Clone + 'static,
     M: llm::Source + 'static,
 {
     let mut prepared = Vec::new();
@@ -306,7 +306,7 @@ pub(crate) fn tell<E, S, M, F: Models>(
 ) -> Result<String, Error>
 where
     E: Environment + 'static,
-    S: SessionStore + MemoryStore + Clone + 'static,
+    S: SessionStore + MemoryStore + InboxStore + Clone + 'static,
     M: llm::Source + 'static,
 {
     let id = SessionId::new(format!("task:{name}"));
@@ -405,7 +405,7 @@ fn build_session<E, S, M, F: Models>(
 where
     M: llm::Source + 'static,
     E: Environment + 'static,
-    S: SessionStore + MemoryStore + Clone + 'static,
+    S: SessionStore + MemoryStore + InboxStore + Clone + 'static,
 {
     let weak = Arc::downgrade(inner);
     let summarizer_weak = Arc::downgrade(inner);
@@ -704,7 +704,7 @@ struct TaskMemory<E, S, M, F: Models>(std::sync::Weak<Inner<E, S, M, F>>);
 impl<E, S, M, F> crate::MemoryTools for TaskMemory<E, S, M, F>
 where
     E: Send + Sync + 'static,
-    S: SessionStore + MemoryStore + Clone + 'static,
+    S: SessionStore + MemoryStore + InboxStore + Clone + 'static,
     M: llm::Source + 'static,
     F: Models,
 {

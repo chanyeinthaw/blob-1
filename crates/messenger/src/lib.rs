@@ -1,4 +1,4 @@
-pub use storage::{Attachment, Person, Place, Quote};
+pub use storage::{Attachment, InboxMessage, Person, Place, Quote};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]

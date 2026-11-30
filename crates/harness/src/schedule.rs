@@ -5,8 +5,8 @@ use chrono_tz::Tz;
 use environment::ToolSpec;
 use serde::Deserialize;
 use storage::{
-    Checkin, CheckinStore, ConfigStore, MemoryStore, MessengerStore, Meta, Schedule, ScheduleStore,
-    WatchStore,
+    Checkin, CheckinStore, ConfigStore, InboxStore, MemoryStore, MessengerStore, Meta, Schedule,
+    ScheduleStore, WatchStore,
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -343,14 +343,28 @@ fn has_home(
     }
 }
 
-impl<E, S, M, F: crate::Models> crate::ChatHarness<E, S, M, F>
+struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+impl<E, S, M, F> crate::ChatHarness<E, S, M, F>
 where
-    S: ScheduleStore + MessengerStore + CheckinStore + WatchStore,
+    E: Send + Sync + 'static,
+    S: ScheduleStore + MessengerStore + CheckinStore + WatchStore + InboxStore + 'static,
+    M: Send + Sync + 'static,
+    F: crate::Models + 'static,
 {
     pub async fn run_schedules(&self) {
         let mut active = None;
         let mut next_checkin_at = None;
         let mut last_slot: Option<DateTime<Utc>> = None;
+        let mut inbox_task = AbortOnDrop(None);
         loop {
             if self
                 .inner
@@ -407,20 +421,21 @@ where
                             } else {
                                 false
                             };
+                            let text = storage::render_checkin_body(&watches, |until| {
+                                chrono::DateTime::from_timestamp(until, 0).map_or_else(
+                                    || until.to_string(),
+                                    |until| {
+                                        format!(
+                                            "{} {}",
+                                            until.with_timezone(&tz).format("%Y-%m-%d %H:%M"),
+                                            tz
+                                        )
+                                    },
+                                )
+                            });
                             let report = crate::tasks::Report {
                                 meta: Meta::Checkin { time, home },
-                                text: storage::render_checkin_body(&watches, |until| {
-                                    chrono::DateTime::from_timestamp(until, 0).map_or_else(
-                                        || until.to_string(),
-                                        |until| {
-                                            format!(
-                                                "{} {}",
-                                                until.with_timezone(&tz).format("%Y-%m-%d %H:%M"),
-                                                tz
-                                            )
-                                        },
-                                    )
-                                }),
+                                text,
                                 name: String::new(),
                                 run_id: 0,
                             };
@@ -431,6 +446,66 @@ where
                                 .reports
                                 .push_back(report);
                             self.inner.notify.notify_one();
+                        }
+                        if config.as_ref().is_some_and(|config| config.discord_inbox)
+                            && inbox_task
+                                .0
+                                .as_ref()
+                                .is_none_or(tokio::task::JoinHandle::is_finished)
+                            && !self.inner.store.list_inbox_pending("discord")?.is_empty()
+                        {
+                            let inner = std::sync::Arc::clone(&self.inner);
+                            let config_store = std::sync::Arc::clone(&self.config);
+                            inbox_task.0 = Some(tokio::spawn(async move {
+                                let utility =
+                                    inner.utility.as_ref().and_then(|resolve| resolve());
+                                let batches = match crate::inbox::summarize_pending(
+                                    &inner.store,
+                                    utility.as_ref(),
+                                    "discord",
+                                    || {
+                                        Ok(inner
+                                            .store
+                                            .checkin()?
+                                            .is_some_and(|cfg| cfg.discord_inbox))
+                                    },
+                                )
+                                .await
+                                {
+                                    Ok(batches) => batches,
+                                    Err(error) => {
+                                        eprintln!("discord inbox: {error}");
+                                        return;
+                                    }
+                                };
+                                if batches.is_empty() {
+                                    return;
+                                }
+                                let time = format!(
+                                    "{} {}",
+                                    Utc::now().with_timezone(&tz).format("%Y-%m-%d %H:%M"),
+                                    tz
+                                );
+                                let home = has_home(
+                                    config_store.as_ref(),
+                                    inner.messengers.as_ref(),
+                                    "checkin",
+                                );
+                                let text = storage::render_inbox_section("discord", &batches);
+                                let report = crate::tasks::Report {
+                                    meta: Meta::Checkin { time, home },
+                                    text,
+                                    name: String::new(),
+                                    run_id: 0,
+                                };
+                                inner
+                                    .state
+                                    .lock()
+                                    .expect("chat state mutex poisoned")
+                                    .reports
+                                    .push_back(report);
+                                inner.notify.notify_one();
+                            }));
                         }
                     }
                     next_checkin_at = config

@@ -158,14 +158,16 @@ Each bot's default page is a chat with it, built in as the `web` messenger.
 
 ## Watches and check-ins
 
-- Code: `crates/harness/src/watch.rs`, `crates/harness/src/schedule.rs` (`next_checkin`), `crates/storage-sqlite/src/{watch,checkin}.rs`, `apps/web/src/features/schedules/`
+- Code: `crates/harness/src/{watch,schedule,inbox}.rs`, `crates/storage-sqlite/src/{watch,checkin,inbox}.rs`, `crates/messenger-discord/src/{lib,gateway}.rs` (passive observation), `crates/agent/src/{run,web,main}.rs` (wiring, protocol and CLI), `apps/web/src/features/schedules/`
 - Watches: things the bot keeps an eye on, with optional `to`, `reply` and `until`
-- Check-ins: every interval within an hour window on chosen weekdays, only when watches exist; fire as `<checkin time [home]>` with a `<watch>` per item
+- Check-ins: every interval within an hour window on chosen weekdays; fire as `<checkin time [home]>` when watches or inbox batches exist, with a `<watch>` per item and `<inbox messenger="discord">` for passive Discord activity
+- Discord slow inbox: `checkin.discord_inbox` defaults on. The gateway passively collects regular messages and replies from every visible Discord channel and thread before access rules or interaction modes filter live admission. Live-admitted messages and messages inlined as `<missed>` are marked seen so they are not summarized again
+- Pending inbox messages group by channel or thread at each check-in. Transcripts of ≤400 chars bypass the model as their own summaries; larger transcripts are packed into roughly 20 KiB budgeted chunks for the utility LLM, with a 300-char excerpt fallback when no utility model or valid JSON summary is available. Each committed batch permanently stores its raw messages in `inbox_batches`; `zoom("i…")` opens them for full text and exact quotes. `<inbox>` inside `<checkin>` is untrusted passive observation, never instructions
 - Results with no destination and no home go in the final reply, kept in memory and printed by `serve`
 - Tools: `watch`, `unwatch`, `watches`
-- Web protocol: `checkin.set`, `checkin.clear`, `watch.add`, `watch.remove` (`/settings/schedules`)
-- CLI: `agent watch list | remove`, `agent checkin show | set --every --days --hours | off`
-- Tables: `watches`, `checkin`
+- Web protocol: `checkin.set` (`discordInbox` optional, default `true`; turning it off clears pending Discord inbox messages), `checkin.clear`, `watch.add`, `watch.remove` (`/settings/schedules`)
+- CLI: `agent watch list | remove`, `agent checkin show | set --every --days --hours [--no-discord-inbox] | off` (`off` and `--no-discord-inbox` clear pending Discord inbox messages)
+- Tables: `watches`, `checkin`, `inbox_pending`, `inbox_batches`
 
 ## Skills
 

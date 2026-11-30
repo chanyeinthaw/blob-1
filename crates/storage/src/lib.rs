@@ -486,6 +486,37 @@ pub struct Attachment {
     pub url: String,
 }
 
+/// One passively observed messenger message waiting for an inbox summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxMessage {
+    pub messenger: String,
+    pub guild_id: String,
+    pub channel_id: String,
+    pub location: String,
+    pub url: String,
+    pub message_id: String,
+    pub author: Person,
+    pub date: String,
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+}
+
+/// One channel's committed inbox summary plus every raw message it consumed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxBatch {
+    pub id: u64,
+    pub messenger: String,
+    pub channel_id: String,
+    pub location: String,
+    pub url: String,
+    pub message_count: usize,
+    pub first_date: String,
+    pub last_date: String,
+    pub summary: String,
+    pub messages: Vec<InboxMessage>,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quote {
     pub message: String,
@@ -677,6 +708,62 @@ pub fn render_missed(missed: &[Missed]) -> String {
         })
         .collect();
     format!("<missed>\n{items}</missed>\n")
+}
+
+/// Renders committed inbox batches as compact channel summaries inside a
+/// check-in. Message text in summaries is untrusted messenger content.
+pub fn render_inbox_section(messenger: &str, batches: &[InboxBatch]) -> String {
+    if batches.is_empty() {
+        return String::new();
+    }
+    let channels = batches
+        .iter()
+        .map(|batch| {
+            format!(
+                "<channel id=\"i{}\" where=\"{}\" messages=\"{}\" url=\"{}\">\n{}\n</channel>",
+                batch.id,
+                attribute(&batch.location),
+                batch.message_count,
+                attribute(&batch.url),
+                escape(&batch.summary)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "<inbox messenger=\"{}\">\n{channels}\n</inbox>",
+        attribute(messenger)
+    )
+}
+
+/// Renders one committed inbox batch with every raw message it consumed.
+/// `local` formats the stored RFC 3339 timestamps in the reader's timezone.
+pub fn render_inbox_batch(batch: &InboxBatch, local: impl Fn(&str) -> String) -> String {
+    let mut rendered = format!(
+        "{} ({} messages, {} – {})\nurl: {}\n\n",
+        batch.location,
+        batch.message_count,
+        local(&batch.first_date),
+        local(&batch.last_date),
+        batch.url
+    );
+    for message in &batch.messages {
+        rendered.push_str(&format!(
+            "<message author=\"{}\" author_name=\"{}\" id=\"{}\" date=\"{}\"{}>\n{}{}\n</message>\n",
+            attribute(&message.author.id),
+            attribute(&message.author.name),
+            attribute(&message.message_id),
+            attribute(&message.date),
+            if message.author.bot {
+                " bot=\"true\""
+            } else {
+                ""
+            },
+            render_attachments(&message.attachments),
+            escape(&message.text)
+        ));
+    }
+    rendered
 }
 
 pub fn render_input(meta: Option<&Meta>, i: u64, body: &str, time: Option<&str>) -> String {
@@ -1408,6 +1495,7 @@ pub struct Checkin {
     pub days: String,
     pub start_hour: u8,
     pub end_hour: u8,
+    pub discord_inbox: bool,
 }
 
 pub trait CheckinStore: Send + Sync {
@@ -1425,6 +1513,58 @@ impl<T: CheckinStore + ?Sized> CheckinStore for std::sync::Arc<T> {
     }
     fn clear_checkin(&self) -> Result<(), StoreError> {
         (**self).clear_checkin()
+    }
+}
+
+pub trait InboxStore: Send + Sync {
+    fn push_inbox_pending(&self, message: &InboxMessage) -> Result<(), StoreError>;
+    fn mark_inbox_seen(
+        &self,
+        messenger: &str,
+        channel_id: &str,
+        message_ids: &[&str],
+    ) -> Result<(), StoreError>;
+    fn list_inbox_pending(&self, messenger: &str) -> Result<Vec<InboxMessage>, StoreError>;
+    /// Atomically commits one summarized channel batch and removes only the
+    /// pending messages it consumed, so concurrent arrivals stay pending.
+    /// Returns `Ok(None)` without writing or deleting if any consumed message
+    /// was already marked seen or cleared concurrently.
+    fn commit_inbox_batch(
+        &self,
+        batch: &InboxBatch,
+        consumed_message_ids: &[&str],
+    ) -> Result<Option<u64>, StoreError>;
+    fn inbox_batch(&self, id: u64) -> Result<Option<InboxBatch>, StoreError>;
+    fn clear_inbox_pending(&self, messenger: &str) -> Result<(), StoreError>;
+}
+
+impl<T: InboxStore + ?Sized> InboxStore for std::sync::Arc<T> {
+    fn push_inbox_pending(&self, message: &InboxMessage) -> Result<(), StoreError> {
+        (**self).push_inbox_pending(message)
+    }
+    fn mark_inbox_seen(
+        &self,
+        messenger: &str,
+        channel_id: &str,
+        message_ids: &[&str],
+    ) -> Result<(), StoreError> {
+        (**self).mark_inbox_seen(messenger, channel_id, message_ids)
+    }
+    fn list_inbox_pending(&self, messenger: &str) -> Result<Vec<InboxMessage>, StoreError> {
+        (**self).list_inbox_pending(messenger)
+    }
+    fn commit_inbox_batch(
+        &self,
+        batch: &InboxBatch,
+        consumed_message_ids: &[&str],
+    ) -> Result<Option<u64>, StoreError> {
+        (**self).commit_inbox_batch(batch, consumed_message_ids)
+    }
+    fn inbox_batch(&self, id: u64) -> Result<Option<InboxBatch>, StoreError> {
+        (**self).inbox_batch(id)
+    }
+    fn clear_inbox_pending(&self, messenger: &str) -> Result<(), StoreError> {
+        (**self).clear_inbox_pending(messenger)
     }
 }
 

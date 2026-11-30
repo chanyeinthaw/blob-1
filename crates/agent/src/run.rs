@@ -7,8 +7,8 @@ use environment_local::LocalEnvironment;
 use harness::{ChatHarness, EnvironmentPaths, Models};
 use messenger::Messenger;
 use storage::{
-    Bot, BotStore, CallbackStore, ConfigStore, McpStore, MessengerStore, Provider, ReasoningLevel,
-    SkillStore, UsageEvent, UsageKind, UsageStore, DEFAULT_BOT_ID,
+    Bot, BotStore, CallbackStore, CheckinStore, ConfigStore, InboxStore, McpStore, MessengerStore,
+    Provider, ReasoningLevel, SkillStore, UsageEvent, UsageKind, UsageStore, DEFAULT_BOT_ID,
 };
 use storage_sqlite::SqliteStorage;
 use tokio::signal::unix::{signal, SignalKind};
@@ -1708,6 +1708,17 @@ async fn admit_approved(
             missed = missed.split_off(missed.len() - 10);
         }
     }
+    let place_channel_id = inbound
+        .place
+        .thread
+        .as_deref()
+        .unwrap_or(&inbound.place.channel);
+    let mut seen_ids = Vec::with_capacity(missed.len() + 1);
+    seen_ids.push(inbound.message.as_str());
+    seen_ids.extend(missed.iter().map(|message| message.message.as_str()));
+    if let Err(error) = store.mark_inbox_seen("discord", place_channel_id, &seen_ids) {
+        eprintln!("discord inbox: {error}");
+    }
     Ok(Some((
         inbound.text,
         storage::Meta::Message {
@@ -3119,6 +3130,10 @@ pub async fn serve_bot(
     });
     let harness = Arc::new(
         harness
+            .with_utility({
+                let models = models.clone();
+                move || models.current().ok().and_then(|current| current.utility)
+            })
             .with_messengers(messengers.clone())
             .with_schedule_gate({
                 let models = models.clone();
@@ -3220,6 +3235,19 @@ pub async fn serve_bot(
                 thread_store.clear_pending_thread_by_place("discord", parent, thread)
             {
                 eprintln!("{error}");
+            }
+        }));
+        let inbox_store = store.clone();
+        discord.set_on_message(Arc::new(move |msg: messenger::InboxMessage| {
+            if inbox_store
+                .checkin()
+                .ok()
+                .flatten()
+                .is_some_and(|c| c.discord_inbox)
+            {
+                if let Err(error) = inbox_store.push_inbox_pending(&msg) {
+                    eprintln!("discord inbox: {error}");
+                }
             }
         }));
     }

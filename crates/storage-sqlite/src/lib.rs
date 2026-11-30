@@ -10,6 +10,7 @@ mod bot;
 mod checkin;
 mod config;
 mod crypto;
+mod inbox;
 mod mcp;
 mod memory;
 mod messenger;
@@ -31,7 +32,33 @@ CREATE TABLE IF NOT EXISTS web_password (id INTEGER PRIMARY KEY CHECK (id = 1), 
 CREATE TABLE IF NOT EXISTS web_sessions (hash BLOB PRIMARY KEY, expires INTEGER NOT NULL, renewed INTEGER NOT NULL) STRICT;
 
 CREATE TABLE IF NOT EXISTS watches (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, to_dest INTEGER, reply TEXT, until INTEGER) STRICT;
-CREATE TABLE IF NOT EXISTS checkin (id INTEGER PRIMARY KEY CHECK (id = 1), every INTEGER NOT NULL, days TEXT NOT NULL, start_hour INTEGER NOT NULL, end_hour INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS checkin (id INTEGER PRIMARY KEY CHECK (id = 1), every INTEGER NOT NULL, days TEXT NOT NULL, start_hour INTEGER NOT NULL, end_hour INTEGER NOT NULL, discord_inbox INTEGER NOT NULL DEFAULT 1 CHECK (discord_inbox IN (0, 1))) STRICT;
+CREATE TABLE IF NOT EXISTS inbox_pending (
+    messenger TEXT NOT NULL,
+    guild_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    location TEXT NOT NULL,
+    url TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    author TEXT NOT NULL,
+    date TEXT NOT NULL,
+    text TEXT NOT NULL,
+    attachments TEXT NOT NULL,
+    UNIQUE (messenger, channel_id, message_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS inbox_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    messenger TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    location TEXT NOT NULL,
+    url TEXT NOT NULL,
+    message_count INTEGER NOT NULL,
+    first_date TEXT NOT NULL,
+    last_date TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    messages TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS clock (id INTEGER PRIMARY KEY CHECK (id = 1), timezone TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS home (id INTEGER PRIMARY KEY CHECK (id = 1), messenger TEXT NOT NULL, target TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS homes (messenger TEXT PRIMARY KEY, target TEXT NOT NULL) STRICT;
@@ -457,6 +484,7 @@ impl SqliteStorage {
         ensure_reply_modes_v2(&mut connection, &mut require_exclusive)?;
         ensure_unified_access(&mut connection, &mut require_exclusive)?;
         ensure_settings_auto_respond(&mut connection, &mut require_exclusive)?;
+        ensure_checkin_discord_inbox(&mut connection, &mut require_exclusive)?;
         ensure_bots_generation(&mut connection, &mut require_exclusive)?;
         ensure_bots_environment(&mut connection, &mut require_exclusive)?;
         ensure_bots_browser_profile(&mut connection, &mut require_exclusive)?;
@@ -1149,6 +1177,38 @@ fn ensure_settings_auto_respond(
     if !has_column(&tx)? {
         tx.execute_batch(
             "ALTER TABLE settings ADD COLUMN auto_respond INTEGER NOT NULL DEFAULT 1 CHECK (auto_respond IN (0, 1));",
+        )
+        .map_err(backend)?;
+    }
+    tx.commit().map_err(backend)?;
+    Ok(())
+}
+
+/// Adds `checkin.discord_inbox` (default `1` = enabled) to existing databases.
+fn ensure_checkin_discord_inbox(
+    connection: &mut Connection,
+    require_exclusive: &mut impl FnMut(&'static str) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    let has_column = |conn: &Connection| -> Result<bool, StoreError> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('checkin') WHERE name = 'discord_inbox')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(backend)
+    };
+    if has_column(connection)? {
+        return Ok(());
+    }
+    require_exclusive(
+        "this database needs an upgrade: restart blob-1 serve or run an exclusive command once",
+    )?;
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(backend)?;
+    if !has_column(&tx)? {
+        tx.execute_batch(
+            "ALTER TABLE checkin ADD COLUMN discord_inbox INTEGER NOT NULL DEFAULT 1 CHECK (discord_inbox IN (0, 1));",
         )
         .map_err(backend)?;
     }

@@ -110,6 +110,7 @@ const DEFAULT_CHECKIN: CheckinConfig = {
   days: ['mon', 'tue', 'wed', 'thu', 'fri'],
   startHour: 9,
   endHour: 22,
+  discordInbox: true,
 }
 
 function formatHour(hour: number): string {
@@ -834,10 +835,19 @@ function CheckinControls(props: CheckinControlsProps) {
           }}
         />
       </div>
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium text-muted-foreground">Discord inbox</span>
+        <Switch
+          aria-label="Discord inbox"
+          checked={config.discordInbox}
+          disabled={disabled}
+          onCheckedChange={discordInbox => update({ discordInbox })}
+        />
+      </div>
       <p className="text-xs text-muted-foreground">
-        {props.hasWatches && props.nextCheckin !== null
+        {(props.hasWatches || config.discordInbox) && props.nextCheckin !== null
           ? `Next · ${formatTimestamp(props.nextCheckin, props.timezone)}`
-          : 'Runs when watches exist'}
+          : 'Runs when watches or Discord inbox are on'}
       </p>
     </div>
   )

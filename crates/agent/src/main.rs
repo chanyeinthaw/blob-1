@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use storage::{
-    Checkin, CheckinStore, ConfigStore, McpStore, MessengerStore, ModelRef, Provider, ProviderApi,
-    ProviderId, ReasoningLevel, SkillStore,
+    Checkin, CheckinStore, ConfigStore, InboxStore, McpStore, MessengerStore, ModelRef, Provider,
+    ProviderApi, ProviderId, ReasoningLevel, SkillStore,
 };
 use storage_sqlite::{AppKey, SqliteStorage};
 
@@ -201,11 +201,13 @@ enum CheckinCommand {
         days: String,
         #[arg(long)]
         hours: String,
+        #[arg(long)]
+        no_discord_inbox: bool,
     },
     Off,
 }
 
-fn parse_checkin(every: &str, days: String, hours: &str) -> Result<Checkin> {
+fn parse_checkin(every: &str, days: String, hours: &str, discord_inbox: bool) -> Result<Checkin> {
     let (number, multiplier) = [("m", 60_i64), ("h", 3600), ("d", 86400)]
         .into_iter()
         .find_map(|(unit, seconds)| every.strip_suffix(unit).map(|number| (number, seconds)))
@@ -242,6 +244,7 @@ fn parse_checkin(every: &str, days: String, hours: &str) -> Result<Checkin> {
         days,
         start_hour,
         end_hour,
+        discord_inbox,
     })
 }
 
@@ -821,15 +824,31 @@ async fn main() -> Result<()> {
             match command {
                 CheckinCommand::Show => match store.checkin()? {
                     Some(c) => println!(
-                        "every {}s days {} hours {:02}-{:02}",
-                        c.every, c.days, c.start_hour, c.end_hour
+                        "every {}s days {} hours {:02}-{:02} discord-inbox {}",
+                        c.every,
+                        c.days,
+                        c.start_hour,
+                        c.end_hour,
+                        if c.discord_inbox { "on" } else { "off" }
                     ),
                     None => println!("off"),
                 },
-                CheckinCommand::Set { every, days, hours } => {
-                    store.set_checkin(&parse_checkin(&every, days, &hours)?)?
+                CheckinCommand::Set {
+                    every,
+                    days,
+                    hours,
+                    no_discord_inbox,
+                } => {
+                    let checkin = parse_checkin(&every, days, &hours, !no_discord_inbox)?;
+                    store.set_checkin(&checkin)?;
+                    if !checkin.discord_inbox {
+                        store.clear_inbox_pending("discord")?;
+                    }
                 }
-                CheckinCommand::Off => store.clear_checkin()?,
+                CheckinCommand::Off => {
+                    store.clear_checkin()?;
+                    store.clear_inbox_pending("discord")?;
+                }
             }
             Ok(())
         }

@@ -6,7 +6,10 @@ use tokio::sync::{mpsc, watch};
 use twilight_gateway::{Event, EventTypeFlags, Intents, Shard, ShardId, ShardState, StreamExt};
 use twilight_model::{
     channel::{message::MessageType, Message},
-    id::{marker::ChannelMarker, Id},
+    id::{
+        marker::{ChannelMarker, GuildMarker},
+        Id,
+    },
 };
 
 #[derive(Clone)]
@@ -31,6 +34,40 @@ fn cache_channel(
             parent,
         },
     );
+}
+
+/// Formats an inbox location entirely from gateway caches; unresolved pieces
+/// fall back to the channel id rather than causing a REST lookup.
+fn inbox_location(
+    guild_id: Option<Id<GuildMarker>>,
+    channel_id: Id<ChannelMarker>,
+    guilds: &HashMap<Id<GuildMarker>, String>,
+    channels: &HashMap<Id<ChannelMarker>, CachedChannel>,
+) -> String {
+    let fallback = || format!("#{channel_id}");
+    let Some(guild_id) = guild_id else {
+        return "DM".into();
+    };
+    let Some(guild) = guilds.get(&guild_id) else {
+        return fallback();
+    };
+    let Some(channel) = channels.get(&channel_id) else {
+        return fallback();
+    };
+    match channel.parent {
+        Some(parent) => {
+            let Some(parent) = channels.get(&parent) else {
+                return fallback();
+            };
+            if parent.name.is_empty() || channel.name.is_empty() {
+                fallback()
+            } else {
+                format!("{guild} / #{} › {}", parent.name, channel.name)
+            }
+        }
+        None if channel.name.is_empty() => fallback(),
+        None => format!("{guild} / #{}", channel.name),
+    }
 }
 
 async fn quote(inner: &Inner, message: &Message) -> Option<Quote> {
@@ -103,6 +140,7 @@ async fn run(
     let mut shard = Shard::new(ShardId::ONE, inner.token.clone(), intents);
     let mut bot = None;
     let mut known_channels: HashMap<Id<ChannelMarker>, CachedChannel> = HashMap::new();
+    let mut known_guilds: HashMap<Id<GuildMarker>, String> = HashMap::new();
     loop {
         let event = tokio::select! {
             _ = tx.closed() => return Outcome::Exit,
@@ -146,10 +184,14 @@ async fn run(
                 if let twilight_model::gateway::payload::incoming::GuildCreate::Available(guild) =
                     *guild
                 {
+                    known_guilds.insert(guild.id, guild.name.clone());
                     for ch in guild.channels.iter().chain(guild.threads.iter()) {
                         cache_channel(discord, &mut known_channels, ch);
                     }
                 }
+            }
+            Some(Ok(Event::GuildUpdate(guild))) => {
+                known_guilds.insert(guild.id, guild.name.clone());
             }
             Some(Ok(Event::ChannelCreate(ch))) => cache_channel(discord, &mut known_channels, &ch),
             Some(Ok(Event::ChannelUpdate(ch))) => cache_channel(discord, &mut known_channels, &ch),
@@ -198,6 +240,31 @@ async fn run(
                 let author_id = message.author.id.to_string();
                 let guild_id = message.guild_id.map(|id| id.to_string());
                 let channel_id = message.channel_id.to_string();
+                if matches!(message.kind, MessageType::Regular | MessageType::Reply) {
+                    let location = inbox_location(
+                        message.guild_id,
+                        message.channel_id,
+                        &known_guilds,
+                        &known_channels,
+                    );
+                    let observed = messenger::InboxMessage {
+                        messenger: "discord".into(),
+                        guild_id: guild_id.clone().unwrap_or_default(),
+                        channel_id: channel_id.clone(),
+                        location,
+                        url: format!(
+                            "https://discord.com/channels/{}/{}",
+                            guild_id.as_deref().unwrap_or("@me"),
+                            channel_id
+                        ),
+                        message_id: message.id.to_string(),
+                        author: person(&message.author),
+                        date: message.timestamp.iso_8601().to_string(),
+                        text: message.content.clone(),
+                        attachments: attachments(&message.attachments),
+                    };
+                    discord.notify_message(observed);
+                }
                 let pre_filter = discord.pre_filter();
                 let cached = (!dm)
                     .then(|| known_channels.get(&message.channel_id).cloned())
