@@ -35,6 +35,14 @@ pub const READ: ToolSpec = ToolSpec {
     ),
 };
 
+pub const LIST: ToolSpec = ToolSpec {
+    name: Cow::Borrowed("secrets"),
+    description: Cow::Borrowed(
+        "List the names of stored secrets for this bot (never returns secret values).",
+    ),
+    input_schema: Cow::Borrowed(r#"{"type":"object","properties":{}}"#),
+};
+
 #[derive(Deserialize)]
 struct RequestArgs {
     name: String,
@@ -57,6 +65,24 @@ pub struct SecretTools {
 impl SecretTools {
     pub fn new(secrets: Arc<dyn SecretStore>, config: Arc<dyn ConfigStore>) -> Self {
         Self { secrets, config }
+    }
+
+    /// `secrets`: lists secret names and update times, never their values.
+    pub fn list(&self) -> Result<String, Error> {
+        let secrets = self.secrets.secrets()?;
+        if secrets.is_empty() {
+            return Ok("no secrets stored".into());
+        }
+        Ok(secrets
+            .into_iter()
+            .map(|secret| {
+                let updated = chrono::DateTime::from_timestamp(secret.updated_at, 0)
+                    .map(|time| time.to_rfc3339())
+                    .unwrap_or_else(|| secret.updated_at.to_string());
+                format!("{} (updated {updated})", secret.name)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"))
     }
 
     /// `request_secret`: opens a one-time request and returns its link.

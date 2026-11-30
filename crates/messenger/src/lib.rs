@@ -69,6 +69,16 @@ pub struct Fetched {
     pub attachments: Vec<Attachment>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelInfo {
+    pub id: String,
+    pub name: String,
+    pub server: String,
+    pub guild_id: String,
+    pub thread: bool,
+    pub url: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MessengerError {
     #[error("not supported: {0}")]
@@ -133,6 +143,11 @@ pub trait Lookup: Send + Sync {
     fn parse_place(&self, _value: &str) -> Option<Place> {
         None
     }
+    /// Resolves a place (such as one parsed from a channel/thread URL) into a
+    /// thread `Place` if it refers to a thread; `Ok(None)` if it is not a thread.
+    async fn resolve_thread_place(&self, place: &Place) -> Result<Option<Place>, MessengerError> {
+        Ok(place.thread.is_some().then(|| place.clone()))
+    }
     async fn history(
         &self,
         place: &Place,
@@ -150,6 +165,15 @@ pub trait Lookup: Send + Sync {
         scope: &Scope,
         query: Option<&str>,
     ) -> Result<Vec<Person>, MessengerError>;
+    async fn channels(
+        &self,
+        _server: Option<&str>,
+        _query: Option<&str>,
+    ) -> Result<Vec<ChannelInfo>, MessengerError> {
+        Err(MessengerError::Unsupported(
+            "channel listing is not supported".into(),
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +191,26 @@ pub trait Messenger: Lookup {
     async fn react(&self, place: &Place, message: &str, mark: Mark) -> Result<(), MessengerError>;
     async fn unreact(&self, place: &Place, message: &str, mark: Mark)
         -> Result<(), MessengerError>;
+    async fn react_emoji(
+        &self,
+        _place: &Place,
+        _message: &str,
+        _emoji: &str,
+    ) -> Result<(), MessengerError> {
+        Err(MessengerError::Unsupported(
+            "emoji reactions are not supported".into(),
+        ))
+    }
+    async fn unreact_emoji(
+        &self,
+        _place: &Place,
+        _message: &str,
+        _emoji: &str,
+    ) -> Result<(), MessengerError> {
+        Err(MessengerError::Unsupported(
+            "emoji reactions are not supported".into(),
+        ))
+    }
     async fn typing(&self, place: &Place) -> Result<(), MessengerError>;
     async fn send(&self, outbound: Outbound) -> Result<Sent, MessengerError>;
     async fn rename(&self, place: &Place, name: &str) -> Result<(), MessengerError>;

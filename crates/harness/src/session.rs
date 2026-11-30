@@ -109,6 +109,8 @@ pub struct SessionHarness<L, E, S> {
     share_tools: Option<crate::ShareTools>,
     callback_tools: Option<crate::CallbackTools>,
     secret_tools: Option<crate::SecretTools>,
+    webhook_tools: Option<crate::WebhookTools>,
+    skill_manage_tools: Option<crate::SkillManageTools>,
     browser_tools: Option<crate::BrowserTools>,
     mcp_tools: Option<Arc<SessionTools>>,
     skill_modes: Option<SkillModes>,
@@ -135,6 +137,8 @@ where
             share_tools: None,
             callback_tools: None,
             secret_tools: None,
+            webhook_tools: None,
+            skill_manage_tools: None,
             browser_tools: None,
             mcp_tools: None,
             skill_modes: None,
@@ -165,6 +169,16 @@ where
 
     pub fn with_secret_tools(mut self, tools: crate::SecretTools) -> Self {
         self.secret_tools = Some(tools);
+        self
+    }
+
+    pub fn with_webhook_tools(mut self, tools: crate::WebhookTools) -> Self {
+        self.webhook_tools = Some(tools);
+        self
+    }
+
+    pub fn with_skill_manage_tools(mut self, tools: crate::SkillManageTools) -> Self {
+        self.skill_manage_tools = Some(tools);
         self
     }
 
@@ -253,7 +267,12 @@ where
             .browser_tools
             .as_ref()
             .is_some_and(crate::BrowserTools::enabled);
-        let system = prompt::build(&self.paths.workspace, &skills, &mcp_servers, browser_enabled);
+        let system = prompt::build(
+            &self.paths.workspace,
+            &skills,
+            &mcp_servers,
+            browser_enabled,
+        );
         let system = if self.memory_tools.is_some() {
             format!("{}\n\n{}", prompt::SUB_PROMPT, system)
         } else {
@@ -276,6 +295,13 @@ where
         if self.secret_tools.is_some() {
             tools.push(crate::secret::REQUEST);
             tools.push(crate::secret::READ);
+            tools.push(crate::secret::LIST);
+        }
+        if self.webhook_tools.is_some() {
+            tools.push(crate::webhook::TOOL);
+        }
+        if self.skill_manage_tools.is_some() {
+            tools.push(crate::skill_manage::TOOL);
         }
         if let Some(browser) = &self.browser_tools {
             tools.extend(browser.specs());
@@ -412,7 +438,7 @@ where
                 } else if let Some(lookup) = self.lookup_tools.as_ref().filter(|_| {
                     matches!(
                         call.name.as_str(),
-                        "message" | "history" | "search" | "participants"
+                        "message" | "history" | "search" | "participants" | "channels"
                     )
                 }) {
                     lookup
@@ -426,10 +452,8 @@ where
                             }
                         })
                         .map_err(|e| e.to_string())
-                } else if let Some(share) = self
-                    .share_tools
-                    .as_ref()
-                    .filter(|_| call.name == "share")
+                } else if let Some(share) =
+                    self.share_tools.as_ref().filter(|_| call.name == "share")
                 {
                     share.execute(&call.arguments).map_err(|e| e.to_string())
                 } else if let Some(callback) = self
@@ -441,16 +465,33 @@ where
                 } else if let Some(secrets) = self
                     .secret_tools
                     .as_ref()
-                    .filter(|_| matches!(call.name.as_str(), "request_secret" | "secret"))
+                    .filter(|_| matches!(call.name.as_str(), "request_secret" | "secret" | "secrets"))
                 {
                     if call.name == "secret" {
                         secrets
                             .read(&self.environment, &call.arguments)
                             .await
                             .map_err(|e| e.to_string())
+                    } else if call.name == "secrets" {
+                        secrets.list().map_err(|e| e.to_string())
                     } else {
                         secrets.request(&call.arguments).map_err(|e| e.to_string())
                     }
+                } else if let Some(webhooks) = self
+                    .webhook_tools
+                    .as_ref()
+                    .filter(|_| call.name == "webhook")
+                {
+                    webhooks.execute(&call.arguments).map_err(|e| e.to_string())
+                } else if let Some(skill_manage) = self
+                    .skill_manage_tools
+                    .as_ref()
+                    .filter(|_| call.name == "manage_skills")
+                {
+                    skill_manage
+                        .execute(&call.arguments)
+                        .await
+                        .map_err(|e| e.to_string())
                 } else if let Some(browser) = self
                     .browser_tools
                     .as_ref()

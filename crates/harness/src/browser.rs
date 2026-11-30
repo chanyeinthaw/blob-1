@@ -28,6 +28,8 @@ pub trait BrowserBackend: Send + Sync {
     ) -> Result<Reply, String>;
     /// Runs one companion request for `owner` (the task session id).
     async fn execute(&self, owner: &str, request: Request) -> Result<Reply, String>;
+    /// Promotes a task-owned tab into a persistent kept tab leased to `owner`.
+    async fn keep_tab(&self, owner: &str, tab: &str) -> Result<String, String>;
     /// Ends `owner`'s browser use: closes its task tabs and releases kept-tab leases.
     async fn close_owner(&self, owner: &str);
     /// The task's own tabs plus its bot's kept tabs.
@@ -119,6 +121,11 @@ impl BrowserTools {
                     page_text(&page)
                 )))
             }
+            "browser_keep" => {
+                let args: TabArgs = parse(arguments)?;
+                let message = self.backend.keep_tab(owner, &args.tab).await?;
+                Ok(BrowserOutcome::text(message))
+            }
             "browser_navigate" => {
                 let args: NavigateArgs = parse(arguments)?;
                 let reply = self
@@ -135,6 +142,25 @@ impl BrowserTools {
                     return Err(unexpected("browser_navigate"));
                 };
                 Ok(BrowserOutcome::text(page_text(&page)))
+            }
+            "browser_nav" => {
+                let args: NavArgs = parse(arguments)?;
+                let expression = match args.action.as_str() {
+                    "back" => "history.back()",
+                    "forward" => "history.forward()",
+                    "reload" => "location.reload()",
+                    action => return Err(format!("unknown browser navigation '{action}'")),
+                };
+                self.backend
+                    .execute(
+                        owner,
+                        Request::Evaluate {
+                            tab: args.tab,
+                            expression: expression.into(),
+                        },
+                    )
+                    .await?;
+                Ok(BrowserOutcome::text(format!("navigated {}", args.action)))
             }
             "browser_snapshot" => {
                 let args: TabArgs = parse(arguments)?;
@@ -171,7 +197,9 @@ impl BrowserTools {
                                 value
                             }
                             _ => {
-                                return Err("type requires exactly one of 'text' or 'secret'".into());
+                                return Err(
+                                    "type requires exactly one of 'text' or 'secret'".into()
+                                );
                             }
                         };
                         Action::Type {
@@ -325,6 +353,13 @@ struct NavigateArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct NavArgs {
+    tab: String,
+    action: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TabArgs {
     tab: String,
 }
@@ -369,12 +404,30 @@ const TOOLS: &[ToolSpec] = &[
         ),
     },
     ToolSpec {
+        name: Cow::Borrowed("browser_keep"),
+        description: Cow::Borrowed(
+            "Promote one of this task's own tabs to a kept tab that stays open after the task ends. Use it when a flow reaches a login, 2FA, captcha, or payment page a person or later task must finish.",
+        ),
+        input_schema: Cow::Borrowed(
+            r#"{"type":"object","properties":{"tab":{"type":"string"}},"required":["tab"]}"#,
+        ),
+    },
+    ToolSpec {
         name: Cow::Borrowed("browser_navigate"),
         description: Cow::Borrowed(
             "Load a URL in a tab you can use and wait for the page to finish loading.",
         ),
         input_schema: Cow::Borrowed(
             r#"{"type":"object","properties":{"tab":{"type":"string"},"url":{"type":"string"}},"required":["tab","url"]}"#,
+        ),
+    },
+    ToolSpec {
+        name: Cow::Borrowed("browser_nav"),
+        description: Cow::Borrowed(
+            "Navigate a tab's browser history back or forward, or reload the page.",
+        ),
+        input_schema: Cow::Borrowed(
+            r#"{"type":"object","properties":{"tab":{"type":"string"},"action":{"type":"string","enum":["back","forward","reload"]}},"required":["tab","action"]}"#,
         ),
     },
     ToolSpec {

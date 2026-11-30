@@ -550,24 +550,31 @@ impl Browser {
         self.tab_view(bot_id, socket, &tab)
     }
 
-    /// Turns a task tab into a kept tab. The owning task keeps a lease so it
-    /// can finish the work it already started on the page.
-    pub async fn keep_tab(
+    /// Converts a task tab into a kept tab and returns the page url. When
+    /// `owner` is given, the tab must belong to that task owner. The owning
+    /// task keeps a lease so it can finish the work it already started on
+    /// the page.
+    async fn convert_to_kept(
         &self,
         bot_id: &str,
-        socket: SocketId,
         tab: &str,
-    ) -> Result<BrowserTab, String> {
+        owner: Option<&str>,
+    ) -> Result<String, String> {
         let _guard = self.inner.kept_lock.lock().await;
-        let (profile, page, owner) = {
+        let (profile, page, tab_owner) = {
             let tabs = self.inner.tabs.lock().expect("browser tabs mutex poisoned");
             let state = tabs
                 .get(tab)
                 .filter(|state| state.bot_id == bot_id)
                 .ok_or_else(|| format!("unknown tab '{tab}'"))?;
             match &state.kind {
-                TabKind::Task { owner } => {
-                    (state.profile.clone(), state.page.clone(), owner.clone())
+                TabKind::Task { owner: tab_owner } => {
+                    if let Some(owner) = owner {
+                        if tab_owner != owner {
+                            return Err("tab belongs to another task".into());
+                        }
+                    }
+                    (state.profile.clone(), state.page.clone(), tab_owner.clone())
                 }
                 TabKind::Kept { .. } => return Err("tab is already kept".into()),
             }
@@ -598,7 +605,7 @@ impl Browser {
                 .closing_owners
                 .lock()
                 .expect("browser closing mutex poisoned");
-            if closing.contains(&owner) {
+            if closing.contains(&tab_owner) {
                 let _ = self.inner.store.remove_browser_kept_tab(&row.id);
                 return Err("the tab's owning task is ending; open a kept tab instead".into());
             }
@@ -614,10 +621,34 @@ impl Browser {
             state.kind = TabKind::Kept {
                 kept_id: row.id.clone(),
             };
-            state.lease = Some(owner);
+            state.lease = Some(tab_owner);
         }
         self.push_change(bot_id);
+        Ok(page.url)
+    }
+
+    /// Turns a task tab into a kept tab. The owning task keeps a lease so it
+    /// can finish the work it already started on the page.
+    pub async fn keep_tab(
+        &self,
+        bot_id: &str,
+        socket: SocketId,
+        tab: &str,
+    ) -> Result<BrowserTab, String> {
+        self.convert_to_kept(bot_id, tab, None).await?;
         self.tab_view(bot_id, socket, tab)
+    }
+
+    /// Turns a task's own tab into a kept tab, for the task's browser_keep
+    /// tool. Returns a short confirmation for the task to report.
+    pub async fn keep_task_tab(
+        &self,
+        bot_id: &str,
+        owner: &str,
+        tab: &str,
+    ) -> Result<String, String> {
+        let url = self.convert_to_kept(bot_id, tab, Some(owner)).await?;
+        Ok(format!("kept tab {tab} ({url})"))
     }
 
     /// Runs one task request, enforcing task ownership, kept-tab leases, and
@@ -2148,6 +2179,12 @@ impl harness::browser::BrowserBackend for BotBrowser {
     async fn execute(&self, owner: &str, request: Request) -> Result<Reply, String> {
         self.browser
             .execute_task(&self.bot_id, owner, request)
+            .await
+    }
+
+    async fn keep_tab(&self, owner: &str, tab: &str) -> Result<String, String> {
+        self.browser
+            .keep_task_tab(&self.bot_id, owner, tab)
             .await
     }
 

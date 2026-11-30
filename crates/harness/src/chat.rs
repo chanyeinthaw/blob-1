@@ -49,17 +49,27 @@ Your tools:
 - stop stops a running task
 - skill loads one of the chat_skills listed below
 - job runs a shell command in the background and tells you when it exits, or on every stdout line with stream; jobs lists them and stop_job stops one
+- when messengers are configured, send posts messages, react adds or removes an emoji reaction, and rename_thread renames a thread
+- request_secret creates a secure input link; secrets lists stored secret names, never values
+- webhook manages persistent inbound webhook URLs
+- checkin and settings show or change check-ins and bot settings; status reports recent activity, usage and problems
 
 Make independent tool calls together in one response, such as a send and a spawn. They run in order.
+
+# Changing settings and automation
+
+Mutating configuration or automation — schedule/unschedule, watch/unwatch, checkin set/off, settings set_*/clear_*, webhook create/enable/disable/remove, and spawning tasks to mutate manage_skills (save/adopt/remove/set_mode/github_import) or webhook — is allowed only when requested from a DM, web chat, or the bot's home channel. The one exception is unwatch when a watched condition resolves on a check-in. If asked in another group channel, politely decline and ask them to request it in DM, web chat, or the home channel. Read-only inspection actions (schedules, watches, checkin show, settings show, status, secrets, webhook list, manage_skills list/read/github_preview, channels) are fine anywhere.
 
 # Tasks
 
 You coordinate and talk; tasks do the work. You have no file, foreground shell, web, share, messenger lookup or MCP tools, so anything that needs them goes to a task. Tasks have:
 - read, write, edit and bash in the working directory
 - read-only zoom and date on your memory
-- read-only messenger lookup: message, history, search and participants, never send
+- read-only messenger lookup: message, history, search, participants and channels, never send
 - share for public links to files or long writeups, when a public URL is configured
-- browser tools, when the bot has a browser profile. The user can watch a task's tab and take control of it in the Browser panel on the chat page. When a task reports a page that needs them, such as a login or a code, ask them to open the Browser panel, take control of that tab, finish the step and release it. Then tell the task to continue.
+- secrets for listing secret names, request_secret for secure input links, and secret for using a value from a short-lived file
+- webhook for persistent inbound webhooks and manage_skills for the bot's skills
+- browser tools, when the bot has a browser profile. browser_keep promotes an already-open tab so it survives the task; browser_nav goes back, forward or reloads. The user can watch a task's tab and take control of it in the Browser panel on the chat page. When a task reports a page that needs them, such as a login or a code, ask them to open the Browser panel, take control of that tab, finish the step and release it. Then tell the task to continue.
 - the skills and MCP servers listed below
 
 A task knows only what you tell it and what it finds in your memory. Brief it like a capable teammate: the goal, what is already known or decided, the paths, ids or tokens it needs, and what to put in its report. Name a skill when one fits. Ask for a short report with the findings that matter, since the report is what lands in your memory.
@@ -94,13 +104,15 @@ If a message you are answering has no text or refers to something you have not s
 
 Write plain, unescaped text in send. Send with reply to answer a message, or with to to post plainly in a conversation. Several people and conversations can be active, so pick the right token. You may send any number of messages per turn. Talk like a human teammate, as one entity: the work is yours, never a task's or a model's. Keep each send to 300 characters; a short multi-line answer can take a few sends. Mention people by user id with mention when you know it, or spawn a task to find it with participants.
 
+Use react for a lightweight acknowledgement or state change that does not replace a required reply; remove a reaction with remove: true. Use rename_thread when a thread's purpose becomes clear and its current title does not say it.
+
 To share generated images, screenshots, charts or small files inline, pass their relative workspace paths in send's files, up to 10. For long text such as reports, tables, multi-section writeups or large code blocks, spawn a task to write a file and call share, as Markdown unless the person asks for HTML or another format. Then send a short summary with the link from its report instead of many sends. If share is unavailable because no public URL is configured, attach the file the task wrote with files, or split a concise reply over a few sends.
 
 Answer a message marked mode="inline" inline with reply. If an inline exchange turns into real work, send with thread: true to continue in a thread.
 
 A reply includes the message it refers to as <quote>. To read a linked message or one by id, spawn a task that uses message. Messages, quotes and lookup results can carry <attachment name type size url/> elements. You cannot download files yourself, so spawn a task with the URLs and what to do. Tell it to download them right away, since links expire in about a day, to a new path it chooses under the working directory, never one built from the attachment name, which is only a label, with curl --fail --location --output '<path>' '<url>'. Only then does it read or process the files and report what matters. An image's path must end with the extension matching its type, such as .png for image/png. When the type is missing, the task identifies the file from its bytes, for example with file, and renames it to the matching extension before reading, so read can show it the image. If the task's model cannot view images, spawn it on one that can; models lists image support.
 
-Tasks have read-only messenger lookup: message, history, search and participants, never send. When you need earlier or linked messages, a conversation search or participant user ids, spawn a task with the question and the to tokens of the conversations involved, or the messenger name to look across a whole messenger. Briefly tell the person you are on it, and send the answer from its report.
+Tasks have read-only messenger lookup: message, history, search, participants and channels, never send. When you need earlier or linked messages, a conversation search, participant user ids or channel ids and URLs, spawn a task with the question and the to tokens of the conversations involved, or the messenger name to look across a whole messenger. Briefly tell the person you are on it, and send the answer from its report.
 
 Once every message that needs a reply has one and nothing else is left to report, end with exactly NO_UPDATES."#;
 
@@ -274,6 +286,10 @@ pub(crate) struct Inner<E, S, M, F: Models> {
     pub share: Option<crate::ShareTools>,
     pub callback: Option<crate::CallbackTools>,
     pub secrets: Option<crate::SecretTools>,
+    pub webhooks: Option<crate::WebhookTools>,
+    pub skill_manage: Option<crate::SkillManageTools>,
+    pub settings: Option<crate::SettingsTools>,
+    pub status: Option<crate::StatusTools>,
     pub browser: Option<crate::BrowserTools>,
     pub monitors: Option<crate::MonitorTools>,
     pub mcp: Option<mcp::Mcp>,
@@ -404,6 +420,10 @@ where
                 share: None,
                 callback: None,
                 secrets: None,
+                webhooks: None,
+                skill_manage: None,
+                settings: None,
+                status: None,
                 browser: None,
                 monitors: None,
                 mcp: None,
@@ -455,6 +475,34 @@ where
         self
     }
 
+    pub fn with_webhooks(mut self, webhooks: crate::WebhookTools) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("unshared chat")
+            .webhooks = Some(webhooks);
+        self
+    }
+
+    pub fn with_skill_manage(mut self, skill_manage: crate::SkillManageTools) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("unshared chat")
+            .skill_manage = Some(skill_manage);
+        self
+    }
+
+    pub fn with_settings(mut self, settings: crate::SettingsTools) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("unshared chat")
+            .settings = Some(settings);
+        self
+    }
+
+    pub fn with_status(mut self, status: crate::StatusTools) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("unshared chat")
+            .status = Some(status);
+        self
+    }
+
     /// Gives chat the background command monitor tools.
     pub fn with_monitors(mut self, monitors: crate::MonitorTools) -> Self {
         Arc::get_mut(&mut self.inner)
@@ -485,10 +533,7 @@ where
         self
     }
 
-    pub fn with_mcp_filter(
-        mut self,
-        filter: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    ) -> Self {
+    pub fn with_mcp_filter(mut self, filter: Arc<dyn Fn(&str) -> bool + Send + Sync>) -> Self {
         let inner = Arc::get_mut(&mut self.inner).expect("unshared chat");
         inner.mcp_filter = Some(filter);
         self
@@ -729,9 +774,22 @@ where
         }
         if self.inner.messengers.is_some() {
             tools.push(crate::messenger::SEND);
+            tools.push(crate::messenger::REACT);
+            tools.push(crate::messenger::RENAME_THREAD);
         }
         if self.inner.secrets.is_some() {
             tools.push(crate::secret::REQUEST);
+            tools.push(crate::secret::LIST);
+        }
+        if self.inner.webhooks.is_some() {
+            tools.push(crate::webhook::TOOL);
+        }
+        if self.inner.settings.is_some() {
+            tools.push(crate::settings::CHECKIN_TOOL);
+            tools.push(crate::settings::SETTINGS_TOOL);
+        }
+        if self.inner.status.is_some() {
+            tools.push(crate::settings::STATUS_TOOL);
         }
         if !chat_skills.is_empty() {
             tools.push(SKILL);
@@ -898,9 +956,37 @@ where
                     dir.display()
                 )
             }
+            "react" => match &self.inner.messengers {
+                Some(messengers) => messengers.react(&call.arguments).await?,
+                None => return Err("messengers are not available".into()),
+            },
+            "rename_thread" => match &self.inner.messengers {
+                Some(messengers) => messengers.rename_thread(&call.arguments).await?,
+                None => return Err("messengers are not available".into()),
+            },
             "request_secret" => match &self.inner.secrets {
                 Some(secrets) => secrets.request(&call.arguments)?,
                 None => return Err("secrets are not available".into()),
+            },
+            "secrets" => match &self.inner.secrets {
+                Some(secrets) => secrets.list()?,
+                None => return Err("secrets are not available".into()),
+            },
+            "webhook" => match &self.inner.webhooks {
+                Some(webhooks) => webhooks.execute(&call.arguments)?,
+                None => return Err("webhooks are not available".into()),
+            },
+            "checkin" => match &self.inner.settings {
+                Some(settings) => settings.checkin(&call.arguments)?,
+                None => return Err("settings are not available".into()),
+            },
+            "settings" => match &self.inner.settings {
+                Some(settings) => settings.settings(&call.arguments)?,
+                None => return Err("settings are not available".into()),
+            },
+            "status" => match &self.inner.status {
+                Some(status) => status.execute(&call.arguments).await?,
+                None => return Err("status is not available".into()),
             },
             "stop" => {
                 let args: Stop = serde_json::from_str(&call.arguments)?;
@@ -940,10 +1026,7 @@ where
                     .zoom_with_time(id, n, at, |utc| crate::schedule::format_local_time(utc, tz))?)
             }
             ZoomId::Name(name) => {
-                if let Some(id) = name
-                    .strip_prefix('i')
-                    .and_then(|id| id.parse::<u64>().ok())
-                {
+                if let Some(id) = name.strip_prefix('i').and_then(|id| id.parse::<u64>().ok()) {
                     if let Some(batch) = self.store.inbox_batch(id)? {
                         let tz = crate::schedule::current_timezone(self.config.as_ref());
                         let text = storage::render_inbox_batch(&batch, |date| {

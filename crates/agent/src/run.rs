@@ -877,6 +877,357 @@ async fn sync_skills(
     Ok(())
 }
 
+/// Biggest total size of the files a `manage_skills save` may pack; the
+/// base64 archive must also fit one bash reply, so folders near this fail
+/// earlier with a size error.
+const MAX_SKILL_SAVE_BYTES: u64 = 32 << 20;
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Reads a workspace-relative folder as skill files through the bot's own
+/// environment — a remote machine's folder never touches the primary's disk.
+/// The folder crosses the bash tool as a gzipped tar in base64, so much
+/// beyond ~100KB of compressed text no longer fits one reply.
+async fn read_workspace_folder(
+    environment: &Arc<dyn environment::Environment>,
+    path: &str,
+) -> std::result::Result<Vec<storage::SkillFile>, String> {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err("path must be a workspace-relative folder without ..".into());
+    }
+    let quoted = shell_quote(path);
+    let command = format!(
+        "out=$(tar -czf - -C {quoted} . 2>/dev/null | base64 | tr -d '\\n'); if [ -n \"$out\" ]; then printf 'ok:%s' \"$out\"; else printf 'error\\n'; fi"
+    );
+    let result = environment
+        .execute(environment::ToolCall {
+            id: "manage_skills-save".into(),
+            input: environment::ToolInput::Bash {
+                command,
+                timeout: Some(30.0),
+            },
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    let body = result.content.trim();
+    let Some(encoded) = body.strip_prefix("ok:") else {
+        return Err(format!("could not read '{path}': missing or not a folder"));
+    };
+    use base64::Engine as _;
+    let archive = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| format!("'{path}' is too large to save as a skill"))?;
+    let archive = tokio::task::spawn_blocking(move || unpack_skill_archive(&archive))
+        .await
+        .map_err(|error| error.to_string())??;
+    Ok(archive)
+}
+
+fn unpack_skill_archive(archive: &[u8]) -> std::result::Result<Vec<storage::SkillFile>, String> {
+    use std::io::Read as _;
+    let too_large = || "skill folder is too large to save".to_owned();
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    let mut files = Vec::new();
+    let mut kept = 0u64;
+    let entries = tar.entries().map_err(|_| too_large())?;
+    for entry in entries {
+        let mut entry = entry.map_err(|error| error.to_string())?;
+        let raw = entry
+            .path()
+            .map_err(|error| error.to_string())?
+            .to_string_lossy()
+            .into_owned();
+        let path = raw
+            .strip_prefix("./")
+            .unwrap_or(&raw)
+            .trim_end_matches('/')
+            .to_owned();
+        if path.is_empty() {
+            continue;
+        }
+        match entry.header().entry_type() {
+            tar::EntryType::Regular => {}
+            tar::EntryType::Directory
+            | tar::EntryType::XGlobalHeader
+            | tar::EntryType::XHeader => continue,
+            // GNU tar's long-name metadata entries look like regular files
+            // under a PaxHeaders folder; they carry paths, not content.
+            _ if path.contains("/PaxHeaders/") || path.starts_with("PaxHeaders/") => continue,
+            _ => {
+                return Err(
+                    format!("{path} is a link or special file; skills must be plain files")
+                )
+            }
+        }
+        kept += entry.size();
+        if kept > MAX_SKILL_SAVE_BYTES {
+            return Err(too_large());
+        }
+        let executable = entry.header().mode().unwrap_or(0o644) & 0o111 != 0;
+        let mut content = Vec::new();
+        entry
+            .read_to_end(&mut content)
+            .map_err(|error| error.to_string())?;
+        files.push(storage::SkillFile {
+            path,
+            mode: if executable { 0o755 } else { 0o644 },
+            content,
+        });
+    }
+    Ok(files)
+}
+
+fn format_skills(skills: &[BotSkill]) -> String {
+    if skills.is_empty() {
+        return "no skills".into();
+    }
+    skills
+        .iter()
+        .map(|skill| {
+            format!(
+                "{} ({}, mode {}) — {}",
+                skill.name,
+                if skill.managed { "managed" } else { "detected" },
+                skill.mode.as_str(),
+                skill.description
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Chat's `manage_skills` backend: delegates to the bot registry, reading
+/// workspace folders through the bot's own environment so a remote machine's
+/// files work the same as local ones.
+struct AgentSkillManage {
+    registry: BotRegistry,
+    bot_id: String,
+}
+
+#[async_trait::async_trait]
+impl harness::SkillManageBackend for AgentSkillManage {
+    async fn list(&self) -> std::result::Result<String, String> {
+        let skills = self
+            .registry
+            .skill_catalog(&self.bot_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(format_skills(&skills))
+    }
+
+    async fn read(&self, name: &str) -> std::result::Result<String, String> {
+        let (skill, body, files) = self
+            .registry
+            .read_skill(&self.bot_id, name)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut out = format!(
+            "{} ({}, mode {})\n\n{body}",
+            skill.name,
+            if skill.managed { "managed" } else { "detected" },
+            skill.mode.as_str(),
+        );
+        if !files.is_empty() {
+            out.push_str(&format!("\n\nother files:\n{}", files.join("\n")));
+        }
+        Ok(out)
+    }
+
+    async fn save(&self, path: &str) -> std::result::Result<String, String> {
+        let bot = self
+            .registry
+            .bot_environment(&self.bot_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let files = read_workspace_folder(&bot.environment, path).await?;
+        let _sync = bot.skills_lock.lock().await;
+        let name = crate::import::store_bundle(&bot.store, files).map_err(|error| error.to_string())?;
+        sync_skills(&bot.store, &bot.environment)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(format!("saved skill {name} from {path}"))
+    }
+
+    async fn adopt(&self, name: &str) -> std::result::Result<String, String> {
+        self.registry
+            .adopt_skill(&self.bot_id, name)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(format!("adopted {name}; it is now managed"))
+    }
+
+    async fn remove(&self, name: &str) -> std::result::Result<String, String> {
+        self.registry
+            .remove_skill(&self.bot_id, name)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(format!("removed {name}"))
+    }
+
+    async fn set_mode(&self, name: &str, mode: storage::SkillMode) -> std::result::Result<String, String> {
+        self.registry
+            .set_skill_mode(&self.bot_id, name, mode)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(format!("{name}: mode {}", mode.as_str()))
+    }
+
+    async fn github_preview(&self, url: &str, subpath: Option<&str>) -> std::result::Result<String, String> {
+        let (source, skills) = self
+            .registry
+            .preview_github_skills(&self.bot_id, url, subpath.unwrap_or(""))
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut lines = vec![format!(
+            "{} commit {} path {}",
+            source.repo,
+            &source.commit[..8],
+            if source.path.is_empty() { "/" } else { &source.path }
+        )];
+        lines.extend(skills.iter().map(|preview| {
+            let conflict = match preview.conflict {
+                Some(true) => " (replaces managed)",
+                Some(false) => " (replaces detected)",
+                None => "",
+            };
+            format!(
+                "{} — {} [{} folder, {} files{}]",
+                preview.skill.name,
+                preview.skill.description,
+                preview.skill.folder,
+                preview.skill.files,
+                conflict
+            )
+        }));
+        Ok(lines.join("\n"))
+    }
+
+    async fn github_import(
+        &self,
+        url: &str,
+        subpath: Option<&str>,
+        skills: Option<Vec<String>>,
+    ) -> std::result::Result<String, String> {
+        let (source, found) = self
+            .registry
+            .preview_github_skills(&self.bot_id, url, subpath.unwrap_or(""))
+            .await
+            .map_err(|error| error.to_string())?;
+        let folders: Vec<String> = match skills {
+            Some(names) => {
+                let mut folders = Vec::new();
+                for name in &names {
+                    let skill = found
+                        .iter()
+                        .find(|preview| &preview.skill.name == name)
+                        .ok_or_else(|| format!("no skill named {name} in the preview"))?;
+                    folders.push(skill.skill.folder.clone());
+                }
+                folders
+            }
+            None => found
+                .iter()
+                .map(|preview| preview.skill.folder.clone())
+                .collect(),
+        };
+        let skills = self
+            .registry
+            .import_github_skills(&self.bot_id, &source.repo, &source.commit, &folders)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(format!("imported\n{}", format_skills(&skills)))
+    }
+}
+
+/// Chat's `status` backend: usage from the bot store, models and environment
+/// from the global store, plus the live Discord connection.
+struct AgentStatus {
+    global_store: Arc<SqliteStorage>,
+    bot_store: Arc<SqliteStorage>,
+    bot_id: String,
+    nodes: Arc<crate::nodes::NodeRegistry>,
+    discord: Arc<messenger_discord::Discord>,
+}
+
+#[async_trait::async_trait]
+impl harness::StatusBackend for AgentStatus {
+    async fn status(&self, since_hours: u32) -> std::result::Result<String, String> {
+        let since = now().saturating_sub((since_hours as i64) * 3600);
+        let summary = self
+            .bot_store
+            .usage_summary(since)
+            .map_err(|error| error.to_string())?;
+        let models = self
+            .global_store
+            .bot_models(&self.bot_id)
+            .map_err(|error| error.to_string())?;
+        let bot = self
+            .global_store
+            .bot(&self.bot_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("unknown bot {}", self.bot_id))?;
+        let environment = if bot.environment == storage::LOCAL_ENVIRONMENT {
+            storage::LOCAL_ENVIRONMENT.to_owned()
+        } else {
+            let online = self.nodes.availability(&bot.environment).borrow().is_some();
+            format!(
+                "{} ({})",
+                bot.environment,
+                if online { "online" } else { "offline" }
+            )
+        };
+        let discord = match self.discord.connection() {
+            messenger_discord::Connection::Online { bot } => format!("online as {bot}"),
+            messenger_discord::Connection::Connecting => "connecting".into(),
+            messenger_discord::Connection::Off => "off".into(),
+            messenger_discord::Connection::Error { message } => format!("error: {message}"),
+        };
+        let model_line = |label: &str, model: &Option<storage::ModelRef>| match model {
+            Some(model) => format!("{label}={}/{}", model.provider.0, model.model),
+            None => format!("{label}=default"),
+        };
+        let mut lines = vec![
+            format!("bot: {} ({})", bot.name, bot.id),
+            format!("environment: {environment}"),
+            format!("discord: {discord}"),
+            format!(
+                "models: {} reasoning={} {} {}",
+                model_line("main", &models.main),
+                models.main_reasoning.as_str(),
+                model_line("compaction", &models.compaction),
+                model_line(
+                    "utility",
+                    &models.utility.clone().map(|(model, _)| model),
+                ),
+            ),
+            format!(
+                "usage last {since_hours}h: {} calls, {} input tokens ({} cached), {} output tokens",
+                summary.totals.calls,
+                summary.totals.input_tokens,
+                summary.totals.cached_tokens,
+                summary.totals.output_tokens,
+            ),
+        ];
+        for bucket in &summary.by_kind {
+            lines.push(format!(
+                "  {}: {} calls, {} in/{} out",
+                bucket.kind.as_str(),
+                bucket.totals.calls,
+                bucket.totals.input_tokens,
+                bucket.totals.output_tokens,
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
+}
+
 /// `pinned_workspace` is `None` for remote environments: `share` and file
 /// attachments read the primary's disk, so they are withheld rather than
 /// served from a workspace the bot's tools never see.
@@ -950,6 +1301,11 @@ async fn chat_harness(
             bot_store.clone(),
             global_store.clone(),
         ))
+        .with_webhooks(harness::WebhookTools::new(
+            bot_store.clone(),
+            global_store.clone(),
+        ))
+        .with_settings(harness::SettingsTools::new(bot_store.clone()))
         .with_callback(harness::CallbackTools::new(bot_store, global_store))
         .with_mcp(mcp)
         .with_mcp_filter(mcp_filter)
@@ -2374,6 +2730,7 @@ impl BotRegistry {
         let skills_lock = entry.handle.skills_lock.clone();
         let nodes = self.nodes.clone();
         let managed_dir = entry.managed_dir.clone();
+        let registry = self.clone();
         let task = tokio::spawn(async move {
             // A bot bound to a remote environment runs only while its node
             // session is authenticated; env drops pause the whole bot and a
@@ -2475,6 +2832,7 @@ impl BotRegistry {
                         mcp.clone(),
                         live_chat.clone(),
                         browser.clone(),
+                        registry.clone(),
                     )
                     .await;
                     discord.disconnect();
@@ -3100,6 +3458,7 @@ pub async fn serve_bot(
     mcp: mcp::Mcp,
     live_chat: LiveChat,
     browser: crate::browser::Browser,
+    registry: BotRegistry,
 ) -> Result<()> {
     let models = ModelFactory::new_for_bot(global_store.clone(), store.clone(), bot_id.clone());
     let harness = chat_harness(
@@ -3135,6 +3494,19 @@ pub async fn serve_bot(
                 move || models.current().ok().and_then(|current| current.utility)
             })
             .with_messengers(messengers.clone())
+            .with_skill_manage(harness::SkillManageTools::new(Arc::new(
+                AgentSkillManage {
+                    registry: registry.clone(),
+                    bot_id: bot_id.clone(),
+                },
+            )))
+            .with_status(harness::StatusTools::new(Arc::new(AgentStatus {
+                global_store: global_store.clone(),
+                bot_store: store.clone(),
+                bot_id: bot_id.clone(),
+                nodes: registry.nodes.clone(),
+                discord: discord.clone(),
+            })))
             .with_schedule_gate({
                 let models = models.clone();
                 let discord = discord.clone();

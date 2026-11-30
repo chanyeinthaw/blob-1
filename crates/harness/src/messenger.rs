@@ -5,7 +5,9 @@ use std::time::Duration;
 use std::{borrow::Cow, collections::HashMap};
 
 use environment::ToolSpec;
-use messenger::{Fetched, Mark, Messenger, Outbound, OutboundFile, Place, Scope, Target};
+use messenger::{
+    ChannelInfo, Fetched, Mark, Messenger, Outbound, OutboundFile, Place, Scope, Target,
+};
 use serde::Deserialize;
 use storage::{MemoryStore, MessengerStore, Meta};
 
@@ -20,6 +22,16 @@ pub const SEND: ToolSpec = ToolSpec {
     name: Cow::Borrowed("send"),
     description: Cow::Borrowed("Send a message to people on a messenger. Give exactly one of reply (an m-token from a <message> tag: answers that message) or to (a d-token, home for every home destination, or a messenger URL such as a Discord channel link: posts plainly in that conversation), and text and/or files. At most 300 characters of text; split longer text into several sends. files: relative workspace file paths to attach (max 10 files, 10 MiB each, 25 MiB total). mention: user ids to mention; the system adds the mentions."),
     input_schema: Cow::Borrowed(r#"{"type":"object","properties":{"text":{"type":"string","description":"Message text (at most 300 characters; optional when files are attached)"},"reply":{"type":"string","description":"m-token of the message to reply to"},"to":{"type":"string","description":"d-token of the conversation, home for every home destination, or a messenger URL such as a Discord channel or message link"},"mention":{"type":"array","items":{"type":"string"},"description":"User ids to mention"},"thread":{"type":"boolean","description":"thread: true moves the conversation into a thread started from the message you reply to; use it when an inline exchange turns into real work"},"files":{"type":"array","items":{"type":"string"},"maxItems":10,"description":"Relative paths to workspace files to attach (max 10 files, 10 MiB per file, 25 MiB total)"}}}"#),
+};
+pub const REACT: ToolSpec = ToolSpec {
+    name: Cow::Borrowed("react"),
+    description: Cow::Borrowed("Add or remove one emoji reaction on the messenger message identified by reply (an m-token from a <message> tag)."),
+    input_schema: Cow::Borrowed(r#"{"type":"object","properties":{"reply":{"type":"string","description":"m-token of the message to react to"},"emoji":{"type":"string","description":"Unicode emoji, like 👍 or ✅"},"remove":{"type":"boolean","description":"Remove the reaction instead of adding it"}},"required":["reply","emoji"]}"#),
+};
+pub const RENAME_THREAD: ToolSpec = ToolSpec {
+    name: Cow::Borrowed("rename_thread"),
+    description: Cow::Borrowed("Rename a messenger thread. Give exactly one of to (a d-token or messenger URL) or reply (an m-token from a <message> tag), plus the new name."),
+    input_schema: Cow::Borrowed(r#"{"type":"object","properties":{"to":{"type":"string","description":"d-token of the thread conversation, or a messenger URL"},"reply":{"type":"string","description":"m-token of a message whose conversation moved into a thread"},"name":{"type":"string","minLength":1,"maxLength":100,"description":"New thread name, 1-100 characters"}},"required":["name"]}"#),
 };
 pub const LOOKUP: &[ToolSpec] = &[
     ToolSpec {
@@ -41,6 +53,11 @@ pub const LOOKUP: &[ToolSpec] = &[
         name: Cow::Borrowed("participants"),
         description: Cow::Borrowed("Find people and their user ids, in one conversation (to; channel for the parent, d-token only) or across a whole messenger (messenger + query). Use the ids with send's mention."),
         input_schema: Cow::Borrowed(r#"{"type":"object","properties":{"to":{"type":"string","description":"d-token of the conversation, or a messenger URL such as a Discord channel or message link"},"channel":{"type":"boolean","description":"Use the parent channel instead of the thread (d-token to only)"},"messenger":{"type":"string","description":"Messenger name for a messenger-wide lookup"},"query":{"type":"string"}}}"#),
+    },
+    ToolSpec {
+        name: Cow::Borrowed("channels"),
+        description: Cow::Borrowed("List visible servers, channels, and threads with ids and URLs. Filter with server and/or query; messenger defaults to the only messenger, or discord when several exist."),
+        input_schema: Cow::Borrowed(r#"{"type":"object","properties":{"messenger":{"type":"string","description":"Messenger name; defaults to the only messenger, or discord when several exist"},"server":{"type":"string","description":"Server name fragment or exact server id"},"query":{"type":"string","description":"Channel, thread, or server name fragment"}}}"#),
     },
 ];
 
@@ -93,11 +110,27 @@ struct SendArgs {
     files: Vec<String>,
 }
 #[derive(Deserialize)]
+struct ReactArgs {
+    reply: String,
+    emoji: String,
+    #[serde(default)]
+    remove: bool,
+}
+
+#[derive(Deserialize)]
+struct RenameThreadArgs {
+    to: Option<String>,
+    reply: Option<String>,
+    name: String,
+}
+
+#[derive(Deserialize)]
 struct LookupArgs {
     link: Option<String>,
     message: Option<String>,
     to: Option<String>,
     messenger: Option<String>,
+    server: Option<String>,
     query: Option<String>,
     #[serde(default)]
     channel: bool,
@@ -163,6 +196,25 @@ fn render_search(messages: Vec<Fetched>) -> String {
         0 => lines.join("\n"),
         more => format!("{}\n[{more} more matches not shown]", lines.join("\n")),
     }
+}
+fn render_channels(channels: Vec<ChannelInfo>) -> String {
+    if channels.is_empty() {
+        return "no channels found".into();
+    }
+    channels
+        .into_iter()
+        .map(|channel| {
+            format!(
+                "[{}] #{} ({}) id={} url={}",
+                channel.server,
+                channel.name,
+                if channel.thread { "thread" } else { "channel" },
+                channel.id,
+                channel.url
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 /// Reads and validates workspace files to attach on an outbound send, running
 /// blocking file I/O off the async executor and bounding both per-file and
@@ -406,6 +458,50 @@ impl Messengers {
             .map(Arc::as_ref)
             .ok_or_else(|| format!("unknown messenger: {name}").into())
     }
+    /// Resolves an `m` reply token to its messenger and thread place for
+    /// `rename_thread`, including both explicitly moved and automatically
+    /// threaded replies (whose thread id matches the starter message id).
+    fn reply_thread_target(&self, reply: &str) -> Result<(String, Place), Error> {
+        let id = token(reply, 'm')?;
+        let row = self.store.message(id)?.ok_or("unknown message")?;
+        let Some(Meta::Message {
+            messenger,
+            to,
+            message,
+            ..
+        }) = row.meta
+        else {
+            return Err("message has no messenger metadata".into());
+        };
+        let (_, mut place) = self.store.place(to)?.ok_or("unknown destination")?;
+        let moved = self
+            .moved
+            .lock()
+            .expect("moved mutex poisoned")
+            .contains(&id);
+        let threaded = self
+            .threaded
+            .lock()
+            .expect("threaded mutex poisoned")
+            .contains(&id);
+        if moved || threaded {
+            place.thread = Some(message);
+        }
+        Ok((messenger, place))
+    }
+    fn lookup_messenger(&self, requested: Option<&str>) -> Result<&dyn Messenger, Error> {
+        if let Some(name) = requested {
+            return self.find(name);
+        }
+        if let [messenger] = self.messengers.as_slice() {
+            return Ok(messenger.as_ref());
+        }
+        self.messengers
+            .iter()
+            .find(|messenger| messenger.name() == "discord")
+            .map(Arc::as_ref)
+            .ok_or_else(|| "messenger is required when several are configured".into())
+    }
     /// Resolves `to` — a `d` destination token or a URL the messenger parses
     /// (e.g. a Discord channel or message link) — to (messenger, place).
     /// `discord://` URIs also start with 'd', so the token path is chosen on a
@@ -468,6 +564,63 @@ impl Messengers {
             storage::effective_reply_mode(&overrides, channel_id, guild.as_deref(), default)
                 == storage::ReplyMode::Direct,
         )
+    }
+
+    pub async fn react(&self, arguments: &str) -> Result<String, Error> {
+        let args: ReactArgs = serde_json::from_str(arguments)?;
+        let id = token(&args.reply, 'm')?;
+        let row = self.store.message(id)?.ok_or("unknown message")?;
+        let Some(Meta::Message {
+            messenger: messenger_name,
+            place,
+            message,
+            ..
+        }) = row.meta
+        else {
+            return Err("message has no messenger metadata".into());
+        };
+        let messenger = self.find(&messenger_name)?;
+        if args.remove {
+            messenger
+                .unreact_emoji(&place, &message, &args.emoji)
+                .await?;
+        } else {
+            messenger.react_emoji(&place, &message, &args.emoji).await?;
+        }
+        Ok("ok".into())
+    }
+
+    pub async fn rename_thread(&self, arguments: &str) -> Result<String, Error> {
+        let args: RenameThreadArgs = serde_json::from_str(arguments)?;
+        let thread_name = args.name.trim();
+        if thread_name.is_empty() || thread_name.chars().count() > 100 {
+            return Err("name must be 1-100 characters".into());
+        }
+        let (messenger_name, place, is_url) = match (args.to.as_deref(), args.reply.as_deref()) {
+            (Some(to), None) => {
+                let is_url = token(to, 'd').is_err();
+                let (messenger, place) = self.place(to, false)?;
+                (messenger, place, is_url)
+            }
+            (None, Some(reply)) => {
+                let (messenger, place) = self.reply_thread_target(reply)?;
+                (messenger, place, false)
+            }
+            _ => return Err("exactly one of to or reply is required".into()),
+        };
+        let messenger = self.find(&messenger_name)?;
+        let place = if place.thread.is_some() {
+            place
+        } else if is_url {
+            messenger
+                .resolve_thread_place(&place)
+                .await?
+                .ok_or("destination is not a thread")?
+        } else {
+            return Err("destination is not a thread".into());
+        };
+        messenger.rename(&place, thread_name).await?;
+        Ok("ok".into())
     }
 
     pub async fn send(&self, arguments: &str) -> Result<String, Error> {
@@ -840,6 +993,11 @@ impl Messengers {
                     .collect::<Vec<_>>()
                     .join("\n"))
             }
+            "channels" => Ok(render_channels(
+                self.lookup_messenger(args.messenger.as_deref())?
+                    .channels(args.server.as_deref(), args.query.as_deref())
+                    .await?,
+            )),
             _ => Err(format!("unknown tool: {name}").into()),
         }
     }
@@ -847,7 +1005,8 @@ impl Messengers {
 
 #[cfg(test)]
 mod tests {
-    use super::token;
+    use super::{render_channels, token};
+    use messenger::ChannelInfo;
 
     /// `discord://` URIs start with 'd' but are not destination tokens —
     /// `Messengers::place` picks the URL path on this parse failing.
@@ -857,5 +1016,22 @@ mod tests {
         assert!(token("discord://-/channels/111/222", 'd').is_err());
         assert!(token("dabc", 'd').is_err());
         assert!(token("https://discord.com/channels/1/2", 'd').is_err());
+    }
+
+    #[test]
+    fn render_channels_lists_kind_id_and_url() {
+        let rendered = render_channels(vec![ChannelInfo {
+            id: "222".into(),
+            name: "incident-review".into(),
+            server: "Operations".into(),
+            guild_id: "111".into(),
+            thread: true,
+            url: "https://discord.com/channels/111/222".into(),
+        }]);
+        assert_eq!(
+            rendered,
+            "[Operations] #incident-review (thread) id=222 url=https://discord.com/channels/111/222"
+        );
+        assert_eq!(render_channels(Vec::new()), "no channels found");
     }
 }

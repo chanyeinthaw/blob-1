@@ -459,6 +459,12 @@ where
     if let Some(secrets) = &inner.secrets {
         session = session.with_secret_tools(secrets.clone());
     }
+    if let Some(webhooks) = &inner.webhooks {
+        session = session.with_webhook_tools(webhooks.clone());
+    }
+    if let Some(skill_manage) = &inner.skill_manage {
+        session = session.with_skill_manage_tools(skill_manage.clone());
+    }
     if let Some(browser) = &inner.browser {
         session = session.with_browser_tools(browser.clone());
     }

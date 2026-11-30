@@ -2,12 +2,13 @@ mod gateway;
 mod render;
 
 use messenger::{
-    Attachment, Fetched, Inbound, Lookup, Mark, Messenger, MessengerError, Outbound, Person, Place,
-    Scope,
+    Attachment, ChannelInfo, Fetched, Inbound, Lookup, Mark, Messenger, MessengerError, Outbound,
+    Person, Place, Scope,
 };
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
+use twilight_http::request::channel::reaction::RequestReactionType;
 use twilight_http::Client;
 use twilight_model::{
     channel::{message::MessageType, ChannelType, Message},
@@ -153,8 +154,8 @@ fn channel(place: &Place) -> Result<Id<ChannelMarker>, MessengerError> {
     id(place.thread.as_deref().unwrap_or(&place.channel))
 }
 
-fn reaction(mark: Mark) -> twilight_http::request::channel::reaction::RequestReactionType<'static> {
-    twilight_http::request::channel::reaction::RequestReactionType::Unicode {
+fn reaction(mark: Mark) -> RequestReactionType<'static> {
+    RequestReactionType::Unicode {
         name: match mark {
             Mark::Seen => "👀",
             Mark::Working => "⏳",
@@ -162,6 +163,17 @@ fn reaction(mark: Mark) -> twilight_http::request::channel::reaction::RequestRea
             Mark::Failed => "⚠️",
         },
     }
+}
+
+fn emoji_reaction(emoji: &str) -> Result<RequestReactionType<'_>, MessengerError> {
+    let name = emoji.trim();
+    if name.is_empty() {
+        return Err(backend(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "emoji must be non-empty",
+        )));
+    }
+    Ok(RequestReactionType::Unicode { name })
 }
 
 /// Splits a Discord URL or URI into (guild, channel, optional message).
@@ -687,6 +699,7 @@ impl Inner {
                     entry.1.push(gid.clone());
                 }
             }
+            let mut seen_channels = std::collections::HashSet::new();
             for channel in self
                 .http
                 .guild_channels(guild.id)
@@ -701,13 +714,33 @@ impl Inner {
                     ChannelType::GuildText | ChannelType::GuildAnnouncement
                 ) {
                     if let Some(name) = channel.name {
-                        channels.push((
-                            channel.id.to_string(),
-                            name,
-                            guild.name.clone(),
-                            gid.clone(),
-                            false,
-                        ));
+                        let cid = channel.id.to_string();
+                        if seen_channels.insert(cid.clone()) {
+                            channels.push((cid, name, guild.name.clone(), gid.clone(), false));
+                        }
+                    }
+                }
+            }
+            let active_threads = match self.http.active_threads(guild.id).await {
+                Ok(response) => match response.model().await {
+                    Ok(listing) => listing.threads,
+                    Err(error) => {
+                        eprintln!("discord directory: active threads of {}: {error}", guild.name);
+                        Vec::new()
+                    }
+                },
+                Err(error) => {
+                    eprintln!("discord directory: active threads of {}: {error}", guild.name);
+                    Vec::new()
+                }
+            };
+            for thread in active_threads {
+                if thread.kind.is_thread() {
+                    if let Some(name) = thread.name {
+                        let tid = thread.id.to_string();
+                        if seen_channels.insert(tid.clone()) {
+                            channels.push((tid, name, guild.name.clone(), gid.clone(), true));
+                        }
                     }
                 }
             }
@@ -810,6 +843,41 @@ impl Lookup for Discord {
             .and_then(|inner| inner.user_name.get().cloned())
     }
 
+    async fn channels(
+        &self,
+        server: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<Vec<ChannelInfo>, MessengerError> {
+        let (_, directory_channels, _) = self.directory().await?;
+        let server = server.map(str::to_lowercase);
+        let query = query.map(|query| query.strip_prefix('#').unwrap_or(query).to_lowercase());
+        let mut channels: Vec<_> = directory_channels
+            .into_iter()
+            .filter(|(_, channel_name, server_name, guild_id, _)| {
+                server.as_ref().is_none_or(|server| {
+                    server_name.to_lowercase().contains(server.as_str())
+                        || guild_id.as_str() == server.as_str()
+                }) && query.as_ref().is_none_or(|query| {
+                    channel_name.to_lowercase().contains(query.as_str())
+                        || server_name.to_lowercase().contains(query.as_str())
+                })
+            })
+            .map(|(id, name, server, guild_id, thread)| ChannelInfo {
+                url: format!("https://discord.com/channels/{guild_id}/{id}"),
+                id,
+                name,
+                server,
+                guild_id,
+                thread,
+            })
+            .collect();
+        channels.sort_by(|a, b| {
+            (&a.server, a.thread, &a.name, &a.id).cmp(&(&b.server, b.thread, &b.name, &b.id))
+        });
+        channels.truncate(200);
+        Ok(channels)
+    }
+
     fn recent_history(
         &self,
         place: &Place,
@@ -885,6 +953,35 @@ impl Lookup for Discord {
     fn parse_place(&self, value: &str) -> Option<Place> {
         let (guild, channel, _) = split_link(value)?;
         Some(link_place(&guild, channel))
+    }
+
+    async fn resolve_thread_place(&self, place: &Place) -> Result<Option<Place>, MessengerError> {
+        if place.thread.is_some() {
+            return Ok(Some(place.clone()));
+        }
+        if place.dm {
+            return Ok(None);
+        }
+        let ch = self
+            .current()?
+            .http
+            .channel(id(&place.channel)?)
+            .await
+            .map_err(backend)?
+            .model()
+            .await
+            .map_err(backend)?;
+        if !ch.kind.is_thread() {
+            return Ok(None);
+        }
+        Ok(Some(Place {
+            channel: ch
+                .parent_id
+                .map(|parent| parent.to_string())
+                .unwrap_or_else(|| place.channel.clone()),
+            thread: Some(place.channel.clone()),
+            dm: false,
+        }))
     }
 
     async fn history(
@@ -1034,6 +1131,34 @@ impl Messenger for Discord {
         self.current()?
             .http
             .delete_current_user_reaction(channel(place)?, id(message)?, &reaction(mark))
+            .await
+            .map_err(backend)?;
+        Ok(())
+    }
+    async fn react_emoji(
+        &self,
+        place: &Place,
+        message: &str,
+        emoji: &str,
+    ) -> Result<(), MessengerError> {
+        let reaction = emoji_reaction(emoji)?;
+        self.current()?
+            .http
+            .create_reaction(channel(place)?, id(message)?, &reaction)
+            .await
+            .map_err(backend)?;
+        Ok(())
+    }
+    async fn unreact_emoji(
+        &self,
+        place: &Place,
+        message: &str,
+        emoji: &str,
+    ) -> Result<(), MessengerError> {
+        let reaction = emoji_reaction(emoji)?;
+        self.current()?
+            .http
+            .delete_current_user_reaction(channel(place)?, id(message)?, &reaction)
             .await
             .map_err(backend)?;
         Ok(())
