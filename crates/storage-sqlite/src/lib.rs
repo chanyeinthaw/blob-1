@@ -26,7 +26,40 @@ mod web_auth;
 mod webchat;
 mod webhook;
 
-pub use crypto::AppKey;
+pub const REKEY_PENDING_FILE: &str = ".rekey-pending.json";
+
+/// Checks whether an interrupted `blob-1 rekey` left `.rekey-pending.json` in
+/// the data directory owning `db_path` (either `db_path`'s parent for root
+/// `agent.db`, or two levels up for `bots/<id>/agent.db`).
+fn check_no_pending_rekey(db_path: &Path) -> Result<(), StoreError> {
+    let check_dir = |dir: &Path| -> Result<(), StoreError> {
+        let marker = dir.join(REKEY_PENDING_FILE);
+        match std::fs::symlink_metadata(&marker) {
+            Ok(_) => Err(StoreError::Backend(
+                format!(
+                    "an interrupted rekey is pending in {}; run `blob-1 rekey` to recover before opening the database",
+                    dir.display()
+                )
+                .into(),
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(StoreError::Backend(Box::new(error))),
+        }
+    };
+    if let Some(dir) = db_path.parent() {
+        check_dir(dir)?;
+        if let Some(bots_dir) = dir.parent() {
+            if bots_dir.file_name().and_then(|n| n.to_str()) == Some("bots") {
+                if let Some(data_dir) = bots_dir.parent() {
+                    check_dir(data_dir)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub use crypto::{AppKey, RekeyReport};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS web_password (id INTEGER PRIMARY KEY CHECK (id = 1), hash TEXT NOT NULL) STRICT;
@@ -402,6 +435,7 @@ impl SqliteStorage {
             }
             Err(TryLockError::Error(error)) => return Err(StoreError::Backend(Box::new(error))),
         }
+        check_no_pending_rekey(path)?;
         let mut connection = Connection::open(path).map_err(backend)?;
         connection
             .busy_timeout(std::time::Duration::from_secs(5))

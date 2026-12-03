@@ -26,12 +26,33 @@ const ARCHIVE_MIN_LEN: usize = ARCHIVE_MAGIC.len() + 16 + 24 + 16;
 /// The `BLOB_1_APP_KEY` passphrase; any non-empty string. It derives a
 /// per-database key (argon2id over a random stored salt) that encrypts
 /// secrets at rest; the passphrase itself is never stored.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AppKey(String);
+
+/// Summary returned by [`SqliteStorage::rekey_file`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RekeyReport {
+    pub reencrypted_rows: usize,
+}
 
 impl AppKey {
     pub fn new(passphrase: String) -> Self {
         Self(passphrase)
+    }
+
+    /// Rejects keys that cannot be passed back via `BLOB_1_APP_KEY` env var.
+    pub fn validate(&self) -> Result<(), StoreError> {
+        if self.0.is_empty() {
+            return Err(StoreError::Invalid(
+                "BLOB_1_APP_KEY cannot be empty".into(),
+            ));
+        }
+        if self.0.contains('\0') {
+            return Err(StoreError::Invalid(
+                "BLOB_1_APP_KEY cannot contain NUL bytes".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn derive(&self, salt: &[u8]) -> Result<[u8; 32], StoreError> {
@@ -338,7 +359,414 @@ fn seal_plaintext(
     Ok(sealed)
 }
 
+fn table_exists(connection: &Connection, name: &str) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(backend)
+}
+
+fn column_exists(connection: &Connection, table: &str, column: &str) -> Result<bool, StoreError> {
+    if !table_exists(connection, table)? {
+        return Ok(false);
+    }
+    let mut stmt = connection
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(backend)?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(backend)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(backend)?;
+    Ok(names.iter().any(|name| name == column))
+}
+
+fn unseal_with(cipher: &XChaCha20Poly1305, stored: &str) -> Result<String, StoreError> {
+    let data = stored
+        .strip_prefix(PREFIX)
+        .ok_or_else(|| StoreError::Backend("stored secret is not sealed".into()))?;
+    let bytes = BASE64
+        .decode(data)
+        .map_err(|_| StoreError::Backend("stored secret is malformed".into()))?;
+    String::from_utf8(decrypt(cipher, &bytes)?)
+        .map_err(|_| StoreError::Backend("stored secret is malformed".into()))
+}
+
+fn rekey_value(
+    old: Option<&XChaCha20Poly1305>,
+    new: &XChaCha20Poly1305,
+    stored: &str,
+) -> Result<String, StoreError> {
+    let plain = if stored.starts_with(PREFIX) {
+        let old = old.ok_or_else(|| {
+            StoreError::Backend("database contains sealed secrets without app_key metadata".into())
+        })?;
+        unseal_with(old, stored)?
+    } else {
+        stored.to_owned()
+    };
+    seal_with(new, &plain)
+}
+
+fn rekey_map(
+    old: Option<&XChaCha20Poly1305>,
+    new: &XChaCha20Poly1305,
+    stored: &str,
+) -> Result<Option<String>, StoreError> {
+    if stored == "{}" {
+        Ok(None)
+    } else {
+        rekey_value(old, new, stored).map(Some)
+    }
+}
+
+fn rekey_all_tables(
+    connection: &Connection,
+    old: Option<&XChaCha20Poly1305>,
+    new: &XChaCha20Poly1305,
+) -> Result<usize, StoreError> {
+    let mut rows_rekeyed = 0;
+
+    if column_exists(connection, "providers", "api_key")? {
+        let rows = connection
+            .prepare("SELECT id, api_key FROM providers WHERE api_key IS NOT NULL")
+            .map_err(backend)?
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        for (id, api_key) in rows {
+            let sealed = rekey_value(old, new, &api_key)?;
+            connection
+                .execute(
+                    "UPDATE providers SET api_key = ?2 WHERE id = ?1",
+                    params![id, sealed],
+                )
+                .map_err(backend)?;
+            rows_rekeyed += 1;
+        }
+    }
+
+    if table_exists(connection, "secrets")? {
+        let rows = connection
+            .prepare("SELECT name, value FROM secrets")
+            .map_err(backend)?
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        for (name, value) in rows {
+            let sealed = rekey_value(old, new, &value)?;
+            connection
+                .execute(
+                    "UPDATE secrets SET value = ?2 WHERE name = ?1",
+                    params![name, sealed],
+                )
+                .map_err(backend)?;
+            rows_rekeyed += 1;
+        }
+    }
+
+    if table_exists(connection, "messenger_tokens")? {
+        let rows = connection
+            .prepare("SELECT messenger, token FROM messenger_tokens")
+            .map_err(backend)?
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        for (messenger, token) in rows {
+            let sealed = rekey_value(old, new, &token)?;
+            connection
+                .execute(
+                    "UPDATE messenger_tokens SET token = ?2 WHERE messenger = ?1",
+                    params![messenger, sealed],
+                )
+                .map_err(backend)?;
+            rows_rekeyed += 1;
+        }
+    }
+
+    if table_exists(connection, "webhooks")? {
+        let rows = connection
+            .prepare("SELECT id, token FROM webhooks")
+            .map_err(backend)?
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        for (id, token) in rows {
+            let sealed = rekey_value(old, new, &token)?;
+            connection
+                .execute(
+                    "UPDATE webhooks SET token = ?2 WHERE id = ?1",
+                    params![id, sealed],
+                )
+                .map_err(backend)?;
+            rows_rekeyed += 1;
+        }
+    }
+
+    if table_exists(connection, "mcp_servers")? {
+        let rows = connection
+            .prepare("SELECT id, env, headers FROM mcp_servers")
+            .map_err(backend)?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        for (id, env, headers) in rows {
+            let new_env = rekey_map(old, new, &env)?;
+            let new_headers = rekey_map(old, new, &headers)?;
+            if new_env.is_none() && new_headers.is_none() {
+                continue;
+            }
+            connection
+                .execute(
+                    "UPDATE mcp_servers SET env = ?2, headers = ?3 WHERE id = ?1",
+                    params![id, new_env.unwrap_or(env), new_headers.unwrap_or(headers)],
+                )
+                .map_err(backend)?;
+            rows_rekeyed += 1;
+        }
+    }
+
+    if table_exists(connection, "mcp_tokens")? {
+        let rows = connection
+            .prepare(
+                "SELECT server, credentials, registration FROM mcp_tokens
+                 WHERE credentials IS NOT NULL OR registration IS NOT NULL",
+            )
+            .map_err(backend)?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        for (server, credentials, registration) in rows {
+            let new_credentials = credentials
+                .as_deref()
+                .map(|v| rekey_value(old, new, v))
+                .transpose()?;
+            let new_registration = registration
+                .as_deref()
+                .map(|v| rekey_value(old, new, v))
+                .transpose()?;
+            connection
+                .execute(
+                    "UPDATE mcp_tokens SET credentials = ?2, registration = ?3 WHERE server = ?1",
+                    params![server, new_credentials, new_registration],
+                )
+                .map_err(backend)?;
+            rows_rekeyed += 1;
+        }
+    }
+
+    if table_exists(connection, "mcp_oauth_states")? {
+        let rows = connection
+            .prepare("SELECT csrf, state FROM mcp_oauth_states")
+            .map_err(backend)?
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        for (csrf, state) in rows {
+            let sealed = rekey_value(old, new, &state)?;
+            connection
+                .execute(
+                    "UPDATE mcp_oauth_states SET state = ?2 WHERE csrf = ?1",
+                    params![csrf, sealed],
+                )
+                .map_err(backend)?;
+            rows_rekeyed += 1;
+        }
+    }
+
+    if table_exists(connection, "backup_config")? {
+        let rows = connection
+            .prepare("SELECT id, secret_access_key FROM backup_config")
+            .map_err(backend)?
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        for (id, secret) in rows {
+            let sealed = rekey_value(old, new, &secret)?;
+            connection
+                .execute(
+                    "UPDATE backup_config SET secret_access_key = ?2 WHERE id = ?1",
+                    params![id, sealed],
+                )
+                .map_err(backend)?;
+            rows_rekeyed += 1;
+        }
+    }
+
+    Ok(rows_rekeyed)
+}
+
+fn verify_rekeyed_tables(
+    connection: &Connection,
+    new: &XChaCha20Poly1305,
+) -> Result<(), StoreError> {
+    let check_col = |table: &str, sql: &str| -> Result<(), StoreError> {
+        if !table_exists(connection, table)? {
+            return Ok(());
+        }
+        let values = connection
+            .prepare(sql)
+            .map_err(backend)?
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        for value in values {
+            unseal_with(new, &value)?;
+        }
+        Ok(())
+    };
+    if column_exists(connection, "providers", "api_key")? {
+        check_col(
+            "providers",
+            "SELECT api_key FROM providers WHERE api_key IS NOT NULL",
+        )?;
+    }
+    check_col("secrets", "SELECT value FROM secrets")?;
+    check_col("messenger_tokens", "SELECT token FROM messenger_tokens")?;
+    check_col("webhooks", "SELECT token FROM webhooks")?;
+    check_col(
+        "mcp_servers",
+        "SELECT env FROM mcp_servers WHERE env != '{}'",
+    )?;
+    check_col(
+        "mcp_servers",
+        "SELECT headers FROM mcp_servers WHERE headers != '{}'",
+    )?;
+    check_col(
+        "mcp_tokens",
+        "SELECT credentials FROM mcp_tokens WHERE credentials IS NOT NULL",
+    )?;
+    check_col(
+        "mcp_tokens",
+        "SELECT registration FROM mcp_tokens WHERE registration IS NOT NULL",
+    )?;
+    check_col("mcp_oauth_states", "SELECT state FROM mcp_oauth_states")?;
+    check_col(
+        "backup_config",
+        "SELECT secret_access_key FROM backup_config",
+    )?;
+    Ok(())
+}
+
 impl SqliteStorage {
+    /// Re-encrypts every sealed secret and the `app_key` canary in the SQLite
+    /// file at `path` from `old_key` to `new_key`, verifies every row decrypts
+    /// under `new_key`, and runs `VACUUM` with `PRAGMA secure_delete = ON` so
+    /// freed pages holding old ciphertexts are scrubbed.
+    pub fn rekey_file(
+        path: &Path,
+        old_key: &AppKey,
+        new_key: &AppKey,
+    ) -> Result<RekeyReport, StoreError> {
+        new_key.validate()?;
+        if !path.is_file() {
+            return Err(StoreError::Backend(
+                format!("{} is not a file", path.display()).into(),
+            ));
+        }
+        let connection = Connection::open(path).map_err(backend)?;
+        connection
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(backend)?;
+        connection
+            .execute_batch(
+                "PRAGMA secure_delete = ON;
+                 CREATE TABLE IF NOT EXISTS app_key (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     salt BLOB NOT NULL,
+                     canary BLOB NOT NULL
+                 ) STRICT;
+                 BEGIN IMMEDIATE;",
+            )
+            .map_err(backend)?;
+
+        let result = (|| -> Result<usize, StoreError> {
+            let existing = connection
+                .query_row("SELECT salt, canary FROM app_key WHERE id = 1", [], |row| {
+                    Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+                })
+                .optional()
+                .map_err(backend)?;
+            let old_cipher = match existing {
+                Some((old_salt, old_canary)) => {
+                    let old_cipher = cipher(&old_key.derive(&old_salt)?);
+                    match decrypt(&old_cipher, &old_canary) {
+                        Ok(canary) if canary == CANARY => Some(old_cipher),
+                        _ => {
+                            return Err(StoreError::Backend(
+                                "BLOB_1_APP_KEY does not match this database".into(),
+                            ));
+                        }
+                    }
+                }
+                None => None,
+            };
+
+            let mut new_salt = [0u8; 16];
+            OsRng.fill_bytes(&mut new_salt);
+            let new_cipher = cipher(&new_key.derive(&new_salt)?);
+            let new_canary = encrypt(&new_cipher, CANARY)?;
+
+            let reencrypted_rows = rekey_all_tables(&connection, old_cipher.as_ref(), &new_cipher)?;
+            connection
+                .execute(
+                    "INSERT INTO app_key (id, salt, canary) VALUES (1, ?1, ?2)
+                     ON CONFLICT (id) DO UPDATE SET salt = excluded.salt, canary = excluded.canary",
+                    params![new_salt.as_slice(), new_canary],
+                )
+                .map_err(backend)?;
+            if table_exists(&connection, "secret_scrub")? {
+                connection
+                    .execute("DELETE FROM secret_scrub", [])
+                    .map_err(backend)?;
+            }
+            Ok(reencrypted_rows)
+        })();
+
+        let reencrypted_rows = match result {
+            Ok(rows) => {
+                connection.execute_batch("COMMIT").map_err(backend)?;
+                rows
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        };
+
+        // Scrub freed pages containing old ciphertexts.
+        connection.execute_batch("VACUUM").map_err(backend)?;
+
+        // Re-verify canary and every sealed column by re-deriving from the persisted salt.
+        let verified = setup(&connection, new_key)?;
+        verify_rekeyed_tables(&connection, &verified)?;
+        Ok(RekeyReport { reencrypted_rows })
+    }
+
     /// Writes a consistent snapshot of the SQLite file at `src` to `dest`
     /// with `VACUUM INTO`, so a live WAL database can be backed up while
     /// `serve` keeps it open.
@@ -477,5 +905,190 @@ mod tests {
         assert!(key.open_archive(&sealed[..sealed.len() - 1]).is_err());
         assert!(key.open_archive(&sealed[..ARCHIVE_MIN_LEN - 1]).is_err());
         assert!(key.open_archive(b"BLOB1BAK\x01short").is_err());
+    }
+
+    #[test]
+    fn rekey_file_rotates_all_secret_tables_and_rejects_wrong_old_key() {
+        use std::collections::BTreeMap;
+        use storage::{
+            BackupConfig, BackupStore, ConfigStore, McpServer, McpStore, MessengerStore, Provider,
+            ProviderApi, ProviderId, SecretStore, WebhookStore,
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "blob-1-rekey-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("agent.db");
+
+        let old_key = AppKey::new("old-app-key-secret".into());
+        let new_key = AppKey::new("new-app-key-secret".into());
+        let wrong_key = AppKey::new("wrong-app-key".into());
+
+        let store = SqliteStorage::open(&db, Some(old_key.clone())).unwrap();
+        let provider_id = ProviderId("p1".into());
+        store
+            .save_provider(
+                Provider {
+                    id: provider_id.clone(),
+                    api: ProviderApi::OpenAiCompletions,
+                    base_url: "https://api.example.com".into(),
+                    has_api_key: true,
+                },
+                Some("sk-old"),
+            )
+            .unwrap();
+        store.set_secret("API_TOKEN", "top-secret-val", 1).unwrap();
+        store
+            .set_messenger_token("discord", Some("discord-tok"))
+            .unwrap();
+        let hook = store
+            .create_webhook("wh-1", "gh", "wh-tok", b"hash-1", 2)
+            .unwrap();
+        let mut env = BTreeMap::new();
+        env.insert("FOO".into(), "bar".into());
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".into(), "Bearer xyz".into());
+        store
+            .save_mcp_server(&McpServer {
+                id: "m1".into(),
+                transport: storage::McpTransport::Http {
+                    url: "https://mcp.example.com".into(),
+                    headers,
+                },
+                enabled: true,
+            })
+            .unwrap();
+        store
+            .save_mcp_server(&McpServer {
+                id: "m2".into(),
+                transport: storage::McpTransport::Stdio {
+                    command: "echo".into(),
+                    args: vec![],
+                    env,
+                },
+                enabled: true,
+            })
+            .unwrap();
+        store
+            .save_mcp_server(&McpServer {
+                id: "m3".into(),
+                transport: storage::McpTransport::Stdio {
+                    command: "true".into(),
+                    args: vec![],
+                    env: BTreeMap::new(),
+                },
+                enabled: true,
+            })
+            .unwrap();
+        let creds = serde_json::json!({"access_token": "oauth-access"});
+        let reg = serde_json::json!({"client_id": "cid-1"});
+        let oauth_state = serde_json::json!({"verifier": "pkce-123"});
+        store.save_mcp_credentials("m1", Some(&creds)).unwrap();
+        store.save_mcp_registration("m1", &reg).unwrap();
+        store
+            .save_mcp_oauth_state("m1", "csrf-1", &oauth_state, 3)
+            .unwrap();
+        store
+            .save_backup_config(&BackupConfig {
+                enabled: true,
+                endpoint: "https://s3.example.com".into(),
+                region: "auto".into(),
+                bucket: "bkt".into(),
+                prefix: "pfx".into(),
+                access_key_id: "AK".into(),
+                secret_access_key: "SK-BACKUP".into(),
+                path_style: true,
+                every: 86_400,
+                keep: 14,
+            })
+            .unwrap();
+        drop(store);
+
+        // Wrong old key fails and leaves the DB untouched under old_key.
+        assert!(SqliteStorage::rekey_file(&db, &wrong_key, &new_key).is_err());
+        let check_old = SqliteStorage::open(&db, Some(old_key.clone())).unwrap();
+        assert_eq!(
+            check_old.secret_value("API_TOKEN").unwrap().as_deref(),
+            Some("top-secret-val")
+        );
+        drop(check_old);
+
+        let report = SqliteStorage::rekey_file(&db, &old_key, &new_key).unwrap();
+        // 1 provider + 1 secret + 1 messenger + 1 webhook + 2 non-empty mcp_servers
+        // + 1 mcp_tokens + 1 mcp_oauth_states + 1 backup_config = 9 rows.
+        assert_eq!(report.reencrypted_rows, 9);
+
+        // Old key can no longer open the rekeyed DB.
+        assert!(SqliteStorage::open(&db, Some(old_key)).is_err());
+
+        // New key opens cleanly and decrypts every secret intact across all 8 tables.
+        let reopened = SqliteStorage::open(&db, Some(new_key)).unwrap();
+        assert_eq!(
+            reopened.provider_api_key(&provider_id).unwrap().as_deref(),
+            Some("sk-old")
+        );
+        assert_eq!(
+            reopened.secret_value("API_TOKEN").unwrap().as_deref(),
+            Some("top-secret-val")
+        );
+        assert_eq!(
+            reopened.messenger_token("discord").unwrap().as_deref(),
+            Some("discord-tok")
+        );
+        assert_eq!(
+            reopened
+                .webhooks()
+                .unwrap()
+                .into_iter()
+                .find(|w| w.id == hook.id)
+                .unwrap()
+                .token,
+            "wh-tok"
+        );
+        let servers = reopened.mcp_servers().unwrap();
+        let m1 = servers.iter().find(|s| s.id == "m1").unwrap();
+        match &m1.transport {
+            storage::McpTransport::Http { headers, .. } => {
+                assert_eq!(
+                    headers.get("Authorization").map(String::as_str),
+                    Some("Bearer xyz")
+                );
+            }
+            _ => panic!("expected http"),
+        }
+        let m2 = servers.iter().find(|s| s.id == "m2").unwrap();
+        match &m2.transport {
+            storage::McpTransport::Stdio { env, .. } => {
+                assert_eq!(env.get("FOO").map(String::as_str), Some("bar"));
+            }
+            _ => panic!("expected stdio"),
+        }
+        // Empty map "{}" stays untouched plaintext.
+        let raw_m3_env: String = reopened
+            .lock()
+            .query_row("SELECT env FROM mcp_servers WHERE id = 'm3'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw_m3_env, "{}");
+        assert_eq!(reopened.mcp_oauth("m1").unwrap(), (Some(creds), Some(reg)));
+        assert_eq!(
+            reopened.mcp_oauth_state("csrf-1").unwrap(),
+            Some(("m1".into(), oauth_state))
+        );
+        assert_eq!(
+            reopened
+                .backup_config()
+                .unwrap()
+                .unwrap()
+                .secret_access_key,
+            "SK-BACKUP"
+        );
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

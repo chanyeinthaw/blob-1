@@ -150,6 +150,13 @@ enum Command {
         #[command(subcommand)]
         command: BackupCommand,
     },
+    /// Re-encrypt all database secrets and app-key canaries under a new
+    /// BLOB_1_APP_KEY; needs exclusive access — stop `serve` first.
+    Rekey {
+        /// Read the new BLOB_1_APP_KEY from stdin instead of prompting.
+        #[arg(long)]
+        new_key_stdin: bool,
+    },
     /// Download a release and switch to it.
     Update {
         /// Version to install (default: newest on --channel).
@@ -897,6 +904,9 @@ async fn main() -> Result<()> {
         )
         .await;
     }
+    if let Command::Rekey { new_key_stdin } = &cli.command {
+        return rekey_command(&data_dir, app_key.clone(), *new_key_stdin);
+    }
     // Other `backup` commands share the store like `secret`/`model` so a live
     // `serve` keeps working.
     let store = Arc::new(
@@ -1144,6 +1154,7 @@ async fn main() -> Result<()> {
             secret_command(&store, &data_dir, app_key, &bot, &command)
         }
         Command::Backup { command } => backup_command(store, &data_dir, app_key, command).await,
+        Command::Rekey { .. } => unreachable!("rekey is handled before opening the store"),
         Command::Update { .. }
         | Command::Launcher { .. }
         | Command::Node { .. }
@@ -2285,6 +2296,48 @@ fn read_secret_key(secret_key_stdin: bool) -> Result<String> {
     }
 }
 
+fn strip_one_trailing_newline(raw: &str) -> &str {
+    raw.strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .unwrap_or(raw)
+}
+
+fn validate_new_app_key(raw: &str) -> Result<()> {
+    if raw.is_empty() {
+        return Err("new BLOB_1_APP_KEY cannot be empty".into());
+    }
+    if raw.contains('\0') {
+        return Err("new BLOB_1_APP_KEY cannot contain NUL bytes".into());
+    }
+    Ok(())
+}
+
+fn rekey_command(data_dir: &Path, old_key: Option<AppKey>, new_key_stdin: bool) -> Result<()> {
+    use std::io::IsTerminal;
+    let old_key = old_key.ok_or("set BLOB_1_APP_KEY to the current key")?;
+    let raw = if !new_key_stdin && std::io::stdin().is_terminal() {
+        let first = rpassword::prompt_password("New BLOB_1_APP_KEY: ")?;
+        let confirm = rpassword::prompt_password("Confirm new BLOB_1_APP_KEY: ")?;
+        if first != confirm {
+            return Err("new BLOB_1_APP_KEY confirmation did not match".into());
+        }
+        first
+    } else {
+        let mut key = String::new();
+        std::io::stdin().read_to_string(&mut key)?;
+        strip_one_trailing_newline(&key).to_owned()
+    };
+    validate_new_app_key(&raw)?;
+    let new_key = AppKey::new(raw);
+    let summary = backup::rekey_databases(data_dir, &old_key, &new_key)?;
+    println!("rekeyed {} database(s):", summary.databases.len());
+    for (path, rows) in &summary.databases {
+        println!("  {path} ({rows} secret row(s))");
+    }
+    println!("update BLOB_1_APP_KEY, restart serve, and run `blob-1 backup now`");
+    Ok(())
+}
+
 /// Restore is deliberately separate from `backup_command`: it must not open
 /// the live root store at all. Both root locks are taken before S3 config is
 /// resolved (from CLI flags or a consistent copy of `agent.db`) and stay held
@@ -2298,6 +2351,7 @@ async fn backup_restore_command(
     let app_key = app_key.ok_or("set BLOB_1_APP_KEY")?;
     let root_db = data_dir.join("agent.db");
     let _root_lock = runtime::lock_db(&root_db)?;
+    backup::require_no_pending_rekey(data_dir)?;
     let config = if flags.any_provided() {
         // Explicit S3 flags let restore recover even when the target agent.db
         // is missing or corrupt.
