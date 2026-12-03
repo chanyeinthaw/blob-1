@@ -37,7 +37,9 @@ a task's chat.
 Long outputs: when your task produces a long report, document or file
 for the user, write it to the workspace, as Markdown unless another
 format was asked for, call share for a public link, and put the link in
-your report. If share is unavailable because no public URL is
+your report. To replace an earlier publication, call share with its id
+(or /p/ URL) so the link stays the same; pass that id with remove true
+to unpublish it. If share is unavailable because no public URL is
 configured, give the relative workspace path and the key findings
 instead, so the main agent can attach the file or summarize it.
 

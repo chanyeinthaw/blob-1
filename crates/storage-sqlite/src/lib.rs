@@ -6,6 +6,7 @@ use chacha20poly1305::XChaCha20Poly1305;
 use rusqlite::Connection;
 use storage::StoreError;
 
+mod backup;
 mod bot;
 mod checkin;
 mod config;
@@ -110,7 +111,8 @@ CREATE TABLE IF NOT EXISTS public_files (
     workspace TEXT NOT NULL,
     path TEXT NOT NULL,
     content_type TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    owned_snapshot INTEGER NOT NULL DEFAULT 0 CHECK (owned_snapshot IN (0, 1))
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS usage_events (
@@ -140,7 +142,7 @@ CREATE TABLE IF NOT EXISTS callbacks (
     name TEXT NOT NULL,
     token_hash BLOB NOT NULL UNIQUE,
     for_token TEXT,
-    remaining_uses INTEGER NOT NULL CHECK (remaining_uses > 0),
+    remaining_uses INTEGER CHECK (remaining_uses IS NULL OR remaining_uses > 0),
     expires_at INTEGER NOT NULL,
     created_at INTEGER NOT NULL
 ) STRICT;
@@ -305,6 +307,24 @@ CREATE TABLE IF NOT EXISTS model_reasoning (
     value TEXT,
     PRIMARY KEY (provider, model, level),
     FOREIGN KEY (provider, model) REFERENCES models (provider, id) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS backup_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    endpoint TEXT NOT NULL,
+    region TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    prefix TEXT NOT NULL DEFAULT '',
+    access_key_id TEXT NOT NULL,
+    secret_access_key TEXT NOT NULL,
+    path_style INTEGER NOT NULL DEFAULT 0 CHECK (path_style IN (0, 1)),
+    every INTEGER NOT NULL DEFAULT 86400 CHECK (every >= 3600),
+    keep INTEGER NOT NULL DEFAULT 14 CHECK (keep >= 0),
+    last_backup_at INTEGER,
+    last_backup_key TEXT,
+    last_backup_size INTEGER,
+    last_error TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -485,6 +505,8 @@ impl SqliteStorage {
         ensure_unified_access(&mut connection, &mut require_exclusive)?;
         ensure_settings_auto_respond(&mut connection, &mut require_exclusive)?;
         ensure_checkin_discord_inbox(&mut connection, &mut require_exclusive)?;
+        ensure_public_files_owned_snapshot(&mut connection, &mut require_exclusive)?;
+        ensure_callbacks_unlimited(&mut connection, &mut require_exclusive)?;
         ensure_bots_generation(&mut connection, &mut require_exclusive)?;
         ensure_bots_environment(&mut connection, &mut require_exclusive)?;
         ensure_bots_browser_profile(&mut connection, &mut require_exclusive)?;
@@ -1184,6 +1206,50 @@ fn ensure_settings_auto_respond(
     Ok(())
 }
 
+/// Allows `callbacks.remaining_uses` to be NULL (unlimited uses until expiry).
+fn ensure_callbacks_unlimited(
+    connection: &mut Connection,
+    require_exclusive: &mut impl FnMut(&'static str) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    let is_not_null = |conn: &Connection| -> Result<bool, StoreError> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('callbacks') WHERE name = 'remaining_uses' AND \"notnull\" = 1)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(backend)
+    };
+    if !is_not_null(connection)? {
+        return Ok(());
+    }
+    require_exclusive(
+        "this database needs an upgrade: restart blob-1 serve or run an exclusive command once",
+    )?;
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(backend)?;
+    if is_not_null(&tx)? {
+        tx.execute_batch(
+            "CREATE TABLE callbacks_v2 (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 token_hash BLOB NOT NULL UNIQUE,
+                 for_token TEXT,
+                 remaining_uses INTEGER CHECK (remaining_uses IS NULL OR remaining_uses > 0),
+                 expires_at INTEGER NOT NULL,
+                 created_at INTEGER NOT NULL
+             ) STRICT;
+             INSERT INTO callbacks_v2 (id, name, token_hash, for_token, remaining_uses, expires_at, created_at)
+             SELECT id, name, token_hash, for_token, remaining_uses, expires_at, created_at FROM callbacks;
+             DROP TABLE callbacks;
+             ALTER TABLE callbacks_v2 RENAME TO callbacks;",
+        )
+        .map_err(backend)?;
+    }
+    tx.commit().map_err(backend)?;
+    Ok(())
+}
+
 /// Adds `checkin.discord_inbox` (default `1` = enabled) to existing databases.
 fn ensure_checkin_discord_inbox(
     connection: &mut Connection,
@@ -1209,6 +1275,40 @@ fn ensure_checkin_discord_inbox(
     if !has_column(&tx)? {
         tx.execute_batch(
             "ALTER TABLE checkin ADD COLUMN discord_inbox INTEGER NOT NULL DEFAULT 1 CHECK (discord_inbox IN (0, 1));",
+        )
+        .map_err(backend)?;
+    }
+    tx.commit().map_err(backend)?;
+    Ok(())
+}
+
+/// Adds `public_files.owned_snapshot` and marks legacy top-level inline share
+/// snapshots as owned without inferring ownership for ordinary workspace files.
+fn ensure_public_files_owned_snapshot(
+    connection: &mut Connection,
+    require_exclusive: &mut impl FnMut(&'static str) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    let has_column = |conn: &Connection| -> Result<bool, StoreError> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('public_files') WHERE name = 'owned_snapshot')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(backend)
+    };
+    if has_column(connection)? {
+        return Ok(());
+    }
+    require_exclusive(
+        "this database needs an upgrade: restart blob-1 serve or run an exclusive command once",
+    )?;
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(backend)?;
+    if !has_column(&tx)? {
+        tx.execute_batch(
+            "ALTER TABLE public_files ADD COLUMN owned_snapshot INTEGER NOT NULL DEFAULT 0 CHECK (owned_snapshot IN (0, 1));
+             UPDATE public_files SET owned_snapshot = 1 WHERE path LIKE 'shares/' || id || '-%' AND instr(substr(path, 8), '/') = 0;",
         )
         .map_err(backend)?;
     }
@@ -1773,7 +1873,7 @@ fn ensure_providers_api_key_with_env(
 #[cfg(test)]
 mod provider_key_tests {
     use super::*;
-    use storage::{ConfigStore, Provider, ProviderApi, ProviderId};
+    use storage::{ConfigStore, Provider, ProviderApi, ProviderId, PublicFileStore};
 
     fn temp_db(name: &str) -> std::path::PathBuf {
         let dir =
@@ -1781,6 +1881,51 @@ mod provider_key_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("agent.db")
+    }
+
+    #[test]
+    fn migrates_public_files_owned_snapshot_backfill() {
+        let path = temp_db("public-files-owned");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE public_files (
+                     id TEXT PRIMARY KEY,
+                     workspace TEXT NOT NULL,
+                     path TEXT NOT NULL,
+                     content_type TEXT NOT NULL,
+                     created_at INTEGER NOT NULL
+                 ) STRICT;
+                 INSERT INTO public_files VALUES
+                     ('inline', 'ws', 'shares/inline-report.md', 'text/plain; charset=utf-8', 0),
+                     ('workspace', 'ws', 'notes.md', 'text/plain; charset=utf-8', 0),
+                     ('nested', 'ws', 'shares/nested-report.md/extra', 'text/plain; charset=utf-8', 0);",
+            )
+            .unwrap();
+        }
+
+        let store = SqliteStorage::open(&path, None).unwrap();
+        let inline = store.public_file("inline").unwrap().unwrap();
+        assert!(inline.owned_snapshot);
+        assert!(!store
+            .public_file("workspace")
+            .unwrap()
+            .unwrap()
+            .owned_snapshot);
+        assert!(!store
+            .public_file("nested")
+            .unwrap()
+            .unwrap()
+            .owned_snapshot);
+
+        let mut updated = inline.clone();
+        updated.path = "republished.md".into();
+        updated.owned_snapshot = false;
+        assert!(store.update_public_file(&updated).unwrap());
+        assert!(!store.public_file("inline").unwrap().unwrap().owned_snapshot);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

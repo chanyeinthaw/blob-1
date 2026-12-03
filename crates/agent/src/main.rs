@@ -5,17 +5,19 @@ use std::sync::Arc;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use storage::{
-    Checkin, CheckinStore, ConfigStore, InboxStore, McpStore, MessengerStore, ModelRef, Provider,
-    ProviderApi, ProviderId, ReasoningLevel, SkillStore,
+    BackupStore, Checkin, CheckinStore, ConfigStore, InboxStore, McpStore, MessengerStore,
+    ModelRef, Provider, ProviderApi, ProviderId, ReasoningLevel, SkillStore,
 };
 use storage_sqlite::{AppKey, SqliteStorage};
 
+mod backup;
 mod browser;
 mod github;
 mod import;
 mod nodes;
 mod run;
 mod runtime;
+mod s3;
 mod service;
 mod webchat;
 mod web;
@@ -142,6 +144,11 @@ enum Command {
         bot: String,
         #[command(subcommand)]
         command: SecretCommand,
+    },
+    /// Configure and manage encrypted S3 database backups.
+    Backup {
+        #[command(subcommand)]
+        command: BackupCommand,
     },
     /// Download a release and switch to it.
     Update {
@@ -694,6 +701,77 @@ enum SecretCommand {
 }
 
 #[derive(Subcommand)]
+enum BackupCommand {
+    /// Show the backup configuration and last run status.
+    Show,
+    /// Configure the S3 destination; omitted flags keep their stored values.
+    Config {
+        #[arg(long)]
+        endpoint: Option<String>,
+        #[arg(long)]
+        region: Option<String>,
+        #[arg(long)]
+        bucket: Option<String>,
+        #[arg(long)]
+        prefix: Option<String>,
+        #[arg(long)]
+        access_key: Option<String>,
+        /// Read the secret access key from stdin.
+        #[arg(long)]
+        secret_key_stdin: bool,
+        /// Path-style URLs (`endpoint/bucket/key`); bare flag = true,
+        /// `--path-style=false` = virtual-hosted. Omitted keeps the stored value.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        path_style: Option<bool>,
+        /// Interval between backups: 30m, 6h, 7d (minimum 1h, default 24h).
+        /// Omitted keeps the stored value.
+        #[arg(long)]
+        every: Option<String>,
+        /// Backups to keep in S3; 0 keeps all (default 14). Omitted keeps
+        /// the stored value.
+        #[arg(long)]
+        keep: Option<u32>,
+        /// Enable scheduled backups. Omitted keeps the stored state.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", conflicts_with = "disabled")]
+        enabled: Option<bool>,
+        /// Disable scheduled backups. Omitted keeps the stored state.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        disabled: Option<bool>,
+    },
+    /// Remove the backup configuration.
+    Clear,
+    /// Test the S3 connection.
+    Test,
+    /// Run a backup immediately.
+    Now,
+    /// List backups stored in S3.
+    List,
+    /// Restore a backup (`<key>` or `latest`); needs exclusive access —
+    /// stop `serve` first. S3 flags override the target database config so
+    /// restore still works when the target `agent.db` is missing or corrupt.
+    Restore {
+        target: String,
+        #[arg(long)]
+        endpoint: Option<String>,
+        #[arg(long)]
+        region: Option<String>,
+        #[arg(long)]
+        bucket: Option<String>,
+        #[arg(long)]
+        prefix: Option<String>,
+        #[arg(long)]
+        access_key: Option<String>,
+        /// Read the secret access key from stdin (when overriding S3 config).
+        #[arg(long)]
+        secret_key_stdin: bool,
+        /// Path-style URLs (`endpoint/bucket/key`); bare flag = true,
+        /// `--path-style=false` = virtual-hosted.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        path_style: Option<bool>,
+    },
+}
+
+#[derive(Subcommand)]
 enum EnvironmentCommand {
     /// List pending nodes and accepted environments.
     List,
@@ -785,6 +863,42 @@ async fn main() -> Result<()> {
     } else {
         app_key
     };
+    // Restore never opens the live store: it takes both root maintenance
+    // locks first, reads the config from a consistent copy (or CLI flags when
+    // recovering over a missing/corrupt DB), and keeps those locks through
+    // download and installation.
+    if let Command::Backup {
+        command:
+            BackupCommand::Restore {
+                target,
+                endpoint,
+                region,
+                bucket,
+                prefix,
+                access_key,
+                secret_key_stdin,
+                path_style,
+            },
+    } = &cli.command
+    {
+        return backup_restore_command(
+            &data_dir,
+            app_key.clone(),
+            target.clone(),
+            RestoreS3Flags {
+                endpoint: endpoint.clone(),
+                region: region.clone(),
+                bucket: bucket.clone(),
+                prefix: prefix.clone(),
+                access_key: access_key.clone(),
+                secret_key_stdin: *secret_key_stdin,
+                path_style: *path_style,
+            },
+        )
+        .await;
+    }
+    // Other `backup` commands share the store like `secret`/`model` so a live
+    // `serve` keeps working.
     let store = Arc::new(
         if matches!(
             cli.command,
@@ -804,6 +918,14 @@ async fn main() -> Result<()> {
                 | Command::Schedule { .. }
                 | Command::Watch { .. }
                 | Command::Checkin { .. }
+                | Command::Backup {
+                    command: BackupCommand::Show
+                        | BackupCommand::Config { .. }
+                        | BackupCommand::Clear
+                        | BackupCommand::Test
+                        | BackupCommand::Now
+                        | BackupCommand::List,
+                }
         ) {
             SqliteStorage::open_shared(path, app_key.clone())?
         } else {
@@ -971,6 +1093,16 @@ async fn main() -> Result<()> {
                 tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} }
                 let _ = signal_tx.send(true);
             });
+            // Scheduled backups share the web UI's run lock so a manual
+            // `backup.run` and a due tick can't overlap.
+            let backup_runner = Arc::new(web::BackupRunner::default());
+            tokio::spawn(backup_scheduler(
+                store.clone(),
+                data_dir.clone(),
+                app_key.clone(),
+                backup_runner.clone(),
+                shutdown_rx.clone(),
+            ));
             let web_result = web::serve(
                 listener,
                 store,
@@ -980,6 +1112,9 @@ async fn main() -> Result<()> {
                 shutdown_rx,
                 public_url,
                 browser.clone(),
+                data_dir,
+                app_key,
+                backup_runner,
             )
             .await;
             browser.shutdown().await;
@@ -1008,6 +1143,7 @@ async fn main() -> Result<()> {
         Command::Secret { bot, command } => {
             secret_command(&store, &data_dir, app_key, &bot, &command)
         }
+        Command::Backup { command } => backup_command(store, &data_dir, app_key, command).await,
         Command::Update { .. }
         | Command::Launcher { .. }
         | Command::Node { .. }
@@ -2105,5 +2241,475 @@ fn environment_command(store: &Arc<SqliteStorage>, command: &EnvironmentCommand)
             println!("renamed '{name}' -> '{to}'");
             Ok(())
         }
+    }
+}
+
+struct RestoreS3Flags {
+    endpoint: Option<String>,
+    region: Option<String>,
+    bucket: Option<String>,
+    prefix: Option<String>,
+    access_key: Option<String>,
+    secret_key_stdin: bool,
+    path_style: Option<bool>,
+}
+
+impl RestoreS3Flags {
+    fn any_provided(&self) -> bool {
+        self.endpoint.is_some()
+            || self.region.is_some()
+            || self.bucket.is_some()
+            || self.prefix.is_some()
+            || self.access_key.is_some()
+            || self.secret_key_stdin
+            || self.path_style.is_some()
+    }
+}
+
+fn read_secret_key(secret_key_stdin: bool) -> Result<String> {
+    use std::io::IsTerminal;
+    if !secret_key_stdin && std::io::stdin().is_terminal() {
+        let key = rpassword::prompt_password("Secret access key: ")?;
+        if key.is_empty() {
+            return Err("secret access key cannot be empty".into());
+        }
+        Ok(key)
+    } else {
+        let mut key = String::new();
+        std::io::stdin().read_to_string(&mut key)?;
+        let key = key.trim().to_owned();
+        if key.is_empty() {
+            return Err("secret access key cannot be empty".into());
+        }
+        Ok(key)
+    }
+}
+
+/// Restore is deliberately separate from `backup_command`: it must not open
+/// the live root store at all. Both root locks are taken before S3 config is
+/// resolved (from CLI flags or a consistent copy of `agent.db`) and stay held
+/// across S3 listing/downloading, decryption, installation, and any rollback.
+async fn backup_restore_command(
+    data_dir: &Path,
+    app_key: Option<AppKey>,
+    target: String,
+    flags: RestoreS3Flags,
+) -> Result<()> {
+    let app_key = app_key.ok_or("set BLOB_1_APP_KEY")?;
+    let root_db = data_dir.join("agent.db");
+    let _root_lock = runtime::lock_db(&root_db)?;
+    let config = if flags.any_provided() {
+        // Explicit S3 flags let restore recover even when the target agent.db
+        // is missing or corrupt.
+        let required = |value: Option<String>, name: &str| -> Result<String> {
+            match value {
+                Some(v) if !v.trim().is_empty() => Ok(v.trim().to_owned()),
+                Some(_) => Err(format!("--{name} cannot be empty").into()),
+                None => Err(format!("--{name} is required when overriding S3 config").into()),
+            }
+        };
+        let endpoint = required(flags.endpoint, "endpoint")?;
+        let bucket = required(flags.bucket, "bucket")?;
+        let access_key_id = required(flags.access_key, "access-key")?;
+        let region = match flags.region {
+            Some(v) if !v.trim().is_empty() => v.trim().to_owned(),
+            Some(_) => return Err("--region cannot be empty".into()),
+            None => "auto".into(),
+        };
+        let prefix = flags.prefix.unwrap_or_default().trim().to_owned();
+        let secret_access_key = read_secret_key(flags.secret_key_stdin)?;
+        storage::BackupConfig {
+            enabled: true,
+            endpoint,
+            region,
+            bucket,
+            prefix,
+            access_key_id,
+            secret_access_key,
+            path_style: flags.path_style.unwrap_or(false),
+            every: 86_400,
+            keep: 14,
+        }
+    } else {
+        match backup::read_backup_config_root_locked(data_dir, &app_key) {
+            Ok(Some(config)) => config,
+            Ok(None) => {
+                return Err(
+                    "backup is not configured (pass --endpoint, --bucket, and --access-key to restore without a configured database)"
+                        .into(),
+                );
+            }
+            Err(error) => {
+                return Err(format!(
+                    "cannot read backup config from target database ({error}); pass --endpoint, --bucket, and --access-key to restore over a corrupt database"
+                )
+                .into());
+            }
+        }
+    };
+    let s3 = web::backup_s3_client(&config)?;
+    let key = if target == "latest" {
+        backup::list_backups(&s3, &config.prefix)
+            .await?
+            .into_iter()
+            .next()
+            .map(|object| object.key)
+            .ok_or("no backups found in S3")?
+    } else {
+        target
+    };
+    let bytes = s3.get_object(&key).await?;
+    let manifest = backup::restore_encrypted_backup_root_locked(data_dir, &app_key, &bytes)?;
+    println!("restored {} from {key}", manifest.databases.len());
+    for database in &manifest.databases {
+        println!("  {}", database.path);
+    }
+    Ok(())
+}
+
+/// `backup` subcommands other than `restore` run on a shared store so a live
+/// `serve` keeps working.
+async fn backup_command(
+    store: Arc<SqliteStorage>,
+    data_dir: &Path,
+    app_key: Option<AppKey>,
+    command: BackupCommand,
+) -> Result<()> {
+    use std::io::IsTerminal;
+    match command {
+        BackupCommand::Show => {
+            match store.backup_config()? {
+                Some(config) => {
+                    println!("enabled: {}", if config.enabled { "on" } else { "off" });
+                    println!("endpoint: {}", config.endpoint);
+                    println!("region: {}", config.region);
+                    println!("bucket: {}", config.bucket);
+                    println!("prefix: {}", config.prefix);
+                    println!("access_key_id: {}", config.access_key_id);
+                    println!(
+                        "secret_key: {}",
+                        if config.secret_access_key.is_empty() {
+                            "unset"
+                        } else {
+                            "set"
+                        }
+                    );
+                    println!(
+                        "path_style: {}",
+                        if config.path_style { "on" } else { "off" }
+                    );
+                    println!("every: {}s", config.every);
+                    println!("keep: {}", config.keep);
+                }
+                None => println!("not configured"),
+            }
+            let status = store.backup_status()?;
+            println!(
+                "last_backup_at: {}",
+                status
+                    .last_backup_at
+                    .map_or("never".into(), |at| at.to_string())
+            );
+            println!(
+                "last_backup_key: {}",
+                status.last_backup_key.as_deref().unwrap_or("-")
+            );
+            println!(
+                "last_backup_size: {}",
+                status
+                    .last_backup_size
+                    .map_or("-".into(), |size| size.to_string())
+            );
+            println!(
+                "last_error: {}",
+                status.last_error.as_deref().unwrap_or("-")
+            );
+            Ok(())
+        }
+        BackupCommand::Config {
+            endpoint,
+            region,
+            bucket,
+            prefix,
+            access_key,
+            secret_key_stdin,
+            path_style,
+            every,
+            keep,
+            enabled,
+            disabled,
+        } => {
+            let base = store.backup_config()?.unwrap_or(storage::BackupConfig {
+                enabled: true,
+                endpoint: String::new(),
+                region: String::new(),
+                bucket: String::new(),
+                prefix: String::new(),
+                access_key_id: String::new(),
+                secret_access_key: String::new(),
+                path_style: false,
+                every: 86_400,
+                keep: 14,
+            });
+            let merged =
+                merge_backup_config(&base, prefix, path_style, every, keep, enabled, disabled)?;
+            // Omitted flags keep the stored value; endpoint, bucket and the
+            // access key must come from a flag or the stored config.
+            let field = |flag: Option<String>, stored: String, name: &str| -> Result<String> {
+                match flag {
+                    Some(value) if !value.trim().is_empty() => Ok(value.trim().to_owned()),
+                    Some(_) => Err(format!("--{name} cannot be empty").into()),
+                    None if !stored.trim().is_empty() => Ok(stored),
+                    None => Err(format!("--{name} is required").into()),
+                }
+            };
+            let endpoint = field(endpoint, base.endpoint, "endpoint")?;
+            let bucket = field(bucket, base.bucket, "bucket")?;
+            let access_key_id = field(access_key, base.access_key_id, "access-key")?;
+            let region = match region {
+                Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
+                Some(_) => return Err("--region cannot be empty".into()),
+                None if !base.region.trim().is_empty() => base.region,
+                None => "auto".into(),
+            };
+            let secret_access_key = if !secret_key_stdin && !base.secret_access_key.is_empty() {
+                base.secret_access_key
+            } else if !secret_key_stdin && std::io::stdin().is_terminal() {
+                let key = rpassword::prompt_password("Secret access key: ")?;
+                if key.is_empty() {
+                    return Err("secret access key cannot be empty".into());
+                }
+                key
+            } else {
+                let mut key = String::new();
+                std::io::stdin().read_to_string(&mut key)?;
+                let key = key.trim().to_owned();
+                if key.is_empty() {
+                    return Err("secret access key cannot be empty".into());
+                }
+                key
+            };
+            let config = storage::BackupConfig {
+                enabled: merged.enabled,
+                endpoint,
+                region,
+                bucket,
+                prefix: merged.prefix,
+                access_key_id,
+                secret_access_key,
+                path_style: merged.path_style,
+                every: merged.every,
+                keep: merged.keep,
+            };
+            // Same validation `backup test`/`backup now` rely on.
+            web::backup_s3_client(&config)?;
+            store.save_backup_config(&config)?;
+            println!("backup config saved");
+            Ok(())
+        }
+        BackupCommand::Clear => {
+            store.clear_backup_config()?;
+            println!("backup config cleared");
+            Ok(())
+        }
+        BackupCommand::Test => {
+            let config = store
+                .backup_config()?
+                .ok_or("backup is not configured")?;
+            web::backup_s3_client(&config)?.test_connection().await?;
+            println!("ok");
+            Ok(())
+        }
+        BackupCommand::Now => {
+            let app_key = app_key.as_ref().ok_or("set BLOB_1_APP_KEY")?;
+            let runner = Arc::new(web::BackupRunner::default());
+            let run = web::run_backup_now(store.as_ref(), data_dir, Some(app_key), &runner).await?;
+            println!(
+                "uploaded {} ({} bytes, {} databases, {} pruned)",
+                run.key, run.size, run.databases, run.pruned
+            );
+            Ok(())
+        }
+        BackupCommand::List => {
+            let config = store
+                .backup_config()?
+                .ok_or("backup is not configured")?;
+            let s3 = web::backup_s3_client(&config)?;
+            let backups = backup::list_backups(&s3, &config.prefix).await?;
+            if backups.is_empty() {
+                println!("no backups");
+            }
+            for object in backups {
+                println!(
+                    "{}\t{}\t{}",
+                    object.key,
+                    object.size,
+                    object.last_modified.as_deref().unwrap_or("-")
+                );
+            }
+            Ok(())
+        }
+        BackupCommand::Restore { .. } => unreachable!("restore is handled before opening the store"),
+    }
+}
+
+/// Merges optional `backup config` flags into the stored config. Defaults
+/// live in the caller's brand-new base config, so omitted flags never reset
+/// an existing installation back to them.
+fn merge_backup_config(
+    base: &storage::BackupConfig,
+    prefix: Option<String>,
+    path_style: Option<bool>,
+    every: Option<String>,
+    keep: Option<u32>,
+    enabled: Option<bool>,
+    disabled: Option<bool>,
+) -> Result<storage::BackupConfig> {
+    if enabled.is_some() && disabled.is_some() {
+        return Err("--enabled conflicts with --disabled".into());
+    }
+    let mut merged = base.clone();
+    if let Some(prefix) = prefix {
+        merged.prefix = prefix.trim().to_owned();
+    }
+    if let Some(path_style) = path_style {
+        merged.path_style = path_style;
+    }
+    if let Some(every) = every {
+        merged.every = parse_backup_every(&every)?;
+    }
+    if let Some(keep) = keep {
+        merged.keep = keep;
+    }
+    if let Some(enabled) = enabled {
+        merged.enabled = enabled;
+    }
+    if let Some(disabled) = disabled {
+        merged.enabled = !disabled;
+    }
+    Ok(merged)
+}
+
+/// Parses a backup interval like `30m`, `6h`, or `7d` into seconds.
+fn parse_backup_every(raw: &str) -> Result<i64> {
+    let (number, multiplier) = [("m", 60_i64), ("h", 3600), ("d", 86400)]
+        .into_iter()
+        .find_map(|(unit, seconds)| raw.strip_suffix(unit).map(|n| (n, seconds)))
+        .ok_or("invalid interval")?;
+    let every = number
+        .parse::<i64>()?
+        .checked_mul(multiplier)
+        .ok_or("invalid interval")?;
+    if every < 3600 {
+        return Err("interval must be at least 1h".into());
+    }
+    Ok(every)
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time before epoch")
+        .as_secs() as i64
+}
+
+/// `serve`'s scheduled-backup loop: every 60s, runs a backup when the stored
+/// config is enabled and due. Failures are recorded on the store and logged
+/// to stderr — the loop exits on shutdown and never takes `serve` down.
+async fn backup_scheduler(
+    store: Arc<SqliteStorage>,
+    data_dir: PathBuf,
+    app_key: Option<AppKey>,
+    runner: Arc<web::BackupRunner>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            _ = tick.tick() => {}
+        }
+        let due = match store.backup_config() {
+            Ok(Some(config)) if config.enabled => match store.backup_status() {
+                Ok(status) => status
+                    .last_backup_at
+                    .is_none_or(|last| unix_now() - last >= config.every),
+                Err(error) => {
+                    eprintln!("backup: cannot read status: {error}");
+                    false
+                }
+            },
+            Ok(_) => false,
+            Err(error) => {
+                eprintln!("backup: cannot read config: {error}");
+                false
+            }
+        };
+        if !due || runner.is_running() {
+            continue;
+        }
+        match web::run_backup_now(store.as_ref(), &data_dir, app_key.as_ref(), &runner).await {
+            Ok(run) => eprintln!(
+                "backup: uploaded {} ({} bytes, {} databases, {} pruned)",
+                run.key, run.size, run.databases, run.pruned
+            ),
+            Err(error) => eprintln!("backup: {error}"),
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn backup_config() -> storage::BackupConfig {
+        storage::BackupConfig {
+            enabled: false,
+            endpoint: "https://s3.example.com".into(),
+            region: "auto".into(),
+            bucket: "bucket".into(),
+            prefix: "stored".into(),
+            access_key_id: "access".into(),
+            secret_access_key: "secret".into(),
+            path_style: true,
+            every: 7_200,
+            keep: 3,
+        }
+    }
+
+    #[test]
+    fn backup_config_merge_preserves_omitted_values() {
+        let base = backup_config();
+        let merged = merge_backup_config(&base, None, None, None, None, None, None).unwrap();
+        assert_eq!(merged.prefix, "stored");
+        assert!(merged.path_style);
+        assert_eq!(merged.every, 7_200);
+        assert_eq!(merged.keep, 3);
+        assert!(!merged.enabled);
+    }
+
+    #[test]
+    fn backup_config_merge_applies_explicit_values() {
+        let base = backup_config();
+        let merged = merge_backup_config(
+            &base,
+            Some(" new-prefix ".into()),
+            Some(false),
+            Some("3h".into()),
+            Some(0),
+            Some(true),
+            None,
+        )
+        .unwrap();
+        assert_eq!(merged.prefix, "new-prefix");
+        assert!(!merged.path_style);
+        assert_eq!(merged.every, 10_800);
+        assert_eq!(merged.keep, 0);
+        assert!(merged.enabled);
+
+        let merged = merge_backup_config(&base, None, None, None, None, None, Some(true)).unwrap();
+        assert!(!merged.enabled);
     }
 }

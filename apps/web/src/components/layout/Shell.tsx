@@ -2,7 +2,17 @@ import type { BotSummary } from '@blob-1/contracts'
 import { useAtomMount, useAtomSet, useAtomValue } from '@effect/atom-react'
 import { Link, type LinkProps, Navigate, useNavigate, useRouterState } from '@tanstack/react-router'
 import { AsyncResult } from 'effect/reactivity'
-import { Cloud, Cpu, Globe, LogOut, Plug, Plus, Server, type LucideIcon } from 'lucide-react'
+import {
+  Cloud,
+  Cpu,
+  DatabaseBackup,
+  Globe,
+  LogOut,
+  Plug,
+  Plus,
+  Server,
+  type LucideIcon,
+} from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
@@ -40,6 +50,12 @@ const globalNavItems: ReadonlyArray<GlobalNavItem> = [
     mobileLabel: 'Environments',
     to: '/settings/environments',
     icon: Server,
+  },
+  {
+    label: 'Backups',
+    mobileLabel: 'Backups',
+    to: '/settings/backups',
+    icon: DatabaseBackup,
   },
 ]
 

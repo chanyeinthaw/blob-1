@@ -1713,11 +1713,19 @@ pub struct PublicFile {
     pub path: String,
     pub content_type: String,
     pub created_at: i64,
+    /// Whether `path` is a snapshot created and owned by this share under `shares/`.
+    pub owned_snapshot: bool,
 }
 
 pub trait PublicFileStore: Send + Sync {
     fn create_public_file(&self, file: &PublicFile) -> Result<(), StoreError>;
     fn public_file(&self, id: &str) -> Result<Option<PublicFile>, StoreError>;
+    fn update_public_file(&self, file: &PublicFile) -> Result<bool, StoreError>;
+    fn remove_public_file(
+        &self,
+        id: &str,
+        workspace: &str,
+    ) -> Result<Option<PublicFile>, StoreError>;
 }
 
 impl<T: PublicFileStore + ?Sized> PublicFileStore for Arc<T> {
@@ -1727,6 +1735,18 @@ impl<T: PublicFileStore + ?Sized> PublicFileStore for Arc<T> {
 
     fn public_file(&self, id: &str) -> Result<Option<PublicFile>, StoreError> {
         (**self).public_file(id)
+    }
+
+    fn update_public_file(&self, file: &PublicFile) -> Result<bool, StoreError> {
+        (**self).update_public_file(file)
+    }
+
+    fn remove_public_file(
+        &self,
+        id: &str,
+        workspace: &str,
+    ) -> Result<Option<PublicFile>, StoreError> {
+        (**self).remove_public_file(id, workspace)
     }
 }
 
@@ -2987,7 +3007,8 @@ pub struct Callback {
     pub id: String,
     pub name: String,
     pub for_token: Option<String>,
-    pub remaining_uses: u32,
+    /// Remaining POST hits before expiry, or `None` for unlimited until `expires_at`.
+    pub remaining_uses: Option<u32>,
     pub expires_at: i64,
     pub created_at: i64,
 }
@@ -3010,7 +3031,7 @@ pub trait CallbackStore: Send + Sync {
         name: &str,
         token_hash: &[u8],
         for_token: Option<&str>,
-        max_uses: u32,
+        max_uses: Option<u32>,
         expires_at: i64,
         created_at: i64,
     ) -> Result<Callback, StoreError>;
@@ -3048,7 +3069,7 @@ impl<T: CallbackStore + ?Sized> CallbackStore for Arc<T> {
         name: &str,
         token_hash: &[u8],
         for_token: Option<&str>,
-        max_uses: u32,
+        max_uses: Option<u32>,
         expires_at: i64,
         created_at: i64,
     ) -> Result<Callback, StoreError> {
@@ -3085,5 +3106,118 @@ impl<T: CallbackStore + ?Sized> CallbackStore for Arc<T> {
         created_at: i64,
     ) -> Result<i64, StoreError> {
         (**self).add_pending_event(source, name, for_token, payload, created_at)
+    }
+}
+
+/// S3 destination identity — changes to any of these fields point backups at a
+/// different bucket/prefix, so run status resets and in-flight runs for the
+/// previous destination cannot overwrite the new one's status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupDestination {
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    /// Normalized prefix with leading/trailing slashes stripped.
+    pub prefix: String,
+    pub path_style: bool,
+}
+
+/// S3-compatible destination for encrypted database backups. The secret
+/// access key is plaintext here; stores seal it at rest and callers must
+/// never expose it (the web protocol reports only `hasSecretKey`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupConfig {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    /// `true` → `endpoint/bucket/key`; `false` → `bucket.endpoint/key`.
+    pub path_style: bool,
+    /// Seconds between scheduled backups (minimum 3600).
+    pub every: i64,
+    /// Backup objects to retain in S3; 0 keeps all.
+    pub keep: u32,
+}
+
+impl BackupConfig {
+    pub fn destination(&self) -> BackupDestination {
+        BackupDestination {
+            endpoint: self.endpoint.clone(),
+            region: self.region.clone(),
+            bucket: self.bucket.clone(),
+            prefix: self.prefix.trim_matches('/').to_owned(),
+            path_style: self.path_style,
+        }
+    }
+}
+
+/// Outcome of the last backup run, persisted next to the config.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupStatus {
+    pub last_backup_at: Option<i64>,
+    pub last_backup_key: Option<String>,
+    pub last_backup_size: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+pub trait BackupStore: Send + Sync {
+    fn backup_config(&self) -> Result<Option<BackupConfig>, StoreError>;
+    /// Upserts the single config row; `last_backup_*` status fields survive
+    /// credential/schedule edits and reset when the destination changes.
+    fn save_backup_config(&self, config: &BackupConfig) -> Result<(), StoreError>;
+    fn clear_backup_config(&self) -> Result<(), StoreError>;
+    fn backup_status(&self) -> Result<BackupStatus, StoreError>;
+    /// Records a successful run only if the stored row still targets `destination`.
+    fn record_backup_success(
+        &self,
+        destination: &BackupDestination,
+        at: i64,
+        key: &str,
+        size: u64,
+    ) -> Result<(), StoreError>;
+    /// Records an error only if the stored row still targets `destination`.
+    fn record_backup_error(
+        &self,
+        destination: &BackupDestination,
+        error: &str,
+    ) -> Result<(), StoreError>;
+}
+
+impl<T: BackupStore + ?Sized> BackupStore for Arc<T> {
+    fn backup_config(&self) -> Result<Option<BackupConfig>, StoreError> {
+        (**self).backup_config()
+    }
+
+    fn save_backup_config(&self, config: &BackupConfig) -> Result<(), StoreError> {
+        (**self).save_backup_config(config)
+    }
+
+    fn clear_backup_config(&self) -> Result<(), StoreError> {
+        (**self).clear_backup_config()
+    }
+
+    fn backup_status(&self) -> Result<BackupStatus, StoreError> {
+        (**self).backup_status()
+    }
+
+    fn record_backup_success(
+        &self,
+        destination: &BackupDestination,
+        at: i64,
+        key: &str,
+        size: u64,
+    ) -> Result<(), StoreError> {
+        (**self).record_backup_success(destination, at, key, size)
+    }
+
+    fn record_backup_error(
+        &self,
+        destination: &BackupDestination,
+        error: &str,
+    ) -> Result<(), StoreError> {
+        (**self).record_backup_error(destination, error)
     }
 }

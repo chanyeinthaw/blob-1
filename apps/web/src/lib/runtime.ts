@@ -28,6 +28,7 @@ const isGlobalRequest = (type: RequestType): boolean =>
   type.startsWith('mcp.') ||
   type.startsWith('bots.') ||
   type.startsWith('environments.') ||
+  type.startsWith('backup.') ||
   type === 'browser.status' ||
   type === 'browser.profiles.add' ||
   type === 'browser.profiles.remove'

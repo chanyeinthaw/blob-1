@@ -14,16 +14,14 @@ const DEFAULT_TTL_MINUTES: u32 = 1440;
 const MIN_TTL_MINUTES: u32 = 1;
 const MAX_TTL_MINUTES: u32 = 10_080;
 const DEFAULT_MAX_USES: u32 = 1;
-const MIN_MAX_USES: u32 = 1;
-const MAX_MAX_USES: u32 = 20;
 
 pub const TOOL: ToolSpec = ToolSpec {
     name: Cow::Borrowed("callback"),
     description: Cow::Borrowed(
-        "Create a temporary webhook URL that wakes the main agent when an outside job or agent POSTs a result to it. It is one-shot and lasts 24 hours by default (max_uses 1, ttl_minutes 1440, up to 10080 for 7 days). Pass the originating reply or destination token, such as m12 or d5, as for when known, so the main agent knows where to report. Returns the URL.",
+        "Create a temporary webhook URL that wakes the main agent when an outside job or agent POSTs a result to it. It is one-shot and lasts 24 hours by default (max_uses 1, ttl_minutes 1440, up to 10080 for 7 days). Pass max_uses: 0 for unlimited uses until expiry, or any positive integer for a fixed hit limit. Pass the originating reply or destination token, such as m12 or d5, as for when known, so the main agent knows where to report. Returns the URL.",
     ),
     input_schema: Cow::Borrowed(
-        r#"{"type":"object","properties":{"name":{"type":"string","description":"Short label for the callback (e.g. 'pr-build' or 'research-thread')"},"for":{"type":"string","description":"Optional originating reply or destination token (m… or d…)"},"ttl_minutes":{"type":"integer","minimum":1,"maximum":10080,"description":"Expiry in minutes (default 1440 = 24h, max 10080 = 7d)"},"max_uses":{"type":"integer","minimum":1,"maximum":20,"description":"Maximum POST hits before expiry (default 1 = one-shot, max 20)"}},"required":["name"]}"#,
+        r#"{"type":"object","properties":{"name":{"type":"string","description":"Short label for the callback (e.g. 'pr-build' or 'research-thread')"},"for":{"type":"string","description":"Optional originating reply or destination token (m… or d…)"},"ttl_minutes":{"type":"integer","minimum":1,"maximum":10080,"description":"Expiry in minutes (default 1440 = 24h, max 10080 = 7d)"},"max_uses":{"type":"integer","minimum":0,"description":"Maximum POST hits before expiry (default 1 = one-shot; 0 = unlimited until expiry)"}},"required":["name"]}"#,
     ),
 };
 
@@ -65,17 +63,15 @@ impl CallbackTools {
         }
         let ttl_minutes = args.ttl_minutes.unwrap_or(DEFAULT_TTL_MINUTES);
         if !(MIN_TTL_MINUTES..=MAX_TTL_MINUTES).contains(&ttl_minutes) {
-            return Err(
-                format!("ttl_minutes must be between {MIN_TTL_MINUTES} and {MAX_TTL_MINUTES}")
-                    .into(),
-            );
+            return Err(format!(
+                "ttl_minutes must be between {MIN_TTL_MINUTES} and {MAX_TTL_MINUTES}"
+            )
+            .into());
         }
-        let max_uses = args.max_uses.unwrap_or(DEFAULT_MAX_USES);
-        if !(MIN_MAX_USES..=MAX_MAX_USES).contains(&max_uses) {
-            return Err(
-                format!("max_uses must be between {MIN_MAX_USES} and {MAX_MAX_USES}").into(),
-            );
-        }
+        let max_uses = match args.max_uses.unwrap_or(DEFAULT_MAX_USES) {
+            0 => None,
+            n => Some(n),
+        };
         let for_token = match args.for_token.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(token) => {
@@ -104,8 +100,9 @@ impl CallbackTools {
             now,
         )?;
         let url = format!("{}/hooks/cb/{token}", base_url.trim_end_matches('/'));
+        let uses_display = max_uses.map_or_else(|| "unlimited".to_owned(), |n| n.to_string());
         Ok(format!(
-            "url: {url}\nmax_uses: {max_uses}\nexpires_in_minutes: {ttl_minutes}"
+            "url: {url}\nmax_uses: {uses_display}\nexpires_in_minutes: {ttl_minutes}"
         ))
     }
 }

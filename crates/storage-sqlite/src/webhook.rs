@@ -176,7 +176,7 @@ impl CallbackStore for SqliteStorage {
         name: &str,
         token_hash: &[u8],
         for_token: Option<&str>,
-        max_uses: u32,
+        max_uses: Option<u32>,
         expires_at: i64,
         created_at: i64,
     ) -> Result<Callback, StoreError> {
@@ -185,7 +185,7 @@ impl CallbackStore for SqliteStorage {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(backend)?;
         tx.execute(
-            "DELETE FROM callbacks WHERE expires_at <= ?1 OR remaining_uses <= 0",
+            "DELETE FROM callbacks WHERE expires_at <= ?1 OR (remaining_uses IS NOT NULL AND remaining_uses <= 0)",
             [created_at],
         )
         .map_err(backend)?;
@@ -205,7 +205,7 @@ impl CallbackStore for SqliteStorage {
                 name,
                 token_hash,
                 for_token,
-                i64::from(max_uses),
+                max_uses.map(i64::from),
                 expires_at,
                 created_at
             ],
@@ -225,7 +225,7 @@ impl CallbackStore for SqliteStorage {
     fn has_active_callback(&self, token_hash: &[u8], now: i64) -> Result<bool, StoreError> {
         self.lock()
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM callbacks WHERE token_hash = ?1 AND expires_at > ?2 AND remaining_uses > 0)",
+                "SELECT EXISTS(SELECT 1 FROM callbacks WHERE token_hash = ?1 AND expires_at > ?2 AND (remaining_uses IS NULL OR remaining_uses > 0))",
                 params![token_hash, now],
                 |row| row.get(0),
             )
@@ -243,15 +243,15 @@ impl CallbackStore for SqliteStorage {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(backend)?;
         tx.execute(
-            "DELETE FROM callbacks WHERE expires_at <= ?1 OR remaining_uses <= 0",
+            "DELETE FROM callbacks WHERE expires_at <= ?1 OR (remaining_uses IS NOT NULL AND remaining_uses <= 0)",
             [now],
         )
         .map_err(backend)?;
-        let row: Option<(String, String, Option<String>, i64, i64, i64)> = tx
+        let row: Option<(String, String, Option<String>, Option<i64>, i64, i64)> = tx
             .query_row(
                 "SELECT id, name, for_token, remaining_uses, expires_at, created_at
                  FROM callbacks
-                 WHERE token_hash = ?1 AND expires_at > ?2 AND remaining_uses > 0",
+                 WHERE token_hash = ?1 AND expires_at > ?2 AND (remaining_uses IS NULL OR remaining_uses > 0)",
                 params![token_hash, now],
                 |row| {
                     Ok((
@@ -270,17 +270,23 @@ impl CallbackStore for SqliteStorage {
             tx.commit().map_err(backend)?;
             return Ok(None);
         };
-        let after = (remaining - 1).max(0) as u32;
-        if after == 0 {
-            tx.execute("DELETE FROM callbacks WHERE id = ?1", [&id])
-                .map_err(backend)?;
-        } else {
-            tx.execute(
-                "UPDATE callbacks SET remaining_uses = ?2 WHERE id = ?1",
-                params![&id, i64::from(after)],
-            )
-            .map_err(backend)?;
-        }
+        let after = match remaining {
+            None => None,
+            Some(remaining) => {
+                let next = (remaining - 1).max(0) as u32;
+                if next == 0 {
+                    tx.execute("DELETE FROM callbacks WHERE id = ?1", [&id])
+                        .map_err(backend)?;
+                } else {
+                    tx.execute(
+                        "UPDATE callbacks SET remaining_uses = ?2 WHERE id = ?1",
+                        params![&id, i64::from(next)],
+                    )
+                    .map_err(backend)?;
+                }
+                Some(next)
+            }
+        };
         let redacted_payload = storage::redact_json_str(payload);
         tx.execute(
             "INSERT INTO pending_events (source, name, for_token, payload, created_at)
@@ -424,11 +430,11 @@ mod tests {
         assert_eq!(store.webhook_by_token_hash(&hash_a).unwrap(), None);
         assert_eq!(store.webhooks().unwrap(), vec![created_b]);
 
-        // Temporary callbacks: one-shot, multi-use, expiry, and `for_token`.
+        // Temporary callbacks: one-shot, multi-use, unlimited, expiry, and `for_token`.
         let cb1 = store
-            .create_callback("cb-1", "job-1", &[10u8; 32], Some("m42"), 1, 200, 100)
+            .create_callback("cb-1", "job-1", &[10u8; 32], Some("m42"), Some(1), 200, 100)
             .unwrap();
-        assert_eq!(cb1.remaining_uses, 1);
+        assert_eq!(cb1.remaining_uses, Some(1));
         assert_eq!(cb1.for_token.as_deref(), Some("m42"));
         assert!(store.has_active_callback(&[10u8; 32], 150).unwrap());
         assert!(!store.has_active_callback(&[10u8; 32], 200).unwrap());
@@ -439,7 +445,7 @@ mod tests {
             .unwrap();
         assert_eq!(hit.name, "job-1");
         assert_eq!(hit.for_token.as_deref(), Some("m42"));
-        assert_eq!(hit.remaining_uses, 0);
+        assert_eq!(hit.remaining_uses, Some(0));
         // Atomic enqueue persisted the event in `pending_events` in the same tx.
         let pending = store.next_pending_event().unwrap().unwrap();
         assert_eq!(pending.source, "callback");
@@ -456,26 +462,43 @@ mod tests {
 
         // Multi-use decrements and deletes after final use.
         store
-            .create_callback("cb-2", "job-2", &[11u8; 32], None, 2, 300, 100)
+            .create_callback("cb-2", "job-2", &[11u8; 32], None, Some(2), 300, 100)
             .unwrap();
         let first = store
             .consume_callback(&[11u8; 32], 150, "part-1")
             .unwrap()
             .unwrap();
-        assert_eq!(first.remaining_uses, 1);
+        assert_eq!(first.remaining_uses, Some(1));
         let second = store
             .consume_callback(&[11u8; 32], 160, "part-2")
             .unwrap()
             .unwrap();
-        assert_eq!(second.remaining_uses, 0);
+        assert_eq!(second.remaining_uses, Some(0));
         assert_eq!(
             store.consume_callback(&[11u8; 32], 170, "part-3").unwrap(),
             None
         );
 
+        // Unlimited callback allows arbitrary hits until expiry.
+        let cb_unlim = store
+            .create_callback("cb-u", "stream", &[14u8; 32], None, None, 300, 100)
+            .unwrap();
+        assert_eq!(cb_unlim.remaining_uses, None);
+        for i in 0..25 {
+            let hit = store
+                .consume_callback(&[14u8; 32], 150 + i, "tick")
+                .unwrap()
+                .unwrap();
+            assert_eq!(hit.remaining_uses, None);
+        }
+        assert_eq!(
+            store.consume_callback(&[14u8; 32], 300, "expired").unwrap(),
+            None
+        );
+
         // Expired callback is pruned and rejected.
         store
-            .create_callback("cb-3", "expired", &[12u8; 32], None, 1, 200, 100)
+            .create_callback("cb-3", "expired", &[12u8; 32], None, Some(1), 200, 100)
             .unwrap();
         assert_eq!(
             store.consume_callback(&[12u8; 32], 200, "late").unwrap(),
@@ -585,7 +608,7 @@ mod tests {
             r#"{{"dup":"\u0063bk_0123456789abcdef0123456789abcdef0123456789a","dup":"ok","{token_43}":"v1","{token_43_b}":"v2"}}"#
         );
         store
-            .create_callback("cb-json", "job-json", &[13u8; 32], None, 1, 400, 100)
+            .create_callback("cb-json", "job-json", &[13u8; 32], None, Some(1), 400, 100)
             .unwrap();
         store
             .consume_callback(&[13u8; 32], 150, &cb_json_payload)

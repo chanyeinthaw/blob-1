@@ -3,6 +3,9 @@ import { Array, Duration, Effect, Layer, PubSub, Random, Ref, Schema, Stream, St
 import { type DataChange, Transport } from './api.ts'
 import { encodeBrowserFrame, parseBrowserFrame } from './browserFrames.ts'
 import {
+  type BackupConfig,
+  type BackupEntry,
+  type BackupState,
   type BotBrowser,
   type BotMcpState,
   type BotSkillMode,
@@ -1099,6 +1102,30 @@ type BotRecord = Readonly<{
 /** EnvironmentInfo plus the node's hostname so a revoked node can return to pending. */
 type EnvironmentRecord = EnvironmentInfo & Readonly<{ hostname: string }>
 
+/** Stored S3 credentials stay server-side; replies only expose `hasSecretKey`. */
+type MockBackupConfig = Readonly<{
+  enabled: boolean
+  endpoint: string
+  region: string
+  bucket: string
+  prefix: string
+  accessKeyId: string
+  secretAccessKey: string | null
+  pathStyle: boolean
+  every: number
+  keep: number
+}>
+
+type MockBackup = Readonly<{
+  config: MockBackupConfig | null
+  backups: ReadonlyArray<BackupEntry>
+  lastBackupAt: number | null
+  lastBackupKey: string | null
+  lastBackupSize: number | null
+  lastError: string | null
+  running: boolean
+}>
+
 type MockRoot = Readonly<{
   providers: ReadonlyArray<ProviderRecord>
   mcpServers: ReadonlyArray<McpServer>
@@ -1106,6 +1133,7 @@ type MockRoot = Readonly<{
   bots: ReadonlyArray<BotRecord>
   pendingNodes: ReadonlyArray<PendingNode>
   environments: ReadonlyArray<EnvironmentRecord>
+  backup: MockBackup
   /** Monotonic instance id so a recreated slug never reuses a prior generation. */
   nextGeneration: number
 }>
@@ -1134,6 +1162,45 @@ const emptyBotState = (name: string, base: State): State => ({
   webhooks: [],
   nextWebhookId: 1,
 })
+
+const backupKeyStamp = (timestampSecs: number): string =>
+  new Date(timestampSecs * 1000)
+    .toISOString()
+    .replace(/[:.]/g, '-')
+    .replace(/-(\d{3})Z$/, 'Z')
+
+const seedBackupEntry = (prefix: string, timestampSecs: number, size: number): BackupEntry => ({
+  key: `${prefix}/blob-1-backup-${backupKeyStamp(timestampSecs)}.tar.gz.enc`,
+  size,
+  lastModified: new Date(timestampSecs * 1000).toISOString(),
+})
+
+const seedBackup = (): MockBackup => {
+  const now = Math.floor(Date.now() / 1000)
+  const prefix = 'blob-1/backups'
+  const recent = seedBackupEntry(prefix, now - 3600, 18_442_112)
+  const older = seedBackupEntry(prefix, now - 90_000, 17_903_552)
+  return {
+    config: {
+      enabled: true,
+      endpoint: 'https://blob1abc123.r2.cloudflarestorage.com',
+      region: 'auto',
+      bucket: 'blob-1-backups',
+      prefix,
+      accessKeyId: 'mock-r2-access-key',
+      secretAccessKey: 'mock-r2-secret-key',
+      pathStyle: false,
+      every: 86400,
+      keep: 14,
+    },
+    backups: [recent, older],
+    lastBackupAt: now - 3600,
+    lastBackupKey: recent.key,
+    lastBackupSize: recent.size,
+    lastError: null,
+    running: false,
+  }
+}
 
 const seedRoot = (): MockRoot => {
   const initial = seedState()
@@ -1176,6 +1243,7 @@ const seedRoot = (): MockRoot => {
         online: true,
       },
     ],
+    backup: seedBackup(),
     nextGeneration: 1,
   }
 }
@@ -1467,6 +1535,104 @@ const providerInUseByBot = (root: MockRoot, providerId: string): string | null =
   return null
 }
 
+const backupConfigReply = (config: MockBackupConfig): BackupConfig => ({
+  enabled: config.enabled,
+  endpoint: config.endpoint,
+  region: config.region,
+  bucket: config.bucket,
+  prefix: config.prefix,
+  accessKeyId: config.accessKeyId,
+  hasSecretKey: config.secretAccessKey !== null,
+  pathStyle: config.pathStyle,
+  every: config.every,
+  keep: config.keep,
+})
+
+const backupStateReply = (backup: MockBackup): BackupState => ({
+  config: backup.config === null ? null : backupConfigReply(backup.config),
+  lastBackupAt: backup.lastBackupAt,
+  lastBackupKey: backup.lastBackupKey,
+  lastBackupSize: backup.lastBackupSize,
+  lastError: backup.lastError,
+  running: backup.running,
+})
+
+const emptyBackup = (): MockBackup => ({
+  config: null,
+  backups: [],
+  lastBackupAt: null,
+  lastBackupKey: null,
+  lastBackupSize: null,
+  lastError: null,
+  running: false,
+})
+
+const backupPayloadError = (payload: RequestPayload<'backup.save'>): string | null => {
+  if (!isValidHttpUrl(payload.endpoint.trim())) {
+    return 'Endpoint must be a valid http(s) URL'
+  }
+  if (payload.bucket.trim() === '') return 'Bucket is required'
+  if (payload.accessKeyId.trim() === '') return 'Access key ID is required'
+  if (!Number.isFinite(payload.every) || payload.every < 3600) {
+    return 'Interval must be at least 1 hour'
+  }
+  if (!Number.isInteger(payload.keep) || payload.keep < 0) {
+    return 'Retention must be a whole number of backups'
+  }
+  return null
+}
+
+const saveBackupConfig = (
+  backup: MockBackup,
+  payload: RequestPayload<'backup.save'>,
+): Effect.Effect<MockBackup, string> =>
+  Effect.gen(function* () {
+    const error = backupPayloadError(payload)
+    if (error !== null) return yield* Effect.fail(error)
+    const provided = payload.secretAccessKey
+    const secretAccessKey =
+      provided === undefined || provided === null || provided.trim() === ''
+        ? (backup.config?.secretAccessKey ?? null)
+        : provided.trim()
+    const config: MockBackupConfig = {
+      enabled: payload.enabled,
+      endpoint: payload.endpoint.trim(),
+      region: payload.region.trim(),
+      bucket: payload.bucket.trim(),
+      prefix: payload.prefix.trim(),
+      accessKeyId: payload.accessKeyId.trim(),
+      secretAccessKey,
+      pathStyle: payload.pathStyle,
+      every: payload.every,
+      keep: payload.keep,
+    }
+    return { ...backup, config }
+  })
+
+const runMockBackup = (backup: MockBackup): Effect.Effect<MockBackup, string> =>
+  Effect.gen(function* () {
+    const config = backup.config
+    if (config === null) return yield* Effect.fail('Save a backup configuration first')
+    const now = Math.floor(Date.now() / 1000)
+    const prefix = config.prefix.trim().replace(/^\/+|\/+$/g, '')
+    const name = `blob-1-backup-${backupKeyStamp(now)}.tar.gz.enc`
+    const entry: BackupEntry = {
+      key: prefix === '' ? name : `${prefix}/${name}`,
+      size: yield* Random.nextIntBetween(8_000_000, 64_000_000),
+      lastModified: new Date(now * 1000).toISOString(),
+    }
+    const backups = [entry, ...backup.backups]
+    return {
+      ...backup,
+      backups: config.keep > 0 ? backups.slice(0, config.keep) : backups,
+      lastBackupAt: now,
+      lastBackupKey: entry.key,
+      lastBackupSize: entry.size,
+      lastError: null,
+      running: false,
+    }
+  })
+
 type LegacyRequestType = Exclude<
   RequestType,
   | 'bots.list'
@@ -1511,6 +1677,12 @@ type LegacyRequestType = Exclude<
   | 'environments.accept'
   | 'environments.remove'
   | 'environments.rename'
+  | 'backup.get'
+  | 'backup.save'
+  | 'backup.clear'
+  | 'backup.test'
+  | 'backup.run'
+  | 'backup.list'
 >
 
 type Handler<K extends LegacyRequestType> = (
@@ -2301,6 +2473,48 @@ const botControlHandlers = {
       return environmentsReply(next)
     }),
 
+  'backup.get': (_payload: RequestPayload<'backup.get'>, rootRef: Ref.Ref<MockRoot>) =>
+    Ref.get(rootRef).pipe(Effect.map(root => backupStateReply(root.backup))),
+
+  'backup.save': (payload: RequestPayload<'backup.save'>, rootRef: Ref.Ref<MockRoot>) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const backup = yield* saveBackupConfig(root.backup, payload)
+      const next: MockRoot = { ...root, backup }
+      yield* Ref.set(rootRef, next)
+      return backupStateReply(backup)
+    }),
+
+  'backup.clear': (_payload: RequestPayload<'backup.clear'>, rootRef: Ref.Ref<MockRoot>) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const backup = emptyBackup()
+      const next: MockRoot = { ...root, backup }
+      yield* Ref.set(rootRef, next)
+      return backupStateReply(backup)
+    }),
+
+  'backup.test': (_payload: RequestPayload<'backup.test'>, rootRef: Ref.Ref<MockRoot>) =>
+    Ref.get(rootRef).pipe(
+      Effect.flatMap(root =>
+        root.backup.config === null
+          ? Effect.fail('Save a backup configuration first')
+          : Effect.succeed({ ok: true as const }),
+      ),
+    ),
+
+  'backup.run': (_payload: RequestPayload<'backup.run'>, rootRef: Ref.Ref<MockRoot>) =>
+    Effect.gen(function* () {
+      const root = yield* Ref.get(rootRef)
+      const backup = yield* runMockBackup(root.backup)
+      const next: MockRoot = { ...root, backup }
+      yield* Ref.set(rootRef, next)
+      return backupStateReply(backup)
+    }),
+
+  'backup.list': (_payload: RequestPayload<'backup.list'>, rootRef: Ref.Ref<MockRoot>) =>
+    Ref.get(rootRef).pipe(Effect.map(root => ({ backups: root.backup.backups }))),
+
   'browser.status': (_payload: RequestPayload<'browser.status'>, rootRef: Ref.Ref<MockRoot>) =>
     Ref.get(rootRef).pipe(Effect.map(browserStatusReply)),
 
@@ -2979,6 +3193,12 @@ const botControlHandlers = {
       | 'environments.accept'
       | 'environments.remove'
       | 'environments.rename'
+      | 'backup.get'
+      | 'backup.save'
+      | 'backup.clear'
+      | 'backup.test'
+      | 'backup.run'
+      | 'backup.list'
   ]: (
     payload: RequestPayload<K>,
     rootRef: Ref.Ref<MockRoot>,

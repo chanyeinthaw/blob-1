@@ -1092,7 +1092,7 @@ fn copy_file(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-struct DbLock {
+pub(crate) struct DbLock {
     _owner: std::fs::File,
     _maint: std::fs::File,
 }
@@ -1116,7 +1116,7 @@ impl DbLock {
 /// Acquire exclusive ownership of both `<db>.lock` (held by `SqliteStorage::open`)
 /// and `<db>.maint.lock` (held shared by both `open` and `open_shared`) so no
 /// `serve` or CLI command can touch SQLite files during backup or restore.
-fn lock_db(db: &Path) -> Result<DbLock> {
+pub(crate) fn lock_db(db: &Path) -> Result<DbLock> {
     if let Some(parent) = db.parent() {
         std::fs::create_dir_all(parent)?;
     }

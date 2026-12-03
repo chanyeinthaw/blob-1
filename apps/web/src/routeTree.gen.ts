@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
+import { Route as SettingsBackupsRouteImport } from './routes/settings.backups'
 import { Route as SettingsBrowserRouteImport } from './routes/settings.browser'
 import { Route as SettingsChatRouteImport } from './routes/settings.chat'
 import { Route as SettingsDiscordRouteImport } from './routes/settings.discord'
@@ -56,6 +57,11 @@ const SettingsRoute = SettingsRouteImport.update({
 const SettingsIndexRoute = SettingsIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsBackupsRoute = SettingsBackupsRouteImport.update({
+  id: '/backups',
+  path: '/backups',
   getParentRoute: () => SettingsRoute,
 } as any)
 const SettingsBrowserRoute = SettingsBrowserRouteImport.update({
@@ -188,6 +194,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/settings/backups': typeof SettingsBackupsRoute
   '/settings/browser': typeof SettingsBrowserRoute
   '/settings/chat': typeof SettingsChatRouteWithChildren
   '/settings/discord': typeof SettingsDiscordRoute
@@ -217,6 +224,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/settings/backups': typeof SettingsBackupsRoute
   '/settings/browser': typeof SettingsBrowserRoute
   '/settings/discord': typeof SettingsDiscordRoute
   '/settings/environments': typeof SettingsEnvironmentsRoute
@@ -246,6 +254,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/settings/backups': typeof SettingsBackupsRoute
   '/settings/browser': typeof SettingsBrowserRoute
   '/settings/chat': typeof SettingsChatRouteWithChildren
   '/settings/discord': typeof SettingsDiscordRoute
@@ -278,6 +287,7 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/settings'
+    | '/settings/backups'
     | '/settings/browser'
     | '/settings/chat'
     | '/settings/discord'
@@ -307,6 +317,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/login'
+    | '/settings/backups'
     | '/settings/browser'
     | '/settings/discord'
     | '/settings/environments'
@@ -335,6 +346,7 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/settings'
+    | '/settings/backups'
     | '/settings/browser'
     | '/settings/chat'
     | '/settings/discord'
@@ -396,6 +408,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/settings/'
       preLoaderRoute: typeof SettingsIndexRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/backups': {
+      id: '/settings/backups'
+      path: '/backups'
+      fullPath: '/settings/backups'
+      preLoaderRoute: typeof SettingsBackupsRouteImport
       parentRoute: typeof SettingsRoute
     }
     '/settings/browser': {
@@ -613,6 +632,7 @@ const SettingsBotsBotIdRouteWithChildren =
   SettingsBotsBotIdRoute._addFileChildren(SettingsBotsBotIdRouteChildren)
 
 interface SettingsRouteChildren {
+  SettingsBackupsRoute: typeof SettingsBackupsRoute
   SettingsBrowserRoute: typeof SettingsBrowserRoute
   SettingsChatRoute: typeof SettingsChatRouteWithChildren
   SettingsDiscordRoute: typeof SettingsDiscordRoute
@@ -629,6 +649,7 @@ interface SettingsRouteChildren {
 }
 
 const SettingsRouteChildren: SettingsRouteChildren = {
+  SettingsBackupsRoute: SettingsBackupsRoute,
   SettingsBrowserRoute: SettingsBrowserRoute,
   SettingsChatRoute: SettingsChatRouteWithChildren,
   SettingsDiscordRoute: SettingsDiscordRoute,

@@ -569,6 +569,39 @@ export const ScheduleState = Schema.Struct({
 })
 export type ScheduleState = typeof ScheduleState.Type
 
+export const BackupConfig = Schema.Struct({
+  enabled: Schema.Boolean,
+  endpoint: Schema.String,
+  region: Schema.String,
+  bucket: Schema.String,
+  prefix: Schema.String,
+  accessKeyId: Schema.String,
+  hasSecretKey: Schema.Boolean,
+  pathStyle: Schema.Boolean,
+  /** Interval between automatic backups in seconds (min 3600, default 86400). */
+  every: Schema.Finite,
+  /** Number of recent backups to retain in S3 (0 = keep all, default 14). */
+  keep: Schema.Finite,
+})
+export type BackupConfig = typeof BackupConfig.Type
+
+export const BackupEntry = Schema.Struct({
+  key: Schema.String,
+  size: Schema.Finite,
+  lastModified: Schema.NullOr(Schema.String),
+})
+export type BackupEntry = typeof BackupEntry.Type
+
+export const BackupState = Schema.Struct({
+  config: Schema.NullOr(BackupConfig),
+  lastBackupAt: Schema.NullOr(Schema.Finite),
+  lastBackupKey: Schema.NullOr(Schema.String),
+  lastBackupSize: Schema.NullOr(Schema.Finite),
+  lastError: Schema.NullOr(Schema.String),
+  running: Schema.Boolean,
+})
+export type BackupState = typeof BackupState.Type
+
 export const requests = {
   'bots.list': { payload: NoPayload, reply: Schema.Array(BotSummary) },
   'bots.create': {
@@ -745,6 +778,29 @@ export const requests = {
   'environments.rename': {
     payload: Schema.Struct({ name: Schema.String, to: Schema.String }),
     reply: Environments,
+  },
+  'backup.get': { payload: NoPayload, reply: BackupState },
+  'backup.save': {
+    payload: Schema.Struct({
+      enabled: Schema.Boolean,
+      endpoint: Schema.String,
+      region: Schema.String,
+      bucket: Schema.String,
+      prefix: Schema.String,
+      accessKeyId: Schema.String,
+      secretAccessKey: Schema.optional(Schema.NullOr(Schema.String)),
+      pathStyle: Schema.Boolean,
+      every: Schema.Finite,
+      keep: Schema.Finite,
+    }),
+    reply: BackupState,
+  },
+  'backup.clear': { payload: NoPayload, reply: BackupState },
+  'backup.test': { payload: NoPayload, reply: Schema.Struct({ ok: Schema.Literal(true) }) },
+  'backup.run': { payload: NoPayload, reply: BackupState },
+  'backup.list': {
+    payload: NoPayload,
+    reply: Schema.Struct({ backups: Schema.Array(BackupEntry) }),
   },
   'general.get': { payload: BotScopedPayload, reply: GeneralSettings },
   'general.setAutoRespond': {

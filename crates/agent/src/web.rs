@@ -21,23 +21,31 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use storage::{
-    BotStore, CallbackStore, Checkin, CheckinStore, ConfigStore, InboxStore, McpServer, McpStore,
-    McpTransport, MessengerStore, PublicFileStore, ReasoningLevel, ScheduleStore, SecretStore,
-    UsageStore, WatchStore, WebAuthStore, WebhookStore, DEFAULT_BOT_ID,
+    BackupStore, BotStore, CallbackStore, Checkin, CheckinStore, ConfigStore, InboxStore,
+    McpServer, McpStore, McpTransport, MessengerStore, PublicFileStore, ReasoningLevel,
+    ScheduleStore, SecretStore, UsageStore, WatchStore, WebAuthStore, WebhookStore, DEFAULT_BOT_ID,
 };
-use storage_sqlite::SqliteStorage;
+use storage_sqlite::{AppKey, SqliteStorage};
 
 const LIFETIME: i64 = 30 * 86400;
 const COOKIE: &str = "blob_session";
 struct WebContext {
     store: Arc<SqliteStorage>,
+    /// Root data dir holding `agent.db` and `bots/<id>/agent.db`; backups
+    /// snapshot every database under it.
+    data_dir: PathBuf,
+    /// `BLOB_1_APP_KEY`; backups seal archives with it (`serve` always sets it).
+    app_key: Option<AppKey>,
+    /// Serializes scheduled and manual backup runs within this process.
+    backup: Arc<BackupRunner>,
     bots: crate::run::BotRegistry,
     nodes: Arc<crate::nodes::NodeRegistry>,
     settings_lock: tokio::sync::Mutex<()>,
@@ -118,9 +126,15 @@ pub async fn serve(
     shutdown: tokio::sync::watch::Receiver<bool>,
     public_url: Option<url::Url>,
     browser: crate::browser::Browser,
+    data_dir: PathBuf,
+    app_key: Option<AppKey>,
+    backup: Arc<BackupRunner>,
 ) -> crate::Result<()> {
     let store = Arc::new(WebContext {
         store,
+        data_dir,
+        app_key,
+        backup,
         bots,
         nodes,
         settings_lock: tokio::sync::Mutex::new(()),
@@ -1034,6 +1048,168 @@ fn bot_browser_reply(ctx: &WebContext, bot_id: &str) -> crate::Result<Value> {
         "profiles": profiles,
         "state": state.as_str(),
     }))
+}
+
+/// Per-process backup run state shared by the `serve` scheduler and the
+/// `backup.*` RPCs, so a scheduled tick and a manual `backup.run` can't
+/// overlap.
+pub struct BackupRunner {
+    running: AtomicBool,
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Default for BackupRunner {
+    fn default() -> Self {
+        Self {
+            running: AtomicBool::new(false),
+            lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+}
+
+impl BackupRunner {
+    /// Whether a backup currently holds the run lock.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    /// Marks the runner busy and returns an owned guard that clears the flag
+    /// and releases `lock` on drop. `None` when a backup is already running.
+    pub(crate) fn begin(self: &Arc<Self>) -> Option<RunningBackup> {
+        let permit = self.lock.clone().try_lock_owned().ok()?;
+        self.running.store(true, Ordering::SeqCst);
+        Some(RunningBackup {
+            _permit: permit,
+            runner: self.clone(),
+        })
+    }
+}
+
+/// Held for the duration of one backup; drop clears `running`.
+pub(crate) struct RunningBackup {
+    _permit: tokio::sync::OwnedMutexGuard<()>,
+    runner: Arc<BackupRunner>,
+}
+
+impl Drop for RunningBackup {
+    fn drop(&mut self) {
+        self.runner.running.store(false, Ordering::SeqCst);
+    }
+}
+
+/// `backup.get`/`save`/`clear`/`run` reply: the config (never the secret —
+/// only `hasSecretKey`), last run status, and the live running flag.
+/// Sample `running` *before* reading the persisted status so a run finishing
+/// between the two reads never reports `running: false` with the stale outcome.
+fn backup_reply(ctx: &WebContext) -> crate::Result<Value> {
+    let running = ctx.backup.is_running();
+    let config = ctx.store.backup_config()?;
+    let status = ctx.store.backup_status()?;
+    Ok(json!({
+        "config": config.map(|config| json!({
+            "enabled": config.enabled,
+            "endpoint": config.endpoint,
+            "region": config.region,
+            "bucket": config.bucket,
+            "prefix": config.prefix,
+            "accessKeyId": config.access_key_id,
+            "hasSecretKey": !config.secret_access_key.is_empty(),
+            "pathStyle": config.path_style,
+            "every": config.every,
+            "keep": config.keep,
+        })),
+        "lastBackupAt": status.last_backup_at,
+        "lastBackupKey": status.last_backup_key,
+        "lastBackupSize": status.last_backup_size,
+        "lastError": status.last_error,
+        "running": running,
+    }))
+}
+
+/// Builds an S3 client from a backup config; this is also the endpoint and
+/// bucket validation every write path relies on.
+pub(crate) fn backup_s3_client(config: &storage::BackupConfig) -> Result<crate::s3::S3Client, String> {
+    crate::s3::S3Client::new(crate::s3::S3Config {
+        endpoint: config.endpoint.clone(),
+        region: config.region.clone(),
+        bucket: config.bucket.clone(),
+        prefix: config.prefix.clone(),
+        access_key_id: config.access_key_id.clone(),
+        secret_access_key: config.secret_access_key.clone(),
+        path_style: config.path_style,
+    })
+}
+
+/// Loads the stored backup config and builds its S3 client.
+fn backup_s3(ctx: &WebContext) -> crate::Result<(storage::BackupConfig, crate::s3::S3Client)> {
+    let config = ctx
+        .store
+        .backup_config()?
+        .ok_or("backup is not configured")?;
+    let s3 = backup_s3_client(&config)?;
+    Ok((config, s3))
+}
+
+/// Runs one encrypted backup — config → S3 client → snapshot/upload/prune →
+/// record the outcome — serialized per process by `runner`. The outcome is
+/// always persisted; the `Err` is for the caller's toast/log.
+pub(crate) async fn run_backup_now(
+    store: &SqliteStorage,
+    data_dir: &Path,
+    app_key: Option<&AppKey>,
+    runner: &Arc<BackupRunner>,
+) -> Result<crate::backup::BackupRunResult, String> {
+    let app_key = app_key.ok_or("set BLOB_1_APP_KEY")?;
+    let running = runner
+        .begin()
+        .ok_or_else(|| "A backup is already in progress".to_owned())?;
+    execute_backup(store, data_dir, app_key, running).await
+}
+
+/// Executes the backup while `running` is held. A prune failure after a
+/// successful upload is recorded in `last_error` without erasing
+/// `last_backup_at`, so the scheduler does not immediately re-upload. Status
+/// writes are gated on `config.destination()` so an in-flight run for an old
+/// bucket/prefix never overwrites a newly configured destination.
+async fn execute_backup(
+    store: &SqliteStorage,
+    data_dir: &Path,
+    app_key: &AppKey,
+    _running: RunningBackup,
+) -> Result<crate::backup::BackupRunResult, String> {
+    let config = store
+        .backup_config()
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "backup is not configured".to_owned())?;
+    let destination = config.destination();
+    let result = async {
+        let s3 = backup_s3_client(&config)?;
+        crate::backup::run_backup(
+            &s3,
+            &config.prefix,
+            config.keep as usize,
+            data_dir,
+            app_key,
+            crate::VERSION,
+        )
+        .await
+    }
+    .await;
+    match &result {
+        Ok(run) => {
+            store
+                .record_backup_success(&destination, now(), &run.key, run.size)
+                .map_err(|error| error.to_string())?;
+            if let Some(error) = &run.prune_error {
+                eprintln!("backup: retention pruning failed: {error}");
+                let _ = store.record_backup_error(&destination, error);
+            }
+        }
+        Err(error) => {
+            let _ = store.record_backup_error(&destination, error);
+        }
+    }
+    result
 }
 
 async fn dispatch(
@@ -2420,6 +2596,119 @@ async fn dispatch(
                 }
                 Ok(webhooks_reply(ctx, &bot.store)?)
             }
+            "backup.get" => backup_reply(ctx),
+            "backup.save" => {
+                let enabled = payload
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(invalid)?;
+                let endpoint = get("endpoint")?.trim().to_owned();
+                let region = get("region")?.trim().to_owned();
+                let bucket = get("bucket")?.trim().to_owned();
+                let prefix = get("prefix")?.trim().to_owned();
+                let access_key_id = get("accessKeyId")?.trim().to_owned();
+                let path_style = payload
+                    .get("pathStyle")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(invalid)?;
+                let every = payload
+                    .get("every")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(invalid)?;
+                let keep = payload
+                    .get("keep")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(invalid)?;
+                if region.is_empty() {
+                    return Err("Region is required".into());
+                }
+                if bucket.is_empty() {
+                    return Err("Bucket is required".into());
+                }
+                if access_key_id.is_empty() {
+                    return Err("Access key ID is required".into());
+                }
+                if every < 3600 {
+                    return Err("Backup interval must be at least 1 hour".into());
+                }
+                if keep > 10_000 {
+                    return Err("Backup retention must be at most 10000".into());
+                }
+                let keep = u32::try_from(keep).map_err(|_| invalid())?;
+                // A blank secret keeps the stored one; there must be one of the two.
+                let secret_access_key = match payload.get("secretAccessKey") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(secret)) => {
+                        let secret = secret.trim();
+                        (!secret.is_empty()).then(|| secret.to_owned())
+                    }
+                    Some(_) => return Err(invalid().into()),
+                };
+                let secret_access_key = match secret_access_key {
+                    Some(secret) => secret,
+                    None => ctx
+                        .store
+                        .backup_config()?
+                        .map(|config| config.secret_access_key)
+                        .filter(|secret| !secret.is_empty())
+                        .ok_or("Secret access key is required")?,
+                };
+                let config = storage::BackupConfig {
+                    enabled,
+                    endpoint,
+                    region,
+                    bucket,
+                    prefix,
+                    access_key_id,
+                    secret_access_key,
+                    path_style,
+                    every,
+                    keep,
+                };
+                // Same validation `backup.test`/`backup.run` rely on.
+                backup_s3_client(&config)?;
+                ctx.store.save_backup_config(&config)?;
+                backup_reply(ctx)
+            }
+            "backup.clear" => {
+                ctx.store.clear_backup_config()?;
+                backup_reply(ctx)
+            }
+            "backup.test" => {
+                let (_, s3) = backup_s3(ctx)?;
+                s3.test_connection().await?;
+                Ok(json!({"ok": true}))
+            }
+            "backup.run" => {
+                // Validate cheaply up front, then finish the upload in the
+                // background: browser RPC clients time out long before large
+                // backups complete.
+                backup_s3(ctx)?;
+                let app_key = ctx.app_key.clone().ok_or("set BLOB_1_APP_KEY")?;
+                let running = ctx
+                    .backup
+                    .begin()
+                    .ok_or_else(|| "A backup is already in progress".to_owned())?;
+                let store = ctx.store.clone();
+                let data_dir = ctx.data_dir.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = execute_backup(&store, &data_dir, &app_key, running).await {
+                        eprintln!("backup: {error}");
+                    }
+                });
+                backup_reply(ctx)
+            }
+            "backup.list" => {
+                let (config, s3) = backup_s3(ctx)?;
+                let backups = crate::backup::list_backups(&s3, &config.prefix).await?;
+                Ok(json!({
+                    "backups": backups.into_iter().map(|object| json!({
+                        "key": object.key,
+                        "size": object.size,
+                        "lastModified": object.last_modified,
+                    })).collect::<Vec<_>>(),
+                }))
+            }
             "chat.history" => {
                 let bot = resolve_bot(ctx, payload, bot_id).await?;
                 let before = payload.get("before").and_then(Value::as_i64);
@@ -2763,6 +3052,16 @@ async fn public_file_named(
 }
 
 async fn serve_public_file(ctx: &WebContext, id: &str, head_only: bool) -> Response {
+    let mut response = serve_public_file_inner(ctx, id, head_only).await;
+    // Apply no-cache at the route boundary so 404s for temporarily missing or
+    // repointed shares are never cached either.
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+async fn serve_public_file_inner(ctx: &WebContext, id: &str, head_only: bool) -> Response {
     let handles = ctx.bots.all_handles().await;
     let mut found = None;
     for bot in handles {
@@ -2778,29 +3077,50 @@ async fn serve_public_file(ctx: &WebContext, id: &str, head_only: bool) -> Respo
     let Some((bot, record)) = found else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // Reject links recorded under a different --workspace.
-    if bot.workspace.canonical_path() != record.workspace {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let workspace = bot.workspace.clone();
-    let rel_path = record.path.clone();
-    let opened =
-        tokio::task::spawn_blocking(move || -> Result<(std::fs::File, u64), StatusCode> {
-            let file = workspace
-                .open_file_nofollow(&rel_path)
-                .map_err(|_| StatusCode::NOT_FOUND)?;
-            let meta = file.metadata().map_err(|_| StatusCode::NOT_FOUND)?;
-            let limit = harness::share::MAX_PUBLIC_FILE_BYTES;
-            if meta.len() > limit {
-                return Err(StatusCode::PAYLOAD_TOO_LARGE);
-            }
-            Ok((file, meta.len()))
-        })
+    let mut record = record;
+    let mut attempt = 0;
+    let (file, len) = loop {
+        // Reject links recorded under a different --workspace.
+        if bot.workspace.canonical_path() != record.workspace {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let workspace = bot.workspace.clone();
+        let rel_path = record.path.clone();
+        let opened = tokio::task::spawn_blocking(
+            move || -> Result<(std::fs::File, u64), (StatusCode, bool)> {
+                let file = workspace.open_file_nofollow(&rel_path).map_err(|err| {
+                    let missing = err.kind() == std::io::ErrorKind::NotFound;
+                    (StatusCode::NOT_FOUND, missing)
+                })?;
+                let meta = file
+                    .metadata()
+                    .map_err(|_| (StatusCode::NOT_FOUND, false))?;
+                let limit = harness::share::MAX_PUBLIC_FILE_BYTES;
+                if meta.len() > limit {
+                    return Err((StatusCode::PAYLOAD_TOO_LARGE, false));
+                }
+                Ok((file, meta.len()))
+            },
+        )
         .await;
-    let (file, len) = match opened {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(status)) => return status.into_response(),
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        match opened {
+            Ok(Ok(pair)) => break pair,
+            Ok(Err((StatusCode::NOT_FOUND, true))) if attempt == 0 => {
+                // An in-place share update writes a new snapshot and unlinks the
+                // old one; re-read once so a racing reader follows the new path.
+                attempt += 1;
+                match bot.store.public_file(id) {
+                    Ok(Some(updated)) if updated.path != record.path => {
+                        record = updated;
+                        continue;
+                    }
+                    Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+                    Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                }
+            }
+            Ok(Err((status, _))) => return status.into_response(),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
     };
     let body = if head_only {
         Body::empty()
@@ -2847,10 +3167,6 @@ async fn serve_public_file(ctx: &WebContext, id: &str, head_only: bool) -> Respo
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
-    );
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=60"),
     );
     response
 }
@@ -3250,6 +3566,7 @@ mod public_file_tests {
                 path: "../secret.txt".into(),
                 content_type: "text/plain; charset=utf-8".into(),
                 created_at: 0,
+                owned_snapshot: false,
             })
             .unwrap();
 
@@ -3265,6 +3582,7 @@ mod public_file_tests {
                 path: "page.html".into(),
                 content_type: "text/html; charset=utf-8".into(),
                 created_at: 0,
+                owned_snapshot: false,
             })
             .unwrap();
 
@@ -3283,6 +3601,9 @@ mod public_file_tests {
         bots.register_default_for_test().await.unwrap();
         let ctx = WebContext {
             store: store.clone(),
+            data_dir: dir.clone(),
+            app_key: None,
+            backup: Arc::new(BackupRunner::default()),
             bots,
             nodes: ctx_nodes(store.clone()),
             settings_lock: tokio::sync::Mutex::new(()),
@@ -3311,6 +3632,10 @@ mod public_file_tests {
                 .get(header::X_CONTENT_TYPE_OPTIONS)
                 .unwrap(),
             "nosniff"
+        );
+        assert_eq!(
+            md_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache"
         );
         assert!(md_resp.headers().get(header::CONTENT_LENGTH).is_none());
         let md_body = axum::body::to_bytes(md_resp.into_body(), 1024)
@@ -3382,7 +3707,7 @@ mod public_file_tests {
         let bots = crate::run::BotRegistry::new(
             store.clone(),
             dir.clone(),
-            Some(key),
+            Some(key.clone()),
             workspace.clone(),
             pinned,
             None,
@@ -3393,6 +3718,9 @@ mod public_file_tests {
         bots.register_default_for_test().await.unwrap();
         let ctx = Arc::new(WebContext {
             store: store.clone(),
+            data_dir: dir.clone(),
+            app_key: Some(key),
+            backup: Arc::new(BackupRunner::default()),
             bots,
             nodes: ctx_nodes(store.clone()),
             settings_lock: tokio::sync::Mutex::new(()),
@@ -3443,7 +3771,7 @@ mod public_file_tests {
         let cb_hash = Sha256::digest(cb_token.as_bytes());
         let ts = now();
         store
-            .create_callback("cb1", "async-job", &cb_hash, Some("m17"), 1, ts + 600, ts)
+            .create_callback("cb1", "async-job", &cb_hash, Some("m17"), Some(1), ts + 600, ts)
             .unwrap();
         assert_eq!(
             inbound_callback(
@@ -3483,7 +3811,7 @@ mod public_file_tests {
         let exp_token = "cb-expired-token";
         let exp_hash = Sha256::digest(exp_token.as_bytes());
         store
-            .create_callback("cb2", "old-job", &exp_hash, None, 1, ts - 1, ts - 60)
+            .create_callback("cb2", "old-job", &exp_hash, None, Some(1), ts - 1, ts - 60)
             .unwrap();
         assert_eq!(
             inbound_callback(

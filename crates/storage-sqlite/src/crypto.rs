@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::Argon2;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -15,6 +17,11 @@ const PREFIX: &str = "enc:v1:";
 /// passphrase matches this database.
 const CANARY: &[u8] = b"blob-1 app key";
 const NO_KEY: &str = "set BLOB_1_APP_KEY";
+/// Whole-archive format: `BLOB1BAK` + version byte, then salt, nonce,
+/// ciphertext+tag — see [`AppKey::seal_archive`].
+const ARCHIVE_MAGIC: &[u8] = b"BLOB1BAK\x01";
+/// Smallest possible sealed archive: magic + salt + nonce + tag-only body.
+const ARCHIVE_MIN_LEN: usize = ARCHIVE_MAGIC.len() + 16 + 24 + 16;
 
 /// The `BLOB_1_APP_KEY` passphrase; any non-empty string. It derives a
 /// per-database key (argon2id over a random stored salt) that encrypts
@@ -33,6 +40,37 @@ impl AppKey {
             .hash_password_into(self.0.as_bytes(), salt, &mut key)
             .map_err(|error| StoreError::Backend(error.to_string().into()))?;
         Ok(key)
+    }
+
+    /// Seals a whole backup archive with a fresh random salt: argon2id key →
+    /// XChaCha20-Poly1305. Layout is magic || salt || nonce || ciphertext+tag.
+    pub fn seal_archive(&self, plaintext: &[u8]) -> Result<Vec<u8>, StoreError> {
+        let mut salt = [0u8; 16];
+        OsRng.fill_bytes(&mut salt);
+        let sealed = encrypt(&cipher(&self.derive(&salt)?), plaintext)?;
+        let mut archive = Vec::with_capacity(ARCHIVE_MAGIC.len() + 16 + sealed.len());
+        archive.extend_from_slice(ARCHIVE_MAGIC);
+        archive.extend_from_slice(&salt);
+        archive.extend_from_slice(&sealed);
+        Ok(archive)
+    }
+
+    /// Opens an archive sealed by [`AppKey::seal_archive`]. Fails on the wrong
+    /// passphrase or any corruption — the Poly1305 tag covers the whole body.
+    pub fn open_archive(&self, sealed: &[u8]) -> Result<Vec<u8>, StoreError> {
+        if !sealed.starts_with(ARCHIVE_MAGIC) {
+            return Err(StoreError::Backend("not a blob-1 backup archive".into()));
+        }
+        if sealed.len() < ARCHIVE_MIN_LEN {
+            return Err(StoreError::Backend("backup archive is truncated".into()));
+        }
+        let salt = &sealed[ARCHIVE_MAGIC.len()..ARCHIVE_MAGIC.len() + 16];
+        let body = &sealed[ARCHIVE_MAGIC.len() + 16..];
+        decrypt(&cipher(&self.derive(salt)?), body).map_err(|_| {
+            StoreError::Backend(
+                "cannot decrypt backup archive (wrong BLOB_1_APP_KEY or corrupted data)".into(),
+            )
+        })
     }
 }
 
@@ -301,6 +339,60 @@ fn seal_plaintext(
 }
 
 impl SqliteStorage {
+    /// Writes a consistent snapshot of the SQLite file at `src` to `dest`
+    /// with `VACUUM INTO`, so a live WAL database can be backed up while
+    /// `serve` keeps it open.
+    pub fn snapshot_file(src: &Path, dest: &Path) -> Result<(), StoreError> {
+        if !src.is_file() {
+            return Err(StoreError::Backend(
+                format!("{} is not a file", src.display()).into(),
+            ));
+        }
+        let connection = Connection::open(src).map_err(backend)?;
+        connection
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(backend)?;
+        // VACUUM INTO refuses to overwrite a non-empty file.
+        if dest.exists() {
+            std::fs::remove_file(dest).map_err(|error| StoreError::Backend(Box::new(error)))?;
+        }
+        let dest = dest
+            .to_str()
+            .ok_or_else(|| StoreError::Backend("snapshot path is not UTF-8".into()))?
+            .replace('\'', "''");
+        connection
+            .execute_batch(&format!("VACUUM INTO '{dest}'"))
+            .map_err(backend)
+    }
+
+    /// Reads the `bots` roster from a snapshot file in read-only mode so the
+    /// snapshot file's bytes (and SHA-256) are never mutated and no lock or
+    /// WAL files are created beside it.
+    pub fn snapshot_bot_ids(path: &Path) -> Result<Vec<String>, StoreError> {
+        let connection = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(backend)?;
+        let has_bots: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bots')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(backend)?;
+        if !has_bots {
+            return Ok(Vec::new());
+        }
+        let mut stmt = connection
+            .prepare("SELECT id FROM bots ORDER BY id")
+            .map_err(backend)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(backend)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(backend)
+    }
+
     /// Fails with "set BLOB_1_APP_KEY" when the store was opened without a key.
     pub fn require_key(&self) -> Result<(), StoreError> {
         self.cipher().map(|_| ())
@@ -366,5 +458,24 @@ mod tests {
         assert_eq!(decrypt(&right, &bytes).unwrap(), b"a secret");
         let wrong = cipher(&AppKey::new("wrong".into()).derive(&salt).unwrap());
         assert!(decrypt(&wrong, &bytes).is_err());
+    }
+
+    #[test]
+    fn archive_round_trip_and_rejections() {
+        let key = AppKey::new("backup passphrase".into());
+        let sealed = key.seal_archive(b"whole archive").unwrap();
+        assert!(sealed.starts_with(ARCHIVE_MAGIC));
+        assert_eq!(key.open_archive(&sealed).unwrap(), b"whole archive");
+
+        let wrong = AppKey::new("other passphrase".into());
+        assert!(wrong.open_archive(&sealed).is_err());
+
+        let mut bad_magic = sealed.clone();
+        bad_magic[0] = b'X';
+        assert!(key.open_archive(&bad_magic).is_err());
+
+        assert!(key.open_archive(&sealed[..sealed.len() - 1]).is_err());
+        assert!(key.open_archive(&sealed[..ARCHIVE_MIN_LEN - 1]).is_err());
+        assert!(key.open_archive(b"BLOB1BAK\x01short").is_err());
     }
 }
