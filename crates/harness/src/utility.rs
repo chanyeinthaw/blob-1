@@ -104,10 +104,10 @@ pub async fn decide_respond(
         sections.push(format!("Assistant instructions:\n{snippet}"));
     }
     sections.push(format!("Where: {}", first.location));
-    if !history.is_empty() {
-        let recent = history
+    let recent_history = &history[history.len().saturating_sub(10)..];
+    if !recent_history.is_empty() {
+        let recent = recent_history
             .iter()
-            .skip(history.len().saturating_sub(10))
             .map(|m| {
                 if bot_id.is_some_and(|id| id == m.author.id) {
                     format!("[assistant] {}: {}", m.author.name, m.text)
@@ -125,7 +125,10 @@ pub async fn decide_respond(
         let inbound = first;
         if let Some(quote) = &inbound.quote {
             let label = if quote.author.bot { "[bot] " } else { "" };
-            sections.push(format!("Quoted ({label}{}): {}", quote.author.name, quote.text));
+            sections.push(format!(
+                "Quoted ({label}{}): {}",
+                quote.author.name, quote.text
+            ));
         }
         if !inbound.attachments.is_empty() {
             let names = inbound
@@ -149,7 +152,10 @@ pub async fn decide_respond(
                 let mut line = format!("{label}{}: {}", inbound.author.name, inbound.text);
                 if let Some(quote) = &inbound.quote {
                     let qlabel = if quote.author.bot { "[bot] " } else { "" };
-                    line.push_str(&format!(" [quoting {qlabel}{}: {}]", quote.author.name, quote.text));
+                    line.push_str(&format!(
+                        " [quoting {qlabel}{}: {}]",
+                        quote.author.name, quote.text
+                    ));
                 }
                 if !inbound.attachments.is_empty() {
                     let names = inbound
@@ -168,14 +174,16 @@ pub async fn decide_respond(
     }
     let prompt = sections.join("\n\n");
     let is_thread = first.place.thread.is_some();
+    let participating_thread =
+        is_thread && bot_id.is_some_and(|id| recent_history.iter().any(|m| m.author.id == id));
     let (identity, target) = match bot_name {
         Some(name) => (format!("the AI assistant {name}"), name),
         None => ("an AI assistant".to_owned(), "the assistant"),
     };
-    let (system, respond_desc, ignore_desc) = if is_thread {
+    let (system, respond_desc, ignore_desc) = if participating_thread {
         (
             format!(
-                "You decide whether {identity} in a chat thread should answer the latest incoming messages. Reply with one word, RESPOND or IGNORE. In a thread, lean toward RESPOND: reply RESPOND if any incoming message is a follow-up, question, feedback or request that could be meant for {target}. Reply IGNORE only when every incoming message is people clearly talking among themselves, explicitly addressing another person or another [bot]/assistant by name, or needs no reply from {target}."
+                "You decide whether {identity} in a chat thread where {target} is already participating should answer the latest incoming messages. Reply with one word, RESPOND or IGNORE. In a thread where {target} is participating, lean toward RESPOND: reply RESPOND if any incoming message is a follow-up, question, feedback or request that could be meant for {target}. Reply IGNORE only when every incoming message is people clearly talking among themselves, explicitly addressing another person or another [bot]/assistant by name, or needs no reply from {target}."
             ),
             format!(
                 "Any incoming message in the burst is a follow-up, question, feedback, or request plausibly meant for {target} in this thread."
@@ -185,9 +193,14 @@ pub async fn decide_respond(
             ),
         )
     } else {
+        let place_kind = if is_thread {
+            "a chat thread"
+        } else {
+            "a group chat channel"
+        };
         (
             format!(
-                "You decide whether {identity} in a group chat channel should answer the latest incoming messages. Reply with one word, RESPOND or IGNORE. Reply RESPOND if any incoming message is clearly addressed to {target}, asks {target} a direct question or request, or continues a conversation with {target}. Never chime in uninvited. Reply IGNORE when every incoming message is people talking to each other, addressing another person or another [bot]/assistant by name, talking about {target} in third person, or unclear."
+                "You decide whether {identity} in {place_kind} should answer the latest incoming messages. Reply with one word, RESPOND or IGNORE. Reply RESPOND if any incoming message is clearly addressed to {target}, asks {target} a direct question or request, or continues a conversation with {target}. Never chime in uninvited. Reply IGNORE when every incoming message is people talking to each other, addressing another person or another [bot]/assistant by name, talking about {target} in third person, or unclear."
             ),
             format!(
                 "Any incoming message in the burst is clearly addressed to {target}, asks {target} a direct question/request, or continues an active conversation with {target}."
@@ -214,8 +227,9 @@ pub async fn decide_respond(
         .await
     {
         Ok(Some(answer)) => {
-            let threshold = if is_thread { 0.50 } else { 0.65 };
-            return answer.choice.eq_ignore_ascii_case("RESPOND") && answer.probability >= threshold;
+            let threshold = if participating_thread { 0.50 } else { 0.65 };
+            return answer.choice.eq_ignore_ascii_case("RESPOND")
+                && answer.probability >= threshold;
         }
         Ok(None) => {}
         Err(error) => {
@@ -357,7 +371,8 @@ mod tests {
 
     #[tokio::test]
     async fn decision_thresholds_and_fallback_to_utility_llm() {
-        // Channel requires P(RESPOND) >= 0.65; thread accepts >= 0.50.
+        // Channel and unjoined thread require P(RESPOND) >= 0.65;
+        // a thread the bot already participated in accepts >= 0.50.
         let borderline = Utility::from_parts(
             Some(Arc::new(StubLlm("RESPOND"))),
             Some(Arc::new(StubDecision(Ok(ChoiceAnswer {
@@ -367,24 +382,48 @@ mod tests {
             })))),
         )
         .unwrap();
+        let own_reply = messenger::Fetched {
+            message: "m0".into(),
+            author: messenger::Person {
+                id: "b1".into(),
+                name: "Sunday".into(),
+                bot: true,
+            },
+            text: "on it".into(),
+            date: "2026-12-03T00:00:00Z".into(),
+            attachments: Vec::new(),
+        };
         assert!(
             !decide_respond(
                 &borderline,
                 None,
-                None,
+                Some("b1"),
                 Some("Sunday"),
                 &[],
                 &[sample_inbound(None)]
             )
             .await
         );
+        // Unjoined thread (no bot message in recent history) stays conservative (>= 0.65).
+        assert!(
+            !decide_respond(
+                &borderline,
+                None,
+                Some("b1"),
+                Some("Sunday"),
+                &[],
+                &[sample_inbound(Some("t1"))]
+            )
+            .await
+        );
+        // Thread where the bot has participated leans toward RESPOND (>= 0.50).
         assert!(
             decide_respond(
                 &borderline,
                 None,
-                None,
+                Some("b1"),
                 Some("Sunday"),
-                &[],
+                &[own_reply],
                 &[sample_inbound(Some("t1"))]
             )
             .await
