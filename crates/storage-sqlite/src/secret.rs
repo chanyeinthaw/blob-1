@@ -1,5 +1,5 @@
 use rusqlite::{params, OptionalExtension};
-use storage::{SecretInfo, SecretRequest, SecretStore, StoreError};
+use storage::{SecretInfo, SecretRequest, SecretShare, SecretStore, StoreError};
 
 use crate::{backend, SqliteStorage};
 
@@ -138,5 +138,87 @@ impl SecretStore for SqliteStorage {
         .map_err(backend)?;
         tx.commit().map_err(backend)?;
         Ok(Some(name))
+    }
+
+    fn create_secret_share(
+        &self,
+        token_hash: &[u8],
+        name: &str,
+        label: Option<&str>,
+        value: &str,
+        expires_at: i64,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let sealed = self.seal(value)?;
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(backend)?;
+        tx.execute("DELETE FROM secret_shares WHERE expires_at <= ?1", [now])
+            .map_err(backend)?;
+        tx.execute(
+            "INSERT INTO secret_shares (token_hash, name, label, value, expires_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![token_hash, name, label, sealed, expires_at, now],
+        )
+        .map_err(backend)?;
+        tx.commit().map_err(backend)
+    }
+
+    fn secret_share(
+        &self,
+        token_hash: &[u8],
+        now: i64,
+    ) -> Result<Option<SecretShare>, StoreError> {
+        self.lock()
+            .query_row(
+                "SELECT name, label, expires_at FROM secret_shares
+                 WHERE token_hash = ?1 AND expires_at > ?2",
+                params![token_hash, now],
+                |row| {
+                    Ok(SecretShare {
+                        name: row.get(0)?,
+                        label: row.get(1)?,
+                        expires_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(backend)
+    }
+
+    fn reveal_secret_share(
+        &self,
+        token_hash: &[u8],
+        now: i64,
+    ) -> Result<Option<(String, String)>, StoreError> {
+        let mut conn = self.lock();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(backend)?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "DELETE FROM secret_shares WHERE token_hash = ?1 AND expires_at > ?2
+                 RETURNING name, value",
+                params![token_hash, now],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(backend)?;
+        let Some((name, sealed)) = row else {
+            return Ok(None);
+        };
+        let value = self.unseal(&sealed)?;
+        // The event names the share but never carries its value.
+        tx.execute(
+            "INSERT INTO pending_events (source, name, for_token, payload, created_at)
+             VALUES ('secret-share', ?1, NULL, ?2, ?3)",
+            params![
+                &name,
+                format!("The link sharing \"{name}\" was opened and no longer works."),
+                now
+            ],
+        )
+        .map_err(backend)?;
+        tx.commit().map_err(backend)?;
+        Ok(Some((name, value)))
     }
 }

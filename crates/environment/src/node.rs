@@ -84,6 +84,11 @@ pub enum NodeRequest {
         value: String,
         ttl_secs: u64,
     },
+    /// Reads a text file, then deletes it.
+    TakeFile {
+        workspace: String,
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +114,9 @@ pub enum NodeReply {
     },
     WriteSecret {
         path: String,
+    },
+    TakeFile {
+        content: String,
     },
     Error {
         error: String,

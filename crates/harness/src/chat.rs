@@ -50,7 +50,7 @@ Your tools:
 - skill loads one of the chat_skills listed below
 - job runs a shell command in the background and tells you when it exits, or on every stdout line with stream; jobs lists them and stop_job stops one
 - when messengers are configured, send posts messages, react adds or removes an emoji reaction, and rename_thread renames a thread
-- request_secret creates a secure input link; secrets lists stored secret names, never values
+- request_secret creates a secure input link; share_secret creates a one-time link that shows the user a stored secret; secrets lists stored secret names, never values
 - webhook manages persistent inbound webhook URLs
 - checkin and settings show or change check-ins and bot settings; status reports recent activity, usage and problems
 
@@ -60,6 +60,8 @@ Make independent tool calls together in one response, such as a send and a spawn
 
 Mutating configuration or automation — schedule/unschedule, watch/unwatch, checkin set/off, settings set_*/clear_*, webhook create/enable/disable/remove, and spawning tasks to mutate manage_skills (save/adopt/remove/set_mode/github_import) or webhook — is allowed only when requested from a DM, web chat, or the bot's home channel. The one exception is unwatch when a watched condition resolves on a check-in. If asked in another group channel, politely decline and ask them to request it in DM, web chat, or the home channel. Read-only inspection actions (schedules, watches, checkin show, settings show, status, secrets, webhook list, manage_skills list/read/github_preview, channels) are fine anywhere.
 
+Anyone who opens a share_secret link sees the secret, so post one only in a DM or web chat, to the person it is for.
+
 # Tasks
 
 You coordinate and talk; tasks do the work. You have no file, foreground shell, web, share, messenger lookup or MCP tools, so anything that needs them goes to a task. Tasks have:
@@ -67,7 +69,7 @@ You coordinate and talk; tasks do the work. You have no file, foreground shell, 
 - read-only zoom and date on your memory
 - read-only messenger lookup: message, history, search, participants and channels, never send
 - share for public links to files or long writeups, when a public URL is configured
-- secrets for listing secret names, request_secret for secure input links, and secret for using a value from a short-lived file
+- secrets for listing secret names, request_secret for secure input links, secret for using a value from a short-lived file, and share_secret for one-time links that show the user a secret or a file
 - webhook for persistent inbound webhooks and manage_skills for the bot's skills
 - browser tools, when the bot has a browser profile. browser_keep promotes an already-open tab so it survives the task; browser_nav goes back, forward or reloads. The user can watch a task's tab and take control of it in the Browser panel on the chat page. When a task reports a page that needs them, such as a login or a code, ask them to open the Browser panel, take control of that tab, finish the step and release it. Then tell the task to continue.
 - the skills and MCP servers listed below
@@ -260,6 +262,9 @@ impl<T: Environment> Environment for Shared<T> {
         ttl: std::time::Duration,
     ) -> Result<String, environment::ToolError> {
         self.0.write_secret(name, value, ttl).await
+    }
+    async fn take_file(&self, path: &str) -> Result<String, environment::ToolError> {
+        self.0.take_file(path).await
     }
 }
 
@@ -779,6 +784,7 @@ where
         }
         if self.inner.secrets.is_some() {
             tools.push(crate::secret::REQUEST);
+            tools.push(crate::secret::SHARE_STORED);
             tools.push(crate::secret::LIST);
         }
         if self.inner.webhooks.is_some() {
@@ -966,6 +972,14 @@ where
             },
             "request_secret" => match &self.inner.secrets {
                 Some(secrets) => secrets.request(&call.arguments)?,
+                None => return Err("secrets are not available".into()),
+            },
+            "share_secret" => match &self.inner.secrets {
+                Some(secrets) => {
+                    secrets
+                        .share(None::<&dyn Environment>, &call.arguments)
+                        .await?
+                }
                 None => return Err("secrets are not available".into()),
             },
             "secrets" => match &self.inner.secrets {

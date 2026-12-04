@@ -244,6 +244,9 @@ pub enum MonitorEvent {
 /// (`stop_monitor` does).
 pub type MonitorEvents = tokio::sync::mpsc::UnboundedReceiver<MonitorEvent>;
 
+/// Largest file `Environment::take_file` hands over.
+pub const MAX_TAKE_FILE_BYTES: u64 = 64 * 1024;
+
 #[async_trait::async_trait]
 pub trait Environment: Send + Sync {
     async fn managed_skills(&self) -> Result<BTreeMap<String, (String, bool)>, ToolError>;
@@ -274,6 +277,9 @@ pub trait Environment: Send + Sync {
         value: &str,
         ttl: std::time::Duration,
     ) -> Result<String, ToolError>;
+    /// Reads a UTF-8 text file of at most `MAX_TAKE_FILE_BYTES`, then deletes
+    /// it, so its contents are handed over exactly once.
+    async fn take_file(&self, path: &str) -> Result<String, ToolError>;
 }
 
 #[async_trait::async_trait]
@@ -313,6 +319,9 @@ impl Environment for std::sync::Arc<dyn Environment> {
         ttl: std::time::Duration,
     ) -> Result<String, ToolError> {
         (**self).write_secret(name, value, ttl).await
+    }
+    async fn take_file(&self, path: &str) -> Result<String, ToolError> {
+        (**self).take_file(path).await
     }
 }
 

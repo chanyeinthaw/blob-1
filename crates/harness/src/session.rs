@@ -295,6 +295,7 @@ where
         if self.secret_tools.is_some() {
             tools.push(crate::secret::REQUEST);
             tools.push(crate::secret::READ);
+            tools.push(crate::secret::SHARE);
             tools.push(crate::secret::LIST);
         }
         if self.webhook_tools.is_some() {
@@ -465,9 +466,14 @@ where
                 } else if let Some(secrets) = self
                     .secret_tools
                     .as_ref()
-                    .filter(|_| matches!(call.name.as_str(), "request_secret" | "secret" | "secrets"))
+                    .filter(|_| matches!(call.name.as_str(), "request_secret" | "secret" | "secrets" | "share_secret"))
                 {
-                    if call.name == "secret" {
+                    if call.name == "share_secret" {
+                        secrets
+                            .share(Some(&self.environment), &call.arguments)
+                            .await
+                            .map_err(|e| e.to_string())
+                    } else if call.name == "secret" {
                         secrets
                             .read(&self.environment, &call.arguments)
                             .await

@@ -162,6 +162,7 @@ pub async fn serve(
         .route("/hooks/cb/{token}", post(inbound_callback))
         .route("/hooks/{token}", post(inbound_webhook))
         .route("/secret/{token}", get(secret_form).post(secret_submit))
+        .route("/reveal/{token}", get(reveal_form).post(reveal_submit))
         .fallback(assets)
         .with_state(store);
     axum::serve(listener, app)
@@ -3369,7 +3370,7 @@ async fn secret_owner(
 /// only back to this origin.
 fn secret_page(status: StatusCode, title: &str, body: &str) -> Response {
     let html = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title><style>body{{font-family:system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1rem;color:#111}}h1{{font-size:1.1rem}}input{{width:100%;box-sizing:border-box;padding:.6rem .9rem;border:1px solid #ccc;border-radius:999px;font:inherit}}button{{margin-top:.75rem;padding:.55rem 1.2rem;border:0;border-radius:999px;background:#111;color:#fff;font:inherit;cursor:pointer}}p{{color:#555}}</style></head><body><h1>{title}</h1>{body}</body></html>",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title><style>body{{font-family:system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1rem;color:#111}}h1{{font-size:1.1rem}}input{{width:100%;box-sizing:border-box;padding:.6rem .9rem;border:1px solid #ccc;border-radius:999px;font:inherit}}textarea{{width:100%;box-sizing:border-box;padding:.75rem 1rem;border:1px solid #ccc;border-radius:1rem;font:.9rem ui-monospace,monospace;resize:vertical}}button{{margin-top:.75rem;padding:.55rem 1.2rem;border:0;border-radius:999px;background:#111;color:#fff;font:inherit;cursor:pointer}}p{{color:#555}}</style></head><body><h1>{title}</h1>{body}</body></html>",
         title = storage::escape(title),
     );
     let mut response = (status, html).into_response();
@@ -3472,6 +3473,68 @@ async fn secret_submit(
     }
     prepared.wake();
     secret_page(StatusCode::OK, "Saved", "<p>You can close this page.</p>")
+}
+
+/// The bot whose open secret share matches `token_hash`.
+async fn share_owner(
+    ctx: &WebContext,
+    token_hash: &[u8],
+) -> Result<Option<(crate::run::BotHandle, storage::SecretShare)>, StatusCode> {
+    let ts = now();
+    for bot in ctx.bots.all_handles().await {
+        match bot.store.secret_share(token_hash, ts) {
+            Ok(Some(share)) => return Ok(Some((bot, share))),
+            Ok(None) => {}
+            Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+        }
+    }
+    Ok(None)
+}
+
+/// `GET /reveal/{token}`: a button that reveals a shared secret. Opening the
+/// link shows nothing, so link previews can't use it up.
+async fn reveal_form(State(ctx): State<Context>, AxumPath(token): AxumPath<String>) -> Response {
+    let token_hash = Sha256::digest(token.as_bytes());
+    match share_owner(&ctx, &token_hash).await {
+        Ok(Some((_, share))) => secret_page(
+            StatusCode::OK,
+            share.label.as_deref().unwrap_or(&share.name),
+            "<form method=\"post\"><button type=\"submit\">Reveal</button></form>",
+        ),
+        Ok(None) => secret_gone(),
+        Err(status) => status.into_response(),
+    }
+}
+
+/// `POST /reveal/{token}`: shows the value once, deletes the share and tells
+/// the bot with a `secret-share` event that never carries the value.
+async fn reveal_submit(State(ctx): State<Context>, AxumPath(token): AxumPath<String>) -> Response {
+    let token_hash = Sha256::digest(token.as_bytes());
+    let (bot, share) = match share_owner(&ctx, &token_hash).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return secret_gone(),
+        Err(status) => return status.into_response(),
+    };
+    // A stopped bot still reveals; the queued event reaches it on start.
+    let prepared = bot.live_chat.prepare().await.ok();
+    let value = match bot.store.reveal_secret_share(&token_hash, now()) {
+        Ok(Some((_, value))) => value,
+        Ok(None) => return secret_gone(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if let Some(prepared) = prepared {
+        prepared.wake();
+    }
+    let rows = value.lines().count().clamp(1, 20);
+    secret_page(
+        StatusCode::OK,
+        share.label.as_deref().unwrap_or(&share.name),
+        &format!(
+            "<textarea readonly rows=\"{rows}\" aria-label=\"{}\" autofocus>\n{}</textarea>",
+            storage::attribute(&share.name),
+            storage::escape(&value),
+        ),
+    )
 }
 
 async fn assets(uri: Uri) -> Response {

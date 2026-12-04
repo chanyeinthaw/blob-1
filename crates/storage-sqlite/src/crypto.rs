@@ -470,6 +470,26 @@ fn rekey_all_tables(
         }
     }
 
+    if table_exists(connection, "secret_shares")? {
+        let rows = connection
+            .prepare("SELECT token_hash, value FROM secret_shares")
+            .map_err(backend)?
+            .query_map([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)))
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        for (token_hash, value) in rows {
+            let sealed = rekey_value(old, new, &value)?;
+            connection
+                .execute(
+                    "UPDATE secret_shares SET value = ?2 WHERE token_hash = ?1",
+                    params![token_hash, sealed],
+                )
+                .map_err(backend)?;
+            rows_rekeyed += 1;
+        }
+    }
+
     if table_exists(connection, "messenger_tokens")? {
         let rows = connection
             .prepare("SELECT messenger, token FROM messenger_tokens")
@@ -646,6 +666,7 @@ fn verify_rekeyed_tables(
         )?;
     }
     check_col("secrets", "SELECT value FROM secrets")?;
+    check_col("secret_shares", "SELECT value FROM secret_shares")?;
     check_col("messenger_tokens", "SELECT token FROM messenger_tokens")?;
     check_col("webhooks", "SELECT token FROM webhooks")?;
     check_col(

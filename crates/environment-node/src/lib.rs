@@ -526,7 +526,8 @@ async fn dispatch(
         | NodeRequest::ReadDetectedSkill { workspace, .. }
         | NodeRequest::StartMonitor { workspace, .. }
         | NodeRequest::StopMonitor { workspace, .. }
-        | NodeRequest::WriteSecret { workspace, .. } => workspace.clone(),
+        | NodeRequest::WriteSecret { workspace, .. }
+        | NodeRequest::TakeFile { workspace, .. } => workspace.clone(),
     };
     let env = match local_env(root, envs, &workspace).await {
         Ok(env) => env,
@@ -577,6 +578,10 @@ async fn dispatch(
             .write_secret(&name, &value, std::time::Duration::from_secs(ttl_secs))
             .await
             .map(|path| NodeReply::WriteSecret { path }),
+        NodeRequest::TakeFile { path, .. } => env
+            .take_file(&path)
+            .await
+            .map(|content| NodeReply::TakeFile { content }),
     };
     result.unwrap_or_else(|error| NodeReply::Error {
         error: error.to_string(),

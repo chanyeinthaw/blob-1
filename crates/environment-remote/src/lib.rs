@@ -202,6 +202,17 @@ impl<D: NodeDirectory> Environment for RemoteEnvironment<D> {
             other => Err(unexpected(other)),
         }
     }
+
+    async fn take_file(&self, path: &str) -> Result<String, ToolError> {
+        let request = NodeRequest::TakeFile {
+            workspace: self.workspace.clone(),
+            path: path.to_owned(),
+        };
+        match self.call(request, self.skills_timeout).await? {
+            NodeReply::TakeFile { content } => Ok(content),
+            other => Err(unexpected(other)),
+        }
+    }
     async fn managed_skills(&self) -> Result<BTreeMap<String, (String, bool)>, ToolError> {
         let request = NodeRequest::ManagedSkills {
             workspace: self.workspace.clone(),

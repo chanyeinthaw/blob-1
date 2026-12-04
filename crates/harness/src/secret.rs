@@ -14,6 +14,8 @@ pub const REQUEST_TTL_SECS: i64 = 600;
 const MAX_LABEL_LEN: usize = 200;
 const DEFAULT_FILE_TTL_MINUTES: u64 = 15;
 const MAX_FILE_TTL_MINUTES: u64 = 60;
+const DEFAULT_SHARE_TTL_MINUTES: u64 = 5;
+const MAX_SHARE_TTL_MINUTES: u64 = 1440;
 
 pub const REQUEST: ToolSpec = ToolSpec {
     name: Cow::Borrowed("request_secret"),
@@ -35,6 +37,28 @@ pub const READ: ToolSpec = ToolSpec {
     ),
 };
 
+/// `share_secret` for tasks: a stored secret or a workspace file.
+pub const SHARE: ToolSpec = ToolSpec {
+    name: Cow::Borrowed("share_secret"),
+    description: Cow::Borrowed(
+        "Create a one-time link that shows the user a secret, such as a password, an API key or a whole .env file, instead of putting it in chat. Share a stored secret by name, or a text file by path; the file is deleted once it is in the link, so write a generated credential straight to a file and never print it. The link works once and expires after ttl_minutes (default 5, max 1440). Give the user the link, never the value. An event tells you when it is opened. Returns the link.",
+    ),
+    input_schema: Cow::Borrowed(
+        r#"{"type":"object","properties":{"name":{"type":"string","description":"A stored secret to share"},"path":{"type":"string","description":"A text file to share instead (at most 64 KiB); deleted once shared"},"label":{"type":"string","description":"What it is, shown on the page"},"ttl_minutes":{"type":"integer","minimum":1,"maximum":1440,"description":"Minutes until the link expires (default 5)"}}}"#,
+    ),
+};
+
+/// `share_secret` for chat, which has no files: stored secrets only.
+pub const SHARE_STORED: ToolSpec = ToolSpec {
+    name: Cow::Borrowed("share_secret"),
+    description: Cow::Borrowed(
+        "Create a one-time link that shows the user a stored secret instead of putting it in chat. The link works once and expires after ttl_minutes (default 5, max 1440). Give the user the link, never the value. An event tells you when it is opened. To share a file, such as a generated .env, ask a task to do it. Returns the link.",
+    ),
+    input_schema: Cow::Borrowed(
+        r#"{"type":"object","properties":{"name":{"type":"string","description":"The stored secret to share"},"label":{"type":"string","description":"What it is, shown on the page"},"ttl_minutes":{"type":"integer","minimum":1,"maximum":1440,"description":"Minutes until the link expires (default 5)"}},"required":["name"]}"#,
+    ),
+};
+
 pub const LIST: ToolSpec = ToolSpec {
     name: Cow::Borrowed("secrets"),
     description: Cow::Borrowed(
@@ -47,6 +71,14 @@ pub const LIST: ToolSpec = ToolSpec {
 struct RequestArgs {
     name: String,
     label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ShareArgs {
+    name: Option<String>,
+    path: Option<String>,
+    label: Option<String>,
+    ttl_minutes: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -135,6 +167,75 @@ impl SecretTools {
             .write_secret(name, &value, Duration::from_secs(minutes * 60))
             .await?;
         Ok(format!("path: {path}\ndeleted_in_minutes: {minutes}"))
+    }
+}
+
+impl SecretTools {
+    /// `share_secret`: puts a stored secret, or a file taken from
+    /// `environment`, behind a one-time link. Chat passes no environment.
+    pub async fn share<E: Environment + ?Sized>(
+        &self,
+        environment: Option<&E>,
+        arguments: &str,
+    ) -> Result<String, Error> {
+        let args: ShareArgs = serde_json::from_str(arguments)?;
+        let minutes = args.ttl_minutes.unwrap_or(DEFAULT_SHARE_TTL_MINUTES);
+        if !(1..=MAX_SHARE_TTL_MINUTES).contains(&minutes) {
+            return Err(
+                format!("ttl_minutes must be between 1 and {MAX_SHARE_TTL_MINUTES}").into(),
+            );
+        }
+        let label = args
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty());
+        if label.is_some_and(|label| label.chars().count() > MAX_LABEL_LEN) {
+            return Err(format!("label must be at most {MAX_LABEL_LEN} characters").into());
+        }
+        let Some(base_url) = self.config.public_url()? else {
+            return Err(
+                "public URL is not configured; start agent serve with --public-url to share secrets"
+                    .into(),
+            );
+        };
+        // Checked before a file is taken, since taking deletes it.
+        let (name, value) = match (args.name.as_deref().map(str::trim), args.path.as_deref()) {
+            (Some(name), None) => {
+                let value = self
+                    .secrets
+                    .secret_value(name)?
+                    .ok_or_else(|| format!("no secret named '{name}'"))?;
+                (name.to_owned(), value)
+            }
+            (None, Some(path)) => {
+                let environment =
+                    environment.ok_or("only a task can share a file; share a stored secret by name")?;
+                let name = std::path::Path::new(path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .ok_or_else(|| format!("{path} is not a file"))?;
+                (name, environment.take_file(path).await?)
+            }
+            _ => return Err("give exactly one of name or path".into()),
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time before epoch")
+            .as_secs() as i64;
+        let token = format!("sec_{}", nanoid::nanoid!(43));
+        self.secrets.create_secret_share(
+            &Sha256::digest(token.as_bytes()),
+            &name,
+            label,
+            &value,
+            now + minutes as i64 * 60,
+            now,
+        )?;
+        Ok(format!(
+            "url: {}/reveal/{token}\nexpires_in_minutes: {minutes}",
+            base_url.trim_end_matches('/')
+        ))
     }
 }
 

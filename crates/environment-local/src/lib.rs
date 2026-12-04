@@ -961,6 +961,42 @@ impl Environment for LocalEnvironment {
         });
         Ok(path.display().to_string())
     }
+
+    async fn take_file(&self, path: &str) -> Result<String, ToolError> {
+        use tokio::io::AsyncReadExt as _;
+        // Not canonicalized: deleting through a symlink would delete its
+        // target and leave the link behind.
+        let path = self.root.join(path);
+        let metadata = tokio::fs::symlink_metadata(&path)
+            .await
+            .map_err(|_| ToolError::NotFound(path.display().to_string()))?;
+        if !metadata.is_file() {
+            return Err(ToolError::Invalid(format!(
+                "{} is not a regular file",
+                path.display()
+            )));
+        }
+        let mut bytes = Vec::new();
+        tokio::fs::File::open(&path)
+            .await
+            .map_err(io_error)?
+            .take(environment::MAX_TAKE_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(io_error)?;
+        if bytes.len() as u64 > environment::MAX_TAKE_FILE_BYTES {
+            return Err(ToolError::Invalid(format!(
+                "{} is larger than {} KiB",
+                path.display(),
+                environment::MAX_TAKE_FILE_BYTES / 1024
+            )));
+        }
+        let content = String::from_utf8(bytes)
+            .map_err(|_| ToolError::Invalid(format!("{} is not UTF-8 text", path.display())))?;
+        tokio::fs::remove_file(&path).await.map_err(io_error)?;
+        Ok(content)
+    }
+
     async fn managed_skills(&self) -> Result<BTreeMap<String, (String, bool)>, ToolError> {
         Ok(self
             .read_manifest()

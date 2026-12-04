@@ -1974,8 +1974,17 @@ pub struct SecretRequest {
     pub expires_at: i64,
 }
 
-/// Per-bot secrets, encrypted at rest, and the one-time requests that let a
-/// user provide one.
+/// An open one-time link that shows the user a secret the bot shares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretShare {
+    /// The stored secret's name, or the shared file's name.
+    pub name: String,
+    pub label: Option<String>,
+    pub expires_at: i64,
+}
+
+/// Per-bot secrets, encrypted at rest, the one-time requests that let a user
+/// provide one, and the one-time links that show one to the user.
 pub trait SecretStore: Send + Sync {
     fn secrets(&self) -> Result<Vec<SecretInfo>, StoreError>;
     fn secret_value(&self, name: &str) -> Result<Option<String>, StoreError>;
@@ -2005,6 +2014,27 @@ pub trait SecretStore: Send + Sync {
         value: &str,
         now: i64,
     ) -> Result<Option<String>, StoreError>;
+    /// Stores a sealed value behind a one-time link, dropping expired ones.
+    fn create_secret_share(
+        &self,
+        token_hash: &[u8],
+        name: &str,
+        label: Option<&str>,
+        value: &str,
+        expires_at: i64,
+        now: i64,
+    ) -> Result<(), StoreError>;
+    /// The open, unexpired share for a token hash, without its value.
+    fn secret_share(&self, token_hash: &[u8], now: i64)
+        -> Result<Option<SecretShare>, StoreError>;
+    /// Deletes the share, queues a value-free `secret-share` event for the
+    /// chat loop, and returns `(name, value)`, in one transaction. `None` when
+    /// the share is unknown, used, or expired.
+    fn reveal_secret_share(
+        &self,
+        token_hash: &[u8],
+        now: i64,
+    ) -> Result<Option<(String, String)>, StoreError>;
 }
 
 impl<T: SecretStore + ?Sized> SecretStore for Arc<T> {
@@ -2045,13 +2075,38 @@ impl<T: SecretStore + ?Sized> SecretStore for Arc<T> {
     ) -> Result<Option<String>, StoreError> {
         (**self).fulfill_secret_request(token_hash, value, now)
     }
+    fn create_secret_share(
+        &self,
+        token_hash: &[u8],
+        name: &str,
+        label: Option<&str>,
+        value: &str,
+        expires_at: i64,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        (**self).create_secret_share(token_hash, name, label, value, expires_at, now)
+    }
+    fn secret_share(
+        &self,
+        token_hash: &[u8],
+        now: i64,
+    ) -> Result<Option<SecretShare>, StoreError> {
+        (**self).secret_share(token_hash, now)
+    }
+    fn reveal_secret_share(
+        &self,
+        token_hash: &[u8],
+        now: i64,
+    ) -> Result<Option<(String, String)>, StoreError> {
+        (**self).reveal_secret_share(token_hash, now)
+    }
 }
 
 /// Redacts ephemeral capability credentials before persisting transcripts or
 /// memory rows, so database snapshots never leak a live link: callback tokens
-/// (`cbk_<43 chars>`, `/hooks/cb/<token>`) and secret-request tokens
-/// (`sec_<43 chars>`, also inside `/secret/` links), which would let their
-/// holder overwrite a secret. Secret tokens always carry their prefix, so
+/// (`cbk_<43 chars>`, `/hooks/cb/<token>`) and secret tokens (`sec_<43
+/// chars>`, inside `/secret/` request links and `/reveal/` share links),
+/// which would let their holder overwrite or read a secret. Secret tokens always carry their prefix, so
 /// ordinary `/secret/` paths are left alone.
 pub fn redact_callback_tokens(text: &str) -> std::borrow::Cow<'_, str> {
     let callbacks = redact_capability(text, Some("/hooks/cb/"), "cbk_");

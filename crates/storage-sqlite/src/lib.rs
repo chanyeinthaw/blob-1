@@ -195,6 +195,15 @@ CREATE TABLE IF NOT EXISTS secret_requests (
     created_at INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS secret_shares (
+    token_hash BLOB PRIMARY KEY,
+    name TEXT NOT NULL,
+    label TEXT,
+    value TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS pending_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source TEXT NOT NULL,
