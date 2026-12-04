@@ -2351,7 +2351,6 @@ async fn backup_restore_command(
     let app_key = app_key.ok_or("set BLOB_1_APP_KEY")?;
     let root_db = data_dir.join("agent.db");
     let _root_lock = runtime::lock_db(&root_db)?;
-    backup::require_no_pending_rekey(data_dir)?;
     let config = if flags.any_provided() {
         // Explicit S3 flags let restore recover even when the target agent.db
         // is missing or corrupt.

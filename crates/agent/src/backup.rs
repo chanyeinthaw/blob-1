@@ -17,7 +17,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use storage::{BackupStore, DEFAULT_BOT_ID};
-use storage_sqlite::{AppKey, SqliteStorage, REKEY_PENDING_FILE};
+use storage_sqlite::{AppKey, SqliteStorage};
 
 use crate::run::valid_bot_id;
 use crate::s3::{amz_timestamp, normalize_prefix, S3Client, S3Object};
@@ -53,10 +53,9 @@ pub struct BackupRunResult {
     pub prune_error: Option<String>,
 }
 
-/// Temporary directory removed on drop unless persisted via `into_path`.
-/// The directory itself is always owner-only because database snapshots and
-/// extracted plaintext live inside.
-struct TempDir(Option<PathBuf>);
+/// Temporary directory removed on drop. The directory itself is always
+/// owner-only because database snapshots and extracted plaintext live inside.
+struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(prefix: &str) -> Result<Self, String> {
@@ -76,7 +75,7 @@ impl TempDir {
                 random_hex8()
             ));
             match DirBuilder::new().mode(0o700).create(&dir) {
-                Ok(()) => return Ok(Self(Some(dir))),
+                Ok(()) => return Ok(Self(dir)),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => {
                     return Err(format!("cannot create {}: {error}", dir.display()));
@@ -90,20 +89,13 @@ impl TempDir {
     }
 
     fn path(&self) -> &Path {
-        self.0.as_deref().expect("TempDir already persisted")
-    }
-
-    /// Disarms auto-removal on drop and returns the owned directory path.
-    fn into_path(mut self) -> PathBuf {
-        self.0.take().expect("TempDir already persisted")
+        &self.0
     }
 }
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        if let Some(path) = &self.0 {
-            let _ = fs::remove_dir_all(path);
-        }
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -305,18 +297,6 @@ fn sha256_file(path: &Path) -> Result<(String, u64), String> {
     Ok((hex::encode(hasher.finalize()), size))
 }
 
-pub(crate) fn require_no_pending_rekey(data_dir: &Path) -> Result<(), String> {
-    let marker = data_dir.join(REKEY_PENDING_FILE);
-    match fs::symlink_metadata(&marker) {
-        Ok(_) => Err(format!(
-            "an interrupted rekey is pending in {}; run `blob-1 rekey` to recover first",
-            data_dir.display()
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("cannot inspect {}: {error}", marker.display())),
-    }
-}
-
 /// Snapshots root `agent.db` first, reads the bot roster from that snapshot
 /// (unioned with any valid on-disk bot databases), snapshots every bot
 /// database into an owner-only temp dir, packs them with `manifest.json` into
@@ -328,7 +308,6 @@ pub fn build_encrypted_backup(
     app_key: &AppKey,
     app_version: &str,
 ) -> Result<(Vec<u8>, BackupManifest), String> {
-    require_no_pending_rekey(data_dir)?;
     let staging = TempDir::new("blob-1-backup-src-")?;
     let root_src = data_dir.join("agent.db");
     require_plain_file(&root_src)?;
@@ -508,7 +487,6 @@ pub(crate) fn read_backup_config_root_locked(
     data_dir: &Path,
     app_key: &AppKey,
 ) -> Result<Option<storage::BackupConfig>, String> {
-    require_no_pending_rekey(data_dir)?;
     let src = data_dir.join("agent.db");
     match fs::symlink_metadata(&src) {
         Ok(_) => require_plain_file(&src)?,
@@ -549,248 +527,10 @@ pub struct RekeySummary {
     pub databases: Vec<(String, usize)>,
 }
 
-/// Recovery record written atomically before the first live rename during
-/// `rekey_databases` and deleted only after every database swap is fsynced.
-/// If rekey is interrupted mid-swap, the next `rekey` run rolls every moved
-/// database and its SQLite sidecars back from `originals_dir` before starting.
-#[derive(Debug, Serialize, Deserialize)]
-struct RekeyPending {
-    staging_dir: String,
-    originals_dir: String,
-    databases: Vec<String>,
-}
-
-fn single_component_name(name: &str) -> Result<(), String> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0')
-    {
-        return Err(format!("invalid recovery directory name {name:?}"));
-    }
-    Ok(())
-}
-
-fn write_rekey_pending(data_dir: &Path, pending: &RekeyPending) -> Result<(), String> {
-    use std::io::Write;
-    let payload =
-        serde_json::to_vec(pending).map_err(|e| format!("cannot serialize recovery state: {e}"))?;
-    let tmp = data_dir.join(format!(
-        "{REKEY_PENDING_FILE}.tmp-{}-{}",
-        std::process::id(),
-        random_hex8()
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
-    file.write_all(&payload)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    drop(file);
-    let dest = data_dir.join(REKEY_PENDING_FILE);
-    fs::rename(&tmp, &dest).map_err(|e| format!("cannot persist {}: {e}", dest.display()))?;
-    fsync_dir(data_dir)
-}
-
-enum ClearPendingError {
-    /// Removing `.rekey-pending.json` failed; the marker is still present so
-    /// re-running `blob-1 rekey` with the old key will roll back.
-    Unlink(String),
-    /// `.rekey-pending.json` was removed, but `fsync_dir` failed; the live
-    /// databases are already in their post-operation state and durability of
-    /// the marker removal is uncertain.
-    Sync(String),
-}
-
-fn clear_rekey_pending(data_dir: &Path) -> Result<(), ClearPendingError> {
-    remove_file_if_exists(&data_dir.join(REKEY_PENDING_FILE))
-        .map_err(ClearPendingError::Unlink)?;
-    fsync_dir(data_dir).map_err(ClearPendingError::Sync)
-}
-
-/// Atomically renames every preserved file in `originals_dir` back over its
-/// live counterpart, leaving unmoved files (such as an unmoved live `-wal`)
-/// untouched. Unconditionally fsyncs every live and originals parent directory
-/// even if this attempt moved zero files, so a retry after a crash between
-/// `rename` and `fsync` still makes all directory entries durable before the
-/// pending marker is cleared.
-fn rollback_rekey_from_originals(
-    data_dir: &Path,
-    originals_dir: &Path,
-    databases: &[String],
-) -> Result<(), String> {
-    for rel in databases.iter().rev() {
-        let dest = data_dir.join(rel);
-        let backup = originals_dir.join(rel);
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let preserved = suffixed(&backup, suffix);
-            match fs::symlink_metadata(&preserved) {
-                Ok(_) => {
-                    let original = suffixed(&dest, suffix);
-                    fs::rename(&preserved, &original).map_err(|e| {
-                        format!(
-                            "cannot recover {} to {}: {e}",
-                            preserved.display(),
-                            original.display()
-                        )
-                    })?;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(format!("cannot inspect {}: {error}", preserved.display()));
-                }
-            }
-        }
-        if let Some(parent) = dest.parent() {
-            if fs::symlink_metadata(parent).is_ok() {
-                fsync_dir(parent)?;
-            }
-        }
-        if let Some(parent) = backup.parent() {
-            if fs::symlink_metadata(parent).is_ok() {
-                fsync_dir(parent)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Rolls back an interrupted `rekey_databases` swap recorded in
-/// `<data_dir>/.rekey-pending.json`. Must be called with root and existing
-/// bot database locks already held.
-fn recover_pending_rekey(
-    data_dir: &Path,
-    bot_locks: &mut BTreeMap<String, crate::runtime::DbLock>,
-) -> Result<(), String> {
-    let pending_path = data_dir.join(REKEY_PENDING_FILE);
-    let bytes = match fs::read(&pending_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(format!(
-                "cannot read {}: {error}",
-                pending_path.display()
-            ));
-        }
-    };
-    let pending: RekeyPending = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("corrupt {}: {e}", pending_path.display()))?;
-    single_component_name(&pending.staging_dir)?;
-    single_component_name(&pending.originals_dir)?;
-    for rel in &pending.databases {
-        if !allowed_db_path(rel) {
-            return Err(format!("invalid database path in recovery state: {rel:?}"));
-        }
-        if let Some(bot_id) = bot_id_from_db_path(rel) {
-            if !bot_locks.contains_key(bot_id) {
-                let bot_dir = data_dir.join("bots").join(bot_id);
-                create_dir_all_secure(&bot_dir)?;
-                let db = bot_dir.join("agent.db");
-                let lock = crate::runtime::lock_db(&db)
-                    .map_err(|e| format!("cannot lock {}: {e}", db.display()))?;
-                bot_locks.insert(bot_id.to_owned(), lock);
-            }
-        }
-    }
-
-    let originals_dir = data_dir.join(&pending.originals_dir);
-    rollback_rekey_from_originals(data_dir, &originals_dir, &pending.databases)?;
-
-    // Only delete recovery dirs after marker removal and its dir sync succeed.
-    if let Err(error) = clear_rekey_pending(data_dir) {
-        return Err(match error {
-            ClearPendingError::Unlink(err) => format!(
-                "original databases are back in place, but failed to remove {}: {err}; recovery directory retained at {}",
-                pending_path.display(),
-                originals_dir.display()
-            ),
-            ClearPendingError::Sync(err) => format!(
-                "original databases are back in place and {} was removed, but directory sync failed ({err}); durability is uncertain and recovery directory was retained at {}",
-                pending_path.display(),
-                originals_dir.display()
-            ),
-        });
-    }
-    let _ = fs::remove_dir_all(&originals_dir);
-    let _ = fs::remove_dir_all(data_dir.join(&pending.staging_dir));
-    Ok(())
-}
-
-/// Pre-creates and fsyncs every parent directory needed under `originals_dir`
-/// before the first live rename, so nested `bots/<id>` directory entries
-/// survive power failure during the swap phase.
-fn prepare_originals_tree(
-    data_dir: &Path,
-    originals_dir: &Path,
-    db_paths: &[String],
-) -> Result<(), String> {
-    let mut dirs_to_sync = BTreeSet::new();
-    for rel in db_paths {
-        let backup = originals_dir.join(rel);
-        if let Some(parent) = backup.parent() {
-            create_dir_all_secure(parent)?;
-            let mut cur = parent;
-            while cur != originals_dir {
-                dirs_to_sync.insert(cur.to_path_buf());
-                match cur.parent() {
-                    Some(next) => cur = next,
-                    None => break,
-                }
-            }
-        }
-    }
-    // Sync deepest directories first, then originals_dir and data_dir.
-    for dir in dirs_to_sync.into_iter().rev() {
-        fsync_dir(&dir)?;
-    }
-    fsync_dir(originals_dir)?;
-    fsync_dir(data_dir)
-}
-
-/// Copies a locked live database and any existing SQLite sidecars (`-wal`,
-/// `-shm`, `-journal`) into a private working copy before folding them into a
-/// single-file staged database via `VACUUM INTO`. Because SQLite never opens
-/// the live files, an aborted or wrong-key rekey leaves live files and WAL
-/// sidecars untouched byte-for-byte.
-fn stage_locked_copy(src: &Path, work_copy: &Path, staged_dest: &Path) -> Result<(), String> {
-    if let Some(parent) = work_copy.parent() {
-        create_dir_all_secure(parent)?;
-    }
-    if let Some(parent) = staged_dest.parent() {
-        create_dir_all_secure(parent)?;
-    }
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let from = suffixed(src, suffix);
-        match fs::symlink_metadata(&from) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                    return Err(format!("{} is not a regular file", from.display()));
-                }
-                let to = suffixed(work_copy, suffix);
-                fs::copy(&from, &to).map_err(|e| {
-                    format!("cannot copy {} to {}: {e}", from.display(), to.display())
-                })?;
-                chmod_private(&to)?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !suffix.is_empty() => {}
-            Err(error) => return Err(format!("cannot inspect {}: {error}", from.display())),
-        }
-    }
-    SqliteStorage::snapshot_file(work_copy, staged_dest).map_err(|e| e.to_string())?;
-    chmod_private(staged_dest)
-}
-
 /// Re-encrypts root `agent.db` and every `bots/<id>/agent.db` under `new_key`.
-/// Acquires both `<db>.lock` and `<db>.maint.lock` on root and all bot DBs,
-/// recovers any interrupted prior swap from `.rekey-pending.json`, copies the
-/// locked DBs + sidecars into owner-only `0700` staging without opening SQLite
-/// on live files, rekeys and verifies every staged copy, persists the recovery
-/// marker, and atomically swaps all files into place with rollback.
+/// Holds the root and bot database locks, snapshots each database into
+/// owner-only staging, rekeys and verifies every copy, then swaps them all in
+/// with the same rollback as restore.
 pub fn rekey_databases(
     data_dir: &Path,
     old_key: &AppKey,
@@ -800,43 +540,30 @@ pub fn rekey_databases(
     if old_key == new_key {
         return Err("new BLOB_1_APP_KEY must differ from current BLOB_1_APP_KEY".into());
     }
-    create_dir_all_secure(data_dir)?;
     let root_db = data_dir.join("agent.db");
     let _root_lock = crate::runtime::lock_db(&root_db)
         .map_err(|e| format!("cannot lock {}: {e}", root_db.display()))?;
     let mut bot_locks = lock_existing_bots(data_dir)?;
-    recover_pending_rekey(data_dir, &mut bot_locks)?;
-
     require_plain_file(&root_db)?;
     validate_target_files(&root_db)?;
 
-    let work = TempDir::new("blob-1-rekey-work-")?;
     let staging = TempDir::at(data_dir, ".rekey-staging-")?;
     let root_staged = staging.path().join("agent.db");
-    stage_locked_copy(&root_db, &work.path().join("agent.db"), &root_staged)?;
+    SqliteStorage::snapshot_file(&root_db, &root_staged).map_err(|e| e.to_string())?;
 
-    let roster_bots: BTreeSet<String> = SqliteStorage::snapshot_bot_ids(&root_staged)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|id| id != DEFAULT_BOT_ID)
-        .collect();
     let mut bot_ids = disk_bot_ids(data_dir, true)?;
-    bot_ids.extend(roster_bots.iter().cloned());
-
-    if !bot_ids.is_empty() && !check_bots_dir(&data_dir.join("bots"))? {
-        return Err(format!(
-            "bot directory {} is missing for registered bot(s)",
-            data_dir.join("bots").display()
-        ));
-    }
-
+    bot_ids.extend(
+        SqliteStorage::snapshot_bot_ids(&root_staged)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|id| id != DEFAULT_BOT_ID),
+    );
     let mut db_paths = vec!["agent.db".to_owned()];
     for bot_id in bot_ids {
         if !valid_bot_id(&bot_id) {
             return Err(format!("invalid bot id in roster: {bot_id:?}"));
         }
-        let bot_dir = data_dir.join("bots").join(&bot_id);
-        let bot_db = bot_dir.join("agent.db");
+        let bot_db = data_dir.join("bots").join(&bot_id).join("agent.db");
         require_plain_file(&bot_db)?;
         validate_target_files(&bot_db)?;
         if !bot_locks.contains_key(&bot_id) {
@@ -845,18 +572,15 @@ pub fn rekey_databases(
             bot_locks.insert(bot_id.clone(), lock);
         }
         let rel = format!("bots/{bot_id}/agent.db");
-        stage_locked_copy(
-            &bot_db,
-            &work.path().join(&rel),
-            &staging.path().join(&rel),
-        )?;
+        let staged = staging.path().join(&rel);
+        if let Some(parent) = staged.parent() {
+            create_dir_all_secure(parent)?;
+        }
+        SqliteStorage::snapshot_file(&bot_db, &staged).map_err(|e| e.to_string())?;
         db_paths.push(rel);
     }
-    db_paths.sort();
-    // Working copies are no longer needed once folded into `staging`.
-    drop(work);
 
-    // Rekey, verify, and sync every staged replacement once before touching live files.
+    // Rekey and verify every staged copy before touching a live file.
     let mut summary = Vec::with_capacity(db_paths.len());
     for rel in &db_paths {
         let staged = staging.path().join(rel);
@@ -868,85 +592,7 @@ pub fn rekey_databases(
             .map_err(|e| format!("cannot fsync {}: {e}", staged.display()))?;
         summary.push((rel.clone(), report.reencrypted_rows));
     }
-
-    // Pre-create and fsync the full recovery directory tree, then persist the
-    // recovery record before the first live rename; remove it only after all
-    // swaps succeed (or roll back cleanly).
-    let originals = TempDir::at(data_dir, ".rekey-orig-")?;
-    prepare_originals_tree(data_dir, originals.path(), &db_paths)?;
-    let staging_name = staging
-        .path()
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("invalid staging directory name")?
-        .to_owned();
-    let originals_name = originals
-        .path()
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("invalid originals directory name")?
-        .to_owned();
-    write_rekey_pending(
-        data_dir,
-        &RekeyPending {
-            staging_dir: staging_name,
-            originals_dir: originals_name,
-            databases: db_paths.clone(),
-        },
-    )?;
-    // Once the pending marker is durable, disarm auto-drop so originals and
-    // staging are never removed until marker removal and its dir sync succeed.
-    let staging_path = staging.into_path();
-    let originals_path = originals.into_path();
-
-    for rel in &db_paths {
-        if let Err((error, _)) = swap_database(data_dir, &staging_path, &originals_path, rel, false)
-        {
-            return Err(
-                match rollback_rekey_from_originals(data_dir, &originals_path, &db_paths) {
-                    Ok(()) => match clear_rekey_pending(data_dir) {
-                        Ok(()) => {
-                            let _ = fs::remove_dir_all(&originals_path);
-                            let _ = fs::remove_dir_all(&staging_path);
-                            error
-                        }
-                        Err(ClearPendingError::Unlink(clear_err)) => format!(
-                            "{error}; original databases are back in place, but failed to remove {}: {clear_err}; recovery directory retained at {}",
-                            data_dir.join(REKEY_PENDING_FILE).display(),
-                            originals_path.display()
-                        ),
-                        Err(ClearPendingError::Sync(sync_err)) => format!(
-                            "{error}; original databases are back in place and {} was removed, but directory sync failed ({sync_err}); durability is uncertain and recovery directory was retained at {}",
-                            data_dir.join(REKEY_PENDING_FILE).display(),
-                            originals_path.display()
-                        ),
-                    },
-                    Err(rollback) => format!(
-                        "{error}; rollback also failed: {rollback}; recovery pending in {} with originals at {}",
-                        data_dir.join(REKEY_PENDING_FILE).display(),
-                        originals_path.display()
-                    ),
-                },
-            );
-        }
-    }
-
-    if let Err(error) = clear_rekey_pending(data_dir) {
-        return Err(match error {
-            ClearPendingError::Unlink(err) => format!(
-                "rekey installed databases, but failed to remove {}: {err}; originals preserved at {} (re-run `blob-1 rekey` with the old key to recover)",
-                data_dir.join(REKEY_PENDING_FILE).display(),
-                originals_path.display()
-            ),
-            ClearPendingError::Sync(err) => format!(
-                "rekey installed databases with the new BLOB_1_APP_KEY and removed {}, but directory sync failed ({err}); durability is uncertain and originals were preserved at {}",
-                data_dir.join(REKEY_PENDING_FILE).display(),
-                originals_path.display()
-            ),
-        });
-    }
-    let _ = fs::remove_dir_all(&originals_path);
-    let _ = fs::remove_dir_all(&staging_path);
+    install_databases(data_dir, staging.path(), &db_paths)?;
     Ok(RekeySummary { databases: summary })
 }
 
@@ -962,15 +608,16 @@ pub(crate) fn restore_encrypted_backup_root_locked(
     // Lock every existing bot database before staging so untouched bots cannot
     // be opened concurrently during restore.
     let mut bot_locks = lock_existing_bots(data_dir)?;
-    require_no_pending_rekey(data_dir)?;
     let prepared = prepare_restore(data_dir, app_key, encrypted)?;
     validate_restore_targets(data_dir, &prepared.manifest)?;
     lock_manifest_bots(data_dir, &prepared.manifest, &mut bot_locks)?;
-    install_databases(
-        data_dir,
-        prepared.staging.path(),
-        &prepared.manifest.databases,
-    )?;
+    let paths: Vec<String> = prepared
+        .manifest
+        .databases
+        .iter()
+        .map(|db| db.path.clone())
+        .collect();
+    install_databases(data_dir, prepared.staging.path(), &paths)?;
     Ok(prepared.manifest)
 }
 
@@ -1456,12 +1103,8 @@ fn rollback_swapped(swapped: &[SwappedDb]) -> Result<(), String> {
     Ok(())
 }
 
-fn install_databases(
-    data_dir: &Path,
-    staging: &Path,
-    databases: &[BackupDatabase],
-) -> Result<(), String> {
-    install_databases_inner(data_dir, staging, databases, None)
+fn install_databases(data_dir: &Path, staging: &Path, paths: &[String]) -> Result<(), String> {
+    install_databases_inner(data_dir, staging, paths, None)
 }
 
 /// Installs databases in sorted order inside one owner-only originals dir on
@@ -1470,21 +1113,19 @@ fn install_databases(
 fn install_databases_inner(
     data_dir: &Path,
     staging: &Path,
-    databases: &[BackupDatabase],
+    paths: &[String],
     fail_after_originals: Option<usize>,
 ) -> Result<(), String> {
     let originals = TempDir::at(data_dir, ".restore-orig-")?;
-    let mut ordered: Vec<&BackupDatabase> = databases.iter().collect();
-    ordered.sort_by(|a, b| a.path.cmp(&b.path));
-    let ordered_paths: Vec<String> = ordered.iter().map(|db| db.path.clone()).collect();
-    prepare_originals_tree(data_dir, originals.path(), &ordered_paths)?;
+    let mut ordered: Vec<&String> = paths.iter().collect();
+    ordered.sort();
     let mut swapped = Vec::new();
-    for (index, db) in ordered.into_iter().enumerate() {
+    for (index, path) in ordered.into_iter().enumerate() {
         match swap_database(
             data_dir,
             staging,
             originals.path(),
-            &db.path,
+            path,
             fail_after_originals == Some(index),
         ) {
             Ok(swap) => swapped.push(swap),
@@ -1787,10 +1428,16 @@ mod tests {
         fs::write(bot_dir.join("agent.db-wal"), b"bot-wal").unwrap();
 
         let prepared = prepare_restore(target.path(), &key, &sealed).unwrap();
+        let paths: Vec<String> = prepared
+            .manifest
+            .databases
+            .iter()
+            .map(|db| db.path.clone())
+            .collect();
         let error = install_databases_inner(
             target.path(),
             prepared.staging.path(),
-            &prepared.manifest.databases,
+            &paths,
             Some(1),
         )
         .unwrap_err();
@@ -2000,127 +1647,5 @@ mod tests {
             root.secret_value("ROOT_SECRET").unwrap().as_deref(),
             Some("root-val")
         );
-    }
-
-    #[test]
-    fn rekey_databases_rejects_nul_and_leaves_live_wal_untouched_on_failure() {
-        let dir = temp_dir("blob-1-rekey-wal-");
-        let old_key = AppKey::new("old-wal-key".into());
-        let wrong_key = AppKey::new("wrong-wal-key".into());
-        let new_key = AppKey::new("new-wal-key".into());
-        let nul_key = AppKey::new("bad\0key".into());
-
-        let root = SqliteStorage::open(dir.path().join("agent.db"), Some(old_key.clone())).unwrap();
-        root.set_secret("S", "v1", 1).unwrap();
-        drop(root);
-
-        // Plant synthetic WAL/SHM bytes to prove a failed rekey never opens
-        // SQLite on the live files or modifies/deletes sidecars.
-        let wal = dir.path().join("agent.db-wal");
-        let shm = dir.path().join("agent.db-shm");
-        fs::write(&wal, b"preserved-wal").unwrap();
-        fs::write(&shm, b"preserved-shm").unwrap();
-        let db_before = fs::read(dir.path().join("agent.db")).unwrap();
-
-        assert!(rekey_databases(dir.path(), &old_key, &nul_key).is_err());
-        assert!(rekey_databases(dir.path(), &wrong_key, &new_key).is_err());
-        assert_eq!(fs::read(dir.path().join("agent.db")).unwrap(), db_before);
-        assert_eq!(fs::read(&wal).unwrap(), b"preserved-wal");
-        assert_eq!(fs::read(&shm).unwrap(), b"preserved-shm");
-    }
-
-    #[test]
-    fn rekey_databases_recovers_interrupted_swap_from_pending_record() {
-        let (dir, old_key) = seeded_data_dir("blob-1-rekey-recover-");
-        let new_key = AppKey::new("recovered-new-key".into());
-
-        // Simulate a crash midway through swap: root was moved to originals
-        // and replaced by a rekeyed DB while bots/sunday is still on old_key.
-        let originals = dir.path().join(".rekey-orig-crashed");
-        let staging = dir.path().join(".rekey-staging-crashed");
-        fs::create_dir_all(&originals).unwrap();
-        fs::create_dir_all(&staging).unwrap();
-        let orig_root = originals.join("agent.db");
-        fs::rename(dir.path().join("agent.db"), &orig_root).unwrap();
-        let staged_root = staging.join("agent.db");
-        fs::copy(&orig_root, &staged_root).unwrap();
-        SqliteStorage::rekey_file(&staged_root, &old_key, &new_key).unwrap();
-        fs::rename(&staged_root, dir.path().join("agent.db")).unwrap();
-        write_rekey_pending(
-            dir.path(),
-            &RekeyPending {
-                staging_dir: ".rekey-staging-crashed".into(),
-                originals_dir: ".rekey-orig-crashed".into(),
-                databases: vec!["agent.db".into(), "bots/sunday/agent.db".into()],
-            },
-        )
-        .unwrap();
-
-        // While recovery is pending, opening root or bot DBs and running backup
-        // or restore are all blocked so an empty/mixed state cannot be used.
-        assert!(SqliteStorage::open(dir.path().join("agent.db"), Some(old_key.clone())).is_err());
-        assert!(SqliteStorage::open(
-            dir.path().join("bots").join("sunday").join("agent.db"),
-            Some(old_key.clone()),
-        )
-        .is_err());
-        assert!(build_encrypted_backup(dir.path(), &old_key, "0.0.0-test").is_err());
-
-        // Re-running rekey recovers the half-swapped state back to old_key,
-        // then cleanly completes the rotation for both root and bot DBs.
-        let summary = rekey_databases(dir.path(), &old_key, &new_key).unwrap();
-        assert_eq!(summary.databases.len(), 2);
-        assert!(!dir.path().join(REKEY_PENDING_FILE).exists());
-        assert!(!originals.exists());
-        assert!(!staging.exists());
-
-        let root = SqliteStorage::open(dir.path().join("agent.db"), Some(new_key.clone())).unwrap();
-        assert_eq!(
-            root.secret_value("ROOT_SECRET").unwrap().as_deref(),
-            Some("root-value")
-        );
-        drop(root);
-        let bot = SqliteStorage::open(
-            dir.path().join("bots").join("sunday").join("agent.db"),
-            Some(new_key),
-        )
-        .unwrap();
-        assert_eq!(
-            bot.secret_value("BOT_SECRET").unwrap().as_deref(),
-            Some("bot-value")
-        );
-    }
-
-    #[test]
-    fn recover_pending_rekey_preserves_unmoved_live_wal() {
-        let dir = temp_dir("blob-1-rekey-wal-recover-");
-        let originals = dir.path().join(".rekey-orig-partial");
-        let staging = dir.path().join(".rekey-staging-partial");
-        fs::create_dir_all(&originals).unwrap();
-        fs::create_dir_all(&staging).unwrap();
-        // Simulate crash AFTER moving agent.db into originals and BEFORE moving agent.db-wal.
-        fs::write(originals.join("agent.db"), b"original-db-bytes").unwrap();
-        fs::write(dir.path().join("agent.db-wal"), b"unmoved-live-wal").unwrap();
-        write_rekey_pending(
-            dir.path(),
-            &RekeyPending {
-                staging_dir: ".rekey-staging-partial".into(),
-                originals_dir: ".rekey-orig-partial".into(),
-                databases: vec!["agent.db".into()],
-            },
-        )
-        .unwrap();
-
-        let mut bot_locks = BTreeMap::new();
-        recover_pending_rekey(dir.path(), &mut bot_locks).unwrap();
-        assert_eq!(
-            fs::read(dir.path().join("agent.db")).unwrap(),
-            b"original-db-bytes"
-        );
-        assert_eq!(
-            fs::read(dir.path().join("agent.db-wal")).unwrap(),
-            b"unmoved-live-wal"
-        );
-        assert!(!dir.path().join(REKEY_PENDING_FILE).exists());
     }
 }

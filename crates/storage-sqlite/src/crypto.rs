@@ -32,6 +32,7 @@ pub struct AppKey(String);
 /// Summary returned by [`SqliteStorage::rekey_file`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RekeyReport {
+    /// Sealed values rewritten; a row with two sealed columns counts twice.
     pub reencrypted_rows: usize,
 }
 
@@ -411,285 +412,74 @@ fn rekey_value(
     seal_with(new, &plain)
 }
 
-fn rekey_map(
-    old: Option<&XChaCha20Poly1305>,
-    new: &XChaCha20Poly1305,
-    stored: &str,
-) -> Result<Option<String>, StoreError> {
-    if stored == "{}" {
-        Ok(None)
-    } else {
-        rekey_value(old, new, stored).map(Some)
+/// Every sealed column: `(table, column)`. Empty JSON maps (`'{}'`) and
+/// NULLs stay as they are.
+const SEALED_COLUMNS: [(&str, &str); 11] = [
+    ("providers", "api_key"),
+    ("secrets", "value"),
+    ("secret_shares", "value"),
+    ("messenger_tokens", "token"),
+    ("webhooks", "token"),
+    ("mcp_servers", "env"),
+    ("mcp_servers", "headers"),
+    ("mcp_tokens", "credentials"),
+    ("mcp_tokens", "registration"),
+    ("mcp_oauth_states", "state"),
+    ("backup_config", "secret_access_key"),
+];
+
+/// The `(rowid, value)` pairs of one sealed column, skipping NULLs and empty
+/// maps; none when the column doesn't exist in this database.
+fn sealed_values(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+) -> Result<Vec<(i64, String)>, StoreError> {
+    if !column_exists(connection, table, column)? {
+        return Ok(Vec::new());
     }
+    connection
+        .prepare(&format!(
+            "SELECT rowid, {column} FROM {table} WHERE {column} IS NOT NULL AND {column} != '{{}}'"
+        ))
+        .map_err(backend)?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(backend)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(backend)
 }
 
+/// Re-seals every sealed value under `new`; returns how many it rewrote.
 fn rekey_all_tables(
     connection: &Connection,
     old: Option<&XChaCha20Poly1305>,
     new: &XChaCha20Poly1305,
 ) -> Result<usize, StoreError> {
-    let mut rows_rekeyed = 0;
-
-    if column_exists(connection, "providers", "api_key")? {
-        let rows = connection
-            .prepare("SELECT id, api_key FROM providers WHERE api_key IS NOT NULL")
-            .map_err(backend)?
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-            .map_err(backend)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(backend)?;
-        for (id, api_key) in rows {
-            let sealed = rekey_value(old, new, &api_key)?;
+    let mut rekeyed = 0;
+    for (table, column) in SEALED_COLUMNS {
+        for (rowid, stored) in sealed_values(connection, table, column)? {
             connection
                 .execute(
-                    "UPDATE providers SET api_key = ?2 WHERE id = ?1",
-                    params![id, sealed],
+                    &format!("UPDATE {table} SET {column} = ?2 WHERE rowid = ?1"),
+                    params![rowid, rekey_value(old, new, &stored)?],
                 )
                 .map_err(backend)?;
-            rows_rekeyed += 1;
+            rekeyed += 1;
         }
     }
-
-    if table_exists(connection, "secrets")? {
-        let rows = connection
-            .prepare("SELECT name, value FROM secrets")
-            .map_err(backend)?
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-            .map_err(backend)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(backend)?;
-        for (name, value) in rows {
-            let sealed = rekey_value(old, new, &value)?;
-            connection
-                .execute(
-                    "UPDATE secrets SET value = ?2 WHERE name = ?1",
-                    params![name, sealed],
-                )
-                .map_err(backend)?;
-            rows_rekeyed += 1;
-        }
-    }
-
-    if table_exists(connection, "secret_shares")? {
-        let rows = connection
-            .prepare("SELECT token_hash, value FROM secret_shares")
-            .map_err(backend)?
-            .query_map([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)))
-            .map_err(backend)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(backend)?;
-        for (token_hash, value) in rows {
-            let sealed = rekey_value(old, new, &value)?;
-            connection
-                .execute(
-                    "UPDATE secret_shares SET value = ?2 WHERE token_hash = ?1",
-                    params![token_hash, sealed],
-                )
-                .map_err(backend)?;
-            rows_rekeyed += 1;
-        }
-    }
-
-    if table_exists(connection, "messenger_tokens")? {
-        let rows = connection
-            .prepare("SELECT messenger, token FROM messenger_tokens")
-            .map_err(backend)?
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-            .map_err(backend)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(backend)?;
-        for (messenger, token) in rows {
-            let sealed = rekey_value(old, new, &token)?;
-            connection
-                .execute(
-                    "UPDATE messenger_tokens SET token = ?2 WHERE messenger = ?1",
-                    params![messenger, sealed],
-                )
-                .map_err(backend)?;
-            rows_rekeyed += 1;
-        }
-    }
-
-    if table_exists(connection, "webhooks")? {
-        let rows = connection
-            .prepare("SELECT id, token FROM webhooks")
-            .map_err(backend)?
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-            .map_err(backend)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(backend)?;
-        for (id, token) in rows {
-            let sealed = rekey_value(old, new, &token)?;
-            connection
-                .execute(
-                    "UPDATE webhooks SET token = ?2 WHERE id = ?1",
-                    params![id, sealed],
-                )
-                .map_err(backend)?;
-            rows_rekeyed += 1;
-        }
-    }
-
-    if table_exists(connection, "mcp_servers")? {
-        let rows = connection
-            .prepare("SELECT id, env, headers FROM mcp_servers")
-            .map_err(backend)?
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(backend)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(backend)?;
-        for (id, env, headers) in rows {
-            let new_env = rekey_map(old, new, &env)?;
-            let new_headers = rekey_map(old, new, &headers)?;
-            if new_env.is_none() && new_headers.is_none() {
-                continue;
-            }
-            connection
-                .execute(
-                    "UPDATE mcp_servers SET env = ?2, headers = ?3 WHERE id = ?1",
-                    params![id, new_env.unwrap_or(env), new_headers.unwrap_or(headers)],
-                )
-                .map_err(backend)?;
-            rows_rekeyed += 1;
-        }
-    }
-
-    if table_exists(connection, "mcp_tokens")? {
-        let rows = connection
-            .prepare(
-                "SELECT server, credentials, registration FROM mcp_tokens
-                 WHERE credentials IS NOT NULL OR registration IS NOT NULL",
-            )
-            .map_err(backend)?
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            })
-            .map_err(backend)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(backend)?;
-        for (server, credentials, registration) in rows {
-            let new_credentials = credentials
-                .as_deref()
-                .map(|v| rekey_value(old, new, v))
-                .transpose()?;
-            let new_registration = registration
-                .as_deref()
-                .map(|v| rekey_value(old, new, v))
-                .transpose()?;
-            connection
-                .execute(
-                    "UPDATE mcp_tokens SET credentials = ?2, registration = ?3 WHERE server = ?1",
-                    params![server, new_credentials, new_registration],
-                )
-                .map_err(backend)?;
-            rows_rekeyed += 1;
-        }
-    }
-
-    if table_exists(connection, "mcp_oauth_states")? {
-        let rows = connection
-            .prepare("SELECT csrf, state FROM mcp_oauth_states")
-            .map_err(backend)?
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-            .map_err(backend)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(backend)?;
-        for (csrf, state) in rows {
-            let sealed = rekey_value(old, new, &state)?;
-            connection
-                .execute(
-                    "UPDATE mcp_oauth_states SET state = ?2 WHERE csrf = ?1",
-                    params![csrf, sealed],
-                )
-                .map_err(backend)?;
-            rows_rekeyed += 1;
-        }
-    }
-
-    if table_exists(connection, "backup_config")? {
-        let rows = connection
-            .prepare("SELECT id, secret_access_key FROM backup_config")
-            .map_err(backend)?
-            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
-            .map_err(backend)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(backend)?;
-        for (id, secret) in rows {
-            let sealed = rekey_value(old, new, &secret)?;
-            connection
-                .execute(
-                    "UPDATE backup_config SET secret_access_key = ?2 WHERE id = ?1",
-                    params![id, sealed],
-                )
-                .map_err(backend)?;
-            rows_rekeyed += 1;
-        }
-    }
-
-    Ok(rows_rekeyed)
+    Ok(rekeyed)
 }
 
+/// Checks every sealed value decrypts under `new`.
 fn verify_rekeyed_tables(
     connection: &Connection,
     new: &XChaCha20Poly1305,
 ) -> Result<(), StoreError> {
-    let check_col = |table: &str, sql: &str| -> Result<(), StoreError> {
-        if !table_exists(connection, table)? {
-            return Ok(());
+    for (table, column) in SEALED_COLUMNS {
+        for (_, stored) in sealed_values(connection, table, column)? {
+            unseal_with(new, &stored)?;
         }
-        let values = connection
-            .prepare(sql)
-            .map_err(backend)?
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(backend)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(backend)?;
-        for value in values {
-            unseal_with(new, &value)?;
-        }
-        Ok(())
-    };
-    if column_exists(connection, "providers", "api_key")? {
-        check_col(
-            "providers",
-            "SELECT api_key FROM providers WHERE api_key IS NOT NULL",
-        )?;
     }
-    check_col("secrets", "SELECT value FROM secrets")?;
-    check_col("secret_shares", "SELECT value FROM secret_shares")?;
-    check_col("messenger_tokens", "SELECT token FROM messenger_tokens")?;
-    check_col("webhooks", "SELECT token FROM webhooks")?;
-    check_col(
-        "mcp_servers",
-        "SELECT env FROM mcp_servers WHERE env != '{}'",
-    )?;
-    check_col(
-        "mcp_servers",
-        "SELECT headers FROM mcp_servers WHERE headers != '{}'",
-    )?;
-    check_col(
-        "mcp_tokens",
-        "SELECT credentials FROM mcp_tokens WHERE credentials IS NOT NULL",
-    )?;
-    check_col(
-        "mcp_tokens",
-        "SELECT registration FROM mcp_tokens WHERE registration IS NOT NULL",
-    )?;
-    check_col("mcp_oauth_states", "SELECT state FROM mcp_oauth_states")?;
-    check_col(
-        "backup_config",
-        "SELECT secret_access_key FROM backup_config",
-    )?;
     Ok(())
 }
 
@@ -1039,8 +829,9 @@ mod tests {
 
         let report = SqliteStorage::rekey_file(&db, &old_key, &new_key).unwrap();
         // 1 provider + 1 secret + 1 messenger + 1 webhook + 2 non-empty mcp_servers
-        // + 1 mcp_tokens + 1 mcp_oauth_states + 1 backup_config = 9 rows.
-        assert_eq!(report.reencrypted_rows, 9);
+        // maps + mcp_tokens credentials and registration + 1 mcp_oauth_states
+        // + 1 backup_config = 10 values.
+        assert_eq!(report.reencrypted_rows, 10);
 
         // Old key can no longer open the rekeyed DB.
         assert!(SqliteStorage::open(&db, Some(old_key)).is_err());
