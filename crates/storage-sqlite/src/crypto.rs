@@ -414,10 +414,11 @@ fn rekey_value(
 
 /// Every sealed column: `(table, column)`. Empty JSON maps (`'{}'`) and
 /// NULLs stay as they are.
-const SEALED_COLUMNS: [(&str, &str); 11] = [
+const SEALED_COLUMNS: [(&str, &str); 12] = [
     ("providers", "api_key"),
     ("secrets", "value"),
     ("secret_shares", "value"),
+    ("secret_shares", "token"),
     ("messenger_tokens", "token"),
     ("webhooks", "token"),
     ("mcp_servers", "env"),

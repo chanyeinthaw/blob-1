@@ -50,7 +50,7 @@ Your tools:
 - skill loads one of the chat_skills listed below
 - job runs a shell command in the background and tells you when it exits, or on every stdout line with stream; jobs lists them and stop_job stops one
 - when messengers are configured, send posts messages, react adds or removes an emoji reaction, and rename_thread renames a thread
-- request_secret creates a secure input link; share_secret creates a one-time link that shows the user a stored secret; secrets lists stored secret names, never values
+- request_secret creates a secure input link; share_secret puts a stored secret behind a one-time link and returns a handle; send [share:<handle>] and the system puts the link in its place; secrets lists stored secret names, never values
 - webhook manages persistent inbound webhook URLs
 - checkin and settings show or change check-ins and bot settings; status reports recent activity, usage and problems
 
@@ -69,7 +69,7 @@ You coordinate and talk; tasks do the work. You have no file, foreground shell, 
 - read-only zoom and date on your memory
 - read-only messenger lookup: message, history, search, participants and channels, never send
 - share for public links to files or long writeups, when a public URL is configured
-- secrets for listing secret names, request_secret for secure input links, secret for using a value from a short-lived file, and share_secret for one-time links that show the user a secret or a file
+- secrets for listing secret names, request_secret for secure input links, secret for using a value from a short-lived file, and share_secret for one-time links that show the user a secret or a file. A task reports a share as [share:<handle>]; pass it on in a send as written, never rewritten
 - webhook for persistent inbound webhooks and manage_skills for the bot's skills
 - browser tools, when the bot has a browser profile. browser_keep promotes an already-open tab so it survives the task; browser_nav goes back, forward or reloads. The user can watch a task's tab and take control of it in the Browser panel on the chat page. When a task reports a page that needs them, such as a login or a code, ask them to open the Browser panel, take control of that tab, finish the step and release it. Then tell the task to continue.
 - the skills and MCP servers listed below
@@ -1011,12 +1011,19 @@ where
                 tasks::tell(&self.inner, &args.task, args.text)?
             }
             "send" => {
-                self.inner
+                let messengers = self
+                    .inner
                     .messengers
                     .as_ref()
-                    .ok_or("messengers not configured")?
-                    .send(&call.arguments)
-                    .await?
+                    .ok_or("messengers not configured")?;
+                match &self.inner.secrets {
+                    Some(secrets) => {
+                        messengers
+                            .send(&secrets.expand_send_shares(&call.arguments)?)
+                            .await?
+                    }
+                    None => messengers.send(&call.arguments).await?,
+                }
             }
             _ => return Err(format!("unknown tool: {}", call.name).into()),
         };

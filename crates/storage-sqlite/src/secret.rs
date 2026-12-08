@@ -1,5 +1,5 @@
 use rusqlite::{params, OptionalExtension};
-use storage::{SecretInfo, SecretRequest, SecretShare, SecretStore, StoreError};
+use storage::{NewSecretShare, SecretInfo, SecretRequest, SecretShare, SecretStore, StoreError};
 
 use crate::{backend, SqliteStorage};
 
@@ -142,25 +142,44 @@ impl SecretStore for SqliteStorage {
 
     fn create_secret_share(
         &self,
-        token_hash: &[u8],
-        name: &str,
-        label: Option<&str>,
-        value: &str,
-        expires_at: i64,
+        share: &NewSecretShare<'_>,
         now: i64,
     ) -> Result<(), StoreError> {
-        let sealed = self.seal(value)?;
+        let value = self.seal(share.value)?;
+        let token = self.seal(share.token)?;
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(backend)?;
         tx.execute("DELETE FROM secret_shares WHERE expires_at <= ?1", [now])
             .map_err(backend)?;
         tx.execute(
-            "INSERT INTO secret_shares (token_hash, name, label, value, expires_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![token_hash, name, label, sealed, expires_at, now],
+            "INSERT INTO secret_shares (token_hash, id, token, name, label, value, expires_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                share.token_hash,
+                share.id,
+                token,
+                share.name,
+                share.label,
+                value,
+                share.expires_at,
+                now
+            ],
         )
         .map_err(backend)?;
         tx.commit().map_err(backend)
+    }
+
+    fn secret_share_token(&self, id: &str, now: i64) -> Result<Option<String>, StoreError> {
+        let sealed: Option<String> = self
+            .lock()
+            .query_row(
+                "SELECT token FROM secret_shares WHERE id = ?1 AND expires_at > ?2",
+                params![id, now],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(backend)?;
+        sealed.map(|sealed| self.unseal(&sealed)).transpose()
     }
 
     fn secret_share(

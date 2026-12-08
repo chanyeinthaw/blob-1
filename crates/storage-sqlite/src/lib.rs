@@ -164,6 +164,8 @@ CREATE TABLE IF NOT EXISTS secret_requests (
 
 CREATE TABLE IF NOT EXISTS secret_shares (
     token_hash BLOB PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    token TEXT NOT NULL,
     name TEXT NOT NULL,
     label TEXT,
     value TEXT NOT NULL,
@@ -523,6 +525,7 @@ impl SqliteStorage {
         ensure_environments_hostname(&mut connection, &mut require_exclusive)?;
         ensure_environments_enrollment(&mut connection, &mut require_exclusive)?;
         ensure_destinations_last_message(&mut connection, &mut require_exclusive)?;
+        ensure_secret_shares_handle(&mut connection, &mut require_exclusive)?;
         ensure_model_enabled(&mut connection, &mut require_exclusive)?;
         migrate_identity_to_instructions(&mut connection, &mut require_exclusive)?;
         migrate_home_to_homes(&mut connection, &mut require_exclusive)?;
@@ -1519,6 +1522,48 @@ fn ensure_destinations_last_message(
     tx.commit().map_err(backend)
 }
 
+/// Rebuilds `secret_shares` with the `id` handle and sealed `token` columns.
+/// Shares last minutes and work once, so open ones are dropped, not migrated.
+fn ensure_secret_shares_handle(
+    connection: &mut Connection,
+    require_exclusive: &mut impl FnMut(&'static str) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    let has_column = |conn: &Connection| -> Result<bool, StoreError> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('secret_shares') WHERE name = 'id')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(backend)
+    };
+    if has_column(connection)? {
+        return Ok(());
+    }
+    require_exclusive(
+        "this database needs an upgrade: restart blob-1 serve or run an exclusive command once",
+    )?;
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(backend)?;
+    if !has_column(&tx)? {
+        tx.execute_batch(
+            "DROP TABLE secret_shares;
+             CREATE TABLE secret_shares (
+                 token_hash BLOB PRIMARY KEY,
+                 id TEXT NOT NULL UNIQUE,
+                 token TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 label TEXT,
+                 value TEXT NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 created_at INTEGER NOT NULL
+             ) STRICT;",
+        )
+        .map_err(backend)?;
+    }
+    tx.commit().map_err(backend)
+}
+
 fn ensure_environments_pending_key(
     connection: &mut Connection,
     require_exclusive: &mut impl FnMut(&'static str) -> Result<(), StoreError>,
@@ -1890,6 +1935,61 @@ mod provider_key_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("agent.db")
+    }
+
+    #[test]
+    fn share_handles_survive_saved_sessions_while_link_tokens_are_redacted() {
+        use storage::{
+            Message, NewSecretShare, SecretStore, Session, SessionId, SessionStore,
+        };
+        let path = temp_db("share-handle");
+        let store = SqliteStorage::open(&path, Some(AppKey::new("test-key".into()))).unwrap();
+        let token = format!("sec_{}", "a".repeat(43));
+        store
+            .create_secret_share(
+                &NewSecretShare {
+                    id: "shr_handle1",
+                    token: &token,
+                    token_hash: b"hash",
+                    name: "aws",
+                    label: None,
+                    value: "AKIA...\nSECRET...",
+                    expires_at: 200,
+                },
+                100,
+            )
+            .unwrap();
+
+        let id = SessionId::new("task:t1");
+        let result = format!(
+            "share: shr_handle1\nsend_as: [share:shr_handle1]\nhttps://bot.example/reveal/{token}"
+        );
+        store
+            .save(Session {
+                id: id.clone(),
+                messages: vec![Message::ToolResult {
+                    id: "call1".into(),
+                    name: "share_secret".into(),
+                    content: result,
+                    images: Vec::new(),
+                }],
+                usage: None,
+            })
+            .unwrap();
+        let Message::ToolResult { content, .. } = &store.load(&id).unwrap().unwrap().messages[0]
+        else {
+            panic!("expected a tool result");
+        };
+        assert!(content.contains("[share:shr_handle1]"), "{content}");
+        assert!(!content.contains(&token), "{content}");
+
+        // The handle still finds the live token after the URL was redacted.
+        assert_eq!(
+            store.secret_share_token("shr_handle1", 150).unwrap(),
+            Some(token)
+        );
+        assert_eq!(store.secret_share_token("shr_handle1", 200).unwrap(), None);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

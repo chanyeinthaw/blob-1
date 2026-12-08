@@ -1590,8 +1590,8 @@ pub fn render_checkin_body(watches: &[Watch], local: impl Fn(i64) -> String) -> 
 }
 
 /// Configured MCP server. `env` carries literal values into the child
-/// process; `headers` maps a header name to the environment variable
-/// holding its value.
+/// process; `headers` maps a header name to its value, literal text in which
+/// `${VAR}` is replaced by that environment variable when connecting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpTransport {
     Stdio {
@@ -1974,6 +1974,19 @@ pub struct SecretRequest {
     pub expires_at: i64,
 }
 
+/// A one-time link to create. `id` (`shr_…`) is a handle models can repeat
+/// freely; `token` is the bearer capability in the URL, stored sealed so the
+/// system can rebuild the URL when it delivers the link.
+pub struct NewSecretShare<'a> {
+    pub id: &'a str,
+    pub token: &'a str,
+    pub token_hash: &'a [u8],
+    pub name: &'a str,
+    pub label: Option<&'a str>,
+    pub value: &'a str,
+    pub expires_at: i64,
+}
+
 /// An open one-time link that shows the user a secret the bot shares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretShare {
@@ -2015,15 +2028,10 @@ pub trait SecretStore: Send + Sync {
         now: i64,
     ) -> Result<Option<String>, StoreError>;
     /// Stores a sealed value behind a one-time link, dropping expired ones.
-    fn create_secret_share(
-        &self,
-        token_hash: &[u8],
-        name: &str,
-        label: Option<&str>,
-        value: &str,
-        expires_at: i64,
-        now: i64,
-    ) -> Result<(), StoreError>;
+    fn create_secret_share(&self, share: &NewSecretShare<'_>, now: i64)
+        -> Result<(), StoreError>;
+    /// The URL token of an open, unexpired share, by its `shr_` handle.
+    fn secret_share_token(&self, id: &str, now: i64) -> Result<Option<String>, StoreError>;
     /// The open, unexpired share for a token hash, without its value.
     fn secret_share(&self, token_hash: &[u8], now: i64)
         -> Result<Option<SecretShare>, StoreError>;
@@ -2077,14 +2085,13 @@ impl<T: SecretStore + ?Sized> SecretStore for Arc<T> {
     }
     fn create_secret_share(
         &self,
-        token_hash: &[u8],
-        name: &str,
-        label: Option<&str>,
-        value: &str,
-        expires_at: i64,
+        share: &NewSecretShare<'_>,
         now: i64,
     ) -> Result<(), StoreError> {
-        (**self).create_secret_share(token_hash, name, label, value, expires_at, now)
+        (**self).create_secret_share(share, now)
+    }
+    fn secret_share_token(&self, id: &str, now: i64) -> Result<Option<String>, StoreError> {
+        (**self).secret_share_token(id, now)
     }
     fn secret_share(
         &self,

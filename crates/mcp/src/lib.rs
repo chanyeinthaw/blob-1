@@ -350,9 +350,10 @@ impl Mcp {
         server: &str,
     ) -> Result<StreamableHttpClientTransport<AuthClient<reqwest::Client>>, String> {
         let mut map = reqwest::header::HeaderMap::new();
-        for (name, env_var) in headers {
-            let value = std::env::var(env_var)
-                .map_err(|_| format!("env var '{env_var}' for header '{name}' is not set"))?;
+        for (name, value) in headers {
+            let value = expand_env(value).map_err(|var| {
+                format!("env var '{var}' for header '{name}' is not set")
+            })?;
             map.insert(
                 reqwest::header::HeaderName::try_from(name.as_str())
                     .map_err(|error| format!("header '{name}': {error}"))?,
@@ -833,4 +834,27 @@ impl Mcp {
             }
         }
     }
+}
+
+/// Replaces each `${VAR}` in a header value with that environment variable;
+/// the rest is literal. Returns the name of a variable that is not set.
+fn expand_env(value: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else { break };
+        let var = &after[..end];
+        let valid = var.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        out.push_str(&rest[..start]);
+        if valid {
+            out.push_str(&std::env::var(var).map_err(|_| var.to_owned())?);
+        } else {
+            out.push_str(&rest[start..start + 2 + end + 1]);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
 }

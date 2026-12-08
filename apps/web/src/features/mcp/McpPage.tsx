@@ -398,7 +398,8 @@ const fieldElementIds = {
 const MCP_ID = /^[a-z0-9-]+$/
 
 // Env entries are whitespace-separated `KEY=VALUE`; header entries are
-// `;`-separated `Name: ENV_VAR`, matching the CLI flag shapes.
+// `;`-separated `Name: value`, matching the CLI flag shapes. A header value
+// is literal; `${VAR}` in it reads that environment variable on the server.
 const parseEnv = (input: string): Record<string, string> | null => {
   const env: Record<string, string> = {}
   for (const entry of input.trim().split(/\s+/)) {
@@ -442,7 +443,7 @@ const validateDraft = (draft: AddDraft, existingIds: ReadonlyArray<string>) => {
       errors.url = 'Enter a valid URL.'
     }
     if (parseHeaders(draft.headers) === null) {
-      errors.headers = 'Use Name: ENV_VAR entries separated by ;.'
+      errors.headers = 'Use Name: value entries separated by ;.'
     }
   }
   const order: ReadonlyArray<AddField> =
@@ -576,8 +577,10 @@ function HttpFields(props: Omit<TransportFieldsProps, 'onEditArgs'>) {
       <FieldRow id="mcp-add-headers" label="Headers">
         <Input
           id="mcp-add-headers"
+          type="password"
+          autoComplete="off"
           className="font-mono"
-          placeholder="Authorization: API_TOKEN; X-Team: TEAM_ID"
+          placeholder="Authorization: Bearer ${API_TOKEN}; X-Team: blob"
           value={props.draft.headers}
           disabled={props.disabled}
           aria-invalid={props.errors.headers !== undefined}

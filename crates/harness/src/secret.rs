@@ -41,7 +41,7 @@ pub const READ: ToolSpec = ToolSpec {
 pub const SHARE: ToolSpec = ToolSpec {
     name: Cow::Borrowed("share_secret"),
     description: Cow::Borrowed(
-        "Create a one-time link that shows the user a secret, such as a password, an API key or a whole .env file, instead of putting it in chat. Share a stored secret by name, or a text file by path; the file is deleted once it is in the link, so write a generated credential straight to a file and never print it. The link works once and expires after ttl_minutes (default 5, max 1440). Give the user the link, never the value. An event tells you when it is opened. Returns the link.",
+        "Create a one-time link that shows the user a secret, such as a password, an API key or a whole .env file, instead of putting it in chat. Share a stored secret by name, or a text file by path; the file is deleted once it is in the link, so write a generated credential straight to a file and never print it. The link works once and expires after ttl_minutes (default 5, max 1440). Returns a share handle, not the link: put [share:<handle>] in your report, and the chat sends the user the link. Never put the value in a report. An event tells the chat when the link is opened.",
     ),
     input_schema: Cow::Borrowed(
         r#"{"type":"object","properties":{"name":{"type":"string","description":"A stored secret to share"},"path":{"type":"string","description":"A text file to share instead (at most 64 KiB); deleted once shared"},"label":{"type":"string","description":"What it is, shown on the page"},"ttl_minutes":{"type":"integer","minimum":1,"maximum":1440,"description":"Minutes until the link expires (default 5)"}}}"#,
@@ -52,7 +52,7 @@ pub const SHARE: ToolSpec = ToolSpec {
 pub const SHARE_STORED: ToolSpec = ToolSpec {
     name: Cow::Borrowed("share_secret"),
     description: Cow::Borrowed(
-        "Create a one-time link that shows the user a stored secret instead of putting it in chat. The link works once and expires after ttl_minutes (default 5, max 1440). Give the user the link, never the value. An event tells you when it is opened. To share a file, such as a generated .env, ask a task to do it. Returns the link.",
+        "Create a one-time link that shows the user a stored secret instead of putting it in chat. The link works once and expires after ttl_minutes (default 5, max 1440). Returns a share handle: put [share:<handle>] in a send and the system replaces it with the link. Never send the value. An event tells you when the link is opened. To share a file, such as a generated .env, ask a task to do it.",
     ),
     input_schema: Cow::Borrowed(
         r#"{"type":"object","properties":{"name":{"type":"string","description":"The stored secret to share"},"label":{"type":"string","description":"What it is, shown on the page"},"ttl_minutes":{"type":"integer","minimum":1,"maximum":1440,"description":"Minutes until the link expires (default 5)"}},"required":["name"]}"#,
@@ -193,12 +193,12 @@ impl SecretTools {
         if label.is_some_and(|label| label.chars().count() > MAX_LABEL_LEN) {
             return Err(format!("label must be at most {MAX_LABEL_LEN} characters").into());
         }
-        let Some(base_url) = self.config.public_url()? else {
+        if self.config.public_url()?.is_none() {
             return Err(
                 "public URL is not configured; start agent serve with --public-url to share secrets"
                     .into(),
             );
-        };
+        }
         // Checked before a file is taken, since taking deletes it.
         let (name, value) = match (args.name.as_deref().map(str::trim), args.path.as_deref()) {
             (Some(name), None) => {
@@ -223,19 +223,130 @@ impl SecretTools {
             .duration_since(UNIX_EPOCH)
             .expect("system time before epoch")
             .as_secs() as i64;
+        let id = format!("shr_{}", nanoid::nanoid!(16, &HANDLE_ALPHABET));
         let token = format!("sec_{}", nanoid::nanoid!(43));
         self.secrets.create_secret_share(
-            &Sha256::digest(token.as_bytes()),
-            &name,
-            label,
-            &value,
-            now + minutes as i64 * 60,
+            &storage::NewSecretShare {
+                id: &id,
+                token: &token,
+                token_hash: &Sha256::digest(token.as_bytes()),
+                name: &name,
+                label,
+                value: &value,
+                expires_at: now + minutes as i64 * 60,
+            },
             now,
         )?;
         Ok(format!(
-            "url: {}/reveal/{token}\nexpires_in_minutes: {minutes}",
-            base_url.trim_end_matches('/')
+            "share: {id}\nsend_as: [share:{id}]\nexpires_in_minutes: {minutes}"
         ))
+    }
+
+    /// Replaces each `[share:shr_…]` in a `send` call's `text` with its live
+    /// reveal URL and returns the call's arguments. Fails on a share that is
+    /// unknown, used or expired, so a dead link is never sent.
+    pub fn expand_send_shares(&self, arguments: &str) -> Result<String, Error> {
+        let mut args: serde_json::Value = serde_json::from_str(arguments)?;
+        let Some(text) = args.get("text").and_then(serde_json::Value::as_str) else {
+            return Ok(arguments.to_owned());
+        };
+        if find_handle(text).is_none() {
+            return Ok(arguments.to_owned());
+        }
+        let expanded = self.expand_shares(text)?;
+        args["text"] = serde_json::Value::String(expanded);
+        Ok(args.to_string())
+    }
+
+    fn expand_shares(&self, text: &str) -> Result<String, Error> {
+        let base_url = self
+            .config
+            .public_url()?
+            .ok_or("public URL is not configured")?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time before epoch")
+            .as_secs() as i64;
+        expand_share_placeholders(text, base_url.trim_end_matches('/'), |id| {
+            Ok(self.secrets.secret_share_token(id, now)?)
+        })
+    }
+}
+
+/// Handles use letters and digits only, so they never look like a
+/// redactable `sec_` token and end cleanly at `]`.
+const HANDLE_ALPHABET: [char; 62] = [
+    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r',
+    's', 't', 'u', 'v', 'w', 'x', 'y', 'z', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J',
+    'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '0', '1',
+    '2', '3', '4', '5', '6', '7', '8', '9',
+];
+const SHARE_OPEN: &str = "[share:";
+
+const HANDLE_LEN: usize = 16;
+
+/// The first `[share:shr_<16 letters or digits>]` in `text`: its byte range
+/// and the handle. Other bracketed text is left alone.
+fn find_handle(text: &str) -> Option<(usize, usize, &str)> {
+    let mut from = 0;
+    while let Some(found) = text[from..].find(SHARE_OPEN) {
+        let start = from + found;
+        let id_start = start + SHARE_OPEN.len();
+        let id_end = id_start + "shr_".len() + HANDLE_LEN;
+        if text.get(id_start..id_end).is_some_and(|id| {
+            id.starts_with("shr_") && id[4..].bytes().all(|b| b.is_ascii_alphanumeric())
+        }) && text[id_end..].starts_with(']')
+        {
+            return Some((start, id_end + 1, &text[id_start..id_end]));
+        }
+        from = id_start;
+    }
+    None
+}
+
+/// Replaces every `[share:shr_…]` with `<base_url>/reveal/<token>`, looking
+/// each token up by handle.
+fn expand_share_placeholders(
+    text: &str,
+    base_url: &str,
+    token: impl Fn(&str) -> Result<Option<String>, Error>,
+) -> Result<String, Error> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((start, end, id)) = find_handle(rest) {
+        let token = token(id)?.ok_or_else(|| {
+            format!("share {id} has expired or was already opened; share the secret again")
+        })?;
+        out.push_str(&rest[..start]);
+        out.push_str(&format!("{base_url}/reveal/{token}"));
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_placeholders_expand_to_live_links_and_reject_dead_ones() {
+        let token = |id: &str| -> Result<Option<String>, Error> {
+            Ok((id == "shr_live000000000000").then(|| "sec_TOKEN".to_owned()))
+        };
+        assert_eq!(
+            expand_share_placeholders(
+                "AWS keys: [share:shr_live000000000000] (once) [share:<handle>]",
+                "https://bot.example",
+                token
+            )
+            .unwrap(),
+            "AWS keys: https://bot.example/reveal/sec_TOKEN (once) [share:<handle>]"
+        );
+        assert!(expand_share_placeholders("[share:shr_gone000000000000]", "https://bot.example", token)
+            .unwrap_err()
+            .to_string()
+            .contains("shr_gone000000000000"));
     }
 }
 

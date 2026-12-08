@@ -525,7 +525,8 @@ enum MessengerTokenCommand {
 enum McpCommand {
     List,
     /// stdio: `agent mcp add <id> [--env K=V] -- <command> [args]`;
-    /// http: `agent mcp add <id> --url <url> [--header 'Name: ENV_VAR']`
+    /// http: `agent mcp add <id> --url <url> [--header 'Name: value']`; a value
+    /// is literal, and `${VAR}` in it reads that environment variable
     Add {
         id: String,
         #[arg(long)]
@@ -1997,7 +1998,7 @@ async fn mcp_command(store: &Arc<SqliteStorage>, command: McpCommand) -> Result<
                 let (key, value) = pair
                     .split_once(':')
                     .or_else(|| pair.split_once('='))
-                    .ok_or_else(|| format!("expected {what} as 'Name: VALUE', got '{pair}'"))?;
+                    .ok_or_else(|| format!("expected {what} as 'Name: VALUE'"))?;
                 Ok((key.trim().to_string(), value.trim().to_string()))
             };
             let transport = match (url, command.is_empty()) {
