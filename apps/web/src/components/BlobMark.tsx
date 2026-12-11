@@ -7,7 +7,6 @@ interface BlobTileProps {
   readonly className?: string
 }
 
-/** The Blob-1 mark on its black tile. */
 export function BlobTile(props: BlobTileProps) {
   return (
     <span

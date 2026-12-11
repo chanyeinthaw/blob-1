@@ -1,0 +1,5 @@
+{
+  "name": "example-plugin",
+  "description": "Example blob-1 plugin created from the template",
+  "requiredSecrets": {}
+}

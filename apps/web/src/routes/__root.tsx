@@ -1,8 +1,17 @@
 import { createRootRoute, Navigate, Outlet } from '@tanstack/react-router'
 
-export const Route = createRootRoute({ component: Outlet, notFoundComponent: NotFound })
+import { Shell } from '~/components/layout/Shell.tsx'
 
-/** Unknown addresses land on General, or the sign-in screen when signed out. */
+export const Route = createRootRoute({ component: Root, notFoundComponent: NotFound })
+
+function Root() {
+  return (
+    <Shell>
+      <Outlet />
+    </Shell>
+  )
+}
+
 function NotFound() {
   return <Navigate to="/" replace />
 }

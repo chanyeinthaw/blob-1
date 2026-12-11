@@ -1,0 +1,5 @@
+{
+  "name": "webhooks",
+  "description": "Persistent inbound webhooks that wake the agent",
+  "requiredSecrets": {}
+}

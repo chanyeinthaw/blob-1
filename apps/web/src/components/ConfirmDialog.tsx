@@ -13,7 +13,6 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
 
 interface ConfirmDialogProps {
-  /** The control that opens the dialog, rendered through the trigger. */
   readonly trigger: ReactElement
   readonly tooltip?: string
   readonly tooltipSide?: 'top' | 'right' | 'bottom' | 'left'
@@ -25,7 +24,6 @@ interface ConfirmDialogProps {
   readonly onConfirm: () => void
 }
 
-/** Asks before a destructive action; confirming closes the dialog and runs it. */
 export function ConfirmDialog(props: ConfirmDialogProps) {
   return (
     <AlertDialog>

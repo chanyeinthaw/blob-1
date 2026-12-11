@@ -1,0 +1,49 @@
+{
+  "$schema": "./node_modules/knip/schema-jsonc.json",
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/sync-plugins.ts"],
+      "project": ["scripts/**/*.ts"],
+      "ignoreDependencies": ["effect", "@effect/tsgo"],
+    },
+    "apps/core": {
+      "entry": ["src/main.ts", "host/host.ts"],
+      "project": ["src/**/*.ts", "host/**/*.ts"],
+    },
+    "apps/web": {
+      "entry": ["src/main.tsx"],
+      "project": ["src/**/*.{ts,tsx,css}"],
+      "tailwind": true,
+    },
+    "packages/plugin-protocol": {
+      "project": ["src/**/*.ts"],
+    },
+    "packages/contracts": {
+      "project": ["src/**/*.ts"],
+    },
+    "packages/plugin-template": {
+      "entry": ["src/run.ts", "scripts/sync-protocol.ts", "src/agent/**/*.ts", "src/ui.ts"],
+      "project": ["src/**/*.ts", "scripts/**/*.ts"],
+    },
+    "plugins/backups": {
+      "entry": ["src/run.ts", "src/agent/**/*.ts"],
+      "project": ["src/**/*.ts"],
+    },
+    "plugins/callbacks": {
+      "entry": ["src/run.ts", "src/agent/**/*.ts"],
+      "project": ["src/**/*.ts"],
+    },
+    "plugins/discord": {
+      "entry": ["src/run.ts", "src/agent/**/*.ts"],
+      "project": ["src/**/*.ts"],
+    },
+    "plugins/share": {
+      "entry": ["src/run.ts", "src/agent/**/*.ts"],
+      "project": ["src/**/*.ts"],
+    },
+    "plugins/webhooks": {
+      "entry": ["src/run.ts", "src/agent/**/*.ts", "src/ui.ts"],
+      "project": ["src/**/*.ts"],
+    },
+  },
+}

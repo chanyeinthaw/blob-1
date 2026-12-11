@@ -1,14 +1,11 @@
 services:
   agent:
     build: .
-    command:
-      ['serve', '--web', '127.0.0.1:7878', '--public-url', 'https://silicon.tailcd7ccb.ts.net:7878']
+    environment:
+      BLOB_1_WEB: 127.0.0.1:7878
+      BLOB_1_PUBLIC_URL: https://silicon.tailcd7ccb.ts.net:7878
     network_mode: host
     restart: unless-stopped
-    environment:
-      # Optional: only read once when upgrading a legacy DB from api_key_env to encrypted DB keys; safe to remove after migration.
-      CPA1_KEY: ${CPA1_KEY:-}
-      BLOB_1_APP_KEY: ${BLOB_1_APP_KEY:?}
     volumes:
       - agent-data:/data
 

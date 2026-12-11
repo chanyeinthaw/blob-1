@@ -1,0 +1,139 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "namespaceImportPackages": ["effect", "@effect/platform-bun"],
+        "effectFn": ["span", "inferred-span", "suggested-span"],
+        "diagnosticSeverity": {
+          "anyUnknownInErrorContext": "error",
+          "deterministicKeys": "error",
+          "floatingEffect": "error",
+          "globalErrorInEffectCatch": "error",
+          "globalErrorInEffectFailure": "error",
+          "instanceOfSchema": "error",
+          "leakingRequirements": "error",
+          "missingEffectServiceDependency": "error",
+          "globalJsonInEffect": "error",
+          "schemaSyncInEffect": "error",
+          "unknownInEffectCatch": "error",
+          "unsafeEffectTypeAssertion": "error",
+          "unstableApiUsage": "off",
+          "abortControllerInEffect": "error",
+          "runEffectInsideEffect": "error",
+          "flatMapConditionalToFilterOrFail": "error",
+          "catchConditionalRefailToCatchIf": "error",
+          "tryCatchInEffectGen": "error",
+          "schemaStructWithTag": "error",
+          "preferTypedSchemaDecoder": "error",
+          "catchUnfailableEffect": "error",
+          "raceFirstWithSleepToTimeout": "error",
+          "redundantMapError": "error",
+          "optionMatchToFromOption": "error",
+          "catchToIgnore": "error",
+          "unnecessaryEffectGen": "error",
+          "allOfMapToForEach": "error",
+          "catchToOrElseSucceed": "error",
+          "unnecessaryFailYieldableError": "error",
+          "preferSucceedSomeOrNone": "error",
+          "effectSucceedWithVoid": "error",
+          "provideLayerSucceedToProvideService": "error",
+          "flatMapIgnoredParamToAndThen": "error",
+          "mapSomeToAsSome": "error",
+          "unnecessaryPipeChain": "error",
+          "returnEffectInGen": "off",
+          "effectFnOpportunity": "error",
+          "strictEffectProvide": "off",
+          "experimentalApiUsage": "off",
+          "strictBooleanExpressions": "off",
+          "lazyEffect": "off",
+          "cryptoRandomUUID": "error",
+          "cryptoRandomUUIDInEffect": "error",
+          "nodeBuiltinImport": "error",
+          "globalDate": "error",
+          "globalDateInEffect": "error",
+          "globalConsole": "error",
+          "globalConsoleInEffect": "error",
+          "globalRandom": "error",
+          "globalRandomInEffect": "error",
+          "globalTimers": "error",
+          "globalTimersInEffect": "error",
+          "globalFetch": "error",
+          "globalFetchInEffect": "error",
+          "acquireReleaseDisposable": "error",
+          "catchAllTagDispatchToCatchTag": "error",
+          "catchAllToMapError": "error",
+          "catchChainToFirstSuccessOf": "error",
+          "catchDieToOrDie": "error",
+          "catchIfTagToCatchTag": "error",
+          "catchRefailToTapError": "error",
+          "catchTagToCatchReason": "error",
+          "effectMapFlatten": "error",
+          "effectMapVoid": "error",
+          "effectSleepZeroToYieldNow": "error",
+          "effectSucceedWithUndefined": "error",
+          "errorPayloadShadowsName": "error",
+          "failCauseToConstructor": "error",
+          "flatMapIdentityToFlatten": "error",
+          "flatMapToMap": "error",
+          "flatMapToTap": "error",
+          "manualMetricTapToTrack": "error",
+          "mapConstToAs": "error",
+          "mapSomeCatchNoSuchElement": "error",
+          "matchBooleanToIsSuccess": "error",
+          "matchEffectToMapBoth": "error",
+          "matchEffectToMatch": "error",
+          "matchToResultOrOption": "error",
+          "multipleCatchTag": "error",
+          "preferUnsafeConstructor": "error",
+          "redundantOrDie": "error",
+          "redundantSchemaTagIdentifier": "error",
+          "resultMatchToFromResult": "error",
+          "runOfExitToRunExit": "error",
+          "suspendFailToFailSync": "error",
+          "syncToSucceed": "error",
+          "timeoutCatchTagToTimeoutOrElse": "error",
+          "unnecessaryPipe": "error",
+          "unnecessaryTypeofType": "error",
+          "effectTryWithoutCatch": "error",
+          "processEnvInEffect": "error",
+          "preferSchemaTaggedError": "error",
+          "extendsNativeError": "error",
+          "schemaNumber": "off"
+        },
+        "overrides": [
+          {
+            "include": ["**/*.test.ts", "**/*.test.tsx"],
+            "options": {
+              "diagnosticSeverity": {
+                "globalJsonInEffect": "off",
+                "effectFnOpportunity": "off"
+              }
+            }
+          },
+          {
+            "include": [
+              "**/*.spec.ts",
+              "**/*.spec.tsx",
+              "**/*.testkit.ts",
+              "**/*.testkit.tsx",
+              "**/test/**/*",
+              "**/tests/**/*",
+              "**/testkit/**/*",
+              "**/testing/**/*",
+              "**/fixtures/**/*",
+              "**/integration/**/*",
+              "packages/provider-testing/**/*"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "effectFnOpportunity": "off"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

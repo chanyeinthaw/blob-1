@@ -1,17 +1,5 @@
-import { createFileRoute, Outlet } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
 
-import { Shell } from '~/components/layout/Shell'
-import { requireSession } from '~/lib/session'
+import { SettingsShell } from '~/features/settings/SettingsShell.tsx'
 
-export const Route = createFileRoute('/settings')({
-  beforeLoad: requireSession,
-  component: SettingsLayout,
-})
-
-function SettingsLayout() {
-  return (
-    <Shell>
-      <Outlet />
-    </Shell>
-  )
-}
+export const Route = createFileRoute('/settings')({ component: SettingsShell })

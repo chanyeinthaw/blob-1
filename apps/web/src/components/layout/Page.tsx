@@ -1,4 +1,4 @@
-import type { ApiError } from '@blob-1/client/api'
+import type { ApiError } from '~/lib/client/api.ts'
 import { Cause, Option } from 'effect'
 import type { ReactNode } from 'react'
 
@@ -14,7 +14,6 @@ export const panelClassName =
 export const scrollClassName =
   'min-w-0 flex-1 px-5 pb-[max(2.5rem,env(safe-area-inset-bottom))] md:flex md:min-h-0 md:flex-col md:overflow-y-auto md:pt-4 md:pb-10 md:px-8'
 
-/** Content column widths: forms by default, `wide` for lists, `full` for dense lists. */
 export type ColumnWidth = 'form' | 'wide' | 'full'
 
 export const columnClassName = {
@@ -23,48 +22,10 @@ export const columnClassName = {
   full: 'max-w-none',
 } satisfies Record<ColumnWidth, string>
 
-/** Shared hover affordance for catalog-table rows, matching `SplitItem`'s hover. */
 export const tableRowHoverClassName = 'transition-colors hover:bg-border/40'
-
-interface PageProps {
-  readonly title: string
-  readonly actions?: ReactNode
-  /** Puts the actions on their own full-width row on mobile. */
-  readonly wideActions?: boolean
-  readonly width?: ColumnWidth
-  readonly children: ReactNode
-}
-
-/** The content panel: a fixed title row with actions above a scrolling body. */
-export function Page(props: PageProps) {
-  const columnWidth = columnClassName[props.width ?? 'form']
-  return (
-    <div className={cn(panelClassName, 'flex-col')}>
-      <div className="shrink-0 px-5 pt-5 pb-4 md:px-8 md:py-4">
-        <div className="flex w-full flex-wrap items-center gap-x-4 gap-y-3">
-          <h1 className="mr-auto text-lg font-semibold tracking-tight">{props.title}</h1>
-          {props.actions === undefined || props.actions === null ? null : (
-            <div
-              className={cn(
-                'flex flex-wrap items-center gap-2',
-                props.wideActions === true ? 'w-full md:ml-auto md:w-auto' : 'ml-auto',
-              )}
-            >
-              {props.actions}
-            </div>
-          )}
-        </div>
-      </div>
-      <div className={cn(scrollClassName)}>
-        <div className={cn('flex w-full flex-col md:flex-1', columnWidth)}>{props.children}</div>
-      </div>
-    </div>
-  )
-}
 
 interface SectionProps {
   readonly title: string
-  /** Rendered right after the title, e.g. a help tooltip. */
   readonly titleExtra?: ReactNode
   readonly action?: ReactNode
   readonly className?: string
@@ -91,13 +52,10 @@ type FieldRowProps = (
   | { readonly id?: undefined; readonly labelId: string }
 ) & {
   readonly label: string
-  /** Rendered right after the label, e.g. a help tooltip. Kept out of the
-   *  labelled element so `aria-labelledby` stays clean. */
   readonly labelExtra?: ReactNode
   readonly children: ReactNode
 }
 
-/** A label beside its control on desktop, above it on mobile. */
 export function FieldRow(props: FieldRowProps) {
   return (
     <div className="grid gap-1.5 py-2 md:grid-cols-[104px_minmax(0,1fr)] md:items-start md:gap-4 md:py-1.5">
@@ -139,20 +97,7 @@ export function EmptyLine(props: EmptyLineProps) {
   return <p className="py-2 text-sm text-muted-foreground">{props.children}</p>
 }
 
-interface EmptyProps {
-  readonly children: ReactNode
-}
-
-/** A page-level empty state, centered in the remaining space of the panel. */
-export function Empty(props: EmptyProps) {
-  return (
-    <div className="flex flex-1 items-center justify-center py-12">
-      <p className="text-sm text-muted-foreground">{props.children}</p>
-    </div>
-  )
-}
-
-export function pageErrorMessage(cause: Cause.Cause<ApiError>): string {
+function pageErrorMessage(cause: Cause.Cause<ApiError>) {
   return Option.match(Cause.findErrorOption(cause), {
     onNone: () => 'Something went wrong. Try again.',
     onSome: error => error.message,
@@ -164,7 +109,6 @@ interface PageErrorProps {
   readonly onRetry: () => void
 }
 
-/** Shows a concise load failure message with a recovery action. */
 export function PageError(props: PageErrorProps) {
   return (
     <div className="flex flex-col items-start gap-3 py-2">

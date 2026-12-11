@@ -2,7 +2,7 @@ import { Link, type LinkProps } from '@tanstack/react-router'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { type ReactNode, useEffect, useRef } from 'react'
 
-import { cn } from '~/lib/utils'
+import { cn } from '~/lib/utils.ts'
 
 import {
   type ColumnWidth,
@@ -10,20 +10,17 @@ import {
   focusRingClassName,
   panelClassName,
   scrollClassName,
-} from './Page'
+} from './Page.tsx'
 
 interface SplitPageProps {
   readonly title: string
-  /** Rendered before the title, e.g. a back button. */
   readonly titleLeading?: ReactNode
   readonly titleExtra?: ReactNode
   readonly items: ReactNode
-  /** On mobile the list and the detail are separate screens; this picks the list. */
   readonly isListView: boolean
   readonly children: ReactNode
 }
 
-/** A page with its own item list beside the selected item's detail (a `SplitDetail`). */
 export function SplitPage(props: SplitPageProps) {
   const asideRef = useRef<HTMLElement>(null)
   const prevIsListView = useRef(props.isListView)
@@ -60,19 +57,6 @@ export function SplitPage(props: SplitPageProps) {
   )
 }
 
-interface SplitGroupLabelProps {
-  readonly children: ReactNode
-}
-
-/** Subtle section header inside a `SplitPage` sidebar. */
-export function SplitGroupLabel(props: SplitGroupLabelProps) {
-  return (
-    <p className="mt-4 mb-1 px-3 text-[11px] font-medium tracking-wider text-muted-foreground/80 uppercase">
-      {props.children}
-    </p>
-  )
-}
-
 interface SplitDetailProps {
   readonly title: string
   readonly isListView: boolean
@@ -88,9 +72,7 @@ export function SplitDetail(props: SplitDetailProps) {
   const headingRef = useRef<HTMLHeadingElement>(null)
   const prevIsListView = useRef(props.isListView)
   useEffect(() => {
-    if (prevIsListView.current && !props.isListView) {
-      headingRef.current?.focus()
-    }
+    if (prevIsListView.current && !props.isListView) headingRef.current?.focus()
     prevIsListView.current = props.isListView
   }, [props.isListView])
 

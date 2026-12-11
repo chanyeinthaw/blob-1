@@ -83,7 +83,7 @@
   }
 }
 
-/* Bot replies in the web chat are Markdown; keep them compact inside a bubble. */
+/* Agent replies in the web chat are Markdown; keep them compact inside a bubble. */
 @layer components {
   .chat-markdown > * + * {
     margin-top: 0.5rem;
@@ -134,7 +134,7 @@
   }
 }
 
-/* The web chat's typing dots. Runs only while the bot is typing. */
+/* The web chat's typing dots. Runs only while the agent is typing. */
 @keyframes typing-dot {
   0%,
   60%,

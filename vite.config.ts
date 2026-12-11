@@ -1,8 +1,6 @@
 import { defineConfig } from 'vite-plus'
 
 const ignorePatterns = [
-  'target/**',
-  'crates/**',
   'node_modules/**',
   '**/dist/**',
   'pnpm-lock.yaml',
@@ -121,6 +119,43 @@ export default defineConfig({
         },
       ],
     },
+    overrides: [
+      {
+        files: [
+          'apps/core/**',
+          'apps/web/**',
+          'packages/plugin-protocol/**',
+          'packages/contracts/**',
+          'packages/plugin-template/**',
+          'plugins/**',
+          'scripts/sync-plugins.ts',
+        ],
+        rules: {
+          'oxc/no-accumulating-spread': 'error',
+          'eslint/no-new': 'error',
+          'eslint/no-unsafe-optional-chaining': 'error',
+          'eslint/no-unneeded-ternary': 'error',
+          'unicorn/no-useless-spread': 'error',
+          'unicorn/no-useless-fallback-in-spread': 'error',
+          'unicorn/require-module-specifiers': 'error',
+          'typescript/no-extraneous-class': 'error',
+          'react/memo-dependencies': 'error',
+          'react/purity': 'error',
+          'react/refs': 'error',
+          'react/exhaustive-effect-dependencies': 'error',
+          'react/set-state-in-effect': 'error',
+          'react/immutability': 'error',
+          'react/no-array-index-key': 'error',
+          'react/static-components': 'error',
+          'react/capitalized-calls': 'error',
+          'anti-slop/no-code-comments': 'error',
+          'anti-slop/no-return-type-annotations': 'error',
+          'effect-local/namespace-node-imports': 'error',
+          'effect-local/no-service-constructor-imports': 'error',
+          'effect-local/prefer-effect-fn': 'error',
+        },
+      },
+    ],
     options: { typeAware: false, typeCheck: false },
   },
 })

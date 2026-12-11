@@ -83,9 +83,12 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-  web:
-    name: Build web UI
+  build:
+    name: Build linux-x64
+    needs: [version]
     runs-on: ubuntu-24.04
+    env:
+      BLOB_1_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -96,73 +99,22 @@ jobs:
           node-version: 26
           cache: pnpm
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
       - run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - run: pnpm --filter @blob-1/web build
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: web-dist
-          path: apps/web/dist
-          retention-days: 1
-
-  build:
-    name: Build ${{ matrix.platform }}
-    needs: [version, web]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            platform: linux-x64
-            os: ubuntu-24.04
-          - target: aarch64-apple-darwin
-            platform: darwin-arm64
-            os: macos-15
-    env:
-      BLOB_1_VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: apps/web/dist
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }} -p agent
+      - run: pnpm build
 
       - name: Package binary
         run: |
-          archive="blob-1-${BLOB_1_VERSION}-${{ matrix.platform }}.tar.gz"
-          stage="$(mktemp -d)"
-          cp "target/${{ matrix.target }}/release/agent" "${stage}/blob-1"
-          tar -C "${stage}" -czf "${archive}" blob-1
-          rm -rf "${stage}"
-
-      # The CEF browser companion ships as its own archive (Linux only for
-      # now); `blob-1 update --browser` unpacks it into `browser/`.
-      - name: Build browser companion
-        if: matrix.platform == 'linux-x64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build
-          export CEF_PATH="${RUNNER_TEMP}/cef"
-          crates/browser/scripts/dist.sh --release "${RUNNER_TEMP}/browser-dist"
-          tar -C "${RUNNER_TEMP}/browser-dist" -czf "blob-1-browser-${BLOB_1_VERSION}-${{ matrix.platform }}.tar.gz" .
+          archive="blob-1-${BLOB_1_VERSION}-linux-x64.tar.gz"
+          tar -C dist -czf "${archive}" blob-1
 
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.platform }}
+          name: release-linux-x64
           path: blob-1-*.tar.gz
           retention-days: 1
 

@@ -1,0 +1,5 @@
+{
+  "name": "share",
+  "description": "Public links for workspace files and generated snapshots",
+  "requiredSecrets": {}
+}

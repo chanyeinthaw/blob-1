@@ -1,0 +1,5 @@
+{
+  "name": "callbacks",
+  "description": "Temporary expiring callback URLs that wake the agent",
+  "requiredSecrets": {}
+}

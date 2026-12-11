@@ -1,118 +1,57 @@
-import type { BotSummary } from '@blob-1/contracts'
-import { useAtomMount, useAtomSet, useAtomValue } from '@effect/atom-react'
-import { Link, type LinkProps, Navigate, useNavigate, useRouterState } from '@tanstack/react-router'
+import { useAtomValue } from '@effect/atom-react'
+import { Link, useRouterState } from '@tanstack/react-router'
 import { AsyncResult } from 'effect/reactivity'
-import {
-  Cloud,
-  Cpu,
-  DatabaseBackup,
-  Globe,
-  LogOut,
-  Plug,
-  Plus,
-  Server,
-  type LucideIcon,
-} from 'lucide-react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { Cloud, Cpu, LogOut, type LucideIcon, Plus } from 'lucide-react'
+import { type ReactNode, useState } from 'react'
 import { toast } from 'sonner'
 
-import { BlobTile } from '~/components/BlobMark'
-import { BotAvatar, botAvatarUrl } from '~/components/BotAvatar'
-import { ConfirmDialog } from '~/components/ConfirmDialog'
-import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
-import { botsListAtom } from '~/features/bots/botsState'
-import { BotsEvents } from '~/features/bots/botsMachine'
-import { BotsOwner, CreateBotDialog, useBotsRoot } from '~/features/bots/CreateBotDialog'
-import { mcpPageAtom } from '~/features/mcp/mcpState'
-import { modelsCatalogAtom } from '~/features/models/modelsState'
-import { providersPageAtom } from '~/features/providers/providersState'
-import { connectionAtom, signOutAtom, unauthorizedAtom } from '~/features/session/connection'
-import { clearSignedIn } from '~/lib/session'
-import { ShellMachinesProvider } from '~/lib/shellMachines'
-import { cn } from '~/lib/utils'
+import { BlobTile } from '~/components/BlobMark.tsx'
+import { ConfirmDialog } from '~/components/ConfirmDialog.tsx'
+import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip.tsx'
+import { AgentAvatar } from '~/features/shell/AgentAvatar.tsx'
+import { AgentsOwner, AgentsRefresher, useAgentsRoot } from '~/features/shell/agentsContext.tsx'
+import { agentsListAtom } from '~/features/shell/agentsState.ts'
+import { connectionAtom } from '~/features/shell/connection.ts'
+import { CreateAgentDialog } from '~/features/shell/CreateAgentDialog.tsx'
+import { ShellMachinesProvider } from '~/lib/shellMachines.tsx'
+import { cn } from '~/lib/utils.ts'
 
-import { focusRingClassName } from './Page'
+import { focusRingClassName } from './Page.tsx'
 
-interface GlobalNavItem {
-  readonly label: string
-  readonly mobileLabel: string
-  readonly to: NonNullable<LinkProps['to']>
-  readonly icon: LucideIcon
+const activeAgentId = (pathname: string) =>
+  /^\/agents\/([^/]+)/.exec(pathname)?.[1] ??
+  /^\/settings\/agents\/([^/]+)/.exec(pathname)?.[1] ??
+  null
+
+const signOut = () => {
+  void window.fetch('/api/logout', { method: 'POST' }).then(
+    response => {
+      if (response.ok) window.location.assign('/')
+      else toast.error('Sign out failed. Try again.')
+    },
+    () => toast.error('Sign out failed. Try again.'),
+  )
 }
 
-const globalNavItems: ReadonlyArray<GlobalNavItem> = [
-  { label: 'Providers', mobileLabel: 'Providers', to: '/settings/providers', icon: Cloud },
-  { label: 'Model catalog', mobileLabel: 'Models', to: '/settings/models', icon: Cpu },
-  { label: 'MCP', mobileLabel: 'MCP', to: '/settings/mcp', icon: Plug },
-  { label: 'Browser', mobileLabel: 'Browser', to: '/settings/browser', icon: Globe },
-  {
-    label: 'Environments',
-    mobileLabel: 'Environments',
-    to: '/settings/environments',
-    icon: Server,
-  },
-  {
-    label: 'Backups',
-    mobileLabel: 'Backups',
-    to: '/settings/backups',
-    icon: DatabaseBackup,
-  },
-]
-
-function botDotClass(bot: BotSummary): string {
-  if (!bot.enabled) return 'bg-ring'
-  switch (bot.connection.state) {
-    case 'online':
-      return 'bg-ok'
-    case 'error':
-      return 'bg-destructive'
-    case 'connecting':
-    case 'off':
-      return 'bg-ring'
-  }
-}
-
-function botTooltipLabel(bot: BotSummary): string {
-  if (!bot.enabled) return `${bot.name} (Paused)`
-  switch (bot.connection.state) {
-    case 'online':
-      return `${bot.name} · Online`
-    case 'connecting':
-      return `${bot.name} · Connecting…`
-    case 'error':
-      return `${bot.name} · Error`
-    case 'off':
-      return bot.name
-  }
-}
-
-interface ConnectionInfo {
-  readonly label: string
-  readonly dot: string
-  readonly tone: 'ok' | 'connecting' | 'offline'
-}
-
-function useConnectionInfo(): ConnectionInfo {
+function useConnection() {
   const result = useAtomValue(connectionAtom)
   return AsyncResult.match(result, {
-    onInitial: () => ({ label: 'Connecting…', dot: 'bg-ring', tone: 'connecting' }),
-    onFailure: () => ({ label: 'Offline', dot: 'bg-destructive', tone: 'offline' }),
+    onInitial: () => ({ label: 'Connecting…', dot: 'bg-ring' }),
+    onFailure: () => ({ label: 'Offline', dot: 'bg-destructive' }),
     onSuccess: ({ value }) =>
-      value
-        ? { label: 'Connected', dot: 'bg-ok', tone: 'ok' }
-        : { label: 'Offline', dot: 'bg-destructive', tone: 'offline' },
+      value ? { label: 'Connected', dot: 'bg-ok' } : { label: 'Offline', dot: 'bg-destructive' },
   })
 }
 
-function DesktopConnectionDot() {
-  const info = useConnectionInfo()
+function ConnectionDot() {
+  const connection = useConnection()
   return (
-    <RailTooltip label={info.label}>
+    <Tooltip>
       <TooltipTrigger
         render={
           <button
             type="button"
-            aria-label={info.label}
+            aria-label={connection.label}
             className={cn(
               'grid size-8 cursor-default place-items-center rounded-full',
               focusRingClassName,
@@ -120,52 +59,125 @@ function DesktopConnectionDot() {
           />
         }
       >
-        <span aria-hidden="true" className={cn('size-2 rounded-full', info.dot)} />
-        <output className="sr-only">{info.label}</output>
+        <span aria-hidden="true" className={cn('size-2 rounded-full', connection.dot)} />
+        <output className="sr-only">{connection.label}</output>
       </TooltipTrigger>
-    </RailTooltip>
+      <TooltipContent side="right" sideOffset={10}>
+        {connection.label}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
-function MobileConnectionStatus() {
-  const info = useConnectionInfo()
-  if (info.tone === 'ok') {
-    return <output className="sr-only">{info.label}</output>
-  }
-  return (
-    <output className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium">
-      <span aria-hidden="true" className={cn('size-1.5 rounded-full', info.dot)} />
-      <span className={info.tone === 'offline' ? 'text-destructive' : 'text-muted-foreground'}>
-        {info.label}
-      </span>
-    </output>
-  )
+interface AgentLinkProps {
+  readonly id: string
+  readonly name: string
+  readonly active: boolean
+  readonly mobile?: boolean
 }
 
-function useSignOut() {
-  const signOut = useAtomSet(signOutAtom, { mode: 'promise' })
-  const navigate = useNavigate()
-  return () => {
-    signOut().then(
-      () => {
-        clearSignedIn()
-        return navigate({ to: '/login', replace: true })
-      },
-      () => toast.error('Sign out failed. Try again.'),
+function AgentLink(props: AgentLinkProps) {
+  if (props.mobile === true) {
+    return (
+      <Link
+        to="/agents/$agentId"
+        params={{ agentId: props.id }}
+        className={cn(
+          'flex h-9 shrink-0 items-center rounded-full px-3 text-xs font-medium transition-colors',
+          focusRingClassName,
+          props.active
+            ? 'bg-background text-foreground shadow-xs ring-1 ring-border'
+            : 'text-muted-foreground hover:bg-border/50 hover:text-foreground',
+        )}
+      >
+        {props.name}
+      </Link>
     )
   }
-}
-
-interface RailTooltipProps {
-  readonly label: string
-  readonly children: ReactNode
-}
-
-/** Names an icon-only rail control on hover and keyboard focus. */
-function RailTooltip(props: RailTooltipProps) {
   return (
     <Tooltip>
-      {props.children}
+      <TooltipTrigger
+        render={
+          <Link
+            to="/agents/$agentId"
+            params={{ agentId: props.id }}
+            aria-label={props.name}
+            className={cn(
+              'grid size-9 place-items-center rounded-xl transition-all',
+              focusRingClassName,
+              props.active
+                ? 'ring-2 ring-foreground ring-offset-2 ring-offset-shelf'
+                : 'opacity-80 hover:opacity-100',
+            )}
+          />
+        }
+      >
+        <AgentAvatar id={props.id} name={props.name} className="size-9" />
+      </TooltipTrigger>
+      <TooltipContent side="right" sideOffset={10}>
+        {props.name}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+function NewAgentRailButton(props: { readonly onCreateAgent: () => void }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label="New agent"
+            onClick={props.onCreateAgent}
+            className={cn(
+              'grid size-9 cursor-pointer place-items-center rounded-full border border-dashed border-border text-muted-foreground transition-colors hover:border-foreground/40 hover:bg-border/40 hover:text-foreground',
+              focusRingClassName,
+            )}
+          />
+        }
+      >
+        <Plus className="size-4" />
+      </TooltipTrigger>
+      <TooltipContent side="right" sideOffset={10}>
+        New agent
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+const globalLinks = [
+  { to: '/providers', label: 'Providers', icon: Cloud },
+  { to: '/models', label: 'Models', icon: Cpu },
+] as const satisfies ReadonlyArray<{
+  readonly to: string
+  readonly label: string
+  readonly icon: LucideIcon
+}>
+
+function GlobalRailLink(props: (typeof globalLinks)[number]) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Link
+            to={props.to}
+            aria-label={props.label}
+            className={cn(
+              'grid size-9 place-items-center rounded-full transition-colors',
+              focusRingClassName,
+            )}
+            inactiveProps={{
+              className: 'text-muted-foreground hover:bg-border/50 hover:text-foreground',
+            }}
+            activeProps={{
+              className: 'bg-background text-foreground shadow-xs ring-1 ring-border',
+            }}
+          />
+        }
+      >
+        <props.icon className="size-4" />
+      </TooltipTrigger>
       <TooltipContent side="right" sideOffset={10}>
         {props.label}
       </TooltipContent>
@@ -173,147 +185,31 @@ function RailTooltip(props: RailTooltipProps) {
   )
 }
 
-function useBotsRoster(): ReadonlyArray<BotSummary> {
-  return useBotsRoot()?.bots ?? []
-}
-
-function activeBotIdFromPath(pathname: string): string | null {
-  const match = /^\/settings\/bots\/([^/]+)/.exec(pathname)
-  return match?.[1] ?? null
-}
-
-const BOT_PAGES = {
-  chat: '/settings/bots/$botId/chat',
-  general: '/settings/bots/$botId/general',
-  models: '/settings/bots/$botId/models',
-  schedules: '/settings/bots/$botId/schedules',
-  webhooks: '/settings/bots/$botId/webhooks',
-  secrets: '/settings/bots/$botId/secrets',
-  mcp: '/settings/bots/$botId/mcp',
-  skills: '/settings/bots/$botId/skills',
-  discord: '/settings/bots/$botId/discord',
-} as const satisfies Record<string, NonNullable<LinkProps['to']>>
-type BotPage = keyof typeof BOT_PAGES
-
-const isBotPage = (page: string | undefined): page is BotPage =>
-  page !== undefined && Object.hasOwn(BOT_PAGES, page)
-
-/** Each bot's last opened page, so switching back returns there (chat by default). */
-const lastBotPage = new Map<string, BotPage>()
-
-/** Records the bot page in `pathname`, if it is one. */
-function rememberBotPage(pathname: string) {
-  const match = /^\/settings\/bots\/([^/]+)\/([^/]+)/.exec(pathname)
-  const [, botId, page] = match ?? []
-  if (botId !== undefined && isBotPage(page)) lastBotPage.set(botId, page)
-}
-
-function botSwitchTarget(botId: string): NonNullable<LinkProps['to']> {
-  return BOT_PAGES[lastBotPage.get(botId) ?? 'chat']
-}
-
-interface RailProps {
-  readonly onCreateBot: () => void
-}
-
-function Rail(props: RailProps) {
-  const signOut = useSignOut()
-  const bots = useBotsRoster()
+function Rail(props: { readonly onCreateAgent: () => void }) {
+  const agents = useAgentsRoot()?.agents ?? []
   const pathname = useRouterState({ select: state => state.location.pathname })
-  // Idempotent: keeps the current bot's page for the links below.
-  rememberBotPage(pathname)
-  const activeBotId = activeBotIdFromPath(pathname)
-
+  const activeId = activeAgentId(pathname)
   return (
     <header className="fixed inset-y-0 left-0 z-20 hidden w-16 flex-col items-center pt-5 pb-3 md:flex">
-      <nav aria-label="Bots" className="flex flex-col items-center gap-2">
-        {bots.map(bot => {
-          const isActive = activeBotId === bot.id
-          return (
-            <RailTooltip key={bot.id} label={botTooltipLabel(bot)}>
-              <TooltipTrigger
-                render={
-                  <Link
-                    to={botSwitchTarget(bot.id)}
-                    params={{ botId: bot.id }}
-                    aria-label={bot.name}
-                    className={cn(
-                      'relative grid size-9 place-items-center rounded-xl transition-all',
-                      focusRingClassName,
-                      isActive
-                        ? 'ring-2 ring-foreground ring-offset-2 ring-offset-shelf'
-                        : 'opacity-80 hover:opacity-100',
-                      !bot.enabled && 'opacity-50',
-                    )}
-                  />
-                }
-              >
-                <BotAvatar
-                  seed={`${bot.id}@${bot.generation}`}
-                  imageUrl={botAvatarUrl(bot)}
-                  className="size-9 rounded-xl"
-                />
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-shelf',
-                    botDotClass(bot),
-                  )}
-                />
-              </TooltipTrigger>
-            </RailTooltip>
-          )
-        })}
-        <RailTooltip label="New bot">
-          <TooltipTrigger
-            render={
-              <button
-                type="button"
-                aria-label="New bot"
-                onClick={props.onCreateBot}
-                className={cn(
-                  'grid size-9 cursor-pointer place-items-center rounded-full border border-dashed border-border text-muted-foreground transition-colors hover:border-foreground/40 hover:bg-border/40 hover:text-foreground',
-                  focusRingClassName,
-                )}
-              />
-            }
-          >
-            <Plus className="size-4" />
-          </TooltipTrigger>
-        </RailTooltip>
+      <nav aria-label="Agents" className="flex flex-col items-center gap-2">
+        {agents.map(agent => (
+          <AgentLink
+            key={agent.id}
+            id={agent.id}
+            name={agent.name}
+            active={activeId === agent.id}
+          />
+        ))}
+        <NewAgentRailButton onCreateAgent={props.onCreateAgent} />
       </nav>
-
       <div aria-hidden="true" className="my-3 h-px w-6 bg-border" />
-
-      <nav aria-label="Global settings" className="flex flex-col items-center gap-1">
-        {globalNavItems.map(item => (
-          <RailTooltip key={item.label} label={item.label}>
-            <TooltipTrigger
-              render={
-                <Link
-                  to={item.to}
-                  aria-label={item.label}
-                  className={cn(
-                    'grid size-9 place-items-center rounded-full transition-colors',
-                    focusRingClassName,
-                  )}
-                  inactiveProps={{
-                    className: 'text-muted-foreground hover:bg-border/50 hover:text-foreground',
-                  }}
-                  activeProps={{
-                    className: 'bg-background text-foreground shadow-xs ring-1 ring-border',
-                  }}
-                />
-              }
-            >
-              <item.icon className="size-4" />
-            </TooltipTrigger>
-          </RailTooltip>
+      <nav aria-label="Global" className="flex flex-col items-center gap-2">
+        {globalLinks.map(link => (
+          <GlobalRailLink key={link.to} {...link} />
         ))}
       </nav>
-
       <div className="mt-auto flex flex-col items-center gap-2">
-        <DesktopConnectionDot />
+        <ConnectionDot />
         <ConfirmDialog
           tooltip="Sign out"
           tooltipSide="right"
@@ -340,25 +236,16 @@ function Rail(props: RailProps) {
   )
 }
 
-interface MobileHeaderProps {
-  readonly onCreateBot: () => void
-}
-
-function MobileHeader(props: MobileHeaderProps) {
-  const signOut = useSignOut()
-  const bots = useBotsRoster()
+function MobileHeader(props: { readonly onCreateAgent: () => void }) {
+  const agents = useAgentsRoot()?.agents ?? []
   const pathname = useRouterState({ select: state => state.location.pathname })
-  // Idempotent: keeps the current bot's page for the links below.
-  rememberBotPage(pathname)
-  const activeBotId = activeBotIdFromPath(pathname)
-
+  const activeId = activeAgentId(pathname)
   return (
     <>
       <header className="bg-shelf pt-[env(safe-area-inset-top)] md:hidden">
         <div className="flex h-12 items-center gap-2.5 pr-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))]">
           <BlobTile className="size-7" />
           <p className="text-sm font-semibold">Blob-1</p>
-          <MobileConnectionStatus />
           <div className="-mr-1.5 ml-auto">
             <ConfirmDialog
               trigger={
@@ -383,36 +270,22 @@ function MobileHeader(props: MobileHeaderProps) {
       </header>
       <div className="sticky top-0 z-20 border-b border-border/70 bg-shelf md:hidden">
         <nav
-          aria-label="Bots and global settings"
+          aria-label="Agents and global settings"
           className="scrollbar-hide flex items-center gap-1 overflow-x-auto py-2 pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))]"
         >
-          {bots.map(bot => {
-            const isActive = activeBotId === bot.id
-            return (
-              <Link
-                key={bot.id}
-                to={botSwitchTarget(bot.id)}
-                params={{ botId: bot.id }}
-                className={cn(
-                  'flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors',
-                  focusRingClassName,
-                  isActive
-                    ? 'bg-background text-foreground shadow-xs ring-1 ring-border'
-                    : 'text-muted-foreground hover:bg-border/50 hover:text-foreground',
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn('size-1.5 rounded-full', botDotClass(bot))}
-                />
-                {bot.name}
-              </Link>
-            )
-          })}
+          {agents.map(agent => (
+            <AgentLink
+              key={agent.id}
+              id={agent.id}
+              name={agent.name}
+              active={activeId === agent.id}
+              mobile
+            />
+          ))}
           <button
             type="button"
-            aria-label="New bot"
-            onClick={props.onCreateBot}
+            aria-label="New agent"
+            onClick={props.onCreateAgent}
             className={cn(
               'grid size-8 shrink-0 cursor-pointer place-items-center rounded-full border border-dashed border-border text-muted-foreground',
               focusRingClassName,
@@ -421,10 +294,10 @@ function MobileHeader(props: MobileHeaderProps) {
             <Plus className="size-3.5" />
           </button>
           <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-border" />
-          {globalNavItems.map(item => (
+          {globalLinks.map(link => (
             <Link
-              key={item.label}
-              to={item.to}
+              key={link.to}
+              to={link.to}
               className={cn(
                 'flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors',
                 focusRingClassName,
@@ -436,8 +309,8 @@ function MobileHeader(props: MobileHeaderProps) {
                 className: 'bg-background text-foreground shadow-xs ring-1 ring-border',
               }}
             >
-              <item.icon className="size-3.5" />
-              {item.mobileLabel}
+              <link.icon className="size-3.5" />
+              {link.label}
             </Link>
           ))}
         </nav>
@@ -446,101 +319,36 @@ function MobileHeader(props: MobileHeaderProps) {
   )
 }
 
-function GlobalPrefetch() {
-  useAtomMount(botsListAtom)
-  useAtomMount(providersPageAtom)
-  useAtomMount(modelsCatalogAtom)
-  useAtomMount(mcpPageAtom)
-  return null
-}
-
-function UnauthorizedRedirect() {
-  const unauthorized = AsyncResult.isSuccess(useAtomValue(unauthorizedAtom))
-  useEffect(() => {
-    if (unauthorized) clearSignedIn()
-  }, [unauthorized])
-  return unauthorized ? <Navigate to="/login" replace /> : null
-}
-
-const DEFAULT_FALLBACK_BOTS: ReadonlyArray<BotSummary> = [
-  {
-    id: 'default',
-    name: 'Blob-1',
-    enabled: true,
-    isDefault: true,
-    createdAt: 0,
-    generation: 0,
-    avatarAt: null,
-    mainModel: null,
-    connection: { state: 'off' },
-    environment: 'local',
-    environmentOnline: true,
-  },
-]
-
-interface ShellInnerProps {
-  readonly children: ReactNode
-}
-
-function BotsPoller() {
-  const machine = BotsOwner.useMachine()
-  const send = useAtomSet(machine.send)
-
-  useEffect(() => {
-    send(BotsEvents.Refresh())
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        send(BotsEvents.Refresh())
-      }
-    }, 5000)
-    const onFocus = () => send(BotsEvents.Refresh())
-    window.addEventListener('focus', onFocus)
-    return () => {
-      window.clearInterval(interval)
-      window.removeEventListener('focus', onFocus)
-    }
-  }, [send])
-
-  return null
-}
-
-function ShellInner(props: ShellInnerProps) {
+function ShellInner(props: { readonly children: ReactNode }) {
   const [createOpen, setCreateOpen] = useState(false)
   return (
     <div className="flex min-h-dvh flex-col bg-shelf">
-      <GlobalPrefetch />
-      <BotsPoller />
-      <Rail onCreateBot={() => setCreateOpen(true)} />
-      <MobileHeader onCreateBot={() => setCreateOpen(true)} />
+      <AgentsRefresher />
+      <Rail onCreateAgent={() => setCreateOpen(true)} />
+      <MobileHeader onCreateAgent={() => setCreateOpen(true)} />
       <main className="flex min-w-0 flex-1 flex-col md:ml-16 md:h-dvh md:max-h-dvh md:min-h-0 md:py-2">
         {props.children}
       </main>
-      <CreateBotDialog open={createOpen} onOpenChange={setCreateOpen} />
-      <UnauthorizedRedirect />
+      <CreateAgentDialog open={createOpen} onOpenChange={setCreateOpen} />
     </div>
   )
 }
 
-interface ShellProps {
-  readonly children: ReactNode
-}
-
-/** The signed-in frame: bot & global icon rail on desktop, bot/global strip on mobile. */
-export function Shell(props: ShellProps) {
-  const botsResult = useAtomValue(botsListAtom)
-  const initialBots = AsyncResult.match(botsResult, {
-    onInitial: () => DEFAULT_FALLBACK_BOTS,
-    onFailure: () => DEFAULT_FALLBACK_BOTS,
+export function Shell(props: { readonly children: ReactNode }) {
+  const result = useAtomValue(agentsListAtom)
+  const initialAgents = AsyncResult.match(result, {
+    onInitial: () => [],
+    onFailure: () => [],
     onSuccess: ({ value }) => value,
   })
   return (
     <ShellMachinesProvider>
-      <BotsOwner.Provider
-        input={initialBots}
-        scopeKey={AsyncResult.isSuccess(botsResult) ? 'loaded' : 'initial'}
+      <AgentsOwner.Provider
+        input={initialAgents}
+        scopeKey={AsyncResult.isSuccess(result) ? 'loaded' : 'initial'}
       >
         <ShellInner>{props.children}</ShellInner>
-      </BotsOwner.Provider>
+      </AgentsOwner.Provider>
     </ShellMachinesProvider>
   )
 }

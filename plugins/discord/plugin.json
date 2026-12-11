@@ -1,0 +1,7 @@
+{
+  "name": "discord",
+  "description": "Discord messenger with access rules, interaction modes and reply modes",
+  "requiredSecrets": {
+    "token": "Discord bot token"
+  }
+}

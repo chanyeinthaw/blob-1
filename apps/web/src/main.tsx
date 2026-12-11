@@ -3,8 +3,8 @@ import { createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
-import { Toaster } from './components/ui/sonner'
-import { TooltipProvider } from './components/ui/tooltip'
+import { Toaster } from './components/ui/sonner.tsx'
+import { TooltipProvider } from './components/ui/tooltip.tsx'
 import { routeTree } from './routeTree.gen'
 import './styles.css'
 

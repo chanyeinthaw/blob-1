@@ -1,0 +1,5 @@
+{
+  "name": "backups",
+  "description": "Encrypted core database backups to S3-compatible object storage",
+  "requiredSecrets": {}
+}

@@ -36,12 +36,6 @@ class ShellScope {
 
 const ShellScopeContext = createContext<ShellScope | null>(null)
 
-/**
- * Keeps page machines mounted for the lifetime of the signed-in `Shell` so
- * switching settings tabs never cancels in-flight save queues or loses drafts.
- * Unmounting `Shell` (sign-out / unauthorized) disposes every mounted machine;
- * retaining `refs` on the scope makes React StrictMode remounts idempotent.
- */
 export function ShellMachinesProvider(props: { readonly children: ReactNode }) {
   const registry = useContext(RegistryContext)
   const [scope] = useState(() => new ShellScope())
@@ -54,10 +48,6 @@ export function ShellMachinesProvider(props: { readonly children: ReactNode }) {
   return <ShellScopeContext.Provider value={scope}>{props.children}</ShellScopeContext.Provider>
 }
 
-/**
- * Like `createMachineContext`, but retains one typed machine instance per
- * `(ShellScope, scopeKey)` across route transitions so pending saves finish cleanly.
- */
 export function createPersistentMachineContext<A extends AtomMachine.MachineAtom.Any, Input>(
   key: string,
   create: (options: { readonly input: Input; readonly scopeKey: string }) => A,
@@ -100,7 +90,7 @@ export function createPersistentMachineContext<A extends AtomMachine.MachineAtom
     return <Context.Provider value={machine}>{props.children}</Context.Provider>
   }
 
-  function useMachine(): A {
+  function useMachine() {
     const machine = useContext(Context)
     if (machine === null) {
       throw new Error(`Missing persistent machine provider for '${key}'`)
