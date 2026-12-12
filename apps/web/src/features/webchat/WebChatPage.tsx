@@ -1,14 +1,10 @@
 import type { ChatMessage } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
-import { Link } from '@tanstack/react-router'
-import { AtomMachine } from '@typeonce/effect-machine/reactivity'
-import { MachineState, useMachineResult } from '@typeonce/effect-machine-react'
-import { AsyncResult } from 'effect/reactivity'
-import { ArrowDown, ArrowUp, ChevronRight, PanelRight } from 'lucide-react'
+import { MachineState } from '@typeonce/effect-machine-react'
+import { ArrowDown, ArrowUp } from 'lucide-react'
 import {
   type FormEvent,
   type KeyboardEvent,
-  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -18,213 +14,90 @@ import {
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
-import { BotAvatar, botAvatarUrl } from '~/components/BotAvatar'
 import { EmptyLine, PageError, panelClassName } from '~/components/layout/Page'
 import { Button } from '~/components/ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
-import { useBotInstanceKey, useBotsRoot } from '~/features/bots/CreateBotDialog'
-import { machineAtomsForBot } from '~/lib/runtime'
+import { MachineAtoms } from '~/lib/runtime'
 import { createPersistentMachineContext } from '~/lib/shellMachines'
 import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
 
-import { BrowserTabsPanel } from '~/features/browser/BrowserTabsPanel'
-
-import { WebChatEvents, type WebChatInput, WebChatMachine } from './webChatMachine'
-import { webChatAtomFor } from './webChatState'
+import { WebChatEvents, type WebChatInput, WebChatMachine } from './webchatMachine'
+import { webchatPageAtom } from './webchatState'
 
 const WebChatOwner = createPersistentMachineContext(
   'webchat',
-  ({ input, scopeKey }: { readonly input: WebChatInput; readonly scopeKey: string }) =>
-    machineAtomsForBot(scopeKey).make(WebChatMachine, input),
+  ({ input }: { readonly input: WebChatInput }) => MachineAtoms.make(WebChatMachine, input),
 )
 
-/** Distance from the top that loads older messages, and from the bottom that still counts as "at the end". */
 const EDGE_PX = 120
 
-interface WebChatPageProps {
-  readonly botId: string
-}
-
-/** A bot's web chat: the default page when a bot is selected. */
-export function WebChatPage(props: WebChatPageProps) {
-  const instanceKey = useBotInstanceKey(props.botId)
-  const atom = webChatAtomFor(instanceKey)
-  const result = useAtomValue(atom)
-  const retry = useAtomRefresh(atom)
-  const bots = useBotsRoot()?.bots ?? []
-  const bot = bots.find(entry => entry.id === props.botId)
-  const botName = bot?.name ?? props.botId
-
-  const [browserOpen, toggleBrowser] = useBrowserPanelOpen(instanceKey)
-  const frame = {
-    botId: props.botId,
-    botName,
-    instanceKey,
-    imageUrl: bot && botAvatarUrl(bot),
-    browserOpen,
-    toggleBrowser,
-  }
-
+export function WebChatPage() {
+  const result = useAtomValue(webchatPageAtom)
+  const retry = useAtomRefresh(webchatPageAtom)
   return matchCached(result, {
     onInitial: () => (
-      <ChatFrame {...frame}>
+      <div
+        className={cn(panelClassName, 'items-center justify-center max-md:h-[calc(100dvh-101px)]')}
+      >
         <EmptyLine>Loading…</EmptyLine>
-      </ChatFrame>
+      </div>
     ),
     onFailure: failure => (
-      <ChatFrame {...frame}>
+      <div
+        className={cn(
+          panelClassName,
+          'items-center justify-center p-6 max-md:h-[calc(100dvh-101px)]',
+        )}
+      >
         <PageError cause={failure.cause} onRetry={retry} />
-      </ChatFrame>
+      </div>
     ),
-    onSuccess: page => (
-      <ChatFrame {...frame}>
-        <WebChatOwner.Provider input={page} scopeKey={instanceKey}>
-          <ChatBody instanceKey={instanceKey} />
-        </WebChatOwner.Provider>
-      </ChatFrame>
+    onSuccess: value => (
+      <WebChatOwner.Provider input={value}>
+        <WebChatContent />
+      </WebChatOwner.Provider>
     ),
   })
 }
 
-interface ChatFrameProps extends ChatHeaderProps {
-  readonly children: ReactNode
-}
-
-/** The full-page panel with the floating bot button on top. */
-function ChatFrame(props: ChatFrameProps) {
-  return (
-    // On mobile the shell grows with its content, so the chat bounds itself
-    // to the viewport below the 53px bot bar and the list owns scrolling.
-    <div className={cn(panelClassName, 'relative flex-col max-md:h-[calc(100dvh-53px)]')}>
-      <ChatHeader
-        botId={props.botId}
-        botName={props.botName}
-        instanceKey={props.instanceKey}
-        imageUrl={props.imageUrl}
-        browserOpen={props.browserOpen}
-        toggleBrowser={props.toggleBrowser}
-      />
-      <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">{props.children}</div>
-        {props.browserOpen ? <BrowserTabsPanel instanceKey={props.instanceKey} /> : null}
-      </div>
-    </div>
-  )
-}
-
-interface ChatHeaderProps {
-  readonly botId: string
-  readonly botName: string
-  readonly instanceKey: string
-  readonly imageUrl: string | undefined
-  readonly browserOpen: boolean
-  readonly toggleBrowser: () => void
-}
-
-/** The bot's name over a fade, so messages scroll under it; it opens the bot's settings. */
-function ChatHeader(props: ChatHeaderProps) {
-  return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-background from-60% to-transparent px-4 pt-3 pb-6">
-      <div className="mx-auto w-full max-w-3xl">
-        <Link
-          to="/settings/bots/$botId"
-          params={{ botId: props.botId }}
-          aria-label={`${props.botName} settings`}
-          className="pointer-events-auto -ml-2 inline-flex max-w-full items-center gap-2.5 rounded-xl py-1.5 pr-2 pl-2 text-foreground transition-colors hover:bg-secondary"
-        >
-          <BotAvatar
-            seed={props.instanceKey}
-            imageUrl={props.imageUrl}
-            className="size-8 rounded-lg"
-          />
-          <span className="truncate text-base font-semibold tracking-tight">{props.botName}</span>
-          <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-        </Link>
-      </div>
-      <div className="pointer-events-auto absolute top-2.5 right-3">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={props.browserOpen ? 'Hide browser tabs' : 'Show browser tabs'}
-                aria-pressed={props.browserOpen}
-                onClick={props.toggleBrowser}
-                className={props.browserOpen ? 'bg-secondary' : undefined}
-              />
-            }
-          >
-            <PanelRight />
-          </TooltipTrigger>
-          <TooltipContent>
-            {props.browserOpen ? 'Hide browser tabs' : 'Show browser tabs'}
-          </TooltipContent>
-        </Tooltip>
-      </div>
-    </div>
-  )
-}
-
-/** Remembers the chat's browser panel per bot instance. */
-function useBrowserPanelOpen(instanceKey: string): readonly [boolean, () => void] {
-  const key = `browser-panel:${instanceKey}`
-  const [open, setOpen] = useState(() => window.localStorage.getItem(key) === '1')
-  const toggle = useCallback(() => {
-    setOpen(current => {
-      window.localStorage.setItem(key, current ? '0' : '1')
-      return !current
-    })
-  }, [key])
-  return [open, toggle]
-}
-
-interface ChatBodyProps {
-  readonly instanceKey: string
-}
-
-function ChatBody(props: ChatBodyProps) {
+function WebChatContent() {
   const machine = WebChatOwner.useMachine()
   const send = useAtomSet(machine.send)
-  useEffect(() => {
-    send(WebChatEvents.Refresh())
-  }, [send])
   const refresh = useCallback(() => send(WebChatEvents.Refresh()), [send])
-  useChangeRefresh(props.instanceKey, 'chat', refresh)
-
-  const sending = AsyncResult.getOrElse(
-    useMachineResult(AtomMachine.matches(machine, 'Send.Working')),
-    () => false,
-  )
   const [composerHeight, setComposerHeight] = useState(0)
 
+  useEffect(() => {
+    refresh()
+  }, [refresh])
+  useChangeRefresh('chat', refresh)
+
   return (
-    <MachineState machine={machine} path="">
-      {({ value }) => (
-        <>
-          <MessageList
-            messages={value.messages}
-            hasMore={value.hasMore}
-            typingUntil={value.typingUntil}
-            composerHeight={composerHeight}
-            onLoadOlder={() => send(WebChatEvents.LoadOlder())}
-          />
-          <Composer
-            sentSeq={value.sentSeq}
-            onResize={setComposerHeight}
-            sending={sending}
-            working={value.working}
-            error={value.sendError}
-            onSend={text => send(WebChatEvents.Send({ text }))}
-            onEdit={() => {
-              if (value.sendError !== null) send(WebChatEvents.ClearSendError())
-            }}
-          />
-        </>
-      )}
-    </MachineState>
+    <div className={cn(panelClassName, 'relative flex-col max-md:h-[calc(100dvh-101px)]')}>
+      <MachineState machine={machine} path="">
+        {({ value, states }) => (
+          <>
+            <MessageList
+              messages={value.messages}
+              hasMore={value.hasMore}
+              typingUntil={value.typingUntil}
+              composerHeight={composerHeight}
+              onLoadOlder={() => send(WebChatEvents.LoadOlder())}
+            />
+            <Composer
+              sentSeq={value.sentSeq}
+              onResize={setComposerHeight}
+              sending={states.Send.state.path === 'Send.Sending'}
+              working={value.working}
+              error={value.sendError}
+              onSend={text => send(WebChatEvents.Send({ text }))}
+              onEdit={() => {
+                if (value.sendError !== null) send(WebChatEvents.ClearSendError())
+              }}
+            />
+          </>
+        )}
+      </MachineState>
+    </div>
   )
 }
 
@@ -232,12 +105,10 @@ interface MessageListProps {
   readonly messages: ReadonlyArray<ChatMessage>
   readonly hasMore: boolean
   readonly typingUntil: number | null
-  /** The composer's input height; a change resizes the list. */
   readonly composerHeight: number
   readonly onLoadOlder: () => void
 }
 
-/** Messages oldest first; stays pinned to the end unless the user scrolled up. */
 function MessageList(props: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
@@ -246,8 +117,6 @@ function MessageList(props: MessageListProps) {
   const [scrolledUp, setScrolledUp] = useState(false)
   const typing = useTyping(props.typingUntil)
 
-  // Older messages prepend: keep the view where it was. New ones append:
-  // follow them when the user was already at the end.
   useLayoutEffect(() => {
     const element = scrollRef.current
     if (element === null) return
@@ -261,8 +130,6 @@ function MessageList(props: MessageListProps) {
     heightBefore.current = element.scrollHeight
   }, [props.messages])
 
-  // The composer changing height resizes this viewport without a scroll
-  // event: stay pinned to the end if the user was there.
   useLayoutEffect(() => {
     const element = scrollRef.current
     if (props.composerHeight > 0 && atEnd.current && element !== null) {
@@ -270,7 +137,6 @@ function MessageList(props: MessageListProps) {
     }
   }, [props.composerHeight])
 
-  // The typing bubble also grows the list; follow it at the end.
   useLayoutEffect(() => {
     const element = scrollRef.current
     if (typing && atEnd.current && element !== null) element.scrollTop = element.scrollHeight
@@ -295,12 +161,12 @@ function MessageList(props: MessageListProps) {
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges]"
+        className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto"
       >
         <ol
           aria-label="Messages"
           aria-live="polite"
-          className="mx-auto flex w-full max-w-3xl flex-col px-4 pt-20 pb-4"
+          className="mx-auto flex w-full max-w-3xl flex-col px-4 pt-6 pb-4"
         >
           {props.messages.map((message, index) => (
             <Bubble
@@ -342,7 +208,6 @@ function MessageList(props: MessageListProps) {
   )
 }
 
-/** Whether the bot shows as typing now; re-checks once when the signal lapses. */
 function useTyping(typingUntil: number | null): boolean {
   const [now, setNow] = useState(() => Date.now() / 1000)
   useEffect(() => {
@@ -356,7 +221,6 @@ function useTyping(typingUntil: number | null): boolean {
 
 interface BubbleProps {
   readonly message: ChatMessage
-  /** Follows a message from the same side, so it sits closer. */
   readonly grouped: boolean
 }
 
@@ -384,9 +248,7 @@ function Bubble(props: BubbleProps) {
 }
 
 interface ComposerProps {
-  /** Bumps when a send succeeds. */
   readonly sentSeq: number
-  /** Reports the input's new height after it grows or shrinks. */
   readonly onResize: (height: number) => void
   readonly sending: boolean
   readonly working: boolean
@@ -395,30 +257,26 @@ interface ComposerProps {
   readonly onEdit: () => void
 }
 
-/** Fits a textarea to its text, up to its CSS max height (Safari lacks `field-sizing`). */
 function grow(input: HTMLTextAreaElement): number {
   input.style.height = 'auto'
   input.style.height = `${input.scrollHeight}px`
   return input.offsetHeight
 }
 
-/** The floating message box. Enter sends; Shift+Enter adds a line. */
 function Composer(props: ComposerProps) {
   const [text, setText] = useState('')
   const canSend = text.trim() !== '' && !props.sending
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const { onResize } = props
   const [submitted, setSubmitted] = useState<string | null>(null)
-
-  // After a send lands, clear the box only if it still holds what was sent,
-  // so text typed while sending survives.
   const [seenSeq, setSeenSeq] = useState(props.sentSeq)
+
   if (seenSeq !== props.sentSeq) {
     setSeenSeq(props.sentSeq)
     if (submitted !== null && text === submitted) setText('')
     setSubmitted(null)
   }
-  // Shrink back once the box is cleared.
+
   useLayoutEffect(() => {
     if (text === '' && inputRef.current !== null) onResize(grow(inputRef.current))
   }, [text, onResize])
@@ -439,7 +297,6 @@ function Composer(props: ComposerProps) {
   }
 
   return (
-    // Its own row under the list, so a growing draft never covers messages.
     <div className="shrink-0 px-4 pt-1 pb-4">
       <div className="mx-auto w-full max-w-3xl">
         {props.working || props.error !== null ? (

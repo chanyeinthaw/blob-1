@@ -1,7 +1,7 @@
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
+
+import { WebChatPage } from '~/features/webchat/WebChatPage'
 
 export const Route = createFileRoute('/settings/chat')({
-  beforeLoad: () => {
-    throw redirect({ to: '/settings/bots/$botId/discord', params: { botId: 'default' } })
-  },
+  component: WebChatPage,
 })

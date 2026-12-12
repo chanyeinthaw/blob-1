@@ -1,7 +1,7 @@
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
+
+import { SchedulesPage } from '~/features/schedules/SchedulesPage'
 
 export const Route = createFileRoute('/settings/schedules')({
-  beforeLoad: () => {
-    throw redirect({ to: '/settings/bots/$botId/schedules', params: { botId: 'default' } })
-  },
+  component: SchedulesPage,
 })

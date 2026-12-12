@@ -2,7 +2,6 @@ import { defineConfig } from 'vite-plus'
 
 const ignorePatterns = [
   'target/**',
-  'crates/**',
   'node_modules/**',
   '**/dist/**',
   'pnpm-lock.yaml',
@@ -121,6 +120,26 @@ export default defineConfig({
         },
       ],
     },
+    overrides: [
+      {
+        files: ['apps/core/**/*.ts'],
+        rules: {
+          'typescript/consistent-type-assertions': ['error', { assertionStyle: 'as' }],
+          'typescript/no-extraneous-class': 'error',
+          complexity: ['error', { max: 10 }],
+          'anti-slop/no-code-comments': 'error',
+          'anti-slop/no-return-type-annotations': 'error',
+          'effect-local/no-service-constructor-imports': 'error',
+          'effect-local/namespace-node-imports': 'error',
+          'effect-local/no-wall-clock-in-tests': 'error',
+          'effect-local/no-polling-loop-in-tests': 'error',
+          'effect-local/no-test-timeout-or-unreasoned-skip': 'error',
+          'effect-local/no-real-time-wait-in-tests': 'error',
+          'effect-local/prefer-effect-fn': 'error',
+          'effect-local/no-raw-mcp-registration': 'error',
+        },
+      },
+    ],
     options: { typeAware: false, typeCheck: false },
   },
 })

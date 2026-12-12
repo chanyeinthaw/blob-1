@@ -1,38 +1,38 @@
 import { Api } from '@blob-1/client/api'
-import { Secret, SecretRequestLink, SecretsPayload } from '@blob-1/contracts'
+import { SecretItem, SecretsPayload } from '@blob-1/contracts'
 import { Machine } from '@typeonce/effect-machine'
 import { Effect, Schema } from 'effect'
 
 import { Notify } from '~/lib/notify'
 
-const SecretMutation = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('set'), name: Schema.String, value: Schema.String }),
-  Schema.Struct({ kind: Schema.Literal('remove'), name: Schema.String }),
-])
-type SecretMutation = typeof SecretMutation.Type
-
-const refreshSecrets = Effect.gen(function* () {
+const fetchSecrets = Effect.gen(function* () {
   const api = yield* Api
-  const notify = yield* Notify
-  return yield* api
-    .request('secrets.list', {})
-    .pipe(Effect.catch(error => notify.error(error.message).pipe(Effect.as(null))))
+  return yield* api.request('secrets.list', {}).pipe(Effect.orElseSucceed(() => null))
 })
 
-const mutateSecret = Effect.fn('Secrets.mutate')(function* (operation: SecretMutation) {
-  const api = yield* Api
-  if (operation.kind === 'set') {
-    return yield* api.request('secrets.set', { name: operation.name, value: operation.value })
-  }
-  return yield* api.request('secrets.remove', { name: operation.name })
-})
-
-const requestSecret = Effect.fn('Secrets.request')(function* (args: {
+const saveSecret = Effect.fn('Secrets.set')(function* (args: {
   readonly name: string
-  readonly label: string | null
+  readonly value: string
 }) {
   const api = yield* Api
-  return yield* api.request('secrets.request', args)
+  const notify = yield* Notify
+  yield* api.request('secrets.set', args)
+  yield* notify.success(`Saved ${args.name}`)
+  return yield* api.request('secrets.list', {})
+})
+
+const removeSecret = Effect.fn('Secrets.remove')(function* (name: string) {
+  const api = yield* Api
+  const notify = yield* Notify
+  return yield* api.request('secrets.remove', { name }).pipe(
+    Effect.flatMap(() => api.request('secrets.list', {})),
+    Effect.catch(error => notify.error(error.message).pipe(Effect.as(null))),
+  )
+})
+
+const requestLink = Effect.fn('Secrets.requestLink')(function* (name: string) {
+  const api = yield* Api
+  return yield* api.request('secrets.requestLink', { name })
 })
 
 export const SecretsInput = SecretsPayload
@@ -42,33 +42,28 @@ export const SecretsStates = Machine.state({
   type: 'parallel',
   fields: {
     publicUrl: Schema.NullOr(Schema.String),
-    secrets: Schema.Array(Secret),
-    refreshQueued: Schema.Boolean,
-    inFlightWrites: Schema.Finite,
-    mutationSeq: Schema.Finite,
-    saveSeq: Schema.Finite,
-    mutationError: Schema.NullOr(Schema.String),
-    mutationErrorKind: Schema.NullOr(Schema.Literals(['set', 'remove'])),
-    requestLink: Schema.NullOr(SecretRequestLink),
-    requestError: Schema.NullOr(Schema.String),
+    secrets: Schema.Array(SecretItem),
+    linkUrl: Schema.NullOr(Schema.String),
   },
   states: {
-    Refresh: {
+    Sync: {
       states: {
         Idle: {},
-        Working: { fields: { mutationSeq: Schema.Finite } },
+        Refreshing: {},
       },
     },
-    Mutation: {
+    Action: {
       states: {
         Idle: {},
-        Working: { fields: { operation: SecretMutation } },
+        Removing: { fields: { name: Schema.String } },
       },
     },
-    Request: {
+    Add: {
       states: {
-        Idle: {},
-        Working: { fields: { name: Schema.String, label: Schema.NullOr(Schema.String) } },
+        Closed: {},
+        Open: { fields: { error: Schema.NullOr(Schema.String) } },
+        Saving: { fields: { name: Schema.String, value: Schema.String } },
+        RequestingLink: { fields: { name: Schema.String } },
       },
     },
   },
@@ -76,203 +71,143 @@ export const SecretsStates = Machine.state({
 
 export const SecretsEvents = Machine.events({
   Refresh: {},
-  SetSecret: { name: Schema.String, value: Schema.String },
-  RemoveSecret: { name: Schema.String },
-  ReplaceData: { state: SecretsPayload },
-  ClearMutationError: {},
-  RequestSecret: { name: Schema.String, label: Schema.NullOr(Schema.String) },
-  ClearRequestError: {},
+  OpenAdd: {},
+  CloseAdd: {},
+  Save: { name: Schema.String, value: Schema.String },
+  RequestLink: { name: Schema.String },
+  DismissLink: {},
+  Remove: { name: Schema.String },
 })
 
-/** Keeps secret writes short-lived and queues refreshes around in-flight writes. */
+/** Manages write-only secrets, deletion, and one-time secret request links. */
 export const SecretsMachine = Machine.make({
   id: 'Secrets',
   root: SecretsStates,
   events: SecretsEvents,
   input: SecretsInput,
-  effects: { refreshSecrets, mutateSecret, requestSecret },
+  effects: { fetchSecrets, saveSecret, removeSecret, requestLink },
 }).handle({
   root: ({ input }) => ({
     publicUrl: input.publicUrl,
     secrets: input.secrets,
-    refreshQueued: false,
-    inFlightWrites: 0,
-    mutationSeq: 0,
-    saveSeq: 0,
-    mutationError: null,
-    mutationErrorKind: null,
-    requestLink: null,
-    requestError: null,
+    linkUrl: null,
   }),
   on: {
-    Refresh: {
+    DismissLink: {
       update: 'root',
-      data: ({ root }) => ({ ...root, refreshQueued: true }),
-    },
-    ReplaceData: {
-      update: 'root',
-      data: ({ root, event }) => ({
-        ...root,
-        publicUrl: event.state.publicUrl,
-        secrets: event.state.secrets,
-        mutationSeq: root.mutationSeq + 1,
-      }),
-    },
-    ClearMutationError: {
-      update: 'root',
-      data: ({ root }) => ({ ...root, mutationError: null, mutationErrorKind: null }),
-    },
-    ClearRequestError: {
-      update: 'root',
-      data: ({ root }) => ({ ...root, requestError: null }),
+      data: ({ root }) => ({ ...root, linkUrl: null }),
     },
   },
   states: {
-    Refresh: {
-      initial: { target: 'Refresh.Idle' },
+    Sync: {
+      initial: { target: 'Sync.Idle' },
       states: {
-        Idle: {
-          always: {
-            guard: ({ root }) => root.refreshQueued && root.inFlightWrites === 0,
-            target: 'Refresh.Working',
-            update: 'root',
-            data: ({ root }) => ({
-              target: { mutationSeq: root.mutationSeq },
-              update: { ...root, refreshQueued: false },
-            }),
-          },
-        },
-        Working: {
+        Idle: { on: { Refresh: { target: 'Sync.Refreshing' } } },
+        Refreshing: {
           invoke: {
-            src: 'refreshSecrets',
+            src: 'fetchSecrets',
             onDone: {
-              target: 'Refresh.Idle',
-              update: 'root',
-              data: ({ root, state, output }) => {
-                if (output === null) {
-                  return { target: undefined, update: root }
-                }
-                if (state.mutationSeq !== root.mutationSeq || root.inFlightWrites > 0) {
-                  return { target: undefined, update: { ...root, refreshQueued: true } }
-                }
-                return {
-                  target: undefined,
-                  update: { ...root, publicUrl: output.publicUrl, secrets: output.secrets },
-                }
-              },
-            },
-          },
-        },
-      },
-    },
-    Mutation: {
-      initial: { target: 'Mutation.Idle' },
-      states: {
-        Idle: {
-          on: {
-            SetSecret: {
-              target: 'Mutation.Working',
-              update: 'root',
-              data: ({ root, event }) => ({
-                target: { operation: { kind: 'set', name: event.name, value: event.value } },
-                update: {
-                  ...root,
-                  inFlightWrites: root.inFlightWrites + 1,
-                  mutationSeq: root.mutationSeq + 1,
-                  mutationError: null,
-                  mutationErrorKind: null,
-                },
-              }),
-            },
-            RemoveSecret: {
-              target: 'Mutation.Working',
-              update: 'root',
-              data: ({ root, event }) => ({
-                target: { operation: { kind: 'remove', name: event.name } },
-                update: {
-                  ...root,
-                  inFlightWrites: root.inFlightWrites + 1,
-                  mutationSeq: root.mutationSeq + 1,
-                  mutationError: null,
-                  mutationErrorKind: null,
-                },
-              }),
-            },
-          },
-        },
-        Working: {
-          invoke: {
-            src: 'mutateSecret',
-            input: ({ state }) => state.operation,
-            onDone: {
-              target: 'Mutation.Idle',
-              update: 'root',
-              data: ({ root, state, output }) => ({
-                target: undefined,
-                update: {
-                  ...root,
-                  publicUrl: output.publicUrl,
-                  secrets: output.secrets,
-                  inFlightWrites: Math.max(0, root.inFlightWrites - 1),
-                  mutationSeq: root.mutationSeq + 1,
-                  saveSeq: state.operation.kind === 'set' ? root.saveSeq + 1 : root.saveSeq,
-                  mutationError: null,
-                  mutationErrorKind: null,
-                },
-              }),
-            },
-            onFailure: {
-              target: 'Mutation.Idle',
-              update: 'root',
-              data: ({ root, state, error }) => ({
-                target: undefined,
-                update: {
-                  ...root,
-                  inFlightWrites: Math.max(0, root.inFlightWrites - 1),
-                  mutationSeq: root.mutationSeq + 1,
-                  mutationError: error.message,
-                  mutationErrorKind: state.operation.kind,
-                },
-              }),
-            },
-          },
-        },
-      },
-    },
-    Request: {
-      initial: { target: 'Request.Idle' },
-      states: {
-        Idle: {
-          on: {
-            RequestSecret: {
-              target: 'Request.Working',
-              update: 'root',
-              data: ({ root, event }) => ({
-                target: { name: event.name, label: event.label },
-                update: { ...root, requestLink: null, requestError: null },
-              }),
-            },
-          },
-        },
-        Working: {
-          invoke: {
-            src: 'requestSecret',
-            input: ({ state }) => ({ name: state.name, label: state.label }),
-            onDone: {
-              target: 'Request.Idle',
+              target: 'Sync.Idle',
               update: 'root',
               data: ({ root, output }) => ({
                 target: undefined,
-                update: { ...root, requestLink: output, requestError: null },
+                update:
+                  output === null
+                    ? root
+                    : { ...root, publicUrl: output.publicUrl, secrets: output.secrets },
+              }),
+            },
+          },
+        },
+      },
+    },
+    Action: {
+      initial: { target: 'Action.Idle' },
+      states: {
+        Idle: {
+          on: {
+            Remove: {
+              target: 'Action.Removing',
+              data: ({ event }) => ({ name: event.name }),
+            },
+          },
+        },
+        Removing: {
+          invoke: {
+            src: 'removeSecret',
+            input: ({ state }) => state.name,
+            onDone: {
+              target: 'Action.Idle',
+              update: 'root',
+              data: ({ root, output }) => ({
+                target: undefined,
+                update:
+                  output === null
+                    ? root
+                    : { ...root, publicUrl: output.publicUrl, secrets: output.secrets },
+              }),
+            },
+          },
+        },
+      },
+    },
+    Add: {
+      initial: { target: 'Add.Closed' },
+      states: {
+        Closed: {
+          on: {
+            OpenAdd: {
+              target: 'Add.Open',
+              data: () => ({ error: null }),
+            },
+          },
+        },
+        Open: {
+          on: {
+            CloseAdd: { target: 'Add.Closed' },
+            Save: {
+              target: 'Add.Saving',
+              data: ({ event }) => ({ name: event.name, value: event.value }),
+            },
+            RequestLink: {
+              target: 'Add.RequestingLink',
+              data: ({ event }) => ({ name: event.name }),
+            },
+          },
+        },
+        Saving: {
+          invoke: {
+            src: 'saveSecret',
+            input: ({ state }) => ({ name: state.name, value: state.value }),
+            onDone: {
+              target: 'Add.Closed',
+              update: 'root',
+              data: ({ root, output }) => ({
+                target: undefined,
+                update: { ...root, publicUrl: output.publicUrl, secrets: output.secrets },
               }),
             },
             onFailure: {
-              target: 'Request.Idle',
+              target: 'Add.Open',
+              data: ({ error }) => ({ error: error.message }),
+            },
+          },
+        },
+        RequestingLink: {
+          invoke: {
+            src: 'requestLink',
+            input: ({ state }) => state.name,
+            onDone: {
+              target: 'Add.Closed',
               update: 'root',
-              data: ({ root, error }) => ({
+              data: ({ root, output }) => ({
                 target: undefined,
-                update: { ...root, requestError: error.message },
+                update: { ...root, linkUrl: output.url },
               }),
+            },
+            onFailure: {
+              target: 'Add.Open',
+              data: ({ error }) => ({ error: error.message }),
             },
           },
         },

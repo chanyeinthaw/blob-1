@@ -262,7 +262,7 @@ step "Setting up the blob-1 command..."
 mkdir -p "$bin_dir" "$versions_dir"
 lock_file="${versions_dir}/.lock"
 # Publish staged version and register/repoint launcher under one exclusive
-# kernel flock shared with the Rust updater/launcher (works on Linux & macOS).
+# kernel flock across concurrent installers on Linux and macOS.
 publish_and_activate_cmd='
 set -eu
 if [ -f "$6" ]; then

@@ -1,7 +1,7 @@
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
+
+import { GeneralPage } from '~/features/general/GeneralPage'
 
 export const Route = createFileRoute('/settings/general')({
-  beforeLoad: () => {
-    throw redirect({ to: '/settings/bots/$botId/general', params: { botId: 'default' } })
-  },
+  component: GeneralPage,
 })

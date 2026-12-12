@@ -1,12 +1,15 @@
-import { Api } from '@blob-1/client/api'
-import { Effect } from 'effect'
+import { request } from '@blob-1/client/api'
 import { Atom } from 'effect/reactivity'
 
-import { AppRuntime, botScopeFromInstanceKey } from '~/lib/runtime'
+import { AppRuntime } from '~/lib/runtime'
 
-/** Loads and caches a bot's timezone, scheduled jobs, check-ins, and watches. */
-export const schedulesPageAtomFor = Atom.family((instanceKey: string) =>
-  AppRuntime.atom(
-    Effect.flatMap(Api, api => api.request('schedule.get', botScopeFromInstanceKey(instanceKey))),
-  ).pipe(Atom.keepAlive),
-)
+/** Loads and caches schedules, watches, check-in config, and timezone across tab switches. */
+export const schedulesPageAtom = AppRuntime.atom(request('schedules.get', {})).pipe(Atom.keepAlive)
+
+/** Loads calendar occurrences for a visible `[from, to]` UTC range. */
+export const occurrencesAtomFor = Atom.family((key: string) => {
+  const [fromStr, toStr] = key.split(':')
+  return AppRuntime.atom(
+    request('schedules.occurrences', { from: Number(fromStr), to: Number(toStr) }),
+  ).pipe(Atom.keepAlive)
+})

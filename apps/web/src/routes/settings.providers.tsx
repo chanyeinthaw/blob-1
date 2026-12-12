@@ -1,7 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router'
 
-import { ProvidersPage } from '~/features/providers/ProvidersPage'
+import { ModelsPage } from '~/features/models/ModelsPage'
 
 export const Route = createFileRoute('/settings/providers')({
-  component: ProvidersPage,
+  component: ProvidersRoute,
 })
+
+function ProvidersRoute() {
+  return <ModelsPage initialTab="providers" />
+}

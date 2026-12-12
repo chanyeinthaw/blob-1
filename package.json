@@ -3,20 +3,22 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "prepare": "vp config --no-agent",
+    "prepare": "effect-tsgo patch --typescript && vp config --no-agent",
     "dev": "vp run --filter @blob-1/web dev",
-    "build": "vp run --filter @blob-1/web build",
+    "build": "vp run -r build",
     "typecheck": "vp run -r typecheck",
     "lint": "vp lint --deny-warnings --report-unused-disable-directives",
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
-    "check": "vp fmt --check && vp lint --deny-warnings --report-unused-disable-directives && vp run -r typecheck"
+    "check": "vp fmt --check && vp lint --deny-warnings --report-unused-disable-directives && vp run -r typecheck",
+    "core": "pnpm --filter @blob-1/core start"
   },
   "devDependencies": {
     "@effect/tsgo": "catalog:",
     "@oxlint/plugins": "catalog:",
     "@types/node": "catalog:",
     "effect": "catalog:",
+    "typescript": "catalog:",
     "vite-plus": "catalog:"
   },
   "packageManager": "pnpm@12.6.0"
