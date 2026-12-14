@@ -11,7 +11,8 @@
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
     "check": "vp fmt --check && vp lint --deny-warnings --report-unused-disable-directives && vp run -r typecheck",
-    "core": "pnpm --filter @blob-1/core start"
+    "server": "pnpm --filter @blob-1/server start",
+    "core": "pnpm server"
   },
   "devDependencies": {
     "@effect/tsgo": "catalog:",

@@ -1,0 +1,30 @@
+{
+  "name": "@blob-1/harness",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/chat.ts"
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "dependencies": {
+    "@blob-1/automation": "workspace:*",
+    "@blob-1/contracts": "workspace:*",
+    "@blob-1/environment": "workspace:*",
+    "@blob-1/extensions": "workspace:*",
+    "@blob-1/llm": "workspace:*",
+    "@blob-1/mcp": "workspace:*",
+    "@blob-1/memory": "workspace:*",
+    "@blob-1/messenger": "workspace:*",
+    "@blob-1/secrets": "workspace:*",
+    "@blob-1/shared": "workspace:*",
+    "@blob-1/skills": "workspace:*",
+    "@blob-1/storage": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "catalog:",
+    "@types/bun": "catalog:"
+  }
+}

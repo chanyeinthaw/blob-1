@@ -1,0 +1,29 @@
+{
+  "name": "@blob-1/messenger",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./registry": "./src/registry.ts",
+    ".": "./src/index.ts",
+    "./images": "./src/images.ts",
+    "./miniAppHost": "./src/miniAppHost.ts",
+    "./web": "./src/web.ts",
+    "./workspace": "./src/workspace.ts"
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "dependencies": {
+    "@blob-1/contracts": "workspace:*",
+    "@blob-1/llm": "workspace:*",
+    "@blob-1/memory": "workspace:*",
+    "@blob-1/secrets": "workspace:*",
+    "@blob-1/shared": "workspace:*",
+    "@blob-1/storage": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "catalog:",
+    "@types/bun": "catalog:"
+  }
+}

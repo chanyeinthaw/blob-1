@@ -1,5 +1,6 @@
 import { workspaceRequests } from './workspace.ts'
 export * from './workspace.ts'
+export * from './messenger.ts'
 import { Schema } from 'effect'
 import { miniAppRequests } from './miniApps.ts'
 import { chatRequests } from './chat.ts'

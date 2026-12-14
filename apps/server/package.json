@@ -1,0 +1,35 @@
+{
+  "name": "@blob-1/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun --no-env-file src/main.ts",
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "dependencies": {
+    "@blob-1/automation": "workspace:*",
+    "@blob-1/backup": "workspace:*",
+    "@blob-1/contracts": "workspace:*",
+    "@blob-1/environment": "workspace:*",
+    "@blob-1/extensions": "workspace:*",
+    "@blob-1/harness": "workspace:*",
+    "@blob-1/llm": "workspace:*",
+    "@blob-1/mcp": "workspace:*",
+    "@blob-1/memory": "workspace:*",
+    "@blob-1/messenger": "workspace:*",
+    "@blob-1/secrets": "workspace:*",
+    "@blob-1/shared": "workspace:*",
+    "@blob-1/skills": "workspace:*",
+    "@blob-1/storage": "workspace:*",
+    "@effect/platform-bun": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "catalog:",
+    "@types/bun": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "bun": ">=1.4.2"
+  }
+}

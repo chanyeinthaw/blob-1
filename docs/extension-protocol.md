@@ -211,6 +211,49 @@ Reply with a `response` frame (`30s` timeout):
 - Hop-by-hop headers (`connection`, `transfer-encoding`, `keep-alive`, `content-length`) are stripped by core.
 - Both request and response bodies are capped at `1 MiB` (`1048576` bytes).
 
+### Messenger routing
+
+After each welcome, send `{"type":"messenger.register","id":"r1"}`. The authenticated extension ID is the messenger name. Core reserves `web`. Registration lasts until disconnect or `messenger.unregister`. Home delivery is independent.
+
+Apply platform access rules and ignore your own messages before submitting a conversation message. Send structured fields and plain text. Core escapes the XML and assigns tokens.
+
+```json
+{"type":"messenger.receive","id":"r2","place":{"channel":"42","thread":"7","dm":false},"message":"812","author":{"id":"23","name":"Chan","bot":false},"where":"Team / General","text":"How did the build go?"}
+```
+
+Use native string IDs. Omit thread or use null outside a thread. Optional fields include `inline`, `unaddressed`, `attachments` (name, url, optional content_type and size), `quote` (author, message, text, optional attachments) and `missed` (quotes with date strings). Core acknowledges queueing with `{"queued":true,"to":"d5"}`. At memory admission the message gets its own reply token, for example `<message messenger="discord" reply="m12" to="d5" ...>`.
+
+Core resolves `send(reply="m12")` to the original native message ID. A plain `send(to="d5")` uses the same place with `reply: null`. Both routes survive reconnects. Only the registered messenger receives the request.
+
+```json
+{"type":"messenger.send","id":"c_123","place":{"channel":"42","thread":"7","dm":false},"reply":"812","inline":false,"text":"The build passed."}
+```
+
+Deliver the text to the platform and respond with the same request ID within 30 seconds. Return an error on delivery failure. Core rejects unavailable destinations. Messages are limited to 300 characters and UI stays in web chat.
+
+### Messenger lookups
+
+The `@blob-1/extensions/protocol` export includes the TypeScript messenger contract and wire schemas. Implement the five read-only requests below alongside `messenger.send`. Use the regular response envelope with the request ID. Return an error when unsupported or unauthorized. Apply the same platform permissions to lookup results as to incoming messages.
+
+| Core request | Fields | Response result |
+|---|---|---|
+| `messenger.message` | `link` alone or `place` and native `message` ID | One message |
+| `messenger.history` | `place`, optional native `before` ID, `limit` | Earlier messages, oldest first |
+| `messenger.search` | `place`, `query`, `limit` | Matching messages |
+| `messenger.participants` | `place`, optional `query` | People with string `id`, `name`, optional boolean `bot` |
+| `messenger.channels` | Optional `server` and `query` | Visible channels and threads |
+
+A message contains string `message`, `date` and `text`, an `author` person and optional `attachments` as in inbound messages. Limits default to 20 and range from 1 to 50. For search and participants, null `place` means the whole messenger.
+
+Core resolves a d-token to the native place. When the task asks for the parent channel, core clears the thread ID. To handle links, declare exact URL origins in the registration, for example `{"type":"messenger.register","id":"r1","origins":["https://discord.com","discord://-"]}`. For a URL lookup the extension receives the original URL as a string in `place` or `link`. Core rejects unknown and ambiguous origins.
+
+Each channel has string `id`, `name`, `server`, `guild_id`, `url`, and boolean `thread`. Include a native `place` so core can supply a reusable d-token to the task.
+
+```json
+{"type":"messenger.history","id":"c_42","place":{"channel":"42","thread":"7","dm":false},"limit":20}
+{"type":"response","id":"c_42","ok":true,"result":[{"message":"812","date":"2026-12-14T08:15:00Z","author":{"id":"23","name":"Chan"},"text":"How did the build go?"}]}
+```
+
 ### Home destinations
 
 Web chat always receives home updates. A connected extension can also forward them to a channel it manages. After each welcome, once the destination is configured, send `{"type":"home.register","id":"h1"}`. The result is `{"registered":true}`. Registration is idempotent and ends on disconnect or `home.unregister` (result `{"registered":false}`).
@@ -309,25 +352,25 @@ The result contains a `functions` array of descriptors with their `extension` ID
 
 The caller receives the function result directly in the response’s `result`. Arguments default to an empty object. The optional timeout is in seconds and stays outside the arguments. Offline extensions and invalid calls return errors. The agent equivalent is `extension(action="call", id="time", name="total", arguments={"week":4})`.
 
-### `agent.wake` and `agent.steer`
+### `event.emit`
 
-Queues a durable pending event in SQLite and wakes the agent loop immediately.
+Queues a durable event in SQLite. Core wakes an idle agent or delivers it to the active turn.
 
 ```json
 {
-  "type": "agent.wake",
+  "type": "event.emit",
   "id": "2",
-  "name": "mention",
-  "text": "User Alice mentioned you in #general: ...",
+  "name": "build_finished",
+  "text": "Build 42 passed.",
   "for": "optional-reply-token"
 }
 ```
 
 - `text` (required): event payload delivered to the agent.
-- `name` (optional): event name (defaults to `"wake"` or `"steer"`).
+- `name` (optional): event name (defaults to `"event"`).
 - `for` (optional): originating reply token to correlate the turn.
 - Result: `{ "event_id": 42 }`.
-- Rate limit: `30` wake/steer events per `60s` sliding window per connection.
+- Rate limit: `30` events per `60s` sliding window per connection.
 
 ### `inbox.push`
 
@@ -447,7 +490,7 @@ Both use core's configured models and encrypted provider keys; token usage is re
 
 | Limit | Value |
 |---|---|
-| `agent.wake` / `agent.steer` rate limit | `30` per `60s` per extension connection |
+| `event.emit` rate limit | `30` per `60s` per extension connection |
 | `tool.call` timeout | `300s` default; model can override per call via `timeout` (up to `86400s`); sends `tool.cancel` on timeout or stop |
 | `function.call` timeout | `300s` default, positive up to `86400s`, sends `function.cancel` on timeout or interruption |
 | `http.request` proxy timeout | `30s` |

@@ -1,14 +1,22 @@
 # AGENTS.md
 
-Bun + TypeScript + Effect core in `apps/core` with React workspace tabs and chat in `apps/web`. Shared contracts live in `packages/contracts` and the dashboard client in `packages/client`.
+`apps/server` assembles the Bun + TypeScript + Effect backend from domain packages. React workspace tabs and chat live in `apps/web`. Shared contracts live in `packages/contracts` and the dashboard client in `packages/client`.
 
 ## Commands
 
 - Use the Bun version in `.bun-version` for core and Node.js 26 for pnpm and Vite+. Install and check with `pnpm install` and `pnpm check`.
-- Run `pnpm build` to build the dashboard and package `apps/core/dist/blob-1` for the current OS and architecture. The executable includes the full Bun CLI, the dashboard, the SQL schema, and the built-in skills and extension protocol. In agent shell commands, use `BUN_BE_BUN=1 "$BLOB_EXECUTABLE"` for Bun. Keep this variable scoped to the command.
+- Run `pnpm build` to build the dashboard and package `apps/server/dist/blob-1` for the current OS and architecture. The executable includes the full Bun CLI, the dashboard, the SQL schema, and the built-in skills and extension protocol. In agent shell commands, use `BUN_BE_BUN=1 "$BLOB_EXECUTABLE"` for Bun. Keep this variable scoped to the command.
 - Releases archive only `blob-1` at the root of the platform tarball.
-- Run the core with `pnpm core serve`. Use an isolated `--data-dir` and `--skills-dir` for development checks.
+- Run the server with `pnpm server serve` (`pnpm core serve` remains an alias). Use an isolated `--data-dir` and `--skills-dir` for development checks.
 - Run the web development server with `pnpm dev`.
+
+## Backend packages
+
+- Keep the CLI, service setup, HTTP endpoints, RPC bindings and Effect composition in `apps/server`. Domain packages depend on public package exports and never import from apps.
+- Keep SQL, storage contracts and SQLite implementations together in `packages/storage`. Keep memory tree logic and task checkpoints in `packages/memory`.
+- The harness consumes Effect services. Wire concrete layers in the server. `packages/environment` owns execution and `packages/llm` owns generation.
+- Web and extension messengers share the registry in `packages/messenger`. Import wire schemas from `@blob-1/extensions/protocol` without loading the extension runtime.
+- Keep backend compiler settings in `tsconfig.backend.json` and package-specific settings in the package tsconfig.
 
 ## Core conventions
 
@@ -19,6 +27,6 @@ Bun + TypeScript + Effect core in `apps/core` with React workspace tabs and chat
 
 - Render built-in and OpenUI surfaces from chat. Keep OpenUI content in web_surfaces and out of agent memory.
 
-- Keep dashboard payloads and RPCs together in the feature files under `packages/contracts/src`. Compose the request registry in `protocol.ts` and bind handlers with `rpc` in the core.
+- Keep dashboard payloads and RPCs together in the feature files under `packages/contracts/src`. Compose the request registry in `protocol.ts` and bind handlers with `rpc` in `apps/server/src/runtime.ts`.
 - Routes in `apps/web/src/routes` stay thin; features live in `apps/web/src/features/<feature>` with `<name>Machine.ts` (React-free effect-machine) and `<name>State.ts`.
 - Components are named functions with a named props interface. No native `title` tooltips; use `Tooltip`.

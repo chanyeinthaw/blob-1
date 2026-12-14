@@ -1,3 +1,5 @@
+disallowWorkspaceCycles: true
+
 packages:
   - apps/*
   - packages/*

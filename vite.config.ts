@@ -122,8 +122,29 @@ export default defineConfig({
     },
     overrides: [
       {
-        files: ['apps/core/**/*.ts'],
+        files: [
+          'apps/server/**/*.ts',
+          'packages/{automation,backup,environment,extensions,harness,llm,mcp,memory,messenger,secrets,shared,skills,storage}/src/**/*.ts',
+        ],
         rules: {
+          'no-restricted-imports': [
+            'error',
+            {
+              patterns: [
+                {
+                  group: [
+                    '**/apps/**',
+                    '**/packages/*/src/**',
+                    '@blob-1/*/src/**',
+                    '../../*/src/**',
+                    '../../../*/src/**',
+                    '@blob-1/server',
+                  ],
+                  message: 'Use public workspace package exports.',
+                },
+              ],
+            },
+          ],
           'typescript/consistent-type-assertions': ['error', { assertionStyle: 'as' }],
           'typescript/no-extraneous-class': 'error',
           complexity: ['error', { max: 10 }],

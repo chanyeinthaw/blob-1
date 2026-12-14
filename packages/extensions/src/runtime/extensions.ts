@@ -1,0 +1,165 @@
+import type { RequestPayload } from '@blob-1/contracts'
+import { Context, Duration, Effect, FiberMap, Path, Schedule, Stream } from 'effect'
+import { closeAppPanels } from '@blob-1/messenger/workspace'
+import { miniAppOperations } from '../capabilities/apps.ts'
+import { ChildProcess } from 'effect/process'
+import { ExtensionStore } from '@blob-1/storage/extensions'
+import { connections } from '../transports/connections.ts'
+import { openThread } from '../transports/thread.ts'
+import { readExtension, mint, register, view } from './store.ts'
+import { Changes, Settings, changed, problem, ok } from '@blob-1/shared'
+import { json, stringList } from '@blob-1/shared/encoding'
+import { dynamic, notifyHome, proxy } from './calls.ts'
+import { availability } from './dispatcher.ts'
+
+export const extensions = Effect.gen(function* () {
+  const processes = yield* FiberMap.make<string>()
+  const { registry, peers, close, session, connect, functions } = yield* connections
+  const logs = new Map<string, string[]>()
+  const db = yield* ExtensionStore
+  const settings = yield* Settings
+  const path = yield* Path.Path
+  const changes = yield* Changes
+  const start = Effect.fn('Extension.start')(function* (id: string) {
+    const row = yield* readExtension(id)
+    if (row.kind === 'remote') return yield* problem('Remote extensions run on their own host')
+    yield* FiberMap.remove(processes, id)
+    yield* db.enable(id)
+    if (row.kind === 'ui') return ok
+    const args = yield* stringList(row.args)
+    const cwd = path.resolve(settings.workspace, row.cwd ?? '.')
+    const log = (line: string) => logs.set(id, [...(logs.get(id) ?? []), line].slice(-200))
+    const run = Effect.scoped(
+      Effect.gen(function* () {
+        if (row.kind === 'thread')
+          return yield* session(yield* readExtension(id), yield* openThread(id, log))
+        if (!row.command) return yield* problem('Missing local command')
+        const key = yield* mint(id)
+        const proc = yield* ChildProcess.make(row.command, [...args], {
+          cwd,
+          extendEnv: true,
+          env: {
+            BLOB_1_APP_KEY: undefined,
+            BLOB_EXTENSION_ID: id,
+            BLOB_EXTENSION_URL: settings.extensionUrl,
+            BLOB_EXTENSION_TOKEN: key.token,
+          },
+        })
+        yield* proc.all.pipe(
+          Stream.decodeText(),
+          Stream.splitLines,
+          Stream.runForEach(line =>
+            Effect.sync(() => {
+              log(line)
+            }),
+          ),
+        )
+        log('exit ' + (yield* proc.exitCode))
+      }),
+    )
+    const attempt = run.pipe(
+      Effect.catch(e =>
+        Effect.sync(() => {
+          log(e.message)
+        }),
+      ),
+    )
+    const backoff = Schedule.exponential('1 second').pipe(
+      Schedule.modifyDelay(({ duration }) =>
+        Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+      ),
+    )
+    yield* FiberMap.run(
+      processes,
+      id,
+      (row.auto_restart ? attempt.pipe(Effect.repeat(backoff)) : attempt).pipe(
+        Effect.ensuring(changed('extensions')),
+      ),
+    )
+    return ok
+  })
+  const stop = Effect.fn('Extension.stop')(function* (id: string) {
+    if ((yield* readExtension(id)).kind === 'remote')
+      return yield* problem('Remote extensions run on their own host')
+    yield* db.disable(id)
+    yield* closeAppPanels(id)
+    yield* FiberMap.remove(processes, id)
+    yield* close(id)
+    return ok
+  })
+  const list = Effect.fn('Extensions.list')(function* (icons = false) {
+    const rows = yield* db.list()
+    return {
+      publicUrl: settings.publicUrl,
+      extensions: yield* Effect.forEach(rows, row =>
+        view(row, peers.get(row.id), FiberMap.hasUnsafe(processes, row.id), icons),
+      ),
+    }
+  })
+  const update = Effect.gen(function* () {
+    for (const peer of peers.values()) {
+      if (!peer.declared.length) continue
+      const state = yield* availability(
+        peer,
+        yield* stringList((yield* readExtension(peer.id)).allowed_secrets),
+      )
+      yield* peer.send({ type: 'secrets.updated', ...state }).pipe(Effect.ignore)
+    }
+    yield* changed('extensions')
+  })
+  yield* Stream.fromPubSub(changes).pipe(
+    Stream.filter(t => t === 'secrets'),
+    Stream.runForEach(() => update.pipe(Effect.catch(Effect.logError))),
+    Effect.forkScoped,
+  )
+  const operations = {
+    ...miniAppOperations(functions),
+    list: (p: RequestPayload<'extensions.list'>) => list(p.icons),
+    register: (p: RequestPayload<'extensions.register'>) =>
+      register(p).pipe(Effect.tap(() => (p.kind !== 'remote' ? start(p.id) : Effect.void))),
+    start: (p: RequestPayload<'extensions.start'>) => start(p.id),
+    stop: (p: RequestPayload<'extensions.stop'>) => stop(p.id),
+    restart: (p: RequestPayload<'extensions.restart'>) =>
+      stop(p.id).pipe(Effect.andThen(start(p.id))),
+    logs: (p: RequestPayload<'extensions.logs'>) =>
+      Effect.succeed({ lines: (logs.get(p.id) ?? []).slice(-(p.lines ?? 80)) }),
+    remove: Effect.fn('Extensions.remove')(function* (p: RequestPayload<'extensions.remove'>) {
+      yield* FiberMap.remove(processes, p.id)
+      yield* close(p.id)
+      logs.delete(p.id)
+      yield* db.remove(p.id)
+      yield* closeAppPanels(p.id)
+      return ok
+    }),
+    setSecrets: Effect.fn('Extensions.setSecrets')(function* (
+      p: RequestPayload<'extensions.setSecrets'>,
+    ) {
+      yield* db.setSecrets(yield* json(p.secrets), p.id)
+      yield* update
+      return ok
+    }),
+    setHttp: (p: RequestPayload<'extensions.setHttp'>) =>
+      db.setHttp(Number(p.enabled), p.id).pipe(Effect.as(ok)),
+    rotateToken: (p: RequestPayload<'extensions.rotateToken'>) =>
+      mint(p.id).pipe(Effect.tap(() => close(p.id))),
+  }
+  const startup = Effect.gen(function* () {
+    for (const { id } of yield* db.startup()) yield* start(id)
+  })
+  return {
+    operations,
+    functions,
+    connect,
+    registry,
+    notifyHome: (message: number, text: string) => notifyHome(peers, message, text),
+    proxy: (url: URL) => proxy(peers, url),
+    dynamic: (scope: 'chat' | 'task') => dynamic(peers, scope),
+    startup,
+    list: list(),
+  }
+})
+
+export class Extensions extends Context.Service<
+  Extensions,
+  Pick<Effect.Success<typeof extensions>, 'functions' | 'list' | 'notifyHome' | 'dynamic'>
+>()('@blob-1/extensions/runtime/extensions') {}

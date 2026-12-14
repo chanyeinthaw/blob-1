@@ -111,11 +111,11 @@ jobs:
       - run: pnpm check
       - name: Build release
         run: |
-          printf "export const version = '%s'\n" "$BLOB_1_VERSION" > apps/core/src/version.ts
+          printf "export const version = '%s'\n" "$BLOB_1_VERSION" > packages/shared/src/version.ts
           pnpm build
-          test "$(apps/core/dist/blob-1 --version)" = "blob-1 v${BLOB_1_VERSION}"
-          test "$(BUN_BE_BUN=1 apps/core/dist/blob-1 --version)" = "$(bun --version)"
-          tar -czf "blob-1-${BLOB_1_VERSION}-${{ matrix.platform }}.tar.gz" -C apps/core/dist blob-1
+          test "$(apps/server/dist/blob-1 --version)" = "blob-1 v${BLOB_1_VERSION}"
+          test "$(BUN_BE_BUN=1 apps/server/dist/blob-1 --version)" = "$(bun --version)"
+          tar -czf "blob-1-${BLOB_1_VERSION}-${{ matrix.platform }}.tar.gz" -C apps/server/dist blob-1
 
       - uses: actions/upload-artifact@v4
         with:

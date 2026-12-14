@@ -1,0 +1,23 @@
+{
+  "name": "@blob-1/mcp",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/mcp.ts",
+    "./oauth": "./src/oauth.ts"
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "dependencies": {
+    "@blob-1/contracts": "workspace:*",
+    "@blob-1/secrets": "workspace:*",
+    "@blob-1/shared": "workspace:*",
+    "@blob-1/storage": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "catalog:",
+    "@types/bun": "catalog:"
+  }
+}
