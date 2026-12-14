@@ -77,7 +77,7 @@ export const receiveWebMessage = Effect.fn('WebMessenger.receive')(function* (
   if (!(yield* slots).main) return yield* problem('Configure a main model first')
   const images = p.images ?? []
   yield* validateImages(images)
-  const message = String(yield* webMessage(p.text, false, undefined, undefined, images))
+  const message = String(yield* webMessage(p.text, false, undefined, images))
   const place = { channel: 'web', thread: null, dm: true }
   const to = yield* destination('web', place)
   const meta = {

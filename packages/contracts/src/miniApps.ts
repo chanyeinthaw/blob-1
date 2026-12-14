@@ -10,6 +10,12 @@ export const MiniApp = Schema.Struct({
 })
 export type MiniApp = typeof MiniApp.Type
 
+export const MiniAppPage = Schema.Struct({
+  title: Schema.optional(Schema.NonEmptyString),
+  entry: Schema.NonEmptyString,
+  icon: Schema.optional(Schema.NonEmptyString),
+  iconBackground: MiniApp.fields.iconBackground,
+})
 export const MiniAppSurface = Schema.Struct({
   component: Schema.Literal('MiniApp'),
   id: Schema.NonEmptyString,

@@ -1,26 +1,10 @@
-import { ExtensionManifest } from '../protocol/index.ts'
-import { Effect, FileSystem, Path, Schema } from 'effect'
+import { Effect, FileSystem, Path } from 'effect'
 import { Base64 } from 'effect/encoding'
 import type { MiniAppSurface } from '@blob-1/contracts'
-import { Settings, problem } from '@blob-1/shared'
+import { problem } from '@blob-1/shared'
 import { safePath } from '@blob-1/shared/archive'
-
-const manifest = Schema.decodeUnknownEffect(Schema.fromJsonString(ExtensionManifest))
-const directory = Effect.fn('MiniApps.directory')(function* (id: string) {
-  if (!/^[a-z0-9-]{1,64}$/.test(id)) return yield* problem('Invalid extension ID')
-  const path = yield* Path.Path
-  return path.join((yield* Settings).dataDir, 'extensions', id)
-})
-export const readManifest = Effect.fn('MiniApps.manifest')(function* (id: string) {
-  const fs = yield* FileSystem.FileSystem
-  const path = yield* Path.Path
-  const dir = yield* directory(id)
-  const file = path.join(dir, 'manifest.json')
-  if (!(yield* fs.exists(file))) return { dir, ui: undefined, name: undefined }
-  const meta = yield* manifest(yield* fs.readFileString(file))
-  if (meta.id !== id) return yield* problem('Extension manifest ID does not match ' + id)
-  return { dir, ui: meta.ui, name: meta.name, version: meta.version }
-})
+import { WorkspaceStore } from '@blob-1/storage/workspace'
+import { MiniAppHost, type MiniAppBundle } from './miniAppHost.ts'
 const uiFile = Effect.fn('MiniApps.file')(function* (dir: string, name: string) {
   if (!safePath(name) || !name.startsWith('ui/') || name.includes('\\'))
     return yield* problem('Expected a file under ui/')
@@ -40,7 +24,7 @@ const asset = Effect.fn('MiniApps.asset')(function* (dir: string, name: string) 
   return 'data:' + mime + ';base64,' + Base64.encode(yield* fs.readFile(file))
 })
 export const miniApp = Effect.fn('MiniApps.describe')(function* (
-  { ui, dir }: Effect.Success<ReturnType<typeof readManifest>>,
+  { ui, dir }: MiniAppBundle,
   name: string,
   icons = true,
 ) {
@@ -51,18 +35,18 @@ export const miniApp = Effect.fn('MiniApps.describe')(function* (
   return { title: ui.title ?? name, icon, iconBackground: ui.iconBackground }
 })
 export const appEntry = Effect.fn('MiniApps.entry')(function* (id: string) {
-  const { ui, dir } = yield* readManifest(id)
+  const { ui, dir, name } = yield* (yield* MiniAppHost).load(id)
   if (!ui) return yield* problem('Mini App unavailable: ' + id)
-  return { item: ui, dir }
+  return { item: ui, dir, name }
 })
-export const describeApp = Effect.fn('MiniApps.describeApp')(function* (
-  ui: MiniAppSurface,
-  name: string,
-) {
-  const { item } = yield* appEntry(ui.id)
+export const resolveMiniApp = Effect.fn('MiniApps.resolve')(function* (ui: MiniAppSurface) {
+  const { item, name } = yield* appEntry(ui.id)
   return { ...ui, title: item.title ?? name }
 })
-
+export const chatWindow = Effect.fn('MiniApps.chatWindow')(function* (id: string) {
+  const [window] = yield* (yield* WorkspaceStore).chatWindow(id)
+  return window
+})
 function rewrite(html: string, resolve: (url: string) => string) {
   const rewriter = new HTMLRewriter()
   for (const [tag, attr] of [

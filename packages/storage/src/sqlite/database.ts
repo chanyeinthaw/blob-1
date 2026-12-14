@@ -5,6 +5,7 @@ import { ModelStoreLive } from './llm.ts'
 import { McpStoreLive } from './mcp.ts'
 import { MessengerStoreLive } from './messenger.ts'
 import { SecretStoreLive } from './secrets.ts'
+import { WorkspaceStoreLive } from './workspace.ts'
 import { SkillStoreLive } from './skills.ts'
 import { SessionStore } from '../sessions.ts'
 import { MemoryStore } from '../memory.ts'
@@ -98,4 +99,5 @@ export const sqliteLayer = (directory: string) =>
     MessengerStoreLive,
     SecretStoreLive,
     SkillStoreLive,
+    WorkspaceStoreLive,
   ).pipe(Layer.provideMerge(SqliteClient.layer({ filename: directory + '/agent.db' })))

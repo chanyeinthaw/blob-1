@@ -15,6 +15,7 @@
 - Keep the CLI, service setup, HTTP endpoints, RPC bindings and Effect composition in `apps/server`. Domain packages depend on public package exports and never import from apps.
 - Keep SQL, storage contracts and SQLite implementations together in `packages/storage`. Keep memory tree logic and task checkpoints in `packages/memory`.
 - The harness consumes Effect services. Wire concrete layers in the server. `packages/environment` owns execution and `packages/llm` owns generation.
+- Keep tab management, OpenUI surfaces and Mini App presentation in `packages/workspace`. The server provides `MiniAppHost` using the extension registry and manifest reader.
 - Web and extension messengers share the registry in `packages/messenger`. Import wire schemas from `@blob-1/extensions/protocol` without loading the extension runtime.
 - Keep backend compiler settings in `tsconfig.backend.json` and package-specific settings in the package tsconfig.
 

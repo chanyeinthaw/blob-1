@@ -1,7 +1,7 @@
 import type { RequestPayload } from '@blob-1/contracts'
 import { Context, Duration, Effect, FiberMap, Path, Schedule, Stream } from 'effect'
-import { closeAppPanels } from '@blob-1/messenger/workspace'
-import { miniAppOperations } from '../capabilities/apps.ts'
+import { closeAppPanels } from '@blob-1/workspace'
+export { loadMiniApp } from './store.ts'
 import { ChildProcess } from 'effect/process'
 import { ExtensionStore } from '@blob-1/storage/extensions'
 import { connections } from '../transports/connections.ts'
@@ -113,7 +113,6 @@ export const extensions = Effect.gen(function* () {
     Effect.forkScoped,
   )
   const operations = {
-    ...miniAppOperations(functions),
     list: (p: RequestPayload<'extensions.list'>) => list(p.icons),
     register: (p: RequestPayload<'extensions.register'>) =>
       register(p).pipe(Effect.tap(() => (p.kind !== 'remote' ? start(p.id) : Effect.void))),

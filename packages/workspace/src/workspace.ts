@@ -1,7 +1,7 @@
 import { Effect, Predicate, Schema } from 'effect'
-import { MessengerStore } from '@blob-1/storage/messenger'
+import { WorkspaceStore } from '@blob-1/storage/workspace'
 import { Surface, WorkspaceCommand, WorkspaceState, type Panel } from '@blob-1/contracts'
-import { MiniAppHost } from './miniAppHost.ts'
+import { resolveMiniApp } from './miniApps.ts'
 import { changed, problem } from '@blob-1/shared'
 import { json } from '@blob-1/shared/encoding'
 
@@ -11,7 +11,7 @@ const decodeSurface = Schema.decodeUnknownEffect(Schema.fromJsonString(Surface))
 const decodeCommand = Schema.decodeUnknownEffect(WorkspaceCommand)
 
 export const workspace = Effect.gen(function* () {
-  const db = yield* MessengerStore
+  const db = yield* WorkspaceStore
   const [row] = yield* db.workspace()
   if (!row) return initial
   const state = yield* decodeState(row.state)
@@ -42,14 +42,14 @@ const openPanel = Effect.fn('workspace.open')(function* (p: WorkspaceCommand) {
   let ui = p.ui
   const message = p.message ?? 0
   if (message) {
-    const db = yield* MessengerStore
+    const db = yield* WorkspaceStore
     const [row] = yield* db.descriptor(message)
     if (!row) return yield* problem('Unknown message UI')
     ui = yield* decodeSurface(row.descriptor)
   }
   if (!ui || (ui.component === 'OpenUI' && !message))
     return yield* problem('Supply a built-in, Mini App or message ID from send')
-  if (ui.component === 'MiniApp') ui = yield* (yield* MiniAppHost).resolve(ui)
+  if (ui.component === 'MiniApp') ui = yield* resolveMiniApp(ui)
   return { id: panelId(ui, message), ui, message }
 })
 
@@ -117,16 +117,16 @@ const mutate = Effect.fn('workspace.mutate')(function* (p: WorkspaceCommand) {
   return p.order ? yield* arrange(next, p) : next
 })
 const save = Effect.fn('workspace.save')(function* (state: WorkspaceState) {
-  const db = yield* MessengerStore
+  const db = yield* WorkspaceStore
   yield* db.saveWorkspace(yield* json(state))
   return state
 })
 export const applyWorkspace = Effect.fn('workspace.apply')(function* (p: WorkspaceCommand) {
-  const db = yield* MessengerStore
+  const db = yield* WorkspaceStore
   return yield* db.transaction(mutate(p).pipe(Effect.flatMap(save)))
 })
 export const closeAppPanels = Effect.fn('workspace.removeApp')(function* (id: string) {
-  const db = yield* MessengerStore
+  const db = yield* WorkspaceStore
   yield* db.transaction(
     Effect.gen(function* () {
       const state = yield* workspace
@@ -137,7 +137,7 @@ export const closeAppPanels = Effect.fn('workspace.removeApp')(function* (id: st
   yield* changed('workspace')
 })
 const update = Effect.fn('workspace.update')(function* (p: Schema.JsonObject) {
-  const db = yield* MessengerStore
+  const db = yield* WorkspaceStore
   const state = yield* workspace
   const panel = state.panels.find(item => item.id === p.id)
   if (panel?.ui.component !== 'OpenUI' || !Predicate.isString(p.content) || !p.content.trim())

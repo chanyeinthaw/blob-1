@@ -327,6 +327,9 @@ importers:
       '@blob-1/storage':
         specifier: workspace:*
         version: link:../../packages/storage
+      '@blob-1/workspace':
+        specifier: workspace:*
+        version: link:../../packages/workspace
       '@effect/platform-bun':
         specifier: 'catalog:'
         version: 4.1.0(effect@4.1.0)
@@ -571,6 +574,9 @@ importers:
       '@blob-1/storage':
         specifier: workspace:*
         version: link:../storage
+      '@blob-1/workspace':
+        specifier: workspace:*
+        version: link:../workspace
       '@effect/platform-bun':
         specifier: 'catalog:'
         version: 4.1.0(effect@4.1.0)
@@ -623,6 +629,9 @@ importers:
       '@blob-1/storage':
         specifier: workspace:*
         version: link:../storage
+      '@blob-1/workspace':
+        specifier: workspace:*
+        version: link:../workspace
       effect:
         specifier: 4.1.0
         version: 4.1.0
@@ -735,6 +744,9 @@ importers:
       '@blob-1/storage':
         specifier: workspace:*
         version: link:../storage
+      '@blob-1/workspace':
+        specifier: workspace:*
+        version: link:../workspace
       effect:
         specifier: 4.1.0
         version: 4.1.0
@@ -814,6 +826,28 @@ importers:
       '@effect/sql-sqlite-bun':
         specifier: 'catalog:'
         version: 4.1.0(effect@4.1.0)
+      effect:
+        specifier: 4.1.0
+        version: 4.1.0
+    devDependencies:
+      '@effect/tsgo':
+        specifier: 'catalog:'
+        version: 0.73.2
+      '@types/bun':
+        specifier: 'catalog:'
+        version: 1.4.2
+
+  packages/workspace:
+    dependencies:
+      '@blob-1/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@blob-1/shared':
+        specifier: workspace:*
+        version: link:../shared
+      '@blob-1/storage':
+        specifier: workspace:*
+        version: link:../storage
       effect:
         specifier: 4.1.0
         version: 4.1.0

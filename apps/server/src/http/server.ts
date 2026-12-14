@@ -1,5 +1,5 @@
-import { MiniAppHost } from '@blob-1/messenger/miniAppHost'
-import { resolveMiniApp } from '@blob-1/extensions/apps'
+import { MiniAppHost } from '@blob-1/workspace'
+import { loadMiniApp } from '@blob-1/extensions'
 import { problem, Changes, Settings, ok } from '@blob-1/shared'
 import { imageRoute } from '@blob-1/messenger/images'
 import { dashboardFile } from '../assets.ts'
@@ -189,11 +189,11 @@ const http = Effect.gen(function* () {
 })
 
 export const serve = Effect.gen(function* () {
-  const services = yield* Effect.context<Effect.Services<ReturnType<typeof resolveMiniApp>>>()
-  const resolve = (ui: Parameters<typeof resolveMiniApp>[0]) =>
-    resolveMiniApp(ui).pipe(
+  const services = yield* Effect.context<Effect.Services<ReturnType<typeof loadMiniApp>>>()
+  const load = (id: Parameters<typeof loadMiniApp>[0]) =>
+    loadMiniApp(id).pipe(
       Effect.provideContext(services),
       Effect.mapError(e => problem(e.message)),
     )
-  return yield* http.pipe(Effect.provideService(MiniAppHost, { resolve }))
+  return yield* http.pipe(Effect.provideService(MiniAppHost, { load }))
 })

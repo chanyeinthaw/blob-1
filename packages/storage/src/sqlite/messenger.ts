@@ -34,13 +34,6 @@ const repository = Effect.gen(function* () {
         id: number
       }>`insert into web_messages(bot,text,created_at) values(${bot},${text},${now}) returning id`,
     attachImages: (id: number, names: string) => sql`insert into web_images values(${id},${names})`,
-    attachSurface: (id: number, descriptor: string, content: string | null) =>
-      sql`insert into web_surfaces values(${id},${descriptor},${content})`,
-    surface: (include: number, id: number) =>
-      sql<{
-        content: string
-        descriptor: string
-      }>`select case when ${include} then content else '' end as content,descriptor from web_surfaces where message_id=${id} and content is not null`,
     history: (before: number, limit: number) =>
       sql<
         Omit<ChatMessage, 'bot' | 'ui'> & {
@@ -52,15 +45,6 @@ const repository = Effect.gen(function* () {
     search: (query: string, limit: number) =>
       sql`select * from web_messages where instr(lower(text),${query})>0 order by id desc limit ${limit}`,
     message: (id: number) => sql`select * from web_messages where id=${id}`,
-    workspace: () => sql<{ state: string }>`select state from live_workspace where id=1`,
-    descriptor: (message: number) =>
-      sql<{
-        descriptor: string
-      }>`select descriptor from web_surfaces where message_id=${message}`,
-    saveWorkspace: (state: string) =>
-      sql`insert or replace into live_workspace(id,state) values(1,${state})`,
-    updateSurface: (content: string, message: number) =>
-      sql`update web_surfaces set content=${content} where message_id=${message}`,
   }
 })
 export class MessengerStore extends Context.Service<

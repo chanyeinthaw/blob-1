@@ -1,4 +1,5 @@
-import { miniApp, readManifest } from '../capabilities/miniApps.ts'
+import { miniApp, chatWindow } from '@blob-1/workspace/miniApps'
+import { readManifest } from './manifest.ts'
 import { threadBundle } from '../transports/thread.ts'
 import { Effect } from 'effect'
 import { ExtensionStore, type ExtensionRow } from '@blob-1/storage/extensions'
@@ -62,11 +63,6 @@ const status = (extension: ExtensionRow, ready: boolean, connected: boolean, run
   if (running) return 'starting'
   return extension.kind === 'remote' ? 'offline' : 'stopped'
 }
-const chatWindow = Effect.fn('Extension.chatWindow')(function* (id: string) {
-  const db = yield* ExtensionStore
-  const [window] = yield* db.chatWindow(id)
-  return window
-})
 export const view = Effect.fn('Extension.view')(function* (
   row: ExtensionRow,
   peer: Peer | undefined,
@@ -108,4 +104,11 @@ export const view = Effect.fn('Extension.view')(function* (
     unauthorizedSecrets: state.unauthorized,
     tools: peer?.tools.map(t => t.name) ?? [],
   } satisfies ExtensionItem
+})
+
+export const loadMiniApp = Effect.fn('Extension.loadMiniApp')(function* (id: string) {
+  const row = yield* readExtension(id)
+  if (!row.enabled) return yield* problem('Extension stopped: ' + id)
+  const { dir, ui } = yield* readManifest(id)
+  return { dir, ui, name: row.name }
 })

@@ -1,8 +1,12 @@
-import { invokeSurface } from '@blob-1/extensions/apps'
-import { webHistory, surfaceContent } from '@blob-1/messenger/web'
+import {
+  invokeSurface,
+  miniAppOperations,
+  surfaceContent,
+  workspaceOperations,
+} from '@blob-1/workspace'
+import { webHistory } from '@blob-1/messenger/web'
 import { receiveWebMessage, MessengerRegistry } from '@blob-1/messenger'
 import { rpc } from './http/rpc.ts'
-import { workspaceOperations } from '@blob-1/messenger/workspace'
 import { chat } from '@blob-1/harness'
 import { Actions, problem } from '@blob-1/shared'
 import { Memory, openMemory } from '@blob-1/memory'
@@ -33,10 +37,11 @@ export const runtime = Effect.gen(function* () {
   const secrets = yield* secretOperations
   const models = yield* modelOperations
   const backup = yield* backups
+  const apps = miniAppOperations(extension.functions)
   const actions = [
-    rpc('extensions.page', extension.operations.page),
-    rpc('extensions.invoke', extension.operations.invoke),
-    rpc('extensions.reload', extension.operations.reload),
+    rpc('extensions.page', apps.page),
+    rpc('extensions.invoke', apps.invoke),
+    rpc('extensions.reload', apps.reload),
     rpc('extensions.list', extension.operations.list),
     rpc('extensions.register', extension.operations.register),
     rpc('extensions.start', extension.operations.start),

@@ -17,7 +17,8 @@
     "./mcp": "./src/sqlite/mcp.ts",
     "./messenger": "./src/sqlite/messenger.ts",
     "./secrets": "./src/sqlite/secrets.ts",
-    "./skills": "./src/sqlite/skills.ts"
+    "./skills": "./src/sqlite/skills.ts",
+    "./workspace": "./src/sqlite/workspace.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit"

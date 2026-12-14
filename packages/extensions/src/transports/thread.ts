@@ -1,7 +1,7 @@
 import { BunStream } from '@effect/platform-bun'
 import { Cause, Effect, FileSystem, Path, Queue, Schema, Stream } from 'effect'
 import * as NodeWorkerThreads from 'node:worker_threads'
-import { readManifest } from '../capabilities/miniApps.ts'
+import { readManifest } from '../runtime/manifest.ts'
 import { problem, type Problem } from '@blob-1/shared'
 
 export const threadBundle = Effect.fn('Thread.bundle')(function* (id: string) {

@@ -124,7 +124,7 @@ export default defineConfig({
       {
         files: [
           'apps/server/**/*.ts',
-          'packages/{automation,backup,environment,extensions,harness,llm,mcp,memory,messenger,secrets,shared,skills,storage}/src/**/*.ts',
+          'packages/{automation,backup,environment,extensions,harness,llm,mcp,memory,messenger,secrets,shared,skills,storage,workspace}/src/**/*.ts',
         ],
         rules: {
           'no-restricted-imports': [

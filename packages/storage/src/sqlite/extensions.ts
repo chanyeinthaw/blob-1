@@ -97,12 +97,6 @@ const repository = Effect.gen(function* () {
       now: number
     }) =>
       sql`insert into extensions(id,name,kind,command,args,cwd,token_hash,auto_restart,http_enabled,allowed_secrets,created_at) values(${id},${name},${kind},${command},${args},${cwd},${token},${autoRestart},${http},${secrets},${now})`,
-    chatWindow: (id: string) => sql<{
-      message: number
-      title: string
-    }>`select message_id as message, json_extract(descriptor,'$.title') as title
-    from web_surfaces where content is not null and json_extract(descriptor,'$.component')='OpenUI'
-    and json_extract(descriptor,'$.storage')=${id} order by message_id desc limit 1`,
     seen: (now: number, id: string) => sql`update extensions set last_seen=${now} where id=${id}`,
     byToken: (hash: Uint8Array) =>
       sql<ExtensionRow>`select * from extensions where enabled=1 and kind in ('local','remote') and token_hash=${hash}`,

@@ -17,7 +17,7 @@ import { securityRequests } from './security.ts'
 
 export { OkReply, EmptyPayload } from './shared.ts'
 export { Instructions, GeneralPayload } from './general.ts'
-export { MiniApp, MiniAppSurface, MiniAppCall } from './miniApps.ts'
+export { MiniAppPage, MiniApp, MiniAppSurface, MiniAppCall } from './miniApps.ts'
 export {
   maxChatImages,
   ChatImage,

@@ -4,7 +4,6 @@
   "type": "module",
   "exports": {
     ".": "./src/runtime/extensions.ts",
-    "./apps": "./src/capabilities/apps.ts",
     "./protocol": "./src/protocol/index.ts"
   },
   "scripts": {
@@ -17,6 +16,7 @@
     "@blob-1/secrets": "workspace:*",
     "@blob-1/shared": "workspace:*",
     "@blob-1/storage": "workspace:*",
+    "@blob-1/workspace": "workspace:*",
     "@effect/platform-bun": "catalog:",
     "effect": "catalog:"
   },

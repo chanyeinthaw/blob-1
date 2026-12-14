@@ -1,4 +1,4 @@
-import { MiniApp } from '@blob-1/contracts'
+import { MiniAppPage } from '@blob-1/contracts'
 import { Schema } from 'effect'
 export {
   type Messenger,
@@ -48,16 +48,10 @@ export const FunctionInvocation = Schema.Struct({
     Schema.Finite.check(Schema.isBetween({ minimum: 0, exclusiveMinimum: true, maximum: 86400 })),
   ),
 })
-const page = Schema.Struct({
-  title: Schema.optional(Schema.NonEmptyString),
-  entry: Schema.NonEmptyString,
-  icon: Schema.optional(Schema.NonEmptyString),
-  iconBackground: MiniApp.fields.iconBackground,
-})
 export const ExtensionManifest = Schema.Struct({
   id: Schema.NonEmptyString,
   version: Schema.NonEmptyString,
   protocol: Schema.Literal(1),
   name: Schema.optional(Schema.NonEmptyString),
-  ui: Schema.optional(page),
+  ui: Schema.optional(MiniAppPage),
 })
