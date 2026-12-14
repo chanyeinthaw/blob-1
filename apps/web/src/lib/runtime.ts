@@ -20,8 +20,8 @@ export const AppRuntime = Atom.runtime(AppLayer)
 
 export const MachineAtoms = AtomMachine.bind(AppRuntime)
 
-const changeCountFamily = Atom.family((topic: string) =>
-  AppRuntime.atom(
+const changeCountFamily = Atom.family((topic: string) => {
+  const counter = AppRuntime.atom(
     Stream.unwrap(
       Effect.map(Api, api =>
         api.changes.pipe(
@@ -33,7 +33,10 @@ const changeCountFamily = Atom.family((topic: string) =>
         ),
       ),
     ),
-  ).pipe(Atom.keepAlive),
-)
+  )
+  return topic.startsWith('app-kv:') || topic.startsWith('mini-app:')
+    ? counter
+    : Atom.keepAlive(counter)
+})
 
 export const changeCountAtom = (topic: string) => changeCountFamily(topic)

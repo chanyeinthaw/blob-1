@@ -37,7 +37,12 @@ const selectModel = Effect.fn('selectModel')(function* (slot: Slot, cacheKey?: s
     p.api === 'responses'
       ? OpenAiLanguageModel.layer({
           model,
-          config: { store: false, prompt_cache_key: cacheKey, reasoning: { effort } },
+          config: {
+            strictJsonSchema: false,
+            store: false,
+            prompt_cache_key: cacheKey,
+            reasoning: { effort },
+          },
         }).pipe(Layer.provide(OpenAiClient.layer(options)))
       : Compat.OpenAiLanguageModel.layer({ model, config: { reasoning_effort: effort } }).pipe(
           Layer.provide(

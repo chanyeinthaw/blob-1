@@ -12,7 +12,6 @@ export const GeneralPayload = Schema.Struct({
   timezone: Schema.String,
   autoRespond: Schema.Boolean,
   hasUtilityModel: Schema.Boolean,
-  webHome: Schema.Boolean,
 })
 export type GeneralPayload = typeof GeneralPayload.Type
 
@@ -25,5 +24,4 @@ export const generalRequests = {
     request: Schema.Struct({ enabled: Schema.Boolean }),
     reply: OkReply,
   },
-  'general.setWebHome': { request: Schema.Struct({ enabled: Schema.Boolean }), reply: OkReply },
 } as const

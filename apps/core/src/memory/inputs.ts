@@ -23,6 +23,7 @@ const metadata = Schema.Union([
   Schema.Struct({
     type: Schema.Literal('message'),
     messenger: Schema.String,
+    images: Schema.optional(Schema.Array(Schema.String)),
     author,
     to: Schema.Int,
     where: Schema.String,

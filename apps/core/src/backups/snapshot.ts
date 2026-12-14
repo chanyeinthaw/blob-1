@@ -15,12 +15,15 @@ export const checksum = Effect.fn('Backup.checksum')(function* (file: string) {
   yield* fs.stream(file).pipe(Stream.runForEach(chunk => Effect.sync(() => hash.update(chunk))))
   return hash.digest('hex')
 })
-const extensionFiles = Effect.fn('Backup.extensionFiles')(function* (directory: string) {
+const folderFiles = Effect.fn('Backup.folderFiles')(function* (
+  directory: string,
+  folderName: string,
+) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  const root = path.join(directory, 'extensions')
+  const root = path.join(directory, folderName)
   if (!(yield* fs.exists(root))) return Stream.empty
-  const pending = ['extensions']
+  const pending = [folderName]
   return Stream.fromEffectRepeat(
     Effect.gen(function* () {
       const folder = pending.pop()
@@ -65,7 +68,10 @@ export const snapshot = (directory: string) =>
       const entries = Stream.make(
         Tar.file('manifest.json', metadata, { mode: 0o600 }),
         Tar.fileStream('agent.db', size, fs.stream(file), { mode: 0o600 }),
-      ).pipe(Stream.concat(yield* extensionFiles(directory)))
+      ).pipe(
+        Stream.concat(yield* folderFiles(directory, 'extensions')),
+        Stream.concat(yield* folderFiles(directory, 'docs/images')),
+      )
       const encrypt = yield* seal(Redacted.value(pass))
       return entries.pipe(
         Stream.pipeThroughChannel(

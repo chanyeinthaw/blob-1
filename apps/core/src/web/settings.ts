@@ -14,12 +14,6 @@ export const settingsRoutes = Effect.gen(function* () {
     rpc('general.setAutoRespond', p =>
       sql`update settings set auto_respond=${Number(p.enabled)}`.pipe(Effect.as(ok)),
     ),
-    rpc('general.setWebHome', p =>
-      (p.enabled
-        ? sql`insert or replace into homes values('web','dm:owner')`
-        : sql`delete from homes where messenger='web'`
-      ).pipe(Effect.as(ok)),
-    ),
     rpc('general.setTimezone', p =>
       DateTime.zoneMakeNamedEffect(p.timezone).pipe(
         Effect.andThen(sql`insert or replace into clock values(1,${p.timezone})`),

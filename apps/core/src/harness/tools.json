@@ -1,7 +1,7 @@
 {
   "zoom": {
     "name": "zoom",
-    "description": "Open the line id+n of the view into the two lines of n/2 under it; n = 1 gives the message whole. With a task id, give that task's chat as stored, with older parts summarized if compacted. With an inbox id like i12, give that batch's full messages. A long text comes in pages from character at, saying where to go on.",
+    "description": "Open the line id+n of the view into the two lines of n/2 under it; n = 1 gives the message whole. With a task id, give that task's chat as stored, with older parts summarized if compacted. With an inbox id like i12, give that batch's full messages. Single-message zoom at offset zero also returns attached images. A long text comes in pages from character at, saying where to go on.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -144,13 +144,14 @@
   },
   "send": {
     "name": "send",
-    "description": "Send text to the owner in web chat. Supply the originating reply token or the destination.",
+    "description": "Send a message to the owner with at most 300 characters of text. Built-ins and Mini Apps open a tab. OpenUI defaults to inline, use display=\"tab\" to open it. Load workspace-ui for details.",
     "input_schema": {
       "type": "object",
       "properties": {
         "text": {
           "type": "string",
-          "description": "Message text for web chat"
+          "maxLength": 300,
+          "description": "Message text for web chat (at most 300 characters)"
         },
         "reply": {
           "type": "string",
@@ -158,10 +159,98 @@
         },
         "to": {
           "type": "string",
-          "description": "A d-token or home"
+          "description": "A d-token or home. Use home for untargeted check-in and scheduled updates. Include text for registered home extensions. Replies stay private to web chat."
+        },
+        "ui": {
+          "type": "object",
+          "required": ["component"],
+          "properties": {
+            "component": {
+              "type": "string",
+              "enum": [
+                "Providers",
+                "ModelCatalog",
+                "ModelRoles",
+                "General",
+                "Schedules",
+                "Skills",
+                "Secrets",
+                "Extensions",
+                "MCP",
+                "Backups",
+                "OpenUI",
+                "MiniApp",
+                "Launchpad"
+              ]
+            },
+            "enabled": {
+              "type": "boolean",
+              "description": "Filter ModelCatalog"
+            },
+            "title": {
+              "type": "string"
+            },
+            "display": {
+              "type": "string",
+              "enum": ["inline", "tab"]
+            },
+            "content": {
+              "type": "string",
+              "description": "OpenUI Lang"
+            },
+            "storage": {
+              "type": "string",
+              "description": "Shared App KV namespace for this OpenUI"
+            },
+            "id": {
+              "type": "string",
+              "description": "Mini App extension ID"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
         }
-      },
-      "required": ["text"]
+      }
+    }
+  },
+  "workspace": {
+    "name": "workspace",
+    "description": "Inspect and organize live tabs. Open a built-in, the Apps tab (Launchpad), Mini App or an earlier UI message. Reorder by tab IDs, update OpenUI content, focus or close a tab. Closing the last tab restores full-screen chat.",
+    "input_schema": {
+      "type": "object",
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["inspect", "open", "update", "focus", "reorder", "close"]
+        },
+        "id": {
+          "type": "string",
+          "description": "Tab ID from inspect"
+        },
+        "message": {
+          "type": "integer",
+          "description": "Message number from send"
+        },
+        "ui": {
+          "type": "object",
+          "description": "Built-in or MiniApp descriptor as in send",
+          "additionalProperties": true
+        },
+        "content": {
+          "type": "string",
+          "description": "Replacement OpenUI Lang for update"
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Tab IDs in order. Omitted tabs follow."
+        }
+      }
     }
   },
   "message": {
@@ -520,13 +609,13 @@
   },
   "settings": {
     "name": "settings",
-    "description": "Show or change the timezone, web home and auto-response settings.",
+    "description": "Show or change the timezone and auto-response settings.",
     "input_schema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "enum": ["show", "set_timezone", "set_home", "clear_home", "set_auto_respond"],
+          "enum": ["show", "set_timezone", "set_auto_respond"],
           "description": "What to do"
         },
         "timezone": {
@@ -653,7 +742,7 @@
   },
   "extension": {
     "name": "extension",
-    "description": "Manage extensions. Load extension-dev to develop or deploy one.",
+    "description": "Manage extensions and Mini Apps. Use functions to discover, call with id/name/arguments, open to launch an app, reload after UI updates. Load extension-dev to develop.",
     "input_schema": {
       "type": "object",
       "required": ["action"],
@@ -671,7 +760,11 @@
             "revoke_secret",
             "set_http",
             "rotate_token",
-            "remove"
+            "remove",
+            "functions",
+            "call",
+            "open",
+            "reload"
           ]
         },
         "id": {
@@ -682,7 +775,7 @@
         },
         "kind": {
           "type": "string",
-          "enum": ["local", "remote", "thread"]
+          "enum": ["local", "remote", "thread", "ui"]
         },
         "command": {
           "type": "string",
@@ -719,6 +812,18 @@
           "minimum": 1,
           "maximum": 500,
           "default": 80
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "timeout": {
+          "type": "number",
+          "description": "Function timeout in seconds"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true
         }
       }
     }
@@ -929,6 +1034,54 @@
         }
       },
       "required": ["server", "name"]
+    }
+  },
+  "kv": {
+    "name": "kv",
+    "description": "Shared app data. List namespaces, list entries by optional prefix, get/set/delete a key. Values are JSON. No secrets.",
+    "input_schema": {
+      "type": "object",
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["namespaces", "list", "get", "set", "delete"]
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "description": "Any JSON value for set",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array",
+              "items": {}
+            },
+            {
+              "type": "object",
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
     }
   }
 }

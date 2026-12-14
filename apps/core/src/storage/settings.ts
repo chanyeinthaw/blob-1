@@ -6,9 +6,8 @@ import type {
   UsageDayBucket,
   UsageModelBucket,
 } from '@blob-1/contracts'
+import identity from '../harness/prompts/identity.txt' with { type: 'text' }
 import { now, problem } from '../shared/services.ts'
-
-const defaultInstructions = '# Identity\n\nYou are Blob-1'
 
 export const timezone = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
@@ -17,7 +16,7 @@ export const timezone = Effect.gen(function* () {
 export const instructions = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const [row] = yield* sql<{ text: string }>`select text from instructions`
-  return { text: row?.text ?? defaultInstructions, isDefault: !row }
+  return { text: row?.text ?? identity.trimEnd(), isDefault: !row }
 })
 export const general = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
@@ -29,7 +28,6 @@ export const general = Effect.gen(function* () {
     hasUtilityModel:
       !!(yield* sql`select 1 from bot_models where bot_id='default' and utility_model is not null`)
         .length,
-    webHome: !!(yield* sql`select 1 from homes where messenger='web'`).length,
   }
 })
 export const usage = Effect.fn('usage')(function* (window = 7) {

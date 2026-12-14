@@ -1,7 +1,7 @@
-import { createFileRoute } from '@tanstack/react-router'
-
-import { ExtensionsPage } from '~/features/extensions/ExtensionsPage'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/settings/extensions')({
-  component: ExtensionsPage,
+  beforeLoad: () => {
+    throw redirect({ to: '/', search: { open: 'Extensions' }, replace: true })
+  },
 })

@@ -158,7 +158,15 @@ const addProvider = Effect.fn('Models.addProvider')(function* (draft: ProviderAd
   const api = yield* Api
   const notify = yield* Notify
   yield* api.request('providers.add', draft)
-  yield* notify.success(`Saved provider ${draft.id}`)
+  if (!draft.models?.length && draft.api !== 'decision') {
+    yield* api
+      .request('providers.refresh', { id: draft.id })
+      .pipe(
+        Effect.catch(error =>
+          notify.error('Saved provider. Model discovery failed. ' + error.message),
+        ),
+      )
+  }
   return yield* fetchBoth
 })
 
@@ -420,6 +428,10 @@ export const ModelsMachine = Machine.make({
         Closed: {
           on: {
             OpenAddProvider: { target: 'AddProvider.Open', data: () => ({ error: null }) },
+            SubmitAddProvider: {
+              target: 'AddProvider.Submitting',
+              data: ({ event }) => ({ draft: event.draft }),
+            },
           },
         },
         Open: {

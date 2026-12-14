@@ -40,6 +40,18 @@ CREATE TABLE IF NOT EXISTS homes (messenger TEXT PRIMARY KEY, target TEXT NOT NU
 
 CREATE TABLE IF NOT EXISTS web_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, bot INTEGER NOT NULL CHECK (bot IN (0, 1)), text TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;
 
+CREATE TABLE IF NOT EXISTS live_workspace (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL) STRICT;
+
+CREATE TABLE IF NOT EXISTS web_images (
+  message_id INTEGER PRIMARY KEY REFERENCES web_messages(id) ON DELETE CASCADE,
+  names TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS web_surfaces (
+    message_id INTEGER PRIMARY KEY REFERENCES web_messages(id) ON DELETE CASCADE,
+    descriptor TEXT NOT NULL,
+    content TEXT
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, at TEXT, cron TEXT, timezone TEXT NOT NULL, to_dest INTEGER, reply TEXT, next_due INTEGER NOT NULL, CHECK ((at IS NULL) != (cron IS NULL))) STRICT;
 
 CREATE TABLE IF NOT EXISTS memory_messages (i INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('user','assistant','tool','echo','work')), text TEXT NOT NULL, size INTEGER NOT NULL, date TEXT NOT NULL, more INTEGER NOT NULL CHECK (more IN (0,1)), meta TEXT) STRICT;
@@ -265,7 +277,7 @@ INSERT OR IGNORE INTO settings (id) VALUES (1);
 CREATE TABLE IF NOT EXISTS extensions (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('local', 'remote', 'thread')),
+    kind TEXT NOT NULL CHECK (kind IN ('local', 'remote', 'thread', 'ui')),
     command TEXT,
     args TEXT NOT NULL DEFAULT '[]',
     cwd TEXT,
@@ -276,6 +288,14 @@ CREATE TABLE IF NOT EXISTS extensions (
     allowed_secrets TEXT NOT NULL DEFAULT '[]',
     last_seen INTEGER,
     created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS app_kv (
+    namespace TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL CHECK (json_valid(value)),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (namespace, key)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS extension_kv (

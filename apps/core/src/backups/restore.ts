@@ -20,7 +20,12 @@ const manifest = Schema.decodeUnknownEffect(
   ),
 )
 const fileAllowed = (name: string) =>
-  name === 'manifest.json' || name === 'agent.db' || name.startsWith('extensions/')
+  name === 'manifest.json' ||
+  name === 'agent.db' ||
+  name.startsWith('extensions/') ||
+  name.startsWith('docs/images/')
+const directoryAllowed = (relative: string) =>
+  relative === 'extensions' || relative.startsWith('extensions/') || relative === 'docs/images'
 const extract = Effect.fn('Backup.extract')(function* (
   directory: string,
   file: string,
@@ -44,10 +49,7 @@ const extract = Effect.fn('Backup.extract')(function* (
         if (!safePath(relative) || relative.includes('\\'))
           return yield* problem('Unsafe backup path')
         const target = path.join(directory, relative)
-        if (
-          type === 'Directory' &&
-          (relative === 'extensions' || relative.startsWith('extensions/'))
-        ) {
+        if (type === 'Directory' && directoryAllowed(relative)) {
           yield* fs.makeDirectory(target, { recursive: true, mode: 0o700 })
           return
         }
@@ -85,20 +87,25 @@ const replace = Effect.fn('Backup.replace')(function* (
     if (yield* fs.exists(dest + suffix))
       return yield* problem('Stop the server and checkpoint the database first')
   if (!withExtensions) return yield* install
-  const current = path.join(directory, 'extensions')
-  const previous = path.join(temp, 'previous')
-  const staged = path.join(temp, 'extensions')
-  yield* fs.makeDirectory(staged, { recursive: true, mode: 0o700 })
-  const existing = yield* fs.exists(current)
-  if (existing) yield* fs.rename(current, previous)
-  yield* fs.rename(staged, current).pipe(
-    Effect.andThen(
-      install.pipe(Effect.onError(() => fs.rename(current, staged).pipe(Effect.orDie))),
-    ),
-    Effect.onError(() =>
-      existing ? fs.rename(previous, current).pipe(Effect.orDie) : Effect.void,
-    ),
-  )
+  const swap = Effect.fn('Backup.swap')(function* (folder: string, next: typeof install) {
+    const current = path.join(directory, folder)
+    const previous = path.join(temp, 'previous-' + path.basename(folder))
+    const staged = path.join(temp, folder)
+    yield* fs.makeDirectory(path.dirname(current), { recursive: true, mode: 0o700 })
+    yield* fs.makeDirectory(staged, { recursive: true, mode: 0o700 })
+    const existing = yield* fs.exists(current)
+    if (existing) yield* fs.rename(current, previous)
+    yield* fs.rename(staged, current).pipe(
+      Effect.andThen(
+        next.pipe(Effect.onError(() => fs.rename(current, staged).pipe(Effect.orDie))),
+      ),
+      Effect.onError(() =>
+        existing ? fs.rename(previous, current).pipe(Effect.orDie) : Effect.void,
+      ),
+    )
+  })
+  const images = yield* fs.exists(path.join(temp, 'docs/images'))
+  yield* swap('extensions', images ? swap('docs/images', install) : install)
 }, Effect.uninterruptible)
 export const restore = Effect.fn('Backup.restore')(function* (
   directory: string,

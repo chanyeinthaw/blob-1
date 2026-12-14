@@ -1,4 +1,7 @@
-import { DateTime, Effect, Queue, Schedule, Schema, Stream } from 'effect'
+import { maxChatImages } from '@blob-1/contracts'
+import { loadImages, validateImages, acceptsImages } from '../web/images.ts'
+import { workspaceTool, workspaceRoutes } from '../web/workspace.ts'
+import { DateTime, Effect, Predicate, Queue, Schedule, Schema, Stream } from 'effect'
 import { SqlClient } from 'effect/sql'
 import { Prompt } from 'effect/ai'
 import { Changes, changed, now, problem } from '../shared/services.ts'
@@ -6,15 +9,22 @@ import { json } from '../shared/encoding.ts'
 import { ok, rpc } from '../web/rpc.ts'
 import type { Runtime } from '../runtime.ts'
 import { str, params, num } from './arguments.ts'
-import { webHistory, webMessage } from '../web/webchat.ts'
+import {
+  sendMessage,
+  webHistory,
+  webMessage,
+  surfaceContent,
+  invokeSurface,
+  messageSummary,
+} from '../web/webchat.ts'
 import { context } from './context.ts'
 import { tasks, jobs } from './tasks.ts'
 import { automation, scheduler } from '../automation/automation.ts'
-import { toolResult } from './history.ts'
+import { toolReplies } from './history.ts'
 import { models, slots } from '../models/models.ts'
 import { generate } from '../models/language.ts'
 import { localDate, renderInput, type Meta } from '../memory/inputs.ts'
-import { timezone, general } from '../storage/settings.ts'
+import { timezone } from '../storage/settings.ts'
 import { readSkill } from '../skills/skills.ts'
 import { shared } from './tools.ts'
 import { clipTool } from '../memory/tree.ts'
@@ -36,10 +46,9 @@ const due = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ due: Schema.Int, timezone: Schema.String })),
 )
 const eventMeta = Effect.fn('Chat.eventMeta')(function* (e: EventRow) {
-  const home = (yield* general).webHome
   if (e.source.startsWith('task:'))
     return { type: 'report', task: e.name, status: e.source.slice(5), for: e.for_token } as const
-  if (e.source === 'checkin') return { type: 'checkin', time: e.name, home } as const
+  if (e.source === 'checkin') return { type: 'checkin', time: e.name, home: true } as const
   if (e.source === 'scheduled') {
     const info = yield* due(e.for_token)
     return {
@@ -47,7 +56,7 @@ const eventMeta = Effect.fn('Chat.eventMeta')(function* (e: EventRow) {
       id: e.name,
       due: DateTime.formatIso(DateTime.makeUnsafe(info.due * 1000)),
       timezone: info.timezone,
-      home,
+      home: true,
     } as const
   }
   if (e.source === 'reminder')
@@ -71,6 +80,20 @@ const readChatSkill = Effect.fn('Chat.readSkill')(function* (name: string, offse
     page + (start + 2000 < lines.length ? '\n[Continue with offset=' + (start + 2001) + ']' : '')
   )
 })
+const takePending = Effect.fn('Chat.takePending')(function* (inbox: Queue.Queue<Input>) {
+  const pending: Input[] = []
+  let remaining: number = maxChatImages
+  while (yield* Queue.size(inbox)) {
+    const { meta } = yield* Queue.peek(inbox)
+    const count = meta.type === 'message' ? (meta.images?.length ?? 0) : 0
+    if (count > remaining) break
+    remaining -= count
+    pending.push(yield* Queue.take(inbox))
+  }
+  return pending
+})
+const toolText = (name: string, body: string) =>
+  name === 'zoom' || name === 'skill' ? body : clipTool(body)
 const controls = Effect.fn('Chat.controls')(function* (rt: Runtime) {
   const task = yield* tasks(rt)
   const job = yield* jobs
@@ -82,10 +105,8 @@ const controls = Effect.fn('Chat.controls')(function* (rt: Runtime) {
     job: job.start,
     jobs: () => json([...job.running]),
     stop_job: (p: Schema.JsonObject) => job.stop(str(p, 'id')),
-    send: (p: Schema.JsonObject) =>
-      Array.isArray(p.files) && p.files.length
-        ? Effect.fail(problem('Web chat supports text only'))
-        : webMessage(str(p, 'text')).pipe(Effect.map(id => 'Sent m' + id)),
+    send: (p: Schema.JsonObject) => sendMessage(p, rt.extension.notifyHome),
+    workspace: workspaceTool,
     models: () => models.pipe(Effect.flatMap(json)),
     skill: (p: Schema.JsonObject) => readChatSkill(str(p, 'name'), num(p, 'offset', 1)),
   }
@@ -134,12 +155,18 @@ export const chat = Effect.fn('Chat.open')(function* (rt: Runtime) {
   const admit = Effect.fn('Chat.admit')(function* (input: Input) {
     const { first, date } = yield* memory.append(input.kind, input.text, input.meta)
     if (input.eventId) yield* sql`delete from pending_events where id=${input.eventId}`
-    return renderInput(
+    const rendered = renderInput(
       first,
       input.text,
       input.meta,
       input.kind === 'user' ? localDate(date, yield* timezone) : undefined,
     )
+    const images = input.meta.type === 'message' ? input.meta.images : undefined
+    if (!images?.length) return rendered
+    return [
+      Prompt.textPart({ text: rendered }),
+      ...(yield* loadImages(images)).map(i => Prompt.filePart({ mediaType: i.mime, data: i.data })),
+    ]
   })
   const turn = Effect.fn('Chat.turn')(function* (input: Input) {
     const view = yield* memory.settle
@@ -156,20 +183,29 @@ export const chat = Effect.fn('Chat.open')(function* (rt: Runtime) {
       if (output.text) yield* memory.append('assistant', output.text)
       if (!output.toolCalls.length) return
       prompt = Prompt.concat(prompt, Prompt.fromResponseParts(output.content))
+      const replies = toolReplies(yield* acceptsImages)
       for (const call of output.toolCalls) {
-        yield* memory.append('tool', call.name + ' ' + (yield* json(call.params)))
+        yield* memory.append(
+          'tool',
+          call.name + ' ' + (yield* json(messageSummary(call.name, call.params))),
+        )
         const result = yield* params(call.params).pipe(
           Effect.flatMap(p => execute(ctx, call.name, p)),
           Effect.catch(e => Effect.succeed('error: ' + e.message)),
         )
-        const content = call.name === 'zoom' || call.name === 'skill' ? result : clipTool(result)
-        yield* memory.append('echo', content)
-        prompt = Prompt.concat(
-          prompt,
-          Prompt.fromMessages([toolResult(call.id, call.name, content)]),
+        const body = Predicate.isString(result) ? result : result.content
+        const content = toolText(call.name, body)
+        const reply = replies.result(
+          call.id,
+          call.name,
+          content,
+          Predicate.isString(result) ? undefined : result.images,
         )
+        yield* memory.append('echo', content)
+        prompt = Prompt.concat(prompt, Prompt.fromMessages([reply]))
       }
-      for (const extra of yield* Queue.clear(inbox))
+      prompt = Prompt.concat(prompt, Prompt.fromMessages(replies.flush()))
+      for (const extra of yield* takePending(inbox))
         prompt = Prompt.concat(
           prompt,
           Prompt.make([{ role: 'user', content: yield* admit(extra) }]),
@@ -205,6 +241,9 @@ export const chat = Effect.fn('Chat.open')(function* (rt: Runtime) {
     if (busy) yield* changed('chat')
   }).pipe(Effect.repeat(Schedule.spaced('6 seconds')), Effect.forkScoped)
   return [
+    ...workspaceRoutes,
+    rpc('chat.invoke', p => invokeSurface(rt.extension.functions, p)),
+    rpc('chat.surface', p => surfaceContent(p.id)),
     rpc('chat.history', p =>
       Effect.gen(function* () {
         return {
@@ -217,13 +256,16 @@ export const chat = Effect.fn('Chat.open')(function* (rt: Runtime) {
     rpc('chat.send', p =>
       Effect.gen(function* () {
         if (!(yield* slots).main) return yield* problem('Configure a main model first')
-        const message = String(yield* webMessage(p.text, false))
+        const images = p.images ?? []
+        yield* validateImages(images)
+        const message = String(yield* webMessage(p.text, false, undefined, undefined, images))
         const [dest] = yield* sql<{
           id: number
         }>`insert into destinations(messenger,channel,thread,dm) values('web','web','',1) on conflict(messenger,channel,thread) do update set dm=1 returning id`
         const meta = {
           type: 'message',
           messenger: 'web',
+          images,
           place: { channel: 'web', thread: null, dm: true },
           message,
           author: { id: 'owner', name: 'Owner', bot: false },
@@ -236,7 +278,8 @@ export const chat = Effect.fn('Chat.open')(function* (rt: Runtime) {
           inline: false,
           unaddressed: false,
         } as const
-        yield* Queue.offer(inbox, { text: p.text, kind: 'user', meta })
+        const text = p.text + images.map(name => '\n[image docs/images/' + name + ']').join('')
+        yield* Queue.offer(inbox, { text, kind: 'user', meta })
         return ok
       }),
     ),

@@ -4,7 +4,7 @@ import { Atom } from 'effect/reactivity'
 import { AppRuntime } from '~/lib/runtime'
 
 /** Loads and caches the registered extension list across tab switches. */
-export const extensionsPageAtom = AppRuntime.atom(request('extensions.list', {})).pipe(
+export const extensionsPageAtom = AppRuntime.atom(request('extensions.list', { icons: true })).pipe(
   Atom.keepAlive,
 )
 

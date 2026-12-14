@@ -7,7 +7,6 @@ import type {
   Weekday,
 } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
-import { Link } from '@tanstack/react-router'
 import { MachineState } from '@typeonce/effect-machine-react'
 import { AsyncResult } from 'effect/reactivity'
 import { ChevronLeft, ChevronRight, Clock, Eye, Globe, Plus, Repeat, Trash2 } from 'lucide-react'
@@ -23,6 +22,7 @@ import {
   panelClassName,
 } from '~/components/layout/Page'
 import { Picker } from '~/components/Picker'
+import { PanelNavigation } from '~/components/layout/PanelToolbar'
 import { Button } from '~/components/ui/button'
 import {
   Combobox,
@@ -253,8 +253,8 @@ function SchedulesWorkspace(props: SchedulesWorkspaceProps) {
   const liveCheckin = applyPreviewHours(data.checkin, previewHours)
 
   return (
-    <div className={cn(panelClassName, 'flex-col overflow-hidden md:flex-row')}>
-      <div className="flex h-[46dvh] min-h-[300px] max-h-[420px] min-w-0 flex-col md:h-auto md:max-h-none md:min-h-0 md:flex-1">
+    <div className={cn(panelClassName, 'flex-col overflow-auto @3xl/calendar:flex-row')}>
+      <div className="flex h-[46dvh] min-h-[300px] max-h-[420px] min-w-0 flex-col @3xl/calendar:h-auto @3xl/calendar:max-h-none @3xl/calendar:min-h-0 @3xl/calendar:flex-1">
         <CalendarToolbar
           title={title}
           timezone={data.timezone}
@@ -300,7 +300,7 @@ function SchedulesWorkspace(props: SchedulesWorkspaceProps) {
         )}
       </div>
 
-      <aside className="flex shrink-0 flex-col divide-y divide-border/80 border-t border-border/80 md:w-80 md:overflow-y-auto md:border-t-0 md:border-l">
+      <aside className="flex shrink-0 flex-col divide-y divide-border/80 border-t border-border/80 @3xl/calendar:w-80 @3xl/calendar:overflow-y-auto @3xl/calendar:border-t-0 @3xl/calendar:border-l">
         <SidebarCheckins
           config={data.checkin}
           previewHours={previewHours}
@@ -428,17 +428,7 @@ interface CalendarToolbarProps {
 
 function CalendarToolbar(props: CalendarToolbarProps) {
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/80 px-4 py-2.5">
-      <Link
-        to="/settings/chat"
-        aria-label="Back to chat"
-        className={cn(
-          '-ml-1.5 grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden',
-          focusRingClassName,
-        )}
-      >
-        <ChevronLeft className="size-4" />
-      </Link>
+    <PanelNavigation>
       <Button size="sm" variant="secondary" onClick={props.onToday}>
         Today
       </Button>
@@ -460,7 +450,7 @@ function CalendarToolbar(props: CalendarToolbarProps) {
           <ChevronRight />
         </Button>
       </div>
-      <h1 className="mr-auto text-base font-semibold tracking-tight sm:text-lg">{props.title}</h1>
+      <h1 className="mr-auto truncate px-1 text-sm font-semibold tracking-tight">{props.title}</h1>
       <TimezoneCombobox timezone={props.timezone} onSelect={props.onChangeTimezone} />
       <ToggleGroup
         aria-label="Calendar view"
@@ -485,7 +475,7 @@ function CalendarToolbar(props: CalendarToolbarProps) {
         <Plus data-icon="inline-start" className="size-3.5" />
         New
       </Button>
-    </div>
+    </PanelNavigation>
   )
 }
 
@@ -515,7 +505,7 @@ function TimezoneCombobox(props: TimezoneComboboxProps) {
         }
       >
         <Globe data-icon="inline-start" className="size-3.5" />
-        <span className="max-w-36 truncate">{props.timezone}</span>
+        <span className="max-w-36 truncate @max-4xl/bar:max-w-20">{props.timezone}</span>
       </ComboboxTrigger>
       <ComboboxContent align="end" className="w-64 min-w-64">
         <ComboboxSearch placeholder="Search timezone…" />

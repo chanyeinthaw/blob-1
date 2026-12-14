@@ -35,11 +35,11 @@ export async function requireSession() {
 
 export async function skipSignInWhenSignedIn() {
   if (confirmedSignedIn) {
-    throw redirect({ to: '/settings/chat', replace: true })
+    throw redirect({ to: '/', replace: true })
   }
   const state = await fetchAuthState()
   if (state === 'authenticated') {
     confirmedSignedIn = true
-    throw redirect({ to: '/settings/chat', replace: true })
+    throw redirect({ to: '/', replace: true })
   }
 }

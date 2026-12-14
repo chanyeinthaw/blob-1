@@ -13,6 +13,7 @@ import {
   PageError,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
+import { ToolbarButton } from '~/components/layout/PanelToolbar'
 import { Button } from '~/components/ui/button'
 import {
   Dialog,
@@ -22,21 +23,19 @@ import {
   DialogTitle,
 } from '~/components/ui/dialog'
 import { Input } from '~/components/ui/input'
-import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
 import { MachineAtoms } from '~/lib/runtime'
 import { createPersistentMachineContext } from '~/lib/shellMachines'
 import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
 
 import { SecretsEvents, type SecretsInput, SecretsMachine } from './secretsMachine'
-import { secretsPageAtom } from './secretsState'
+import { SECRET_NAME, secretsPageAtom } from './secretsState'
 
 const SecretsOwner = createPersistentMachineContext(
   'secrets',
   ({ input }: { readonly input: SecretsInput }) => MachineAtoms.make(SecretsMachine, input),
 )
 
-const SECRET_NAME = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$/
 const gridClassName = 'grid grid-cols-[minmax(0,1fr)_160px_56px] items-center gap-x-3'
 
 function formatUpdatedAt(ts: number): string {
@@ -85,25 +84,12 @@ function SecretsContent() {
       width="wide"
       actions={
         <>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="outline"
-                  size="icon"
-                  aria-label="Refresh secrets"
-                  onClick={refresh}
-                >
-                  <RefreshCw />
-                </Button>
-              }
-            />
-            <TooltipContent>Refresh</TooltipContent>
-          </Tooltip>
-          <Button type="button" onClick={() => send(SecretsEvents.OpenAdd())}>
-            <Plus data-icon="inline-start" />
-            Add secret
-          </Button>
+          <ToolbarButton label="Refresh secrets" icon={RefreshCw} onClick={refresh} />
+          <ToolbarButton
+            label="Add secret"
+            icon={Plus}
+            onClick={() => send(SecretsEvents.OpenAdd())}
+          />
         </>
       }
     >

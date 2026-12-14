@@ -1,3 +1,4 @@
+import type { ProviderFormProps } from '~/features/providers/ProvidersPage'
 import type { ModelInfo, ModelsPayload, ProviderApi, Reasoning } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
 import { MachineState } from '@typeonce/effect-machine-react'
@@ -11,6 +12,7 @@ import {
   panelClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
+import { PanelNavigation } from '~/components/layout/PanelToolbar'
 import { Picker } from '~/components/Picker'
 import { Button } from '~/components/ui/button'
 import {
@@ -34,6 +36,7 @@ import { ToggleGroup, ToggleGroupItem } from '~/components/ui/toggle-group'
 import {
   AddProviderDialog,
   EditProviderKeyDialog,
+  ProviderForm,
   ProvidersTable,
 } from '~/features/providers/ProvidersPage'
 import { MachineAtoms } from '~/lib/runtime'
@@ -81,8 +84,8 @@ interface CatalogEntry {
 
 const gridClassName = (showProvider: boolean) =>
   showProvider
-    ? 'sm:grid-cols-[minmax(0,1fr)_104px_132px_56px_52px]'
-    : 'sm:grid-cols-[minmax(0,1fr)_132px_56px_52px]'
+    ? '@xl:grid-cols-[minmax(0,1fr)_104px_132px_56px_52px]'
+    : '@xl:grid-cols-[minmax(0,1fr)_132px_56px_52px]'
 
 function parseContextLimit(input: string): number | null | undefined {
   const trimmed = input.trim().replace(/,/g, '')
@@ -98,7 +101,9 @@ function parseContextLimit(input: string): number | null | undefined {
 }
 
 export interface ModelsPageProps {
-  readonly initialTab?: 'models' | 'providers' | undefined
+  readonly initialTab?: 'models' | 'providers' | 'roles' | undefined
+  readonly enabled?: boolean | undefined
+  readonly onFinish?: (() => void) | undefined
 }
 
 export function ModelsPage(props: ModelsPageProps) {
@@ -117,17 +122,51 @@ export function ModelsPage(props: ModelsPageProps) {
     ),
     onSuccess: value => (
       <ModelsOwner.Provider input={value}>
-        <ModelsContent initialTab={props.initialTab} />
+        <ModelsContent {...props} />
       </ModelsOwner.Provider>
     ),
   })
 }
 
+const stepLabels = { providers: 'Choose models', models: 'Assign roles', roles: 'Start chatting' }
+function setupStep(models: ModelsPayload, selected: ModelsPageProps['initialTab'], setup: boolean) {
+  const choices = models.providers.filter(p => p.api !== 'decision').flatMap(p => p.models)
+  const first = setup && !models.providers.length
+  const tab = selected ?? (setup && !choices.length ? 'providers' : 'models')
+  const canAdvance =
+    tab === 'roles'
+      ? !!models.main
+      : tab === 'models'
+        ? choices.some(m => m.enabled)
+        : choices.length > 0
+  return { first, tab, canAdvance }
+}
+interface SetupFooterProps {
+  readonly tab: keyof typeof stepLabels
+  readonly disabled: boolean
+  readonly onFinish: () => void
+  readonly onSelect: (tab: keyof typeof stepLabels) => void
+}
+function SetupFooter({ tab, disabled, onFinish, onSelect }: SetupFooterProps) {
+  return (
+    <footer className="flex justify-end border-t px-5 py-4">
+      <Button
+        disabled={disabled}
+        onClick={tab === 'roles' ? onFinish : () => onSelect(tab === 'models' ? 'roles' : 'models')}
+      >
+        {stepLabels[tab]}
+      </Button>
+    </footer>
+  )
+}
 function ModelsContent(props: ModelsPageProps) {
   const machine = ModelsOwner.useMachine()
   const send = useAtomSet(machine.send)
   const refresh = useCallback(() => send(ModelsEvents.Refresh()), [send])
-  const [tab, setTab] = useState<'models' | 'providers'>(props.initialTab ?? 'models')
+  const [selected, setTab] = useState(props.initialTab)
+  const setup = !!props.onFinish
+  const submit: ProviderFormProps['onSubmit'] = draft =>
+    send(ModelsEvents.SubmitAddProvider({ draft }))
 
   useEffect(() => {
     refresh()
@@ -148,98 +187,106 @@ function ModelsContent(props: ModelsPageProps) {
         const keySaving = keyState.path === 'KeyDialog.Submitting'
         const keyError = keyState.path === 'KeyDialog.Open' ? keyState.value.error : null
 
-        return (
-          <div className={cn(panelClassName, 'flex-col overflow-hidden md:flex-row')}>
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-5 pt-6 pb-2 sm:px-8">
-                <div className="flex items-center gap-4">
-                  <h1 className="text-xl font-semibold tracking-tight">Models</h1>
-                  <ToggleGroup
-                    aria-label="Models view"
-                    spacing={1}
-                    value={[tab]}
-                    onValueChange={values => {
-                      const next = values[0]
-                      if (next === 'models' || next === 'providers') setTab(next)
-                    }}
-                    className="h-9 rounded-full bg-muted p-[3px] md:h-8"
-                  >
-                    <ToggleGroupItem value="models" className={toggleItemClassName}>
-                      Models
-                    </ToggleGroupItem>
-                    <ToggleGroupItem value="providers" className={toggleItemClassName}>
-                      Providers
-                    </ToggleGroupItem>
-                  </ToggleGroup>
-                </div>
-                {tab === 'providers' ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => send(ModelsEvents.OpenAddProvider())}
-                  >
-                    <Plus data-icon="inline-start" />
-                    Add provider
-                  </Button>
-                ) : null}
-              </header>
-
-              <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-6 sm:px-8">
-                {tab === 'models' ? (
-                  <ModelCatalogSection
-                    data={value.models}
-                    onToggleEnabled={(provider, model, enabled) =>
-                      send(ModelsEvents.SetEnabled({ provider, model, enabled }))
-                    }
-                    onToggleImages={(provider, model, images) =>
-                      send(ModelsEvents.SetImages({ provider, model, images }))
-                    }
-                    onSetLimit={(provider, model, limit) =>
-                      send(ModelsEvents.SetLimit({ provider, model, limit }))
-                    }
-                  />
-                ) : (
-                  <ProvidersTable
-                    providers={value.providers}
-                    refreshingId={value.refreshingProviderId}
-                    busy={busy}
-                    onChangeApi={(id, api) => send(ModelsEvents.SetProviderApi({ id, api }))}
-                    onRefresh={id => send(ModelsEvents.RefreshProvider({ id }))}
-                    onEditKey={provider => send(ModelsEvents.OpenKeyDialog({ provider }))}
-                    onRemove={id => send(ModelsEvents.RemoveProvider({ id }))}
-                  />
-                )}
-              </div>
+        const { tab, first, canAdvance } = setupStep(value.models, selected, setup)
+        if (first)
+          return (
+            <div className="overflow-auto p-5 sm:p-6">
+              <h2 className="mb-4 font-semibold text-base">Connect a provider</h2>
+              <ProviderForm saving={addSaving} error={addError} onSubmit={submit} />
             </div>
-
-            <aside className="flex shrink-0 flex-col border-t border-border bg-card/40 md:w-80 md:overflow-y-auto md:border-t-0 md:border-l lg:w-96">
-              <div className="flex shrink-0 items-center px-5 pt-6 pb-2">
-                <h2 className="text-base font-semibold tracking-tight">Roles</h2>
-              </div>
-              <div className="px-5 pt-4 pb-6">
-                <ModelRolesPanel
+          )
+        return (
+          <div className={cn(panelClassName, 'flex-col overflow-hidden')}>
+            <PanelNavigation>
+              <ToggleGroup
+                aria-label="Model settings"
+                spacing={1}
+                value={[tab]}
+                onValueChange={values => {
+                  const next = values[0]
+                  if (next === 'models' || next === 'providers' || next === 'roles') setTab(next)
+                }}
+                className="h-9 rounded-full bg-secondary p-[3px] @xl/bar:h-8"
+              >
+                <ToggleGroupItem value="providers" className={toggleItemClassName}>
+                  Providers
+                </ToggleGroupItem>
+                <ToggleGroupItem value="models" className={toggleItemClassName}>
+                  Models
+                </ToggleGroupItem>
+                <ToggleGroupItem value="roles" className={toggleItemClassName}>
+                  Roles
+                </ToggleGroupItem>
+              </ToggleGroup>
+              {tab === 'providers' && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => send(ModelsEvents.OpenAddProvider())}
+                >
+                  <Plus /> Add provider
+                </Button>
+              )}
+            </PanelNavigation>
+            <div className="min-h-0 flex-1 overflow-auto px-5 py-5">
+              {tab === 'models' && (
+                <ModelCatalogSection
                   data={value.models}
-                  onSetMain={(provider, model, reasoning) =>
-                    send(ModelsEvents.SetMain({ provider, model, reasoning }))
+                  enabled={props.enabled}
+                  onToggleEnabled={(provider, model, enabled) =>
+                    send(ModelsEvents.SetEnabled({ provider, model, enabled }))
                   }
-                  onSetCompaction={pair => send(ModelsEvents.SetCompaction(pair))}
-                  onSetUtility={pair => send(ModelsEvents.SetUtility(pair))}
-                  onSetDecision={pair => send(ModelsEvents.SetDecision(pair))}
+                  onToggleImages={(provider, model, images) =>
+                    send(ModelsEvents.SetImages({ provider, model, images }))
+                  }
+                  onSetLimit={(provider, model, limit) =>
+                    send(ModelsEvents.SetLimit({ provider, model, limit }))
+                  }
                 />
-              </div>
-            </aside>
-
+              )}
+              {tab === 'providers' && (
+                <ProvidersTable
+                  providers={value.providers}
+                  refreshingId={value.refreshingProviderId}
+                  busy={busy}
+                  onChangeApi={(id, api) => send(ModelsEvents.SetProviderApi({ id, api }))}
+                  onRefresh={id => send(ModelsEvents.RefreshProvider({ id }))}
+                  onEditKey={provider => send(ModelsEvents.OpenKeyDialog({ provider }))}
+                  onRemove={id => send(ModelsEvents.RemoveProvider({ id }))}
+                />
+              )}
+              {tab === 'roles' && (
+                <div className="w-full">
+                  <ModelRolesPanel
+                    data={value.models}
+                    onSetMain={(provider, model, reasoning) =>
+                      send(ModelsEvents.SetMain({ provider, model, reasoning }))
+                    }
+                    onSetCompaction={pair => send(ModelsEvents.SetCompaction(pair))}
+                    onSetUtility={pair => send(ModelsEvents.SetUtility(pair))}
+                    onSetDecision={pair => send(ModelsEvents.SetDecision(pair))}
+                  />
+                </div>
+              )}
+            </div>
+            {props.onFinish && (
+              <SetupFooter
+                tab={tab}
+                disabled={busy || !canAdvance}
+                onFinish={props.onFinish}
+                onSelect={setTab}
+              />
+            )}
             <AddProviderDialog
               key={String(addOpen)}
               open={addOpen}
               saving={addSaving}
               error={addError}
               onClose={() => send(ModelsEvents.CloseAddProvider())}
-              onSubmit={draft => send(ModelsEvents.SubmitAddProvider({ draft }))}
+              onSubmit={submit}
             />
-
             <EditProviderKeyDialog
-              key={keyProvider?.id ?? 'none'}
+              key={'key-' + String(keyProvider !== null)}
               provider={keyProvider}
               saving={keySaving}
               error={keyError}
@@ -499,6 +546,7 @@ function ModelRolesPanel(props: ModelRolesPanelProps) {
 }
 
 interface ModelCatalogSectionProps {
+  readonly enabled?: boolean | undefined
   readonly data: ModelsPayload
   readonly onToggleEnabled: (provider: string, model: string, enabled: boolean) => void
   readonly onToggleImages: (provider: string, model: string, images: boolean) => void
@@ -507,6 +555,7 @@ interface ModelCatalogSectionProps {
 
 function ModelCatalogSection(props: ModelCatalogSectionProps) {
   const [search, setSearch] = useState('')
+  const [enabled, setEnabled] = useState(props.enabled)
   const [providerFilter, setProviderFilter] = useState('')
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
 
@@ -518,6 +567,7 @@ function ModelCatalogSection(props: ModelCatalogSectionProps) {
   const needle = search.trim().toLowerCase()
   const matched = allEntries.filter(
     entry =>
+      (enabled === undefined || entry.info.enabled === enabled) &&
       (providerFilter === '' || entry.provider === providerFilter) &&
       (needle === '' || `${entry.info.id} ${entry.provider}`.toLowerCase().includes(needle)),
   )
@@ -526,6 +576,12 @@ function ModelCatalogSection(props: ModelCatalogSectionProps) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
+        {enabled !== undefined && (
+          <Button variant="secondary" size="sm" onClick={() => setEnabled(undefined)}>
+            {enabled ? 'Enabled' : 'Disabled'}
+            <X />
+          </Button>
+        )}
         <div className="relative min-w-0 flex-1 sm:max-w-xs">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -584,10 +640,10 @@ function ModelCatalogSection(props: ModelCatalogSectionProps) {
       ) : matched.length === 0 ? (
         <EmptyLine>No models match.</EmptyLine>
       ) : (
-        <div>
+        <div className="@container">
           <div
             className={cn(
-              'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground sm:grid',
+              'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground @xl:grid',
               gridClassName(showProvider),
             )}
           >
@@ -602,35 +658,39 @@ function ModelCatalogSection(props: ModelCatalogSectionProps) {
               <li
                 key={`${entry.provider}/${entry.info.id}`}
                 className={cn(
-                  'grid grid-cols-1 items-center gap-x-3 gap-y-1.5 px-2 py-2 sm:min-h-11',
+                  'grid grid-cols-[1fr_auto_auto] items-center gap-x-3 gap-y-2 px-2 py-3 @xl:min-h-11 @xl:py-2',
                   gridClassName(showProvider),
                   tableRowHoverClassName,
                 )}
               >
                 <span
                   className={cn(
-                    'truncate font-mono text-xs font-medium',
+                    'col-span-full truncate font-mono text-xs font-medium @xl:col-auto',
                     entry.info.enabled ? 'text-foreground' : 'text-muted-foreground',
                   )}
                 >
                   {entry.info.id}
                 </span>
                 {showProvider ? (
-                  <span className="truncate text-xs text-muted-foreground">{entry.provider}</span>
+                  <span className="col-span-full truncate text-xs text-muted-foreground @xl:col-auto">
+                    {entry.provider}
+                  </span>
                 ) : null}
                 <ContextInput
                   key={`${entry.provider}/${entry.info.id}:${entry.info.limit ?? 'none'}`}
                   info={entry.info}
                   onCommit={limit => props.onSetLimit(entry.provider, entry.info.id, limit)}
                 />
-                <div className="flex sm:justify-end">
+                <div className="flex flex-col items-center gap-2 @xl:items-end">
+                  <span className="text-xs text-muted-foreground @xl:hidden">Images</span>
                   <Switch
                     aria-label={`Images for ${entry.info.id}`}
                     checked={entry.info.images}
                     onCheckedChange={v => props.onToggleImages(entry.provider, entry.info.id, v)}
                   />
                 </div>
-                <div className="flex sm:justify-end">
+                <div className="flex flex-col items-center gap-2 @xl:items-end">
+                  <span className="text-xs text-muted-foreground @xl:hidden">Enabled</span>
                   <Switch
                     aria-label={`Enable ${entry.info.id}`}
                     checked={entry.info.enabled}
@@ -686,7 +746,8 @@ function ContextInput(props: ContextInputProps) {
   }
 
   return (
-    <div className="flex shrink-0 flex-col sm:items-end">
+    <div className="flex min-w-0 flex-col gap-1 @xl:items-end">
+      <span className="text-xs text-muted-foreground @xl:hidden">Context limit</span>
       <Input
         aria-label={`Context limit for ${info.id}`}
         aria-invalid={invalid}
@@ -708,7 +769,7 @@ function ContextInput(props: ContextInputProps) {
         }}
         onBlur={commit}
         className={cn(
-          'h-8 w-[120px] px-2.5 text-right font-mono text-xs tabular-nums sm:h-7 sm:w-[116px]',
+          'h-8 w-full max-w-[120px] px-2.5 text-right font-mono text-xs tabular-nums @xl:h-7 @xl:w-[116px]',
           value === '' ? 'bg-secondary/70' : 'bg-secondary',
         )}
       />

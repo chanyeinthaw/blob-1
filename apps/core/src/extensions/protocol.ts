@@ -3,6 +3,8 @@ import { SqlClient } from 'effect/sql'
 import { changed, now, problem, type Problem } from '../shared/services.ts'
 import { json, stringList } from '../shared/encoding.ts'
 import { token } from '../shared/crypto.ts'
+import { registerFunctions, type FunctionRouter, type RegisteredFunction } from './functions.ts'
+import { appKv } from '../storage/appKv.ts'
 import { event } from '../storage/events.ts'
 import { secret } from '../security/secrets.ts'
 import { decide } from '../models/decision.ts'
@@ -34,7 +36,9 @@ export interface Peer {
   close: Effect.Effect<void>
   pending: Map<string, Deferred.Deferred<Schema.Json, Problem>>
   tools: readonly (typeof descriptor.Type)[]
+  functions: readonly RegisteredFunction[]
   declared: readonly string[]
+  home: boolean
   wakes: number[]
 }
 export const availability = Effect.fn('availability')(function* (
@@ -137,19 +141,41 @@ const authorize = Effect.fn('Extension.authorize')(function* (id: string) {
   if (!row) return yield* problem('Extension removed')
   return yield* stringList(row.allowed_secrets)
 })
-const dispatch = Effect.fn('Extension.dispatch')(function* (peer: Peer, p: Schema.JsonObject) {
-  const sql = yield* SqlClient.SqlClient
+const dispatch = Effect.fn('Extension.dispatch')(function* (
+  peer: Peer,
+  p: Schema.JsonObject,
+  functions: FunctionRouter,
+) {
   const id = peer.id
   const method = yield* getString(p.type)
   if (method.startsWith('kv.')) return yield* kv(id, p)
   if (method === 'llm.decide' || method === 'llm.generate') return yield* llm(p)
   if (['inbox.push', 'agent.wake', 'agent.steer'].includes(method)) return yield* activity(peer, p)
+  if (method.startsWith('app.kv.')) return yield* appKv({ ...p, action: method.slice(7) })
+  if (method === 'functions.register') return yield* registerFunctions(peer, p)
+  if (method === 'functions.list')
+    return functions.list(p.extension === undefined ? undefined : yield* getString(p.extension))
+  if (method === 'functions.call') return yield* functions.invoke(p, { type: 'extension', id })
+  return yield* configure(peer, p, method)
+})
+const configure = Effect.fn('Extension.configure')(function* (
+  peer: Peer,
+  p: Schema.JsonObject,
+  method: string,
+) {
+  if (method === 'home.register' || method === 'home.unregister') {
+    peer.home = method === 'home.register'
+    yield* changed('extensions')
+    return { registered: peer.home }
+  }
   if (method === 'tools.register') {
     peer.tools = yield* tools(p.tools)
     yield* changed('extensions')
     return { registered: peer.tools.length }
   }
   if (method === 'http.enable') {
+    const sql = yield* SqlClient.SqlClient
+    const id = peer.id
     const enabled = yield* bool(p.enabled)
     yield* sql`update extensions set http_enabled=${Number(enabled)} where id=${id}`
     yield* changed('extensions')
@@ -171,7 +197,11 @@ const secretRequest = Effect.fn('Extension.secrets')(function* (peer: Peer, p: S
   yield* changed('extensions')
   return state
 })
-export const receive = Effect.fn('Extension.receive')(function* (peer: Peer, p: Schema.JsonObject) {
+export const receive = Effect.fn('Extension.receive')(function* (
+  peer: Peer,
+  p: Schema.JsonObject,
+  functions: FunctionRouter,
+) {
   if (p.type === 'response') {
     const waiting = peer.pending.get(yield* getString(p.id))
     if (waiting)
@@ -183,7 +213,7 @@ export const receive = Effect.fn('Extension.receive')(function* (peer: Peer, p: 
       )
     return
   }
-  const reply = yield* dispatch(peer, p).pipe(
+  const reply = yield* dispatch(peer, p, functions).pipe(
     Effect.match({
       onSuccess: result => ({ ok: true, result: result ?? null }),
       onFailure: e => ({ ok: false, error: e.message }),

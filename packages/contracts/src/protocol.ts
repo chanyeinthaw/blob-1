@@ -1,4 +1,7 @@
+import { workspaceRequests } from './workspace.ts'
+export * from './workspace.ts'
 import { Schema } from 'effect'
+import { miniAppRequests } from './miniApps.ts'
 import { chatRequests } from './chat.ts'
 import { generalRequests } from './general.ts'
 import { usageRequests } from './usage.ts'
@@ -13,7 +16,16 @@ import { securityRequests } from './security.ts'
 
 export { OkReply, EmptyPayload } from './shared.ts'
 export { Instructions, GeneralPayload } from './general.ts'
-export { ChatMessage, ChatPage } from './chat.ts'
+export { MiniApp, MiniAppSurface, MiniAppCall } from './miniApps.ts'
+export {
+  maxChatImages,
+  ChatImage,
+  ChatMessage,
+  ChatPage,
+  Surface,
+  builtins,
+  BuiltinSurface,
+} from './chat.ts'
 export {
   UsageKind,
   UsageTotals,
@@ -74,7 +86,9 @@ export {
 export { AuthState, RekeyReply } from './security.ts'
 
 export const requests = {
+  ...workspaceRequests,
   ...chatRequests,
+  ...miniAppRequests,
   ...generalRequests,
   ...usageRequests,
   ...scheduleRequests,

@@ -86,6 +86,13 @@ export const seed = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const directory = path.join((yield* Settings).dataDir, 'skills')
   yield* fs.makeDirectory(directory, { recursive: true })
+  const legacy = yield* sql`delete from skills where name='canvas-ui'
+    and description like 'Launch extension Mini Apps and send interactive windows%'
+    returning name`
+  if (legacy.length) {
+    yield* sql`update or replace bot_skill_modes set name='workspace-ui' where name='canvas-ui'`
+    yield* fs.remove(path.join(directory, 'canvas-ui'), { recursive: true, force: true })
+  }
   const retired = yield* sql`delete from skills where name='worker-dev'
     and description like 'Develop, register, supervise, and debug Blob-1 workers over /ws/worker%'
     returning name`
@@ -93,8 +100,9 @@ export const seed = Effect.gen(function* () {
     yield* fs.remove(path.join(directory, 'worker-dev'), { recursive: true, force: true })
   for (const { name } of yield* sql<{
     name: string
-  }>`select name from skills where name!='extension-dev'`)
+  }>`select name from skills where name not in ('extension-dev','workspace-ui')`)
     yield* write(name, yield* stored(name))
+  yield* putSkill([{ path: 'SKILL.md', mode: 420, content: yield* coreFile('workspace') }])
   yield* putSkill([
     {
       path: 'SKILL.md',

@@ -1,7 +1,9 @@
 import { defineConfig } from 'vite-plus'
 import { coreFiles, dashboardDir } from './src/assetPaths.ts'
 
-const assets = [...Object.values(coreFiles), dashboardDir].map(file => '--asset ' + file)
+const assets = [coreFiles.schema, coreFiles.protocol, 'skills', dashboardDir].map(
+  file => '--asset ' + file,
+)
 
 export default defineConfig({
   run: {

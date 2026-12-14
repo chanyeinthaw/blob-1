@@ -15,7 +15,10 @@ const api: {
   }
 } = requests
 const mutationTopic = (key: RequestType) => {
-  if (/\.(get|list|history|read|logs|occurrences|githubPreview|send)$/.test(key)) return
+  if (
+    /\.(get|list|history|surface|page|invoke|read|logs|occurrences|githubPreview|send)$/.test(key)
+  )
+    return
   if (key === 'general.setTimezone' || /^(schedules|watches|checkin)\./.test(key)) return 'schedule'
   if (/^(models|providers|general)\./.test(key)) return 'models'
   return key.split('.')[0]

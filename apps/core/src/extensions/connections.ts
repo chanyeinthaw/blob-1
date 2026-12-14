@@ -5,6 +5,7 @@ import { Socket } from 'effect/socket'
 import { changed, now, problem, type Problem } from '../shared/services.ts'
 import { bytes, json, stringList, text } from '../shared/encoding.ts'
 import { sha } from '../shared/crypto.ts'
+import { functionRouter } from './functions.ts'
 import { receive, type Peer } from './protocol.ts'
 import type { ExtensionRow } from './store.ts'
 
@@ -16,6 +17,7 @@ interface Connection extends Pick<Peer, 'send' | 'close'> {
 export const connections = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const peers = new Map<string, Peer>()
+  const functions = functionRouter(peers)
   const close = Effect.fn('Extension.close')(function* (id: string) {
     const peer = peers.get(id)
     if (!peer) return
@@ -23,6 +25,7 @@ export const connections = Effect.gen(function* () {
     for (const pending of peer.pending.values())
       yield* Deferred.fail(pending, problem('Extension disconnected'))
     yield* peer.close
+    if (peer.functions.length) yield* changed('functions')
     yield* changed('extensions')
   })
   const session = Effect.fn('Extension.session')(function* (
@@ -37,7 +40,9 @@ export const connections = Effect.gen(function* () {
       close: channel.close,
       pending: new Map(),
       tools: [],
+      functions: [],
       declared: [],
+      home: false,
       wakes: [],
     }
     peers.set(id, peer)
@@ -56,9 +61,13 @@ export const connections = Effect.gen(function* () {
       Stream.runForEach(frame =>
         Effect.gen(function* () {
           if (peers.get(id) !== peer) return
-          if (frame.type === 'llm.generate' || frame.type === 'llm.decide')
-            yield* receive(peer, frame).pipe(Effect.forkScoped)
-          else yield* receive(peer, frame)
+          if (
+            frame.type === 'llm.generate' ||
+            frame.type === 'llm.decide' ||
+            frame.type === 'functions.call'
+          )
+            yield* receive(peer, frame, functions).pipe(Effect.forkScoped)
+          else yield* receive(peer, frame, functions)
         }),
       ),
     )
@@ -68,7 +77,7 @@ export const connections = Effect.gen(function* () {
     const key = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1]
     if (!key) return HttpServerResponse.empty({ status: 401 })
     const [extension] =
-      yield* sql<ExtensionRow>`select * from extensions where enabled=1 and kind!='thread' and token_hash=${yield* sha(bytes(key))}`
+      yield* sql<ExtensionRow>`select * from extensions where enabled=1 and kind in ('local','remote') and token_hash=${yield* sha(bytes(key))}`
     if (!extension) return HttpServerResponse.empty({ status: 401 })
     const socket = yield* req.upgrade
     const pull = yield* Socket.readerBytes(socket)
@@ -87,5 +96,5 @@ export const connections = Effect.gen(function* () {
     })
     return HttpServerResponse.empty()
   }).pipe(Effect.scoped)
-  return { peers, session, close, connect }
+  return { peers, session, close, connect, functions }
 })

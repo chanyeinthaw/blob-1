@@ -51,9 +51,6 @@ const settings = Effect.fn('Automation.settings')(function* (rt: Runtime, p: Sch
       return yield* rt.action('general.setTimezone', p)
     case 'set_auto_respond':
       return yield* rt.action('general.setAutoRespond', p)
-    case 'set_home':
-    case 'clear_home':
-      return yield* rt.action('general.setWebHome', { enabled: p.action === 'set_home' })
     case 'show':
       return yield* json(yield* general)
     default:

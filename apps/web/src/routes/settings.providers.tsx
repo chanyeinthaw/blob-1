@@ -1,11 +1,7 @@
-import { createFileRoute } from '@tanstack/react-router'
-
-import { ModelsPage } from '~/features/models/ModelsPage'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/settings/providers')({
-  component: ProvidersRoute,
+  beforeLoad: () => {
+    throw redirect({ to: '/', search: { open: 'Providers' }, replace: true })
+  },
 })
-
-function ProvidersRoute() {
-  return <ModelsPage initialTab="providers" />
-}

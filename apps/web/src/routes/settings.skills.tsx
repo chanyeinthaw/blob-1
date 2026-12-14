@@ -1,7 +1,7 @@
-import { createFileRoute } from '@tanstack/react-router'
-
-import { SkillsPage } from '~/features/bots/BotSkillsPage'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/settings/skills')({
-  component: SkillsPage,
+  beforeLoad: () => {
+    throw redirect({ to: '/', search: { open: 'Skills' }, replace: true })
+  },
 })

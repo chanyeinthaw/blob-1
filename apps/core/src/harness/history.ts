@@ -50,41 +50,38 @@ export const toolResult = (id: string, name: string, result: string) =>
       Prompt.toolResultPart({ id, name, result, providerExecuted: false, isFailure: false }),
     ],
   })
-const imageResult = (m: Entry, images: boolean) => {
-  const id = m.tool_call_id ?? '',
-    name = m.tool_name ?? ''
-  if (!m.images?.length) return toolResult(id, name, m.content)
-  if (!images)
-    return toolResult(
-      id,
-      name,
-      m.content +
-        '\n[image omitted: this model does not accept images; use a model with image input]',
-    )
-  const modelOutput = [
-    Prompt.textPart({ text: m.content }),
-    ...m.images.map(i => Prompt.filePart({ mediaType: i.mime, data: i.data })),
-  ]
-  return Prompt.toolMessage({
-    content: [
-      Prompt.toolResultPart({
+export function toolReplies(images: boolean) {
+  const parts: Array<ReturnType<typeof Prompt.filePart> | ReturnType<typeof Prompt.textPart>> = []
+  function result(id: string, name: string, content: string, files?: readonly Image[]) {
+    if (!files?.length) return toolResult(id, name, content)
+    if (!images)
+      return toolResult(
         id,
         name,
-        result: m.content,
-        modelOutput,
-        providerExecuted: false,
-        isFailure: false,
-      }),
-    ],
-  })
+        content +
+          '\n[image omitted: this model does not accept images; use a model with image input]',
+      )
+    parts.push(
+      Prompt.textPart({ text: 'Images from ' + name + ' (' + id + '):' }),
+      ...files.map(i => Prompt.filePart({ mediaType: i.mime, data: i.data })),
+    )
+    return toolResult(id, name, content)
+  }
+  function flush() {
+    return parts.length ? [Prompt.userMessage({ content: parts.splice(0) })] : []
+  }
+  return { result, flush }
 }
+const userText = (entry: Entry) => (entry.role === 'summary' ? summary(entry) : entry.content)
 export const toPrompt = Effect.fn('toPrompt')(function* (
   system: string,
   entries: readonly Entry[],
   images: boolean,
 ) {
   const messages: Prompt.Message[] = [Prompt.systemMessage({ content: system })]
+  const replies = toolReplies(images)
   for (const m of entries) {
+    if (m.role !== 'tool_result') messages.push(...replies.flush())
     const id = m.tool_call_id ?? '',
       name = m.tool_name ?? ''
     if (m.role === 'tool_call') {
@@ -98,17 +95,18 @@ export const toPrompt = Effect.fn('toPrompt')(function* (
       if (prev?.role === 'assistant')
         messages.splice(-1, 1, Prompt.assistantMessage({ content: [...prev.content, part] }))
       else messages.push(Prompt.assistantMessage({ content: [part] }))
-    } else if (m.role === 'tool_result') messages.push(imageResult(m, images))
+    } else if (m.role === 'tool_result')
+      messages.push(replies.result(id, name, m.content, m.images))
     else if (m.role === 'assistant')
       messages.push(Prompt.assistantMessage({ content: [Prompt.textPart({ text: m.content })] }))
     else
       messages.push(
         Prompt.userMessage({
-          content: [Prompt.textPart({ text: m.role === 'summary' ? summary(m) : m.content })],
+          content: [Prompt.textPart({ text: userText(m) })],
         }),
       )
   }
-  return Prompt.fromMessages(messages)
+  return Prompt.fromMessages([...messages, ...replies.flush()])
 })
 
 export const taskTranscript = Effect.fn('taskTranscript')(function* (name: string, at: number) {

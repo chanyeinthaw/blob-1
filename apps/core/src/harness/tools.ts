@@ -1,5 +1,6 @@
 import { Effect, FileSystem, Predicate, Schema } from 'effect'
 import { SqlClient } from 'effect/sql'
+import { appKv } from '../storage/appKv.ts'
 import { environment } from './environment.ts'
 import { json } from '../shared/encoding.ts'
 import { problem } from '../shared/services.ts'
@@ -9,13 +10,22 @@ import { saveDirectory } from '../skills/skills.ts'
 import { link, secret, secretList, share } from '../security/secrets.ts'
 import type { Runtime } from '../runtime.ts'
 import { num, str } from './arguments.ts'
-import { webHistory } from '../web/webchat.ts'
+import { read } from '../memory/store.ts'
+import { loadImages } from '../web/images.ts'
+import { webHistory, sendMessage } from '../web/webchat.ts'
 import { context } from './context.ts'
 const extensionMethod = (action: string) =>
   action === 'rotate_token' ? 'rotateToken' : action === 'set_http' ? 'setHttp' : action
 const extension = Effect.fn('Tools.extension')(function* (rt: Runtime, p: Schema.JsonObject) {
   const action = str(p, 'action')
   const id = str(p, 'id')
+  if (action === 'open')
+    return yield* sendMessage({ ui: { ...p, component: 'MiniApp' } }, rt.extension.notifyHome)
+  if (action === 'functions') return yield* json(rt.extension.functions.list(id))
+  if (action === 'call')
+    return yield* json(
+      yield* rt.extension.functions.invoke({ ...p, extension: id }, { type: 'agent' }),
+    )
   if (action === 'grant_secret' || action === 'revoke_secret') {
     const row = (yield* rt.extension.list).extensions.find(w => w.id === id)
     if (!row) return yield* problem('Unknown extension')
@@ -25,6 +35,13 @@ const extension = Effect.fn('Tools.extension')(function* (rt: Runtime, p: Schema
     else names.delete(name)
     return yield* rt.action('extensions.setSecrets', { id, secrets: [...names] })
   }
+  return yield* configureExtension(rt, p, action)
+})
+const configureExtension = Effect.fn('Tools.configureExtension')(function* (
+  rt: Runtime,
+  p: Schema.JsonObject,
+  action: string,
+) {
   const method = extensionMethod(action)
   const data = Object.fromEntries(
     Object.entries(p).map(([key, v]) => [
@@ -36,9 +53,22 @@ const extension = Effect.fn('Tools.extension')(function* (rt: Runtime, p: Schema
   if (method === 'setHttp') data.enabled = p.http_enabled ?? false
   return yield* rt.action('extensions.' + method, data)
 })
+const zoomMessage = Effect.fn('Tools.zoomMessage')(function* (
+  rt: Runtime,
+  id: number,
+  p: Schema.JsonObject,
+) {
+  const n = num(p, 'n', 1),
+    at = num(p, 'at')
+  const content = yield* rt.memory.zoom(id, n, at)
+  if (n !== 1 || at !== 0) return content
+  const { meta } = yield* read(id)
+  if (meta?.type !== 'message' || !meta.images?.length) return content
+  return { content, images: yield* loadImages(meta.images) }
+})
 const zoom = Effect.fn('Tools.zoom')(function* (rt: Runtime, p: Schema.JsonObject) {
   const id = p.id
-  if (Predicate.isNumber(id)) return yield* rt.memory.zoom(id, num(p, 'n', 1), num(p, 'at'))
+  if (Predicate.isNumber(id)) return yield* zoomMessage(rt, id, p)
   if (!Predicate.isString(id)) return yield* problem('Expected memory ID')
   if (/^i\d+$/.test(id)) {
     const sql = yield* SqlClient.SqlClient
@@ -110,6 +140,8 @@ export const shared = Effect.fn('Tools.shared')(function* (
   const tool = ctx.dynamic.find(d => d.spec.name === name)
   if (tool) return yield* tool.invoke(p)
   switch (name) {
+    case 'kv':
+      return yield* json(yield* appKv(p))
     case 'extension':
       return yield* extension(rt, p)
     case 'zoom':

@@ -1,5 +1,5 @@
-import { Api } from '@blob-1/client/api'
-import { ChatMessage, ChatPage } from '@blob-1/contracts'
+import { Api, ApiError } from '@blob-1/client/api'
+import { ChatImage, ChatMessage, ChatPage } from '@blob-1/contracts'
 import { Machine } from '@typeonce/effect-machine'
 import { Effect, Schema } from 'effect'
 
@@ -21,9 +21,24 @@ const fetchOlder = Effect.fn('WebChat.loadOlder')(function* (before: number) {
     .pipe(Effect.catch(error => notify.error(error.message).pipe(Effect.as(null))))
 })
 
-const sendChat = Effect.fn('WebChat.send')(function* (text: string) {
+const fields = { text: Schema.String, files: Schema.Array(Schema.instanceOf(File)) }
+const draft = Schema.Struct(fields)
+const decodeImage = Schema.decodeUnknownEffect(ChatImage)
+const upload = Effect.fn('WebChat.upload')(function* (file: File) {
+  const name = yield* Effect.tryPromise({
+    try: async signal => {
+      const response = await fetch('/api/images', { method: 'POST', body: file, signal })
+      if (!response.ok) throw new ApiError({ message: 'Image upload failed' })
+      return response.text()
+    },
+    catch: () => new ApiError({ message: 'Could not upload ' + file.name }),
+  })
+  return yield* decodeImage(name)
+})
+const sendChat = Effect.fn('WebChat.send')(function* ({ text, files }: typeof draft.Type) {
   const api = yield* Api
-  yield* api.request('chat.send', { text })
+  const images = yield* Effect.forEach(files, upload, { concurrency: 2 })
+  yield* api.request('chat.send', { text, images: [...new Set(images)] })
   return yield* api.request('chat.history', { limit: 60 })
 })
 
@@ -56,7 +71,7 @@ export const WebChatStates = Machine.state({
     Send: {
       states: {
         Idle: {},
-        Sending: { fields: { text: Schema.String } },
+        Sending: { fields },
       },
     },
   },
@@ -65,7 +80,7 @@ export const WebChatStates = Machine.state({
 export const WebChatEvents = Machine.events({
   Refresh: {},
   LoadOlder: {},
-  Send: { text: Schema.String },
+  Send: fields,
   ClearSendError: {},
 })
 
@@ -164,7 +179,7 @@ export const WebChatMachine = Machine.make({
               target: 'Send.Sending',
               update: 'root',
               data: ({ root, event }) => ({
-                target: { text: event.text },
+                target: { text: event.text, files: event.files },
                 update: { ...root, sendError: null },
               }),
             },
@@ -173,7 +188,7 @@ export const WebChatMachine = Machine.make({
         Sending: {
           invoke: {
             src: 'sendChat',
-            input: ({ state }) => state.text,
+            input: ({ state }) => ({ text: state.text, files: state.files }),
             onDone: {
               target: 'Send.Idle',
               update: 'root',

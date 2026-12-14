@@ -1,24 +1,15 @@
 import { BunStream } from '@effect/platform-bun'
 import { Cause, Effect, FileSystem, Path, Queue, Schema, Stream } from 'effect'
 import * as NodeWorkerThreads from 'node:worker_threads'
-import { Settings, problem, type Problem } from '../shared/services.ts'
+import { readManifest } from './miniApps.ts'
+import { problem, type Problem } from '../shared/services.ts'
 
-const manifest = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      id: Schema.NonEmptyString,
-      version: Schema.NonEmptyString,
-      protocol: Schema.Literal(1),
-      name: Schema.optional(Schema.NonEmptyString),
-    }),
-  ),
-)
 export const threadBundle = Effect.fn('Thread.bundle')(function* (id: string) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  const dir = path.join((yield* Settings).dataDir, 'extensions', id)
-  const metadata = yield* manifest(yield* fs.readFileString(path.join(dir, 'manifest.json')))
-  if (metadata.id !== id) return yield* problem('Extension manifest ID does not match ' + id)
+  const metadata = yield* readManifest(id)
+  if (!metadata.version) return yield* problem('Thread extension requires manifest.json')
+  const { dir } = metadata
   const entry = path.join(dir, 'extension.mjs')
   if ((yield* fs.stat(entry)).type !== 'File') return yield* problem('Expected a file at ' + entry)
   return { entry, ...metadata }

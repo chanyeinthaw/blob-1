@@ -32,14 +32,14 @@ export function SignInScreen() {
 
   const enterApp = () => {
     markSignedIn()
-    void navigate({ to: '/settings/chat', replace: true })
+    void navigate({ to: '/', replace: true })
   }
 
   useEffect(() => {
     void fetchAuthState().then(state => {
       if (state === 'authenticated') {
         markSignedIn()
-        void navigate({ to: '/settings/chat', replace: true })
+        void navigate({ to: '/', replace: true })
         return
       }
       setAuthState(state)
@@ -47,8 +47,8 @@ export function SignInScreen() {
   }, [navigate])
 
   return (
-    <div className="grid min-h-dvh place-items-center bg-shelf px-5 pt-[max(4rem,env(safe-area-inset-top))] pb-[max(4rem,env(safe-area-inset-bottom))]">
-      <div className="flex w-full max-w-[380px] flex-col gap-6 rounded-2xl border border-border bg-background p-6 shadow-xs">
+    <div className="auth-page grid min-h-dvh place-items-center px-5 pt-[max(4rem,env(safe-area-inset-top))] pb-[max(4rem,env(safe-area-inset-bottom))]">
+      <div className="panel-card flex w-full max-w-[380px] flex-col gap-6 rounded-3xl bg-background p-7">
         <div className="flex flex-col items-center gap-3">
           <BlobTile className="size-9" />
           <h1 className="text-xl font-semibold">{headingFor(authState)}</h1>

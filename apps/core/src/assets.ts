@@ -4,7 +4,7 @@ import { coreFiles, dashboardDir } from './assetPaths.ts'
 const location = Effect.fn('assets.location')(function* (file: string) {
   const path = yield* Path.Path
   return Bun.isStandaloneExecutable
-    ? path.join(import.meta.dir, path.basename(file))
+    ? path.join(import.meta.dir, file.startsWith('skills/') ? file : path.basename(file))
     : path.resolve(import.meta.dir, '..', file)
 })
 

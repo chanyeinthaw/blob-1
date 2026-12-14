@@ -13,6 +13,7 @@ import {
   PageError,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
+import { ToolbarButton } from '~/components/layout/PanelToolbar'
 import { Button } from '~/components/ui/button'
 import {
   Dialog,
@@ -38,7 +39,7 @@ const McpOwner = createPersistentMachineContext('mcp', ({ input }: { readonly in
   MachineAtoms.make(McpMachine, input),
 )
 
-const gridClassName = 'sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_148px_48px_124px]'
+const gridClassName = '@2xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_148px_48px_124px]'
 
 const toggleItemClassName =
   'h-full rounded-full px-3 text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm'
@@ -139,25 +140,12 @@ function McpContent() {
       width="wide"
       actions={
         <>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="outline"
-                  size="icon"
-                  aria-label="Refresh servers"
-                  onClick={() => send(McpEvents.Reconnect({}))}
-                >
-                  <RefreshCw />
-                </Button>
-              }
-            />
-            <TooltipContent>Refresh servers</TooltipContent>
-          </Tooltip>
-          <Button type="button" onClick={() => send(McpEvents.OpenAdd())}>
-            <Plus data-icon="inline-start" />
-            Add server
-          </Button>
+          <ToolbarButton
+            label="Refresh servers"
+            icon={RefreshCw}
+            onClick={() => send(McpEvents.Reconnect({}))}
+          />
+          <ToolbarButton label="Add server" icon={Plus} onClick={() => send(McpEvents.OpenAdd())} />
         </>
       }
     >
@@ -179,10 +167,10 @@ function McpContent() {
               {value.servers.length === 0 ? (
                 <EmptyLine>No MCP servers yet.</EmptyLine>
               ) : (
-                <div>
+                <div className="@container">
                   <div
                     className={cn(
-                      'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground sm:grid',
+                      'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground @2xl:grid',
                       gridClassName,
                     )}
                   >
@@ -239,7 +227,7 @@ function McpRow(props: McpRowProps) {
   return (
     <li
       className={cn(
-        'grid grid-cols-1 items-center gap-x-3 gap-y-2 px-2 py-2.5 sm:min-h-12 sm:py-2',
+        'grid grid-cols-1 items-center gap-x-3 gap-y-2 px-2 py-2.5 @2xl:min-h-12 @2xl:py-2',
         gridClassName,
         tableRowHoverClassName,
       )}
@@ -270,7 +258,7 @@ function McpRow(props: McpRowProps) {
         />
         <span className="truncate text-muted-foreground">{mcpStatusLabel(server)}</span>
       </div>
-      <div className="flex sm:justify-end">
+      <div className="flex @2xl:justify-end">
         <Switch
           aria-label={`Enable ${server.id}`}
           checked={server.enabled}

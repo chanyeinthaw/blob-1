@@ -1,10 +1,12 @@
 import { Schema } from 'effect'
-import { EmptyPayload, OkReply } from './shared.ts'
+import { MiniApp } from './miniApps.ts'
+import { OkReply } from './shared.ts'
 
-export const ExtensionKind = Schema.Literals(['local', 'remote', 'thread'])
+export const ExtensionKind = Schema.Literals(['local', 'remote', 'thread', 'ui'])
 export type ExtensionKind = typeof ExtensionKind.Type
 
 export const ExtensionState = Schema.Literals([
+  'ready',
   'disabled',
   'waiting_for_secrets',
   'online',
@@ -29,10 +31,14 @@ export const ExtensionItem = Schema.Struct({
   createdAt: Schema.Finite,
   state: ExtensionState,
   connected: Schema.Boolean,
+  home: Schema.Boolean,
   processRunning: Schema.Boolean,
   missingSecrets: Schema.Array(Schema.String),
   unauthorizedSecrets: Schema.Array(Schema.String),
   tools: Schema.Array(Schema.String),
+  app: Schema.optional(MiniApp),
+  appError: Schema.optional(Schema.String),
+  chatWindow: Schema.optional(Schema.Struct({ message: Schema.Int, title: Schema.NonEmptyString })),
 })
 export type ExtensionItem = typeof ExtensionItem.Type
 
@@ -59,7 +65,10 @@ export const ExtensionTokenReply = Schema.Struct({
 export type ExtensionTokenReply = typeof ExtensionTokenReply.Type
 
 export const extensionRequests = {
-  'extensions.list': { request: EmptyPayload, reply: ExtensionsPayload },
+  'extensions.list': {
+    request: Schema.Struct({ icons: Schema.optional(Schema.Boolean) }),
+    reply: ExtensionsPayload,
+  },
   'extensions.register': {
     request: Schema.Struct({
       id: Schema.String,

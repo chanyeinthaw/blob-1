@@ -17,7 +17,20 @@ const httpResult = Schema.decodeUnknownEffect(
     body_base64: Schema.optional(Schema.String),
   }),
 )
-const call = Effect.fn('Extension.call')(function* (
+export const notifyHome = (peers: ReadonlyMap<string, Peer>, message: number, text: string) =>
+  Effect.forEach(
+    [...peers.values()].filter(peer => peer.home),
+    peer =>
+      peer.send({ type: 'home.message', message_id: message, text }).pipe(
+        Effect.timeout('2 seconds'),
+        Effect.catch(() =>
+          Effect.logWarning('Home notification failed for ' + peer.id + ' (m' + message + ')'),
+        ),
+      ),
+    { concurrency: 'unbounded', discard: true },
+  )
+
+export const call = Effect.fn('Extension.call')(function* (
   peer: Peer,
   frame: Schema.JsonObject,
   seconds: number,
@@ -28,8 +41,10 @@ const call = Effect.fn('Extension.call')(function* (
   return yield* peer.send({ ...frame, id }).pipe(
     Effect.andThen(Deferred.await(waiting)),
     Effect.onInterrupt(() =>
-      frame.type === 'tool.call'
-        ? peer.send({ type: 'tool.cancel', id }).pipe(Effect.ignore)
+      frame.type === 'tool.call' || frame.type === 'function.call'
+        ? peer
+            .send({ type: frame.type === 'tool.call' ? 'tool.cancel' : 'function.cancel', id })
+            .pipe(Effect.ignore)
         : Effect.void,
     ),
     Effect.timeout(seconds * 1000),

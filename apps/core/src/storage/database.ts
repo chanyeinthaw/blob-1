@@ -53,7 +53,7 @@ export const init = Effect.gen(function* () {
       const [existing] = yield* sql<{
         sql: string
       }>`select sql from sqlite_schema where name='extensions' and type='table'`
-      const rebuild = existing && !existing.sql.includes("'thread'")
+      const rebuild = existing && !existing.sql.includes("'ui'")
       if (rebuild) {
         yield* sql`alter table extension_kv rename to previous_extension_kv`
         yield* sql`alter table extensions rename to previous_extensions`

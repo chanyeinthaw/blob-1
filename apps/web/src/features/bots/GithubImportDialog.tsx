@@ -135,9 +135,15 @@ export function GithubImportDialog(props: GithubImportDialogProps) {
     >
       <DialogTrigger
         render={
-          <Button type="button" variant="outline" size="sm">
-            <Download data-icon="inline-start" />
-            Import
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label="Import skills"
+            className="px-2"
+          >
+            <Download />
+            <span className="hidden @xs/bar:inline">Import</span>
           </Button>
         }
       />

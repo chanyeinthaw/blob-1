@@ -5,8 +5,18 @@ import { ChangeFrame, ReplyFrame, type RequestFrame } from '@blob-1/contracts'
 
 const decodeServerFrame = Schema.decodeUnknownSync(Schema.Union([ChangeFrame, ReplyFrame]))
 
-const timeoutFor = (type: string): number =>
-  type === 'skills.githubPreview' || type === 'skills.githubImport' ? 130_000 : 20_000
+const functionTimeout = Schema.is(
+  Schema.Struct({
+    args: Schema.Struct({ timeout: Schema.Finite }),
+  }),
+)
+const timeoutFor = ({ type, payload }: RequestFrame): number => {
+  if (type === 'chat.invoke' || type === 'extensions.invoke') {
+    const seconds = functionTimeout(payload) ? payload.args.timeout : 300
+    return seconds * 1000 + 5000
+  }
+  return type === 'skills.githubPreview' || type === 'skills.githubImport' ? 130_000 : 20_000
+}
 
 type Pending = Readonly<{
   frame: RequestFrame
@@ -132,7 +142,7 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
           if (pending.delete(frame.id)) {
             resume(Effect.fail(new ApiError({ message: `Request timed out: ${frame.type}` })))
           }
-        }, timeoutFor(frame.type))
+        }, timeoutFor(frame))
 
         pending.set(frame.id, {
           frame,

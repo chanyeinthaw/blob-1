@@ -45,6 +45,7 @@ overrides:
 allowBuilds:
   esbuild: true
   '@tailwindcss/oxide': true
+  '@openuidev/lang-core': false
 
 # effect-machine-react 0.46.0 does not import scheduler; its stale peer range
 # predates react-dom 19.3, which resolves scheduler 0.28.0.

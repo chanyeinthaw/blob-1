@@ -9,7 +9,6 @@ const GeneralAction = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('setInstructions'), text: Schema.String }),
   Schema.Struct({ kind: Schema.Literal('resetInstructions') }),
   Schema.Struct({ kind: Schema.Literal('setTimezone'), timezone: Schema.String }),
-  Schema.Struct({ kind: Schema.Literal('setWebHome'), enabled: Schema.Boolean }),
 ])
 type GeneralAction = typeof GeneralAction.Type
 
@@ -29,8 +28,6 @@ const runGeneralAction = Effect.fn('General.mutate')(function* (action: GeneralA
         return api.request('general.resetInstructions', {})
       case 'setTimezone':
         return api.request('general.setTimezone', { timezone: action.timezone })
-      case 'setWebHome':
-        return api.request('general.setWebHome', { enabled: action.enabled })
     }
   })()
   return yield* write.pipe(
@@ -69,10 +66,8 @@ export const GeneralEvents = Machine.events({
   SaveInstructions: { text: Schema.String },
   ResetInstructions: {},
   SetTimezone: { timezone: Schema.String },
-  SetWebHome: { enabled: Schema.Boolean },
 })
 
-/** Manages General page settings (instructions, timezone, web-home) in Effect. */
 export const GeneralMachine = Machine.make({
   id: 'General',
   root: GeneralStates,
@@ -131,14 +126,6 @@ export const GeneralMachine = Machine.make({
               update: 'root',
               data: ({ root, event }) => ({
                 target: { action: { kind: 'setTimezone', timezone: event.timezone } },
-                update: { ...root, saving: true },
-              }),
-            },
-            SetWebHome: {
-              target: 'Mutation.Working',
-              update: 'root',
-              data: ({ root, event }) => ({
-                target: { action: { kind: 'setWebHome', enabled: event.enabled } },
                 update: { ...root, saving: true },
               }),
             },

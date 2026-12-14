@@ -6,7 +6,6 @@ import {
   Globe,
   KeyRound,
   Play,
-  Plus,
   RefreshCw,
   RotateCw,
   Square,
@@ -21,7 +20,8 @@ import {
   EmptyLine,
   FieldError,
   FieldRow,
-  Page,
+  columnClassName,
+  scrollClassName,
   PageError,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
@@ -49,6 +49,8 @@ import { createPersistentMachineContext } from '~/lib/shellMachines'
 import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
 
+import { ExtensionsToolbar } from './ExtensionsToolbar'
+import { ExtensionSecretsDialog } from './ExtensionSecretsDialog'
 import { ExtensionsEvents, type ExtensionsInput, ExtensionsMachine } from './extensionsMachine'
 import { extensionLogsAtomFor, extensionsPageAtom } from './extensionsState'
 
@@ -57,18 +59,19 @@ const ExtensionsOwner = createPersistentMachineContext(
   ({ input }: { readonly input: ExtensionsInput }) => MachineAtoms.make(ExtensionsMachine, input),
 )
 
-const gridClassName = 'sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_148px_56px_156px]'
+const gridClassName = '@2xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_118px_48px_156px]'
 
 const toggleItemClassName =
   'h-full rounded-full px-3 text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm'
 
 function extensionDotClass(state: ExtensionItem['state']): string {
-  if (state === 'online') return 'bg-ok'
+  if (state === 'ready' || state === 'online') return 'bg-ok'
   if (state === 'waiting_for_secrets') return 'bg-destructive'
   return 'bg-ring'
 }
 
 function extensionStateLabel(extension: ExtensionItem): string {
+  if (extension.state === 'ready') return 'Ready'
   if (extension.state === 'waiting_for_secrets') return 'Needs secrets'
   if (extension.state === 'online') {
     return extension.tools.length > 0 ? `Online · ${extension.tools.length} tools` : 'Online'
@@ -79,29 +82,34 @@ function extensionStateLabel(extension: ExtensionItem): string {
   return 'Offline'
 }
 
-export function ExtensionsPage() {
+interface ManagerProps {
+  readonly filter: string
+}
+export function ExtensionsPage({ filter }: ManagerProps) {
   const result = useAtomValue(extensionsPageAtom)
   const retry = useAtomRefresh(extensionsPageAtom)
   return matchCached(result, {
     onInitial: () => (
-      <Page title="Extensions" width="wide">
+      <div className="px-5">
         <EmptyLine>Loading…</EmptyLine>
-      </Page>
+      </div>
     ),
-    onFailure: failure => (
-      <Page title="Extensions" width="wide">
-        <PageError cause={failure.cause} onRetry={retry} />
-      </Page>
-    ),
+    onFailure: failure => <PageError cause={failure.cause} onRetry={retry} />,
     onSuccess: value => (
       <ExtensionsOwner.Provider input={value}>
-        <ExtensionsContent />
+        <div className={cn(scrollClassName, 'pt-2')}>
+          <div className={columnClassName.wide}>
+            <ExtensionsContent filter={filter} />
+          </div>
+        </div>
       </ExtensionsOwner.Provider>
     ),
   })
 }
 
-function ExtensionsContent() {
+function ExtensionsContent({ filter }: ManagerProps) {
+  const [query, setQuery] = useState(filter)
+  const [running, setRunning] = useState(false)
   const machine = ExtensionsOwner.useMachine()
   const send = useAtomSet(machine.send)
   const refresh = useCallback(() => send(ExtensionsEvents.Refresh()), [send])
@@ -113,146 +121,134 @@ function ExtensionsContent() {
   useChangeRefresh('extensions', refresh)
 
   return (
-    <Page
-      title="Extensions"
-      width="wide"
-      actions={
-        <>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="outline"
-                  size="icon"
-                  aria-label="Refresh extensions"
-                  onClick={refresh}
-                >
-                  <RefreshCw />
-                </Button>
-              }
+    <MachineState machine={machine} path="">
+      {({ value, states }) => {
+        const live = value.extensions.filter(e => e.processRunning || e.connected)
+        const visible = (running ? live : value.extensions).filter(e =>
+          (e.id + ' ' + e.name).toLowerCase().includes(query.trim().toLowerCase()),
+        )
+        const busy = states.Action.state.path !== 'Action.Idle'
+        const addState = states.Add.state
+        const addOpen = addState.path !== 'Add.Closed'
+        const addSaving = addState.path === 'Add.Submitting'
+        const addError = addState.path === 'Add.Open' ? addState.value.error : null
+
+        const secretsState = states.SecretsDialog.state
+        const secretsExtension =
+          secretsState.path === 'SecretsDialog.Closed' ? null : secretsState.value.extension
+        const secretsSaving = secretsState.path === 'SecretsDialog.Submitting'
+        const secretsError =
+          secretsState.path === 'SecretsDialog.Open' ? secretsState.value.error : null
+
+        return (
+          <>
+            <ExtensionsToolbar
+              query={query}
+              onQueryChange={setQuery}
+              running={running}
+              onRunningChange={setRunning}
+              total={value.extensions.length}
+              live={live.length}
+              onRefresh={refresh}
+              onAdd={() => send(ExtensionsEvents.OpenAdd())}
             />
-            <TooltipContent>Refresh</TooltipContent>
-          </Tooltip>
-          <Button type="button" onClick={() => send(ExtensionsEvents.OpenAdd())}>
-            <Plus data-icon="inline-start" />
-            Add extension
-          </Button>
-        </>
-      }
-    >
-      <MachineState machine={machine} path="">
-        {({ value, states }) => {
-          const busy = states.Action.state.path !== 'Action.Idle'
-          const addState = states.Add.state
-          const addOpen = addState.path !== 'Add.Closed'
-          const addSaving = addState.path === 'Add.Submitting'
-          const addError = addState.path === 'Add.Open' ? addState.value.error : null
+            {value.mintedToken ? (
+              <div className="mb-6 flex items-center gap-2 rounded-2xl border border-border bg-card px-4 py-3 text-xs shadow-xs">
+                <span className="font-medium text-muted-foreground">
+                  Token · {value.mintedToken.id}
+                </span>
+                <code className="flex-1 truncate font-mono text-foreground">
+                  {value.mintedToken.token}
+                </code>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    if (!value.mintedToken) return
+                    void navigator.clipboard.writeText(value.mintedToken.token)
+                    toast.success('Token copied')
+                  }}
+                >
+                  <Copy data-icon="inline-start" className="size-3.5" />
+                  Copy
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => send(ExtensionsEvents.DismissToken())}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            ) : null}
 
-          const secretsState = states.SecretsDialog.state
-          const secretsExtension =
-            secretsState.path === 'SecretsDialog.Closed' ? null : secretsState.value.extension
-          const secretsSaving = secretsState.path === 'SecretsDialog.Submitting'
-          const secretsError =
-            secretsState.path === 'SecretsDialog.Open' ? secretsState.value.error : null
-
-          return (
-            <>
-              {value.mintedToken ? (
-                <div className="mb-6 flex items-center gap-2 rounded-2xl border border-border bg-card px-4 py-3 text-xs shadow-xs">
-                  <span className="font-medium text-muted-foreground">
-                    Token · {value.mintedToken.id}
-                  </span>
-                  <code className="flex-1 truncate font-mono text-foreground">
-                    {value.mintedToken.token}
-                  </code>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => {
-                      if (!value.mintedToken) return
-                      void navigator.clipboard.writeText(value.mintedToken.token)
-                      toast.success('Token copied')
-                    }}
-                  >
-                    <Copy data-icon="inline-start" className="size-3.5" />
-                    Copy
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => send(ExtensionsEvents.DismissToken())}
-                  >
-                    Dismiss
-                  </Button>
+            {visible.length === 0 ? (
+              <EmptyLine>
+                {value.extensions.length ? 'No matching extensions.' : 'No extensions registered.'}
+              </EmptyLine>
+            ) : (
+              <div className="@container">
+                <div
+                  className={cn(
+                    'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground @2xl:grid',
+                    gridClassName,
+                  )}
+                >
+                  <span>Extension</span>
+                  <span>Runtime</span>
+                  <span>Status</span>
+                  <span className="text-right">HTTP</span>
+                  <span />
                 </div>
-              ) : null}
+                <ul className="flex flex-col divide-y">
+                  {visible.map(extension => (
+                    <ExtensionRow
+                      key={extension.id}
+                      extension={extension}
+                      disabled={busy}
+                      onStart={() => send(ExtensionsEvents.Start({ id: extension.id }))}
+                      onStop={() => send(ExtensionsEvents.Stop({ id: extension.id }))}
+                      onRestart={() => send(ExtensionsEvents.Restart({ id: extension.id }))}
+                      onRemove={() => send(ExtensionsEvents.Remove({ id: extension.id }))}
+                      onToggleHttp={enabled =>
+                        send(ExtensionsEvents.SetHttp({ id: extension.id, enabled }))
+                      }
+                      onRotateToken={() => send(ExtensionsEvents.RotateToken({ id: extension.id }))}
+                      onOpenLogs={() => setLogsTarget(extension.id)}
+                      onEditSecrets={() => send(ExtensionsEvents.OpenSecrets({ extension }))}
+                    />
+                  ))}
+                </ul>
+              </div>
+            )}
 
-              {value.extensions.length === 0 ? (
-                <EmptyLine>No extensions registered.</EmptyLine>
-              ) : (
-                <div>
-                  <div
-                    className={cn(
-                      'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground sm:grid',
-                      gridClassName,
-                    )}
-                  >
-                    <span>Extension</span>
-                    <span>Runtime</span>
-                    <span>Status</span>
-                    <span className="text-right">HTTP</span>
-                    <span />
-                  </div>
-                  <ul className="flex flex-col divide-y">
-                    {value.extensions.map(extension => (
-                      <ExtensionRow
-                        key={extension.id}
-                        extension={extension}
-                        disabled={busy}
-                        onStart={() => send(ExtensionsEvents.Start({ id: extension.id }))}
-                        onStop={() => send(ExtensionsEvents.Stop({ id: extension.id }))}
-                        onRestart={() => send(ExtensionsEvents.Restart({ id: extension.id }))}
-                        onRemove={() => send(ExtensionsEvents.Remove({ id: extension.id }))}
-                        onToggleHttp={enabled =>
-                          send(ExtensionsEvents.SetHttp({ id: extension.id, enabled }))
-                        }
-                        onRotateToken={() =>
-                          send(ExtensionsEvents.RotateToken({ id: extension.id }))
-                        }
-                        onOpenLogs={() => setLogsTarget(extension.id)}
-                        onEditSecrets={() => send(ExtensionsEvents.OpenSecrets({ extension }))}
-                      />
-                    ))}
-                  </ul>
-                </div>
-              )}
+            <RegisterExtensionDialog
+              key={String(addOpen)}
+              open={addOpen}
+              saving={addSaving}
+              error={addError}
+              onClose={() => send(ExtensionsEvents.CloseAdd())}
+              onSubmit={draft => send(ExtensionsEvents.SubmitAdd({ draft }))}
+            />
 
-              <RegisterExtensionDialog
-                key={String(addOpen)}
-                open={addOpen}
-                saving={addSaving}
-                error={addError}
-                onClose={() => send(ExtensionsEvents.CloseAdd())}
-                onSubmit={draft => send(ExtensionsEvents.SubmitAdd({ draft }))}
-              />
+            <ExtensionLogsSheet extensionId={logsTarget} onClose={() => setLogsTarget(null)} />
 
-              <ExtensionLogsSheet extensionId={logsTarget} onClose={() => setLogsTarget(null)} />
-
+            {secretsExtension && (
               <ExtensionSecretsDialog
-                key={secretsExtension?.id ?? 'none'}
+                key={secretsExtension.id}
                 extension={secretsExtension}
                 saving={secretsSaving}
                 error={secretsError}
                 onClose={() => send(ExtensionsEvents.CloseSecrets())}
                 onSubmit={secrets => send(ExtensionsEvents.SubmitSecrets({ secrets }))}
               />
-            </>
-          )
-        }}
-      </MachineState>
-    </Page>
+            )}
+          </>
+        )
+      }}
+    </MachineState>
   )
 }
 
@@ -269,19 +265,23 @@ interface ExtensionRowProps {
   readonly onEditSecrets: () => void
 }
 
-function ExtensionRow(props: ExtensionRowProps) {
-  const { extension } = props
-  const target =
-    extension.kind === 'local'
+function runtimeLabel(extension: ExtensionItem) {
+  return extension.kind === 'ui'
+    ? 'Mini App'
+    : extension.kind === 'local'
       ? `${extension.command ?? ''} ${extension.args.join(' ')}`.trim()
       : extension.kind === 'thread'
         ? 'Thread · extension.mjs'
         : 'Remote (/ws/extension)'
+}
+function ExtensionRow(props: ExtensionRowProps) {
+  const { extension } = props
+  const target = runtimeLabel(extension)
 
   return (
     <li
       className={cn(
-        'grid grid-cols-1 items-center gap-x-3 gap-y-2 px-2 py-2.5 sm:min-h-12 sm:py-2',
+        'grid grid-cols-1 items-center gap-x-3 gap-y-2 px-2 py-2.5 @2xl:min-h-12 @2xl:py-2',
         gridClassName,
         tableRowHoverClassName,
       )}
@@ -297,6 +297,7 @@ function ExtensionRow(props: ExtensionRowProps) {
             {extension.id}
           </span>
         </div>
+        {extension.appError && <p className="text-xs text-destructive">{extension.appError}</p>}
         {extension.httpEnabled ? (
           <p className="truncate pl-5.5 font-mono text-[11px] text-muted-foreground">
             /e/{extension.id}/
@@ -322,20 +323,35 @@ function ExtensionRow(props: ExtensionRowProps) {
           aria-hidden="true"
           className={cn('size-1.5 shrink-0 rounded-full', extensionDotClass(extension.state))}
         />
-        <span className="truncate text-muted-foreground">{extensionStateLabel(extension)}</span>
+        <span className="truncate text-muted-foreground">
+          {extensionStateLabel(extension)}
+          {extension.home && ' · Home'}
+        </span>
       </div>
 
-      <div className="flex sm:justify-end">
-        <Switch
-          aria-label={`HTTP proxy for ${extension.id}`}
-          checked={extension.httpEnabled}
-          disabled={props.disabled}
-          onCheckedChange={props.onToggleHttp}
-        />
+      <div className="flex items-center gap-2 @2xl:justify-end">
+        {extension.kind !== 'ui' && (
+          <>
+            <span className="text-xs text-muted-foreground @2xl:hidden">HTTP</span>
+            <Switch
+              aria-label={`HTTP proxy for ${extension.id}`}
+              checked={extension.httpEnabled}
+              disabled={props.disabled}
+              onCheckedChange={props.onToggleHttp}
+            />
+          </>
+        )}
       </div>
 
       <div className="flex items-center justify-end gap-1">
-        {extension.kind !== 'remote' ? (
+        {extension.kind === 'ui' ? (
+          <UiControl
+            extension={extension}
+            disabled={props.disabled}
+            onStart={props.onStart}
+            onStop={props.onStop}
+          />
+        ) : extension.kind !== 'remote' ? (
           <>
             {extension.processRunning ? (
               <>
@@ -425,22 +441,24 @@ function ExtensionRow(props: ExtensionRowProps) {
           </Tooltip>
         )}
 
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={`Secrets for ${extension.id}`}
-                disabled={props.disabled}
-                onClick={props.onEditSecrets}
-              >
-                <KeyRound />
-              </Button>
-            }
-          />
-          <TooltipContent>Allowed secrets</TooltipContent>
-        </Tooltip>
+        {extension.kind !== 'ui' && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Secrets for ${extension.id}`}
+                  disabled={props.disabled}
+                  onClick={props.onEditSecrets}
+                >
+                  <KeyRound />
+                </Button>
+              }
+            />
+            <TooltipContent>Allowed secrets</TooltipContent>
+          </Tooltip>
+        )}
 
         <ConfirmDialog
           tooltip="Remove extension"
@@ -456,12 +474,29 @@ function ExtensionRow(props: ExtensionRowProps) {
             </Button>
           }
           title={`Remove ${extension.id}?`}
-          detail="Removes the registration and KV store. Files stay on disk."
+          detail="Removes the registration and private KV store. Files and shared App KV stay on disk."
           confirmLabel="Remove"
           onConfirm={props.onRemove}
         />
       </div>
     </li>
+  )
+}
+
+interface UiControlProps extends Pick<
+  ExtensionRowProps,
+  'extension' | 'disabled' | 'onStart' | 'onStop'
+> {}
+function UiControl({ extension, disabled, onStart, onStop }: UiControlProps) {
+  return (
+    <Button
+      variant="ghost"
+      size="xs"
+      disabled={disabled}
+      onClick={extension.enabled ? onStop : onStart}
+    >
+      {extension.enabled ? 'Disable' : 'Enable'}
+    </Button>
   )
 }
 
@@ -502,8 +537,8 @@ function RegisterExtensionDialog(props: RegisterExtensionDialogProps) {
     const draft: ExtensionDraft = {
       id: id.trim(),
       kind,
-      httpEnabled,
-      allowedSecrets,
+      httpEnabled: kind !== 'ui' && httpEnabled,
+      allowedSecrets: kind === 'ui' ? [] : allowedSecrets,
     }
     if (kind === 'local') {
       draft.command = command.trim()
@@ -539,10 +574,14 @@ function RegisterExtensionDialog(props: RegisterExtensionDialogProps) {
               disabled={props.saving}
               onValueChange={values => {
                 const next = values[0]
-                if (next === 'local' || next === 'remote' || next === 'thread') setKind(next)
+                if (next === 'local' || next === 'remote' || next === 'thread' || next === 'ui')
+                  setKind(next)
               }}
               className="h-9 rounded-full bg-muted p-[3px] md:h-8"
             >
+              <ToggleGroupItem value="ui" className={toggleItemClassName}>
+                UI only
+              </ToggleGroupItem>
               <ToggleGroupItem value="thread" className={toggleItemClassName}>
                 Thread
               </ToggleGroupItem>
@@ -588,29 +627,33 @@ function RegisterExtensionDialog(props: RegisterExtensionDialogProps) {
               </FieldRow>
             </>
           ) : null}
-          <FieldRow id="ext-secrets" label="Secrets">
-            <Input
-              id="ext-secrets"
-              className="font-mono"
-              placeholder="Optional comma-separated names"
-              value={secretsText}
-              disabled={props.saving}
-              onChange={e => setSecretsText(e.target.value)}
-            />
-          </FieldRow>
-          <FieldRow labelId="ext-http-label" label="HTTP proxy">
-            <div className="flex items-center gap-2.5">
-              <Switch
-                aria-labelledby="ext-http-label"
-                checked={httpEnabled}
-                disabled={props.saving}
-                onCheckedChange={setHttpEnabled}
-              />
-              <span className="font-mono text-xs text-muted-foreground">
-                /e/{id.trim() || '<id>'}/
-              </span>
-            </div>
-          </FieldRow>
+          {kind !== 'ui' && (
+            <>
+              <FieldRow id="ext-secrets" label="Secrets">
+                <Input
+                  id="ext-secrets"
+                  className="font-mono"
+                  placeholder="Optional comma-separated names"
+                  value={secretsText}
+                  disabled={props.saving}
+                  onChange={e => setSecretsText(e.target.value)}
+                />
+              </FieldRow>
+              <FieldRow labelId="ext-http-label" label="HTTP proxy">
+                <div className="flex items-center gap-2.5">
+                  <Switch
+                    aria-labelledby="ext-http-label"
+                    checked={httpEnabled}
+                    disabled={props.saving}
+                    onCheckedChange={setHttpEnabled}
+                  />
+                  <span className="font-mono text-xs text-muted-foreground">
+                    /e/{id.trim() || '<id>'}/
+                  </span>
+                </div>
+              </FieldRow>
+            </>
+          )}
           {props.error ? <FieldError>{props.error}</FieldError> : null}
           <DialogFooter className="mt-4">
             <Button type="button" variant="ghost" disabled={props.saving} onClick={props.onClose}>
@@ -691,61 +734,5 @@ function ExtensionLogsBody(props: ExtensionLogsBodyProps) {
         <ExtensionLogsContent extensionId={props.extensionId} />
       </div>
     </>
-  )
-}
-
-interface ExtensionSecretsDialogProps {
-  readonly extension: ExtensionItem | null
-  readonly saving: boolean
-  readonly error: string | null
-  readonly onClose: () => void
-  readonly onSubmit: (secrets: ReadonlyArray<string>) => void
-}
-
-function ExtensionSecretsDialog(props: ExtensionSecretsDialogProps) {
-  const [text, setText] = useState(props.extension?.allowedSecrets.join(', ') ?? '')
-
-  const save = (event: FormEvent) => {
-    event.preventDefault()
-    if (!props.extension) return
-    const secrets = text
-      .split(',')
-      .map(s => s.trim())
-      .filter(Boolean)
-    props.onSubmit(secrets)
-  }
-
-  return (
-    <Dialog
-      open={props.extension !== null}
-      onOpenChange={open => (!open ? props.onClose() : undefined)}
-    >
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Allowed secrets · {props.extension?.id}</DialogTitle>
-        </DialogHeader>
-        <form className="space-y-1" onSubmit={save}>
-          <FieldRow id="edit-ext-secrets" label="Secrets">
-            <Input
-              id="edit-ext-secrets"
-              className="font-mono"
-              placeholder="DISCORD_TOKEN, GITHUB_TOKEN"
-              value={text}
-              disabled={props.saving}
-              onChange={e => setText(e.target.value)}
-            />
-          </FieldRow>
-          {props.error ? <FieldError>{props.error}</FieldError> : null}
-          <DialogFooter className="mt-4">
-            <Button type="button" variant="ghost" disabled={props.saving} onClick={props.onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={props.saving}>
-              {props.saving ? 'Saving…' : 'Save'}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   )
 }

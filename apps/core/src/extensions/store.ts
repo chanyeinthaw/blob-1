@@ -1,3 +1,4 @@
+import { miniApp, readManifest } from './miniApps.ts'
 import { threadBundle } from './thread.ts'
 import { Effect } from 'effect'
 import { SqlClient } from 'effect/sql'
@@ -45,33 +46,56 @@ const extensionDefaults = (p: RequestPayload<'extensions.register'>, name?: stri
   allowed: p.allowedSecrets ?? [],
 })
 export const register = Effect.fn('register')(function* (p: RequestPayload<'extensions.register'>) {
-  if (!/^[a-z0-9-]{1,64}$/.test(p.id)) return yield* problem('Invalid extension ID')
   if (p.kind === 'local' && !p.command?.trim())
     return yield* problem('Local extensions require a command')
   const sql = yield* SqlClient.SqlClient
-  const bundle = p.kind === 'thread' ? yield* threadBundle(p.id) : undefined
-  const key = bundle ? null : 'ext_' + (yield* token).slice(0, 48)
-  const defaults = extensionDefaults(p, bundle?.name)
+  const bundle = p.kind === 'thread' ? yield* threadBundle(p.id) : yield* readManifest(p.id)
+  const app = yield* miniApp(bundle, p.id)
+  if (p.kind === 'ui' && !app) return yield* problem('A UI extension needs a Mini App')
+  const key = p.kind === 'remote' ? 'ext_' + (yield* token).slice(0, 48) : null
+  const defaults = extensionDefaults(p, bundle.name)
   yield* sql`insert into extensions(id,name,kind,command,args,cwd,token_hash,auto_restart,http_enabled,allowed_secrets,created_at) values(${p.id},${defaults.name},${p.kind},${defaults.command},${yield* json(defaults.args)},${defaults.cwd},${key ? yield* sha(bytes(key)) : null},${defaults.autoRestart},${defaults.httpEnabled},${yield* json(defaults.allowed)},${yield* now})`
-  return { id: p.id, token: p.kind === 'remote' ? key : null }
+  return { id: p.id, token: key }
 })
 const status = (extension: ExtensionRow, ready: boolean, connected: boolean, running: boolean) => {
   if (!extension.enabled) return 'disabled'
+  if (extension.kind === 'ui') return 'ready'
   if (!ready) return 'waiting_for_secrets'
   if (connected) return 'online'
   if (running) return 'starting'
   return extension.kind === 'remote' ? 'offline' : 'stopped'
 }
+const chatWindow = Effect.fn('Extension.chatWindow')(function* (id: string) {
+  const sql = yield* SqlClient.SqlClient
+  const [window] = yield* sql<{
+    message: number
+    title: string
+  }>`select message_id as message, json_extract(descriptor,'$.title') as title
+    from web_surfaces where content is not null and json_extract(descriptor,'$.component')='OpenUI'
+    and json_extract(descriptor,'$.storage')=${id} order by message_id desc limit 1`
+  return window
+})
 export const view = Effect.fn('Extension.view')(function* (
   row: ExtensionRow,
   peer: Peer | undefined,
   processRunning: boolean,
+  icons: boolean,
 ) {
   const allowedSecrets = yield* stringList(row.allowed_secrets)
+  const ui = yield* readManifest(row.id).pipe(
+    Effect.flatMap(bundle => miniApp(bundle, row.name, icons)),
+    Effect.match({
+      onSuccess: app => ({ app }),
+      onFailure: e => ({ appError: e.message }),
+    }),
+  )
+  const saved = icons && 'app' in ui && !ui.app ? yield* chatWindow(row.id) : undefined
   const state = peer
     ? yield* availability(peer, allowedSecrets)
     : { ready: true, missing: [], unauthorized: [] }
   return {
+    ...ui,
+    chatWindow: saved,
     id: row.id,
     name: row.name,
     kind: row.kind,
@@ -85,6 +109,7 @@ export const view = Effect.fn('Extension.view')(function* (
     lastSeen: row.last_seen,
     createdAt: row.created_at,
     connected: !!peer,
+    home: peer?.home ?? false,
     processRunning,
     state: status(row, state.ready, !!peer, processRunning),
     missingSecrets: state.missing,

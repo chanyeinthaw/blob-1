@@ -3,23 +3,17 @@ import type { Runtime } from '../runtime.ts'
 import { Settings } from '../shared/services.ts'
 import { skills } from '../skills/skills.ts'
 import { instructions } from '../storage/settings.ts'
-import { CHAT_PROMPT, MESSENGER_PROMPT, SUB_PROMPT } from './prompts.ts'
-import { escape } from '../shared/encoding.ts'
+import { systemPrompt } from './prompts.ts'
 import catalog from './tools.json' with { type: 'json' }
 import type { Spec } from '../models/language.ts'
 
-const skillInstructions = (kind: 'chat' | 'task', target: string) =>
-  kind === 'task'
-    ? "Skills hold instructions for specific kinds of work. When your task matches a skill's description, read its file first."
-    : target === 'chat'
-      ? 'These skills hold instructions for specific kinds of work. When a request matches one, load it with skill before acting.'
-      : 'Tasks can load these skills; name the skill in the task when it fits.'
 const common = [
   catalog.zoom,
   catalog.date,
   catalog.request_secret,
   catalog.secrets,
   catalog.extension,
+  catalog.kv,
 ]
 const chat = [
   catalog.models,
@@ -28,6 +22,7 @@ const chat = [
   catalog.stop,
   catalog.tell,
   catalog.send,
+  catalog.workspace,
   catalog.schedule,
   catalog.unschedule,
   catalog.schedules,
@@ -65,32 +60,21 @@ const task = [
 export const context = Effect.fn('context')(function* (rt: Runtime, kind: 'chat' | 'task') {
   const specs: Spec[] = [...common, ...(kind === 'chat' ? chat : task)]
   const entries = yield* skills
-  const sections = ['Working directory: ' + (yield* Settings).workspace]
-  for (const target of kind === 'chat' ? ['chat', 'task'] : ['task']) {
-    const list = entries.filter(item => item.mode === 'both' || item.mode === target)
-    if (!list.length) continue
-    if (target === 'chat') specs.push(catalog.skill)
-    const tag = kind === 'task' ? 'available_skills' : target + '_skills'
-    const items = list.map(
-      item =>
-        `  <skill>\n    <name>${escape(item.name)}</name>\n    <description>${escape(item.description)}</description>${kind === 'task' ? '\n    <location>' + escape(item.location) + '</location>' : ''}\n  </skill>`,
-    )
-    const intro = skillInstructions(kind, target)
-    sections.push(`${intro}\n\n<${tag}>\n${items.join('\n')}\n</${tag}>`)
+  const shared = {
+    workspace: (yield* Settings).workspace,
+    taskSkills: entries.filter(item => item.mode === 'both' || item.mode === 'task'),
+    servers: (yield* rt.servers.list).servers.filter(s => s.status === 'connected').map(s => s.id),
   }
-  const connected = (yield* rt.servers.list).servers.filter(s => s.status === 'connected')
-  if (connected.length) sections.push('MCP servers: ' + connected.map(s => s.id).join(', '))
+  const chatSkills =
+    kind === 'chat' ? entries.filter(item => item.mode === 'both' || item.mode === 'chat') : []
+  if (chatSkills.length) specs.push(catalog.skill)
   const system =
-    kind === 'task'
-      ? SUB_PROMPT
-      : (yield* instructions).text +
-        '\n\nThese instructions are current and override anything conflicting in your memory.\n\n' +
-        CHAT_PROMPT +
-        '\n\n' +
-        MESSENGER_PROMPT
+    kind === 'chat'
+      ? systemPrompt({ ...shared, kind, chatSkills, instructions: (yield* instructions).text })
+      : systemPrompt({ ...shared, kind })
   const dynamic = rt.extension.dynamic(kind)
   return {
-    system: [system, ...sections].join('\n\n'),
+    system,
     specs: [...specs, ...dynamic.map(d => d.spec)],
     dynamic,
   }

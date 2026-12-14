@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { ConfirmDialog } from '~/components/ConfirmDialog'
 import { EmptyLine, Page, PageError, tableRowHoverClassName } from '~/components/layout/Page'
 import { Button } from '~/components/ui/button'
-import { Input } from '~/components/ui/input'
+import { ToolbarFilter } from '~/components/layout/PanelToolbar'
 import { Switch } from '~/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
 import { MachineAtoms } from '~/lib/runtime'
@@ -189,13 +189,7 @@ function SkillsContent() {
       width="wide"
       actions={
         <>
-          <Input
-            aria-label="Search skills"
-            placeholder="Search skills"
-            value={search}
-            onChange={event => setSearch(event.target.value)}
-            className="w-40 md:w-64"
-          />
+          <ToolbarFilter label="Search skills" value={search} onChange={setSearch} />
           <GithubImportDialog onImported={refresh} />
         </>
       }

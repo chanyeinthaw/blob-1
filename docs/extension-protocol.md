@@ -1,8 +1,44 @@
 # Blob-1 Extension Protocol
 
-Extensions add tools, HTTP endpoints, events, inbox feeds, scoped key/value storage, secret access, and model calls. All three kinds use the same messages.
+Extensions add tools, callable functions, HTTP endpoints, events, inbox feeds, scoped key/value storage, secret access, and model calls. Thread, local and remote backends share the same messages. A UI-only extension has no backend connection.
 
 ## 1. Extension kinds
+
+### Mini Apps
+
+A registered extension can ship a browser UI, with or without a backend. Use kind `ui` to skip backend startup. Place the files under `<data-dir>/extensions/<id>/` on the core host. Backups include editable source and built UI files.
+
+```json
+{
+  "id": "notes",
+  "name": "Notes",
+  "version": "1",
+  "protocol": 1,
+  "ui": {"title": "Notes", "entry": "ui/index.html", "icon": "ui/icon.svg", "iconBackground": "#2563eb"}
+}
+```
+
+Each extension can provide one Mini App. Opening it reuses its tab. Chat can pass a JSON `params` object. Stopping or removing an extension closes its tab. Removing it deletes its registration and private KV, preserving files and App KV.
+
+Set `iconBackground` on a UI entry to a solid hex color (`#RGB` or `#RRGGBB`). The app launcher uses it behind the icon. A transparent SVG or PNG lets the color show through.
+
+HTML entries can use local `script[src]`, `link[href]` and `img[src]` files under `ui/`. Core embeds these assets in the document. A standalone `.js` or `.mjs` entry loads as a module with a `<div id="root">`. Use a single browser bundle per script and embed nested assets such as CSS fonts and images as data URLs. The sandbox allows scripts, with an opaque origin and no direct network calls. The parent owns the authenticated connection and binds extension and Mini App identity to the frame’s MessageChannel.
+
+The SDK is available immediately as `window.blob1`. Calls return promises except for `onChange`.
+
+| Member | Behavior |
+|---|---|
+| `params` | Launch parameters, defaulting to an empty object |
+| `kv.get(key)` | Returns `{found, value}` |
+| `kv.list(prefix?)` | Returns `{entries}` with key, value and updated_at |
+| `kv.set(key, value)` | Writes a JSON value to App KV in the extension ID namespace |
+| `kv.delete(key)` | Returns `{deleted}` |
+| `functions.list(extension?)` | Returns `{functions}` for connected extensions |
+| `functions.call(extension, name, args?, timeout?)` | Calls any registered function and returns its JSON result |
+| `onChange(listener)` | Listener receives `kv` or `functions` when data changes. Returns an unsubscribe function |
+| `window.setTitle(title)`, `window.minimize()`, `window.close()` | Rename the tab or close it (minimize also closes it) |
+
+App KV uses the extension ID as its namespace. Refresh reads when notified. Use functions for service calls and keep credentials in the backend.
 
 ### Thread
 
@@ -44,7 +80,7 @@ Authenticate with a bearer token in the HTTP upgrade headers:
 Authorization: Bearer <extension_token>
 ```
 
-On successful authentication, core immediately sends a `welcome` frame. If an extension reconnects with the same token, the new socket replaces the previous connection. On disconnect, core unregisters the extension's dynamic tools until it reconnects and sends `tools.register` again.
+On successful authentication, core immediately sends a `welcome` frame. If an extension reconnects with the same token, the new socket replaces the previous connection. On disconnect, core removes the connection’s tool and function catalogs. Register them again after reconnecting.
 
 ## 3. Wire Envelope
 
@@ -71,7 +107,7 @@ or on error:
 ```
 
 - Extension -> core requests without an `id` execute without sending a `response` frame.
-- Core handles `llm.decide` and `llm.generate` asynchronously on separate tasks so in-flight model calls do not block `tool.call`, `http.request`, or other RPCs on the same socket.
+- Core handles `functions.call`, `llm.decide` and `llm.generate` asynchronously on separate tasks so in-flight model calls do not block `tool.call`, `http.request`, or other RPCs on the same socket.
 
 ## 4. Core -> Extension Frames
 
@@ -90,7 +126,23 @@ Sent once immediately after WebSocket authentication succeeds.
 }
 ```
 
-Extensions should re-send `tools.register` and `secrets.declare` on every `welcome` (including reconnects).
+Extensions should re-send `tools.register`, `functions.register` and `secrets.declare` on every `welcome` (including reconnects).
+
+### `function.call` and `function.cancel`
+
+Core forwards a registered function invocation with a new request ID and the authenticated caller. Return the JSON result in a standard `response` frame. The result must satisfy the registered output schema.
+
+```json
+{"type":"function.call","id":"c_1","name":"total","arguments":{"week":4},"caller":{"type":"extension","id":"reports"}}
+```
+
+```json
+{"type":"response","id":"c_1","ok":true,"result":{"hours":20}}
+```
+
+Caller types are `core`, `agent`, `extension` with the calling extension ID, `ui` with the numeric OpenUI message ID, and `app` with the extension `id`. Core sets the identity. All registered functions are callable from these sources. Keep private operations internal and never return secrets.
+
+On timeout or interruption, core sends `{"type":"function.cancel","id":"c_1"}`. Stop the corresponding operation if possible. A cancellation cannot undo a completed side effect. Keep processing incoming frames while awaiting other extensions.
 
 ### `tool.call`
 
@@ -159,6 +211,18 @@ Reply with a `response` frame (`30s` timeout):
 - Hop-by-hop headers (`connection`, `transfer-encoding`, `keep-alive`, `content-length`) are stripped by core.
 - Both request and response bodies are capped at `1 MiB` (`1048576` bytes).
 
+### Home destinations
+
+Web chat always receives home updates. A connected extension can also forward them to a channel it manages. After each welcome, once the destination is configured, send `{"type":"home.register","id":"h1"}`. The result is `{"registered":true}`. Registration is idempotent and ends on disconnect or `home.unregister` (result `{"registered":false}`).
+
+Core sends each registered connection a notification without a request ID. No response is required.
+
+```json
+{"type":"home.message","message_id":42,"text":"Your build finished."}
+```
+
+Only explicit `send(to="home")` messages with text and no reply token are forwarded. The numeric ID identifies the saved web message. UI data stays in web chat and secret share placeholders become `[private]`. Delivery is best effort with no offline replay. The extension owns channel selection and delivery to its external service.
+
 ### `secrets.updated`
 
 Pushed by core whenever a secret is created, updated, deleted, or granted/revoked for an extension that has called `secrets.declare`.
@@ -203,6 +267,47 @@ Replaces the extension's live tool catalog for the current connection.
 - `input_schema`: JSON Schema object forwarded to the model provider (core injects an optional `timeout` property if absent).
 - Core exposes each tool to the model as `ext_<extension_id>_<name>` (hyphens in `extension_id` become underscores) and sends the original `name` in `tool.call`.
 - Result: `{ "registered": 1 }`.
+
+### `functions.register`, `functions.list` and `functions.call`
+
+Register a complete catalog on each connection. Names must be unique within the extension and use letters, digits, hyphens or underscores. Use `query` for repeatable reads that a UI can run automatically. Use `mutation` for changes triggered by a user action, agent, extension or core.
+
+```json
+{
+  "type": "functions.register",
+  "id": "f1",
+  "functions": [{
+    "name": "total",
+    "description": "Hours recorded in a week",
+    "kind": "query",
+    "input_schema": {
+      "type": "object",
+      "properties": {"week": {"type": "integer"}},
+      "required": ["week"],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {"hours": {"type": "number"}},
+      "required": ["hours"]
+    }
+  }]
+}
+```
+
+Core compiles the JSON Schema Draft 2020-12 subset supported by Effect Schema at registration and validates arguments and results. Unsupported translations such as regex patterns fail registration. A failed replacement retains the previous catalog. Sending an empty array clears it.
+
+```json
+{"type":"functions.list","id":"f2","extension":"time"}
+```
+
+The result contains a `functions` array of descriptors with their `extension` IDs. Omit `extension` to discover all connected extensions. Function catalogs are loaded on demand by the agent via `extension(action="functions", id="time")`.
+
+```json
+{"type":"functions.call","id":"f3","extension":"time","name":"total","arguments":{"week":4},"timeout":30}
+```
+
+The caller receives the function result directly in the response’s `result`. Arguments default to an empty object. The optional timeout is in seconds and stays outside the arguments. Offline extensions and invalid calls return errors. The agent equivalent is `extension(action="call", id="time", name="total", arguments={"week":4})`.
 
 ### `agent.wake` and `agent.steer`
 
@@ -252,6 +357,22 @@ All keys are isolated per `extension_id` in core's SQLite database.
 - **`kv.set`**: `{ "type": "kv.set", "id": "5", "key": "cursor", "value": "12345" }` -> `{ "ok": true }` (non-string JSON values are stored as their JSON string)
 - **`kv.delete`**: `{ "type": "kv.delete", "id": "6", "key": "cursor" }` -> `{ "deleted": true }`
 - **`kv.list`**: `{ "type": "kv.list", "id": "7", "prefix": "ch:" }` (`prefix` optional) -> `{ "entries": [{ "key": "...", "value": "...", "updated_at": 1700000000 }] }`
+
+### Shared App KV (`app.kv.*`)
+
+App KV stores JSON in the agent database and travels with backups. The agent and every extension can access all namespaces. A generated UI uses its stored `ui.storage` namespace, defaulting to `surface:<message_id>`. A write refreshes matching open UI queries. Removing an extension leaves shared data intact. Keep credentials out of App KV.
+
+| Request type | Fields | Result |
+|---|---|---|
+| `app.kv.namespaces` | None | `{"namespaces":["goals"]}` |
+| `app.kv.list` | `namespace`, optional `prefix` | `{"entries":[{"key":"daily","value":3,"updated_at":1700000000}]}` |
+| `app.kv.get` | `namespace`, `key` | `{"found":true,"value":3}` or `{"found":false,"value":null}` |
+| `app.kv.set` | `namespace`, `key`, `value` | `{"ok":true}` |
+| `app.kv.delete` | `namespace`, `key` | `{"deleted":true}` if the key existed |
+
+```json
+{"type":"app.kv.set","id":"k1","namespace":"goals","key":"daily","value":{"hours":3,"active":true}}
+```
 
 ### Secrets (`secrets.declare`, `secrets.get`)
 
@@ -328,6 +449,7 @@ Both use core's configured models and encrypted provider keys; token usage is re
 |---|---|
 | `agent.wake` / `agent.steer` rate limit | `30` per `60s` per extension connection |
 | `tool.call` timeout | `300s` default; model can override per call via `timeout` (up to `86400s`); sends `tool.cancel` on timeout or stop |
+| `function.call` timeout | `300s` default, positive up to `86400s`, sends `function.cancel` on timeout or interruption |
 | `http.request` proxy timeout | `30s` |
 | HTTP request / response body cap | `1 MiB` (`1048576` bytes) |
 | Local and thread stdout/stderr log buffer | Last `200` lines |

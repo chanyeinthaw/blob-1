@@ -1,3 +1,4 @@
+import { imageRoute } from './images.ts'
 import { dashboardFile } from '../assets.ts'
 import type { RequestType } from '@blob-1/contracts'
 import { snapshot } from '../backups/snapshot.ts'
@@ -128,6 +129,7 @@ export const serve = Effect.gen(function* () {
   const privateRoute = Effect.fn('privateRoute')(function* (url: URL, session: string) {
     const path = url.pathname
     if ((yield* vault.state(session)) !== 'authenticated') return Response.empty({ status: 401 })
+    if (path === '/api/images' || path.startsWith('/api/images/')) return yield* imageRoute(path)
     if (path === '/api/backup/download') {
       const body = snapshot((yield* Settings).dataDir)
       const context = yield* Effect.context<Stream.Services<typeof body>>()

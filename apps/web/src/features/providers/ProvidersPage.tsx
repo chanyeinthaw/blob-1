@@ -37,6 +37,8 @@ const API_OPTIONS: ReadonlyArray<ProviderApi> = [
   'decision',
 ]
 
+const apiItems = API_OPTIONS.map(value => ({ value, label: API_LABELS[value] }))
+
 function isProviderApi(value: string): value is ProviderApi {
   return (
     value === 'responses' ||
@@ -46,7 +48,7 @@ function isProviderApi(value: string): value is ProviderApi {
   )
 }
 
-const gridClassName = 'sm:grid-cols-[minmax(0,0.8fr)_160px_minmax(0,1.1fr)_84px_64px_92px]'
+const gridClassName = '@2xl:grid-cols-[minmax(0,0.8fr)_160px_minmax(0,1.1fr)_72px_58px_92px]'
 
 export interface ProvidersTableProps {
   readonly providers: ReadonlyArray<ProviderItem>
@@ -64,10 +66,10 @@ export function ProvidersTable(props: ProvidersTableProps) {
   }
 
   return (
-    <div>
+    <div className="@container">
       <div
         className={cn(
-          'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground sm:grid',
+          'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground @2xl:grid',
           gridClassName,
         )}
       >
@@ -83,7 +85,7 @@ export function ProvidersTable(props: ProvidersTableProps) {
           <li
             key={provider.id}
             className={cn(
-              'grid grid-cols-1 items-center gap-x-3 gap-y-2 px-2 py-2.5 sm:min-h-12 sm:py-2',
+              'grid grid-cols-1 items-center gap-x-3 gap-y-2 px-2 py-2.5 @2xl:min-h-12 @2xl:py-2',
               gridClassName,
               tableRowHoverClassName,
             )}
@@ -92,6 +94,7 @@ export function ProvidersTable(props: ProvidersTableProps) {
               {provider.id}
             </span>
             <Select
+              items={apiItems}
               value={provider.api}
               disabled={props.busy}
               onValueChange={v => {
@@ -130,8 +133,9 @@ export function ProvidersTable(props: ProvidersTableProps) {
                 {provider.apiKey === 'set' ? 'Set' : 'Missing'}
               </span>
             </span>
-            <span className="text-xs text-muted-foreground tabular-nums sm:text-right">
+            <span className="text-xs text-muted-foreground tabular-nums @2xl:text-right">
               {provider.modelCount}
+              <span className="@2xl:hidden"> models</span>
             </span>
             <div className="flex items-center justify-end gap-1">
               {provider.api === 'decision' ? null : (
@@ -211,6 +215,23 @@ export interface AddProviderDialogProps {
 }
 
 export function AddProviderDialog(props: AddProviderDialogProps) {
+  return (
+    <Dialog open={props.open} onOpenChange={open => (!open ? props.onClose() : undefined)}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Add provider</DialogTitle>
+        </DialogHeader>
+        <ProviderForm {...props} />
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export interface ProviderFormProps extends Omit<AddProviderDialogProps, 'open' | 'onClose'> {
+  readonly onClose?: () => void
+}
+
+export function ProviderForm(props: ProviderFormProps) {
   const [id, setId] = useState('')
   const [api, setApi] = useState<ProviderApi>('responses')
   const [baseUrl, setBaseUrl] = useState('https://api.openai.com/v1')
@@ -235,84 +256,80 @@ export function AddProviderDialog(props: AddProviderDialogProps) {
   }
 
   return (
-    <Dialog open={props.open} onOpenChange={open => (!open ? props.onClose() : undefined)}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Add provider</DialogTitle>
-        </DialogHeader>
-        <form className="space-y-1" onSubmit={handleSubmit}>
-          <FieldRow id="prov-id" label="ID">
-            <Input
-              id="prov-id"
-              className="font-mono"
-              placeholder="openai"
-              value={id}
-              disabled={props.saving}
-              onChange={e => setId(e.target.value)}
-            />
-          </FieldRow>
-          <FieldRow labelId="prov-api-label" label="API">
-            <Select
-              value={api}
-              disabled={props.saving}
-              onValueChange={v => {
-                if (v && isProviderApi(v)) setApi(v)
-              }}
-            >
-              <SelectTrigger aria-labelledby="prov-api-label">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {API_OPTIONS.map(option => (
-                  <SelectItem key={option} value={option}>
-                    {API_LABELS[option]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </FieldRow>
-          <FieldRow id="prov-url" label="Base URL">
-            <Input
-              id="prov-url"
-              className="font-mono"
-              placeholder="https://api.openai.com/v1"
-              value={baseUrl}
-              disabled={props.saving}
-              onChange={e => setBaseUrl(e.target.value)}
-            />
-          </FieldRow>
-          <FieldRow id="prov-key" label="API key">
-            <Input
-              id="prov-key"
-              type="password"
-              placeholder="Optional"
-              value={apiKey}
-              disabled={props.saving}
-              onChange={e => setApiKey(e.target.value)}
-            />
-          </FieldRow>
-          <FieldRow id="prov-models" label="Models">
-            <Input
-              id="prov-models"
-              className="font-mono"
-              placeholder="Optional comma-separated model IDs"
-              value={modelsText}
-              disabled={props.saving}
-              onChange={e => setModelsText(e.target.value)}
-            />
-          </FieldRow>
-          {props.error ? <FieldError>{props.error}</FieldError> : null}
-          <DialogFooter className="mt-4">
-            <Button type="button" variant="ghost" disabled={props.saving} onClick={props.onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={props.saving || !id.trim() || !baseUrl.trim()}>
-              {props.saving ? 'Saving…' : 'Save'}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <form className="space-y-1" onSubmit={handleSubmit}>
+      <FieldRow id="prov-id" label="Provider ID">
+        <Input
+          id="prov-id"
+          className="font-mono"
+          placeholder="openai"
+          value={id}
+          disabled={props.saving}
+          onChange={e => setId(e.target.value)}
+        />
+      </FieldRow>
+      <FieldRow labelId="prov-api-label" label="API">
+        <Select
+          items={apiItems}
+          value={api}
+          disabled={props.saving}
+          onValueChange={v => {
+            if (v && isProviderApi(v)) setApi(v)
+          }}
+        >
+          <SelectTrigger aria-labelledby="prov-api-label">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {API_OPTIONS.map(option => (
+              <SelectItem key={option} value={option}>
+                {API_LABELS[option]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </FieldRow>
+      <FieldRow id="prov-url" label="Base URL">
+        <Input
+          id="prov-url"
+          className="font-mono"
+          placeholder="https://api.openai.com/v1"
+          value={baseUrl}
+          disabled={props.saving}
+          onChange={e => setBaseUrl(e.target.value)}
+        />
+      </FieldRow>
+      <FieldRow id="prov-key" label="API key">
+        <Input
+          id="prov-key"
+          type="password"
+          placeholder="Optional"
+          value={apiKey}
+          disabled={props.saving}
+          onChange={e => setApiKey(e.target.value)}
+        />
+      </FieldRow>
+      <FieldRow id="prov-models" label="Models">
+        <Input
+          id="prov-models"
+          className="font-mono"
+          placeholder="Optional comma-separated model IDs"
+          value={modelsText}
+          disabled={props.saving}
+          onChange={e => setModelsText(e.target.value)}
+        />
+      </FieldRow>
+      {props.error ? <FieldError>{props.error}</FieldError> : null}
+      <div className="mt-5 flex justify-end gap-2">
+        {props.onClose && (
+          <Button type="button" variant="ghost" disabled={props.saving} onClick={props.onClose}>
+            Cancel
+          </Button>
+        )}
+        <Button type="submit" disabled={props.saving || !id.trim() || !baseUrl.trim()}>
+          {props.saving ? 'Connecting…' : 'Connect provider'}
+        </Button>
+      </div>
+    </form>
   )
 }
 

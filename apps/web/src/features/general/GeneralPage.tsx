@@ -16,7 +16,6 @@ import {
   ComboboxTrigger,
 } from '~/components/ui/combobox'
 import { Label } from '~/components/ui/label'
-import { Switch } from '~/components/ui/switch'
 import { Textarea } from '~/components/ui/textarea'
 import { MachineAtoms } from '~/lib/runtime'
 import { createPersistentMachineContext } from '~/lib/shellMachines'
@@ -87,11 +86,6 @@ function GeneralContent() {
               timezone={value.data.timezone}
               saving={value.saving}
               onSelect={timezone => send(GeneralEvents.SetTimezone({ timezone }))}
-            />
-            <HomeSection
-              webHome={value.data.webHome}
-              saving={value.saving}
-              onToggle={enabled => send(GeneralEvents.SetWebHome({ enabled }))}
             />
             <UsageSection />
           </div>
@@ -234,30 +228,6 @@ function TimezoneSection(props: TimezoneSectionProps) {
             </ComboboxList>
           </ComboboxContent>
         </Combobox>
-      </div>
-    </Section>
-  )
-}
-
-interface HomeSectionProps {
-  readonly webHome: boolean
-  readonly saving: boolean
-  readonly onToggle: (enabled: boolean) => void
-}
-
-function HomeSection(props: HomeSectionProps) {
-  return (
-    <Section title="Home">
-      <div className="flex items-center justify-between gap-4 rounded-2xl border border-border bg-card px-4 py-3 shadow-xs">
-        <Label htmlFor="web-home-toggle" className="text-sm font-normal">
-          Web chat
-        </Label>
-        <Switch
-          id="web-home-toggle"
-          checked={props.webHome}
-          disabled={props.saving}
-          onCheckedChange={props.onToggle}
-        />
       </div>
     </Section>
   )
