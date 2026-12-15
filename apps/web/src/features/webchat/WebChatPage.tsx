@@ -503,7 +503,7 @@ function Composer(props: ComposerProps) {
         {images.files.length > 0 && <ChatGallery items={images.files} remove={images.remove} />}
         <form
           onSubmit={submit}
-          className="flex items-end gap-1 rounded-[20px] border border-border bg-background/95 p-1 shadow-sm backdrop-blur-md"
+          className="flex items-end gap-1.5 rounded-[26px] border border-border bg-background/95 p-1.5 shadow-sm backdrop-blur-md lg:gap-1 lg:rounded-[20px] lg:p-1"
         >
           <ImagePicker add={images.add} />
           <textarea
@@ -517,14 +517,14 @@ function Composer(props: ComposerProps) {
               props.onEdit()
             }}
             onKeyDown={onKeyDown}
-            className="block h-[30px] max-h-48 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-[5px] text-base leading-5 outline-none placeholder:text-muted-foreground lg:text-sm"
+            className="block h-10 max-h-48 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2.5 text-base leading-5 outline-none placeholder:text-muted-foreground lg:h-[30px] lg:py-[5px] lg:text-sm"
           />
           <Button
             type="submit"
             size="icon"
             aria-label="Send"
             disabled={!canSend}
-            className="size-[30px] shrink-0 rounded-full md:size-[30px]"
+            className="size-10 shrink-0 rounded-full lg:size-[30px]"
           >
             <ArrowUp />
           </Button>

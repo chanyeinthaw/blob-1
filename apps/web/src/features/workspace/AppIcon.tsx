@@ -23,9 +23,10 @@ interface AppIconProps {
   readonly ui: Surface
   readonly icon?: string | undefined
   readonly iconBackground?: string | undefined
+  readonly size?: 'sm' | 'md'
 }
 
-export function AppIcon({ ui, icon, iconBackground }: AppIconProps) {
+export function AppIcon({ ui, icon, iconBackground, size = 'md' }: AppIconProps) {
   const backend = ui.component === 'Extensions' && !!ui.extension
   const Icon = backend ? Blocks : surfaceInfo(ui).Icon
   return (
@@ -34,7 +35,7 @@ export function AppIcon({ ui, icon, iconBackground }: AppIconProps) {
       className={cn(
         'grid shrink-0 place-items-center overflow-hidden text-white ring-1 ring-black/5 ring-inset',
         backend ? 'bg-zinc-600' : colors[ui.component],
-        'size-14 rounded-[17px] shadow-md',
+        size === 'sm' ? 'size-6 rounded-[7px]' : 'size-14 rounded-[17px] shadow-md',
       )}
       style={{ backgroundColor: iconBackground }}
     >
@@ -45,7 +46,7 @@ export function AppIcon({ ui, icon, iconBackground }: AppIconProps) {
           className={cn('object-contain', iconBackground ? 'size-3/4' : 'size-full')}
         />
       ) : (
-        <Icon className="size-7" strokeWidth={1.8} />
+        <Icon className={size === 'sm' ? 'size-3.5' : 'size-7'} strokeWidth={1.8} />
       )}
     </span>
   )

@@ -20,6 +20,7 @@ import {
   hasPanelsAtom,
   liveWorkspaceAtom,
   mobileScreenAtom,
+  panelsAtom,
   reconcileWorkspace,
   reduceWorkspace,
   useWorkspace,
@@ -169,7 +170,6 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
   const { open } = useWorkspace()
   const tabs = useAtomValue(hasPanelsAtom)
   const screen = useAtomValue(mobileScreenAtom)
-  const showTabs = useAtomSet(mobileScreenAtom)
   const opened = useRef<BuiltinSurface | undefined>(undefined)
   useEffect(() => {
     if (initial && initial !== opened.current) {
@@ -193,20 +193,41 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
           tabs && screen === 'tabs' && 'max-lg:hidden',
         )}
       >
-        <div
-          className={cn(
-            'absolute top-3 right-3 z-10 rounded-xl bg-white shadow-xs',
-            tabs && 'lg:hidden',
-          )}
-        >
-          <ToolbarButton
-            label={tabs ? 'Tabs' : 'Apps'}
-            icon={LayoutGrid}
-            onClick={() => (tabs ? showTabs('tabs') : open({ component: 'Launchpad' }))}
-          />
-        </div>
+        {!tabs && (
+          <div className="absolute top-3 right-3 z-10 hidden rounded-xl bg-white shadow-xs lg:block">
+            <ToolbarButton
+              label="Apps"
+              icon={LayoutGrid}
+              onClick={() => open({ component: 'Launchpad' })}
+            />
+          </div>
+        )}
+        <AppsButton />
         <WebChatPage />
       </section>
     </main>
+  )
+}
+
+/** Mobile entry to the app layer, floating over chat; the badge counts apps that are already open. */
+function AppsButton() {
+  const panels = useAtomValue(panelsAtom)
+  const { open } = useWorkspace()
+  const count = panels.filter(panel => panel.ui.component !== 'Launchpad').length
+  return (
+    <button
+      type="button"
+      aria-label={count ? `Apps, ${count} open` : 'Apps'}
+      onClick={() => open({ component: 'Launchpad' })}
+      className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-3 z-10 flex h-11 items-center gap-2 rounded-full bg-zinc-950 pr-4 pl-3.5 text-sm font-medium text-white shadow-lg active:scale-95 lg:hidden"
+    >
+      <LayoutGrid className="size-[18px]" />
+      Apps
+      {count > 0 && (
+        <span className="grid min-w-5 place-items-center rounded-full bg-white px-1.5 text-xs font-semibold text-zinc-950">
+          {count}
+        </span>
+      )}
+    </button>
   )
 }

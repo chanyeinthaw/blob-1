@@ -1,8 +1,7 @@
 import type { Panel } from '@blob-1/contracts'
-import { useAtomSet, useAtomValue } from '@effect/atom-react'
-import { MessageSquare, Plus } from 'lucide-react'
+import { useAtomValue } from '@effect/atom-react'
+import { Plus } from 'lucide-react'
 import { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react'
-import { Button } from '~/components/ui/button'
 import { backupsPageAtom } from '~/features/backups/backupsState'
 import { skillsPageAtom } from '~/features/bots/skillsState'
 import { extensionsPageAtom } from '~/features/extensions/extensionsState'
@@ -13,14 +12,9 @@ import { secretsPageAtom } from '~/features/secrets/secretsState'
 import { registry } from '~/lib/registry'
 import { ToolbarTarget, ToolbarButton } from '~/components/layout/PanelToolbar'
 import { TabStrip } from './TabStrip'
+import { AppHostBar } from './AppHostBar'
 import { cn } from '~/lib/utils'
-import {
-  isPanelActiveAtom,
-  mobileScreenAtom,
-  panelsAtom,
-  surfaceInfo,
-  useWorkspace,
-} from './workspaceState'
+import { isPanelActiveAtom, panelsAtom, surfaceInfo, useWorkspace } from './workspaceState'
 import { Launchpad } from './Launcher'
 import { ModelsPage } from '~/features/models/ModelsPage'
 import { MiniApp } from './MiniApp'
@@ -134,36 +128,24 @@ interface PanelsProps {
 export function Panels({ className }: PanelsProps) {
   const panels = useAtomValue(panelsAtom)
   const { open } = useWorkspace()
-  const showChat = useAtomSet(mobileScreenAtom)
   // Keep panel DOM order independent of tab-strip order so sorting tabs never moves subtrees or reloads Mini App iframes.
   const stablePanels = useMemo(() => panels.toSorted((a, b) => a.id.localeCompare(b.id)), [panels])
   return (
     <div
       className={cn(
-        'flex min-h-0 min-w-0 flex-col pt-2 pr-3 pb-4 max-lg:pb-3 max-lg:pl-3 lg:order-last',
+        'flex min-h-0 min-w-0 flex-col bg-zinc-950 lg:order-last lg:bg-transparent lg:pt-2 lg:pr-3 lg:pb-4',
         className,
       )}
     >
+      <AppHostBar />
       <nav
         aria-label="Open tabs"
-        className="z-10 -mb-px flex shrink-0 items-center gap-1 pl-3 pr-2 [&>button]:size-[30px]"
+        className="z-10 -mb-px hidden shrink-0 items-center gap-1 pl-3 pr-2 lg:flex [&>button]:size-[30px]"
       >
-        <div className="shrink-0 lg:hidden">
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            className="h-[30px] gap-1.5 px-2.5"
-            onClick={() => showChat('chat')}
-          >
-            <MessageSquare />
-            Chat
-          </Button>
-        </div>
         <TabStrip />
         <ToolbarButton label="Apps" icon={Plus} onClick={() => open({ component: 'Launchpad' })} />
       </nav>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-white shadow-xs">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[24px] bg-white pb-[env(safe-area-inset-bottom)] lg:rounded-xl lg:border lg:pb-0 lg:shadow-xs">
         {stablePanels.map(panel => (
           <TabPage key={panel.id} panel={panel} />
         ))}

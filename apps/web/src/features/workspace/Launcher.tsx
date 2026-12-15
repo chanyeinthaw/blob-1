@@ -12,10 +12,11 @@ import { Input } from '~/components/ui/input'
 import { extensionsPageAtom } from '~/features/extensions/extensionsState'
 import { AppRuntime } from '~/lib/runtime'
 import { AppIcon } from './AppIcon'
-import { catalog, useWorkspace } from './workspaceState'
+import { catalog, panelsAtom, surfaceInfo, useWorkspace } from './workspaceState'
 
 interface Tile {
   label: string
+  subtitle: string
   keywords: string
   iconBackground?: string | undefined
   extension?: string
@@ -23,18 +24,32 @@ interface Tile {
   ui: Surface
   message?: number
 }
+const subtitles = {
+  Launchpad: 'All apps',
+  Providers: 'Model providers and keys',
+  ModelCatalog: 'Enable and choose models',
+  ModelRoles: 'Models for each role',
+  General: 'Instructions, timezone and usage',
+  Schedules: 'Reminders and recurring jobs',
+  Skills: 'What the agent knows how to do',
+  Secrets: 'Stored keys and passwords',
+  Extensions: 'Running tasks and extensions',
+  MCP: 'Connected MCP servers',
+  Backups: 'Snapshots and restore',
+} satisfies Record<(typeof builtins)[number], string>
 const system: Tile[] = builtins
   .filter(component => component !== 'ModelRoles' && component !== 'Launchpad')
   .map(component => {
     const [label] = catalog[component]
-    return { label, keywords: component, ui: { component } }
+    return { label, subtitle: subtitles[component], keywords: component, ui: { component } }
   })
 function tileFor(ext: ExtensionItem): Tile {
-  const base = { keywords: ext.name + ' ' + ext.id, extension: ext.id }
+  const base = { keywords: ext.name + ' ' + ext.id, extension: ext.id, subtitle: 'Extension' }
   if (ext.enabled && ext.app) {
     const { title, icon, iconBackground } = ext.app
     return {
       ...base,
+      subtitle: 'Mini App',
       label: title,
       icon,
       iconBackground,
@@ -74,9 +89,11 @@ export function Launchpad() {
   const launch = ({ ui, message = 0 }: Tile) => {
     open(ui, message)
   }
+  const tiles = [...apps, ...tools]
   return (
     <div className="flex min-h-0 flex-1 flex-col @container">
-      <div className="relative mx-auto mt-9 mb-5 w-[min(360px,85%)] shrink-0">
+      <h1 className="px-5 pt-6 text-3xl font-semibold tracking-tight @lg:hidden">Apps</h1>
+      <div className="relative mx-5 mt-4 mb-2 shrink-0 @lg:mx-auto @lg:mt-9 @lg:mb-5 @lg:w-[min(360px,85%)]">
         <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           type="search"
@@ -90,15 +107,16 @@ export function Launchpad() {
           }}
         />
       </div>
-      <div className="scrollbar-gutter-both min-h-0 overflow-y-auto overscroll-contain px-3 py-4 sm:px-7">
+      <div className="min-h-0 overflow-y-auto overscroll-contain px-5 py-4 scrollbar-gutter-both @lg:px-7">
         {error && (
           <p role="alert" className="mb-4 text-center text-destructive">
             Couldn’t load extensions.
           </p>
         )}
         {!first && <p className="py-10 text-center text-muted-foreground">No results</p>}
-        <div className="mx-auto grid max-w-5xl grid-cols-3 content-start gap-x-1 gap-y-6 @lg:grid-cols-4 @2xl:grid-cols-5 @4xl:grid-cols-6">
-          {[...apps, ...tools].map(tile => (
+        <AppList tiles={tiles} editing={editing} launch={launch} remove={removeApp} />
+        <div className="mx-auto hidden max-w-5xl grid-cols-3 content-start gap-x-1 gap-y-6 @lg:grid @lg:grid-cols-4 @2xl:grid-cols-5 @4xl:grid-cols-6">
+          {tiles.map(tile => (
             <AppTile
               key={tile.extension ? 'app:' + tile.extension : tile.ui.component}
               tile={tile}
@@ -163,6 +181,103 @@ function AppTile({ tile, editing, remove, launch }: AppTileProps) {
           }
         />
       )}
+    </div>
+  )
+}
+
+interface AppListProps {
+  readonly tiles: readonly Tile[]
+  readonly editing: boolean
+  readonly launch: (tile: Tile) => void
+  readonly remove: (id: string) => void
+}
+/** The narrow launcher: open apps first, then every app as a row with an Open button. */
+function AppList({ tiles, editing, launch, remove }: AppListProps) {
+  const panels = useAtomValue(panelsAtom)
+  const { apply } = useWorkspace()
+  const opened = panels.filter(panel => panel.ui.component !== 'Launchpad')
+  return (
+    <div className="flex flex-col gap-6 @lg:hidden">
+      {opened.length > 0 && (
+        <section>
+          <h2 className="mb-1 text-lg font-semibold">Open now</h2>
+          <ul>
+            {opened.map(panel => (
+              <li key={panel.id} className="flex items-center gap-3 py-2">
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  onClick={() => apply({ action: 'focus', id: panel.id })}
+                >
+                  <AppIcon ui={panel.ui} />
+                  <span className="truncate text-base font-medium">
+                    {surfaceInfo(panel.ui).label}
+                  </span>
+                </button>
+                <Button
+                  variant="secondary"
+                  className="h-9 rounded-full px-4"
+                  onClick={() => apply({ action: 'close', id: panel.id })}
+                >
+                  Close
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <section>
+        <h2 className="mb-1 text-lg font-semibold">All apps</h2>
+        <ul>
+          {tiles.map(tile => {
+            const { extension } = tile
+            return (
+              <li
+                key={extension ? 'app:' + extension : tile.ui.component}
+                className="flex items-center gap-3 py-2"
+              >
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  onClick={() => launch(tile)}
+                >
+                  <AppIcon ui={tile.ui} icon={tile.icon} iconBackground={tile.iconBackground} />
+                  <span className="flex min-w-0 flex-col">
+                    <span className="truncate text-base font-medium">{tile.label}</span>
+                    {tile.subtitle && (
+                      <span className="truncate text-sm text-muted-foreground">
+                        {tile.subtitle}
+                      </span>
+                    )}
+                  </span>
+                </button>
+                {editing && extension ? (
+                  <ConfirmDialog
+                    title={'Remove ' + extension + '?'}
+                    detail="Removes this extension, its Mini App and its private KV store. Files and shared App KV stay on disk."
+                    confirmLabel="Remove"
+                    confirmVariant="destructive"
+                    onConfirm={() => remove(extension)}
+                    trigger={
+                      <Button variant="destructive" className="h-9 rounded-full px-4">
+                        Remove
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <Button
+                    variant="secondary"
+                    className="h-9 rounded-full px-4"
+                    onClick={() => launch(tile)}
+                  >
+                    Open
+                  </Button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      </section>
     </div>
   )
 }
