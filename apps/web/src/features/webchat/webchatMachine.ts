@@ -53,12 +53,15 @@ const pendingMessage = (seq: number, text: string): ChatMessage => ({
 export const WebChatInput = ChatPage
 export type WebChatInput = typeof WebChatInput.Type
 
+const taskCount = (page: ChatPage): number => page.workingTasks ?? (page.working ? 1 : 0)
+
 export const WebChatStates = Machine.state({
   type: 'parallel',
   fields: {
     messages: Schema.Array(ChatMessage),
     hasMore: Schema.Boolean,
     working: Schema.Boolean,
+    workingTasks: Schema.Finite,
     typingUntil: Schema.NullOr(Schema.Finite),
     sentSeq: Schema.Finite,
     sendError: Schema.NullOr(Schema.String),
@@ -104,6 +107,7 @@ export const WebChatMachine = Machine.make({
     messages: input.messages,
     hasMore: input.hasMore,
     working: input.working,
+    workingTasks: taskCount(input),
     typingUntil: input.typingUntil,
     sentSeq: 0,
     sendError: null,
@@ -135,6 +139,7 @@ export const WebChatMachine = Machine.make({
                         messages: output.messages,
                         hasMore: output.hasMore,
                         working: output.working,
+                        workingTasks: taskCount(output),
                         typingUntil: output.typingUntil,
                       },
               }),
@@ -215,6 +220,7 @@ export const WebChatMachine = Machine.make({
                   messages: output.messages,
                   hasMore: output.hasMore,
                   working: output.working,
+                  workingTasks: taskCount(output),
                   typingUntil: output.typingUntil,
                   sentSeq: state.files.length > 0 ? root.sentSeq + 1 : root.sentSeq,
                   sendError: null,

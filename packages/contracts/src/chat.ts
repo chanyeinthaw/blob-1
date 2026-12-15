@@ -61,6 +61,7 @@ export const ChatPage = Schema.Struct({
   messages: Schema.Array(ChatMessage),
   hasMore: Schema.Boolean,
   working: Schema.Boolean,
+  workingTasks: Schema.optional(Schema.Finite),
   typingUntil: Schema.NullOr(Schema.Finite),
 })
 export type ChatPage = typeof ChatPage.Type

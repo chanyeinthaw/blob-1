@@ -256,7 +256,11 @@ export const chat = Effect.fn('Chat.open')(function* () {
   }).pipe(Effect.repeat(Schedule.spaced('6 seconds')), Effect.forkScoped)
   return {
     status: Effect.gen(function* () {
-      return { working: active.size > 0, typingUntil: busy ? (yield* now) + 12 : null }
+      return {
+        working: active.size > 0,
+        workingTasks: active.size,
+        typingUntil: busy ? (yield* now) + 12 : null,
+      }
     }),
   }
 })

@@ -10,7 +10,14 @@ import {
 import type { ChatMessage, ChatSurface, Surface } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
 import { MachineState } from '@typeonce/effect-machine-react'
-import { ArrowDown, ArrowUp, ArrowUpRight, Maximize2 } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  Maximize2,
+} from 'lucide-react'
 import {
   Suspense,
   type FormEvent,
@@ -32,6 +39,7 @@ import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
 
 import { SecretRequestForm } from './SecretRequestForm'
+import { pickThinkingVerb } from './thinkingVerbs'
 import { WebChatEvents, type WebChatInput, WebChatMachine } from './webchatMachine'
 import { webchatPageAtom } from './webchatState'
 
@@ -86,7 +94,7 @@ function WebChatContent() {
             composer={{
               sentSeq: value.sentSeq,
               sending: states.Send.state.path === 'Send.Sending',
-              working: value.working,
+              workingTasks: value.workingTasks,
               error: value.sendError,
               onSend: (text, files) => send(WebChatEvents.Send({ text, files })),
               onEdit: () => {
@@ -104,7 +112,7 @@ interface ConversationProps {
   readonly messages: ReadonlyArray<ChatMessage>
   readonly hasMore: boolean
   readonly typingUntil: number | null
-  readonly composer: Omit<ComposerProps, 'onResize' | 'images'>
+  readonly composer: Omit<ComposerProps, 'onResize' | 'images' | 'typing'>
   readonly onLoadOlder: () => void
 }
 
@@ -208,17 +216,6 @@ function Conversation(props: ConversationProps) {
             grouped={groups[index - 1]?.[0].bot === group[0].bot}
           />
         ))}
-        {typing ? (
-          <li
-            aria-label="Typing"
-            className={cn(
-              'flex items-center gap-1 self-start rounded-2xl bg-secondary px-4 py-3.5',
-              props.messages.at(-1)?.bot === true ? 'mt-1.5' : 'mt-5',
-            )}
-          >
-            <span className="text-xs text-muted-foreground">Thinking…</span>
-          </li>
-        ) : null}
       </ol>
       <div className="sticky bottom-0 z-10 shrink-0">
         {scrolledUp ? (
@@ -235,7 +232,7 @@ function Conversation(props: ConversationProps) {
             </Button>
           </div>
         ) : null}
-        <Composer images={images} {...props.composer} onResize={keepAtEnd} />
+        <Composer images={images} typing={typing} {...props.composer} onResize={keepAtEnd} />
       </div>
     </div>
   )
@@ -254,7 +251,7 @@ function useTyping(typingUntil: number | null): boolean {
 
 type MessageGroup = readonly [ChatMessage, ...ChatMessage[]]
 
-/** Joins consecutive bot messages sent with the same `send` group key into one bubble. */
+/** Groups consecutive bot messages sent with the same `send` group key into a foldable thread. */
 function groupMessages(messages: readonly ChatMessage[]): MessageGroup[] {
   const groups: MessageGroup[] = []
   for (const message of messages) {
@@ -273,9 +270,8 @@ interface BubbleProps {
 }
 
 function Bubble(props: BubbleProps) {
-  const [first] = props.messages
-  const images = props.messages.flatMap(message => message.images ?? [])
-  const content = props.messages.filter(message => message.text.trim() || message.ui)
+  const [first, ...replies] = props.messages
+  const [expanded, setExpanded] = useState(true)
   return (
     <li
       className={cn(
@@ -284,22 +280,62 @@ function Bubble(props: BubbleProps) {
         first.bot ? 'self-start items-start' : 'self-end items-end',
       )}
     >
+      <MessageBubble message={first} />
+      {replies.length > 0 && (
+        <div className="flex min-w-0 max-w-full flex-col items-start gap-1.5 pl-3">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(open => !open)}
+            className="-ml-1 flex items-center gap-1 rounded-md px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/5 hover:text-foreground"
+          >
+            {expanded ? (
+              <ChevronDown className="size-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="size-3.5 shrink-0" />
+            )}
+            <span>
+              {replies.length} {replies.length === 1 ? 'message' : 'messages'}
+            </span>
+          </button>
+          {expanded && (
+            <div className="ml-[6px] flex min-w-0 max-w-full flex-col items-start gap-1.5 border-l-2 border-border pl-3">
+              {replies.map(reply => (
+                <MessageBubble key={reply.id} message={reply} />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </li>
+  )
+}
+
+interface MessageBubbleProps {
+  readonly message: ChatMessage
+}
+
+function MessageBubble({ message }: MessageBubbleProps) {
+  const images = message.images ?? []
+  const hasContent = Boolean(message.text.trim() || message.ui)
+  return (
+    <div
+      className={cn('flex max-w-full flex-col gap-1', message.bot ? 'items-start' : 'items-end')}
+    >
       {images.length > 0 && <ChatGallery items={images} />}
-      {content.length > 0 && (
+      {hasContent && (
         <div
           className={cn(
-            'flex max-w-full flex-col gap-3 rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words [overflow-wrap:anywhere]',
-            first.bot
+            'max-w-full rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words [overflow-wrap:anywhere]',
+            message.bot
               ? 'float-bar text-foreground'
               : 'bg-primary whitespace-pre-wrap text-primary-foreground shadow-sm',
           )}
         >
-          {content.map(message => (
-            <BubbleContent key={message.id} message={message} />
-          ))}
+          <BubbleContent message={message} />
         </div>
       )}
-    </li>
+    </div>
   )
 }
 
@@ -381,16 +417,31 @@ interface ComposerProps {
   readonly sentSeq: number
   readonly onResize: () => void
   readonly sending: boolean
-  readonly working: boolean
+  readonly typing: boolean
+  readonly workingTasks: number
   readonly error: string | null
   readonly images: ChatImages
   readonly onSend: (text: string, files: readonly File[]) => void
   readonly onEdit: () => void
 }
 
+const VERB_INTERVAL_MS = 3000
+
+function ThinkingVerb() {
+  const [verb, setVerb] = useState(() => pickThinkingVerb())
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setVerb(previous => pickThinkingVerb(previous))
+    }, VERB_INTERVAL_MS)
+    return () => window.clearInterval(timer)
+  }, [])
+  return `${verb}…`
+}
+
 function Composer(props: ComposerProps) {
   const text = useAtomValue(draftAtom)
   const setText = useAtomSet(draftAtom)
+  const { open } = useWorkspace()
   const { images } = props
   const canSend = (text.trim() !== '' || images.files.length > 0) && !props.sending
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -442,19 +493,8 @@ function Composer(props: ComposerProps) {
   }
 
   return (
-    <div className="px-4 pt-1 pb-4">
+    <div className="px-4 pt-1 pb-1.5">
       <div className="mx-auto w-full max-w-2xl">
-        {props.working || props.error !== null ? (
-          <p
-            role={props.error === null ? 'status' : 'alert'}
-            className={cn(
-              'mb-1.5 ml-2 w-fit rounded-xl bg-shelf/90 px-2 py-0.5 text-xs backdrop-blur-md',
-              props.error === null ? 'text-muted-foreground' : 'text-destructive',
-            )}
-          >
-            {props.error ?? 'Working on a task…'}
-          </p>
-        ) : null}
         {images.files.length > 0 && <ChatGallery items={images.files} remove={images.remove} />}
         <form
           onSubmit={submit}
@@ -484,6 +524,30 @@ function Composer(props: ComposerProps) {
             <ArrowUp />
           </Button>
         </form>
+        <div className="mt-1 flex min-h-4 items-center justify-between gap-3 px-2 text-xs leading-4">
+          <div className="min-w-0 truncate">
+            {props.error !== null ? (
+              <p role="alert" className="truncate text-destructive">
+                {props.error}
+              </p>
+            ) : props.typing ? (
+              <output className="block truncate text-muted-foreground">
+                <ThinkingVerb />
+              </output>
+            ) : null}
+          </div>
+          {props.workingTasks > 0 ? (
+            <button
+              type="button"
+              onClick={() => open({ component: 'Extensions' })}
+              className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {props.workingTasks === 1
+                ? 'Working on 1 task'
+                : `Working on ${props.workingTasks} tasks`}
+            </button>
+          ) : null}
+        </div>
       </div>
     </div>
   )
