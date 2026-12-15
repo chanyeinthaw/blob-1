@@ -2,6 +2,7 @@ services:
   agent:
     build: .
     command: ['serve', '--web', '0.0.0.0:7878']
+    shm_size: 1gb
     ports:
       - '127.0.0.1:${BLOB_PORT:-7888}:7878'
     restart: unless-stopped

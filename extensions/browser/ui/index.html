@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Browser</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      height: 100dvh;
+      background: var(--background);
+      color: var(--foreground);
+      font: 13px var(--app-sans);
+      display: flex;
+      flex-direction: column;
+    }
+    header,
+    form,
+    nav {
+      display: flex;
+      gap: 6px;
+      padding: 8px 12px;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      overflow: auto;
+    }
+    header {
+      flex-wrap: wrap;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--background);
+      height: 32px;
+      padding: 0 10px;
+      min-width: 0;
+    }
+    button {
+      cursor: pointer;
+      flex: none;
+      white-space: nowrap;
+    }
+    button:hover,
+    button[aria-pressed='true'] {
+      background: var(--muted);
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    input {
+      flex: 1;
+      min-width: 100px;
+    }
+    nav:empty,
+    [hidden],
+    p:empty {
+      display: none;
+    }
+    nav button {
+      max-width: 210px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      border: 0;
+    }
+    #take {
+      margin-left: auto;
+      background: var(--primary);
+      color: var(--primary-foreground);
+    }
+    #status {
+      color: var(--muted-foreground);
+      padding: 0 12px;
+    }
+    #error {
+      color: var(--destructive);
+      padding: 0 12px;
+      overflow-wrap: anywhere;
+    }
+    main {
+      min-height: 0;
+      flex: 1;
+      display: grid;
+      place-items: center;
+      background: var(--shelf);
+      overflow: hidden;
+      outline: none;
+    }
+    main:focus-visible {
+      outline: 2px solid var(--ring);
+      outline-offset: -2px;
+    }
+    img {
+      max-height: 100%;
+      max-width: 100%;
+      width: auto;
+      height: auto;
+      display: block;
+      user-select: none;
+    }
+    main {
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    }
+  </style>
+  <header>
+    <select id="profiles" aria-label="Browser profile"></select>
+    <button id="new">New profile</button><button id="delete">Delete profile</button>
+    <button id="keep">Keep tab</button><button id="close">Close tab</button>
+    <button id="take">Take control</button>
+  </header>
+  <form id="profile" hidden>
+    <input
+      id="name"
+      placeholder="Profile name"
+      required
+      pattern="[a-z0-9][a-z0-9\-]{0,63}"
+    /><button>Create</button>
+  </form>
+  <nav aria-label="Tabs"></nav>
+  <form id="bar">
+    <button type="button" id="back" aria-label="Back">←</button>
+    <button type="button" id="forward" aria-label="Forward">→</button>
+    <button type="button" id="reload" aria-label="Reload">↻</button>
+    <input id="url" aria-label="Address" placeholder="Enter a URL" autocomplete="off" />
+    <button id="go">Open tab</button><button type="button" id="open" aria-label="New tab">+</button>
+  </form>
+  <p id="error" role="alert"></p>
+  <main tabindex="0" aria-label="Browser view">
+    <span id="status">Connecting…</span><img hidden draggable="false" alt="Live page" />
+  </main>
+  <script>
+    const $ = id => document.getElementById(id)
+    const main = document.querySelector('main'),
+      image = document.querySelector('img'),
+      nav = document.querySelector('nav')
+    const viewer = crypto.randomUUID()
+    let tab = '',
+      control = false,
+      last = -1,
+      width = 0,
+      height = 0,
+      connected = false,
+      signature = ''
+    const call = (action, args = {}) =>
+      window.blob1.functions.call('browser', 'panel', { action, viewer, tab, ...args })
+    const error = e => {
+      $('error').textContent = e.message
+    }
+    function display() {
+      $('take').textContent = control ? 'Release control' : 'Take control'
+      $('go').textContent = control ? 'Go' : 'Open tab'
+      for (const name of ['back', 'forward', 'reload']) $(name).disabled = !control
+      for (const name of ['take', 'close']) $(name).disabled = !tab
+      $('open').disabled = $('go').disabled = !connected
+    }
+    function select(id) {
+      if (id === tab) return
+      if (control) call('release').catch(error)
+      tab = id
+      last = -1
+      control = false
+      signature = ''
+      image.hidden = true
+      $('status').textContent = tab ? 'Loading…' : 'Open a tab'
+      display()
+    }
+    async function refresh() {
+      const s = await call('status')
+      connected = s.connected
+      if (!s.tabs.some(t => t.id === tab)) select(s.tabs[0]?.id ?? '')
+      if (!tab) $('status').textContent = s.connected ? 'Open a tab' : s.status
+      const key = JSON.stringify([tab, s])
+      if (signature === key) return
+      signature = key
+      $('profiles').replaceChildren(
+        ...s.profiles.map(p => new Option(p, p, false, p === s.profile)),
+      )
+      $('delete').disabled = s.profile === 'default'
+      $('keep').disabled = !tab || s.tabs.find(t => t.id === tab)?.kept
+      nav.replaceChildren(
+        ...s.tabs.map(t => {
+          const b = document.createElement('button')
+          b.textContent = (t.kept ? '● ' : '') + (t.title || t.url || 'New tab')
+          b.setAttribute('aria-pressed', String(t.id === tab))
+          b.onclick = () => {
+            select(t.id)
+            refresh().catch(error)
+          }
+          return b
+        }),
+      )
+      display()
+    }
+    async function change(action, args = {}) {
+      $('error').textContent = ''
+      const result = await call(action, args)
+      if (action === 'open') select(result.tab)
+      if (action === 'take' || action === 'release') {
+        control = action === 'take'
+        display()
+        main.focus()
+      }
+      await refresh()
+    }
+    $('profiles').onchange = e => change('profile', { profile: e.target.value }).catch(error)
+    $('new').onclick = () => {
+      $('profile').hidden = !$('profile').hidden
+      $('name').focus()
+    }
+    $('profile').onsubmit = e => {
+      e.preventDefault()
+      change('profile', { profile: $('name').value })
+        .then(() => {
+          $('profile').hidden = true
+        })
+        .catch(error)
+    }
+    $('delete').onclick = () => {
+      if ($('delete').textContent === 'Confirm deletion')
+        change('deleteProfile', { profile: $('profiles').value }).catch(error)
+      else $('delete').textContent = 'Confirm deletion'
+    }
+    $('delete').onblur = () => {
+      $('delete').textContent = 'Delete profile'
+    }
+    $('take').onclick = () => change(control ? 'release' : 'take').catch(error)
+    for (const action of ['close', 'open', 'keep', 'back', 'forward', 'reload'])
+      $(action).onclick = () => change(action).catch(error)
+    $('bar').onsubmit = e => {
+      e.preventDefault()
+      let url = $('url').value.trim()
+      if (url && !url.includes('://')) url = 'https://' + url
+      change(control ? 'navigate' : 'open', { url }).catch(error)
+    }
+    const mods = e => Number(e.altKey) + 2 * Number(e.ctrlKey || e.metaKey) + 8 * Number(e.shiftKey)
+    function pointer(e) {
+      const r = image.getBoundingClientRect()
+      if (!r.width || !r.height || !width || !height) return null
+      return {
+        x: Math.round(((e.clientX - r.left) * width) / r.width),
+        y: Math.round(((e.clientY - r.top) * height) / r.height),
+        modifiers: mods(e),
+      }
+    }
+    const input = event => call('input', { event }).catch(error)
+    for (const action of ['down', 'move', 'up'])
+      image.addEventListener('pointer' + action, e => {
+        if (!control) return
+        const pos = pointer(e)
+        if (!pos) return
+        e.preventDefault()
+        if (action === 'down') {
+          main.focus()
+          image.setPointerCapture(e.pointerId)
+        }
+        input({
+          kind: 'mouse',
+          action,
+          button: ['left', 'middle', 'right'][e.button] ?? 'none',
+          clickCount: 1,
+          ...pos,
+        })
+      })
+    image.oncontextmenu = e => e.preventDefault()
+    image.addEventListener(
+      'wheel',
+      e => {
+        if (!control) return
+        const pos = pointer(e)
+        if (!pos) return
+        e.preventDefault()
+        input({ kind: 'wheel', deltaX: e.deltaX, deltaY: e.deltaY, ...pos })
+      },
+      { passive: false },
+    )
+    for (const action of ['down', 'up'])
+      main.addEventListener('key' + action, e => {
+        if (!control || e.isComposing) return
+        if ((e.ctrlKey || e.metaKey) && e.key === 'v') return
+        e.preventDefault()
+        input({
+          kind: 'key',
+          action,
+          key: e.key,
+          code: e.code,
+          keyCode: e.keyCode,
+          modifiers: mods(e),
+          text: e.key.length === 1 ? e.key : null,
+        })
+      })
+    main.onpaste = e => {
+      if (control) input({ kind: 'text', text: e.clipboardData.getData('text/plain') })
+    }
+    main.oncompositionend = e => {
+      if (control) input({ kind: 'text', text: e.data })
+    }
+    let updated = 0
+    async function tick() {
+      try {
+        if (!document.hidden && document.body.getBoundingClientRect().width) {
+          if (Date.now() - updated > 1500) {
+            await refresh()
+            updated = Date.now()
+          }
+          if (tab) {
+            const current = tab
+            const data = await call('watch', { last })
+            if (current !== tab) return
+            if (control !== data.control) {
+              control = data.control
+              display()
+            }
+            if (document.activeElement !== $('url')) $('url').value = data.page.url
+            if (data.frame) {
+              const f = data.frame
+              last = f.frame
+              width = f.width
+              height = f.height
+              image.src = 'data:image/jpeg;base64,' + f.jpeg
+              image.hidden = false
+              $('status').textContent = ''
+            }
+          }
+        }
+      } catch (e) {
+        error(e)
+        updated = 0
+      } finally {
+        setTimeout(tick, tab && !document.hidden ? 100 : 1500)
+      }
+    }
+    tick()
+  </script>
+</html>

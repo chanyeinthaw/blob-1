@@ -39,6 +39,7 @@ import {
 import { isThreadEnvironment, openChannel } from './transport.ts'
 
 export interface ExtensionDefinition<R = never> {
+  readonly registerTools?: boolean
   readonly tools?: readonly CompiledTool<R>[]
   readonly functions?: readonly CompiledFunction<R>[]
   readonly secrets?: readonly string[]
@@ -50,6 +51,7 @@ export interface ExtensionDefinition<R = never> {
     readonly onMessage?: (message: HomeMessage) => Effect.Effect<void, ExtensionError, R>
   }
   readonly onSecretsUpdated?: (state: SecretsState) => Effect.Effect<void, ExtensionError, R>
+  readonly onTaskEnd?: (id: string) => Effect.Effect<void, ExtensionError, R>
   readonly run?: Effect.Effect<void, ExtensionError, R>
 }
 
@@ -187,7 +189,7 @@ const registerToolsAndFunctions = Effect.fn('ExtensionSdk.registerCatalog')(func
   definition: ExtensionDefinition<R>,
 ) {
   const client = yield* Extension
-  if (definition.tools?.length) {
+  if (definition.tools?.length && definition.registerTools !== false) {
     const descriptors = yield* Effect.forEach(definition.tools, t => t.descriptor)
     yield* client.tools.register(descriptors)
   }
@@ -247,7 +249,7 @@ const dispatchToolOrFunction = Effect.fn('ExtensionSdk.dispatchCall')(function* 
     const call = yield* decodeToolCall(frame).pipe(Effect.mapError(e => extensionError(e.message)))
     const match = definition.tools?.find(t => t.name === call.name)
     const run = match
-      ? match.invoke(call.arguments ?? {})
+      ? match.invoke(call.arguments ?? {}, call.task)
       : Effect.fail(extensionError('Unknown tool: ' + call.name))
     yield* FiberMap.run(inFlight, call.id, reply(state, call.id, run))
     return
@@ -290,6 +292,10 @@ const dispatchFrame = Effect.fn('ExtensionSdk.dispatch')(function* <R>(
   frame: Schema.JsonObject,
 ) {
   const type = Predicate.isString(frame.type) ? frame.type : ''
+  if (type === 'task.end' && definition.onTaskEnd && Predicate.isString(frame.task))
+    return yield* definition
+      .onTaskEnd(frame.task)
+      .pipe(Effect.catch(Effect.logError), Effect.forkScoped, Effect.asVoid)
   if (type === 'response') return yield* handleResponse(state, frame)
   if (type === 'secrets.updated') return yield* handleSecretsUpdate(definition, state, frame)
   if (type === 'home.message') return yield* handleHomeNotification(definition, state, frame)

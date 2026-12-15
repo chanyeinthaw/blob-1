@@ -1,8 +1,8 @@
 import { BunStream } from '@effect/platform-bun'
-import { Cause, Effect, FileSystem, Path, Queue, Schema, Stream } from 'effect'
+import { Config, Cause, Effect, FileSystem, Path, Queue, Schema, Stream } from 'effect'
 import * as NodeWorkerThreads from 'node:worker_threads'
 import { readManifest } from '../runtime/manifest.ts'
-import { problem, type Problem } from '@blob-1/shared'
+import { Settings, problem, type Problem } from '@blob-1/shared'
 
 export const threadBundle = Effect.fn('Thread.bundle')(function* (id: string) {
   const fs = yield* FileSystem.FileSystem
@@ -21,6 +21,14 @@ export const openThread = Effect.fn('Thread.open')(function* (
   log: (line: string) => void,
 ) {
   const { entry } = yield* threadBundle(id)
+  const settings = yield* Settings
+  const path = yield* Path.Path
+  const env = {
+    BLOB_EXTENSION_ID: id,
+    BLOB_EXTENSION_DATA_DIR: path.join(settings.dataDir, 'extension-data', id),
+    BLOB_EXECUTABLE: process.execPath,
+    BLOB_1_BROWSER: yield* Config.String('BLOB_1_BROWSER').pipe(Config.withDefault('')),
+  }
   const queue = yield* Queue.unbounded<Schema.JsonObject, Problem | Cause.Done>()
   const fail = (message: string) => Queue.failCauseUnsafe(queue, Cause.fail(problem(message)))
   const thread = yield* Effect.acquireRelease(
@@ -30,7 +38,7 @@ export const openThread = Effect.fn('Thread.open')(function* (
           stdout: true,
           stderr: true,
           execArgv: [],
-          env: { BLOB_EXTENSION_ID: id },
+          env,
         })
         worker.on('message', (value: Schema.Json) => {
           if (frame(value)) Queue.offerUnsafe(queue, value)

@@ -9,6 +9,17 @@ import { problem, type Problem } from '@blob-1/shared'
 import { token } from '@blob-1/shared/crypto'
 import type { Spec } from '@blob-1/llm'
 
+const imageReply = Schema.is(
+  Schema.Struct({
+    content: Schema.String,
+    images: Schema.Array(
+      Schema.Struct({
+        mime: Schema.Literals(['image/png', 'image/jpeg', 'image/webp']),
+        data_base64: Schema.String,
+      }),
+    ),
+  }),
+)
 const object = Schema.is(Schema.JsonObject)
 const httpResult = Schema.decodeUnknownEffect(HttpResult)
 export const notifyHome = (peers: ReadonlyMap<string, Peer>, message: number, text: string) =>
@@ -45,7 +56,7 @@ export const call = Effect.fn('Extension.call')(function* (
     Effect.ensuring(Effect.sync(() => peer.pending.delete(id))),
   )
 })
-export function dynamic(peers: Map<string, Peer>, scope: 'chat' | 'task') {
+export function dynamic(peers: Map<string, Peer>, scope: 'chat' | 'task', task?: string) {
   return Array.from(peers.values()).flatMap(peer =>
     peer.tools
       .filter(t => !t.scope || t.scope === 'both' || t.scope === scope)
@@ -76,14 +87,9 @@ export function dynamic(peers: Map<string, Peer>, scope: 'chat' | 'task') {
           const { timeout = 300, ...rest } = args
           if (!Predicate.isNumber(timeout) || timeout <= 0 || timeout > 86400)
             return yield* problem('Invalid timeout')
-          const result = yield* call(
-            peer,
-            { type: 'tool.call', name: t.name, arguments: injected ? rest : args },
-            timeout,
-          )
-          if (Predicate.isString(result)) return result
-          if (object(result) && Predicate.isString(result.content)) return result.content
-          return yield* json(result)
+          const frame = { type: 'tool.call', name: t.name, arguments: injected ? rest : args }
+          const result = yield* call(peer, task ? { ...frame, task } : frame, timeout)
+          return yield* toolResult(result)
         })
         return { spec, invoke }
       }),
@@ -138,4 +144,18 @@ export const proxy = Effect.fn('Extension.proxy')(function* (peers: Map<string, 
     status: result.status,
     headers: headers(result.headers ?? {}),
   })
+})
+
+const toolResult = Effect.fn('Extension.toolResult')(function* (result: Schema.Json) {
+  if (Predicate.isString(result)) return result
+  if (imageReply(result)) {
+    const images = yield* Effect.forEach(result.images, image =>
+      Effect.fromResult(Base64.decode(image.data_base64)).pipe(
+        Effect.map(data => ({ mime: image.mime, data })),
+      ),
+    )
+    return { content: result.content, images }
+  }
+  if (object(result) && Predicate.isString(result.content)) return result.content
+  return yield* json(result)
 })

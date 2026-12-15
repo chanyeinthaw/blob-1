@@ -152,6 +152,7 @@ export const FunctionListResult = Schema.Struct({
 export type FunctionListResult = typeof FunctionListResult.Type
 
 export const ToolCallFrame = Schema.Struct({
+  task: Schema.optional(Schema.String),
   id: Schema.NonEmptyString,
   name: Schema.NonEmptyString,
   arguments: Schema.optional(Schema.JsonObject),

@@ -462,6 +462,25 @@ importers:
         specifier: 1.7.0
         version: 1.7.0(@types/node@24.12.4)(@vitest/ui@5.1.0)(jiti@2.7.0)(typescript@7.0.2)
 
+  extensions/browser:
+    dependencies:
+      '@blob-1/extensions':
+        specifier: workspace:*
+        version: link:../../packages/extensions
+      '@effect/platform-bun':
+        specifier: 'catalog:'
+        version: 4.1.0(effect@4.1.0)
+      effect:
+        specifier: 4.1.0
+        version: 4.1.0
+    devDependencies:
+      '@effect/tsgo':
+        specifier: 'catalog:'
+        version: 0.73.2
+      '@types/bun':
+        specifier: 'catalog:'
+        version: 1.4.2
+
   extensions/discord:
     dependencies:
       '@blob-1/extensions':

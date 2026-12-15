@@ -1,3 +1,4 @@
+import { Extensions } from '@blob-1/extensions'
 import { Effect, Predicate, Result } from 'effect'
 import { SessionStore } from '@blob-1/storage/sessions'
 import type { Slot } from '@blob-1/contracts'
@@ -100,7 +101,9 @@ export interface Task {
 }
 export const runTask = Effect.fn('Session.run')(function* (task: Task) {
   const store = yield* SessionStore
-  const ctx = yield* context('task')
+  const ctx = yield* context('task', task.name)
+  const extensions = yield* Extensions
+  yield* Effect.addFinalizer(() => extensions.endTask(task.name))
   const { name, choice } = task
   while (true) {
     for (const content of task.steering.splice(0))
@@ -132,4 +135,4 @@ export const runTask = Effect.fn('Session.run')(function* (task: Task) {
     )
     if (!output.toolCalls.length && !task.steering.length) return output.text
   }
-})
+}, Effect.scoped)

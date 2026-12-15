@@ -59,7 +59,7 @@ const task = [
   catalog.mcp_prompts,
   catalog.mcp_prompt,
 ]
-export const context = Effect.fn('context')(function* (kind: 'chat' | 'task') {
+export const context = Effect.fn('context')(function* (kind: 'chat' | 'task', taskId?: string) {
   const specs: Spec[] = [...common, ...(kind === 'chat' ? chat : task)]
   const entries = yield* skills
   const shared = {
@@ -76,7 +76,7 @@ export const context = Effect.fn('context')(function* (kind: 'chat' | 'task') {
     kind === 'chat'
       ? systemPrompt({ ...shared, kind, chatSkills, instructions: (yield* instructions).text })
       : systemPrompt({ ...shared, kind })
-  const dynamic = (yield* Extensions).dynamic(kind)
+  const dynamic = (yield* Extensions).dynamic(kind, taskId)
   return {
     system,
     specs: [...specs, ...dynamic.map(d => d.spec)],

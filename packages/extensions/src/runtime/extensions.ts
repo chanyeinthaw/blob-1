@@ -155,7 +155,13 @@ export const extensions = Effect.gen(function* () {
     registry,
     notifyHome: (message: number, text: string) => notifyHome(peers, message, text),
     proxy: (url: URL) => proxy(peers, url),
-    dynamic: (scope: 'chat' | 'task') => dynamic(peers, scope),
+    dynamic: (scope: 'chat' | 'task', task?: string) => dynamic(peers, scope, task),
+    endTask: (task: string) =>
+      Effect.forEach(
+        [...peers.values()].filter(peer => peer.tools.some(t => t.scope !== 'chat')),
+        peer => peer.send({ type: 'task.end', task }).pipe(Effect.catch(Effect.logWarning)),
+        { discard: true },
+      ),
     startup,
     list: list(),
   }
@@ -163,5 +169,8 @@ export const extensions = Effect.gen(function* () {
 
 export class Extensions extends Context.Service<
   Extensions,
-  Pick<Effect.Success<typeof extensions>, 'functions' | 'list' | 'notifyHome' | 'dynamic'>
+  Pick<
+    Effect.Success<typeof extensions>,
+    'functions' | 'list' | 'notifyHome' | 'dynamic' | 'endTask'
+  >
 >()('@blob-1/extensions/runtime/extensions') {}

@@ -49,7 +49,7 @@ App KV uses the extension ID as its namespace. Refresh reads when notified. Use 
 
 ### Thread
 
-Core runs each trusted `thread` extension in a Bun worker thread using the `node:worker_threads` API. Threads have separate JavaScript heaps and full access to the host filesystem. Core starts it with `BLOB_EXTENSION_ID` and no inherited application credentials.
+Core runs each trusted `thread` extension in a Bun worker thread using the `node:worker_threads` API. Threads have separate JavaScript heaps and full access to the host filesystem. Core starts it with `BLOB_EXTENSION_ID`, `BLOB_EXTENSION_DATA_DIR`, and `BLOB_EXECUTABLE`, with no inherited application credentials.
 
 Use `<data-dir>/extensions/<id>/`. Agent shell commands receive the absolute parent directory in `BLOB_EXTENSIONS_DIR` and the executable path in `BLOB_EXECUTABLE`. Use `BUN_BE_BUN=1 "$BLOB_EXECUTABLE" build` to bundle for Bun. The ID must match `[a-z0-9-]{1,64}`.
 
@@ -166,13 +166,16 @@ Sent when the chat or task harness invokes one of the extension's registered too
   "type": "tool.call",
   "id": "c_a1b2c3d4e5f60708",
   "name": "my_tool",
-  "arguments": { "query": "hello" }
+  "arguments": { "query": "hello" },
+  "task": "t1"
 }
 ```
 
+When invoked from a task session, core includes `task` with the task ID.
+
 Reply with a `response` frame (default `300s` timeout, overridable per call by the model via `timeout`):
 
-- `result` may be a plain string, `{ "content": "..." }`, or any JSON value (serialized to string).
+- `result` may be a plain string, `{ "content": "..." }`, `{ "content": "...", "images": [{ "mime": "image/png" | "image/jpeg" | "image/webp", "data_base64": "..." }] }`, or any JSON value (serialized to string).
 - Return `"ok": false, "error": "..."` to surface a tool error to the model.
 - Core automatically appends an optional `timeout` parameter (seconds, default `300`) to any registered tool whose `input_schema` does not already define `timeout`, and strips that injected `timeout` from `arguments` before sending `tool.call` to the extension. If your tool declares its own `timeout` property, core forwards it in `arguments` and enforces the same deadline.
 
@@ -188,6 +191,19 @@ Sent when core cancels an in-flight `tool.call` — either because the call exce
 ```
 
 Extensions running long operations should abort any work or subprocesses associated with `id`. No response is expected.
+
+### `task.end`
+
+Sent to extensions with task-scoped tools when a task session finishes so they can release task-owned resources.
+
+```json
+{
+  "type": "task.end",
+  "task": "t1"
+}
+```
+
+No response is expected.
 
 ### `http.request`
 

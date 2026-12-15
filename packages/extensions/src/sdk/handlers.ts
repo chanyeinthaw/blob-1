@@ -18,7 +18,10 @@ import {
 export interface CompiledTool<R = never> {
   readonly descriptor: Effect.Effect<typeof ToolDescriptor.Type, ExtensionError>
   readonly name: string
-  readonly invoke: (args: Schema.JsonObject) => Effect.Effect<Schema.Json, ExtensionError, R>
+  readonly invoke: (
+    args: Schema.JsonObject,
+    task?: string,
+  ) => Effect.Effect<Schema.Json, ExtensionError, R>
 }
 
 export interface CompiledFunction<R = never> {
@@ -60,7 +63,7 @@ export function tool<S extends Schema.Top & { readonly DecodingServices: never }
   readonly description: string
   readonly input: S
   readonly scope?: 'chat' | 'task' | 'both'
-  readonly handler: (args: S['Type']) => Effect.Effect<Schema.Json, E, R>
+  readonly handler: (args: S['Type'], task: string | undefined) => Effect.Effect<Schema.Json, E, R>
 }) {
   const decode = Schema.decodeUnknownEffect(spec.input)
   const descriptor = toJsonSchema(spec.input).pipe(
@@ -70,10 +73,13 @@ export function tool<S extends Schema.Top & { readonly DecodingServices: never }
         : { name: spec.name, description: spec.description, input_schema, scope: spec.scope },
     ),
   )
-  const invoke = Effect.fn('Extension.tool:' + spec.name)(function* (args: Schema.JsonObject) {
+  const invoke = Effect.fn('Extension.tool:' + spec.name)(function* (
+    args: Schema.JsonObject,
+    task?: string,
+  ) {
     const parsed = yield* decode(args).pipe(Effect.mapError(e => extensionError(e.message)))
     return yield* spec
-      .handler(parsed)
+      .handler(parsed, task)
       .pipe(Effect.mapError(e => extensionError(e instanceof Error ? e.message : String(e))))
   })
   return { name: spec.name, descriptor, invoke } satisfies CompiledTool<R>

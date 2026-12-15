@@ -6,3 +6,4 @@ apps/server/builtins
 .vite-plus
 *.tsbuildinfo
 .vite-hooks/_
+/companions/browser/target
