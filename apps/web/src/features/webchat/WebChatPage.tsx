@@ -486,7 +486,12 @@ function Composer(props: ComposerProps) {
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing &&
+      !window.matchMedia('(any-pointer: coarse)').matches
+    ) {
       event.preventDefault()
       submit()
     }
@@ -512,7 +517,7 @@ function Composer(props: ComposerProps) {
               props.onEdit()
             }}
             onKeyDown={onKeyDown}
-            className="block h-[30px] max-h-48 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-[5px] text-sm leading-5 outline-none placeholder:text-muted-foreground"
+            className="block h-[30px] max-h-48 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-[5px] text-base leading-5 outline-none placeholder:text-muted-foreground lg:text-sm"
           />
           <Button
             type="submit"

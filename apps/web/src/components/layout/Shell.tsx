@@ -62,9 +62,32 @@ export function SignOut() {
   )
 }
 export function Shell(props: ShellProps) {
+  useEffect(() => {
+    const root = document.documentElement
+    const viewport = window.visualViewport
+    const updateViewport = () => {
+      root.style.setProperty(
+        '--visual-viewport-height',
+        `${viewport?.height ?? window.innerHeight}px`,
+      )
+      root.style.setProperty('--visual-viewport-offset-top', `${viewport?.offsetTop ?? 0}px`)
+    }
+    updateViewport()
+    window.addEventListener('resize', updateViewport)
+    viewport?.addEventListener('resize', updateViewport)
+    viewport?.addEventListener('scroll', updateViewport)
+    return () => {
+      window.removeEventListener('resize', updateViewport)
+      viewport?.removeEventListener('resize', updateViewport)
+      viewport?.removeEventListener('scroll', updateViewport)
+      root.style.removeProperty('--visual-viewport-height')
+      root.style.removeProperty('--visual-viewport-offset-top')
+    }
+  }, [])
+
   return (
     <ShellMachinesProvider>
-      <div className="flex h-dvh">
+      <div className="app-shell flex">
         {props.children}
         <UnauthorizedRedirect />
       </div>

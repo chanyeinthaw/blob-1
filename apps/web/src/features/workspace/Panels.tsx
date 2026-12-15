@@ -1,7 +1,8 @@
 import type { Panel } from '@blob-1/contracts'
-import { useAtomValue } from '@effect/atom-react'
-import { Plus } from 'lucide-react'
+import { useAtomSet, useAtomValue } from '@effect/atom-react'
+import { MessageSquare, Plus } from 'lucide-react'
 import { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react'
+import { Button } from '~/components/ui/button'
 import { backupsPageAtom } from '~/features/backups/backupsState'
 import { skillsPageAtom } from '~/features/bots/skillsState'
 import { extensionsPageAtom } from '~/features/extensions/extensionsState'
@@ -13,7 +14,13 @@ import { registry } from '~/lib/registry'
 import { ToolbarTarget, ToolbarButton } from '~/components/layout/PanelToolbar'
 import { TabStrip } from './TabStrip'
 import { cn } from '~/lib/utils'
-import { isPanelActiveAtom, panelsAtom, surfaceInfo, useWorkspace } from './workspaceState'
+import {
+  isPanelActiveAtom,
+  mobileScreenAtom,
+  panelsAtom,
+  surfaceInfo,
+  useWorkspace,
+} from './workspaceState'
 import { Launchpad } from './Launcher'
 import { ModelsPage } from '~/features/models/ModelsPage'
 import { MiniApp } from './MiniApp'
@@ -120,17 +127,39 @@ const TabPage = memo(function TabPage({ panel }: TabProps) {
     </section>
   )
 })
-export function Panels() {
+interface PanelsProps {
+  readonly className?: string | undefined
+}
+
+export function Panels({ className }: PanelsProps) {
   const panels = useAtomValue(panelsAtom)
   const { open } = useWorkspace()
+  const showChat = useAtomSet(mobileScreenAtom)
   // Keep panel DOM order independent of tab-strip order so sorting tabs never moves subtrees or reloads Mini App iframes.
   const stablePanels = useMemo(() => panels.toSorted((a, b) => a.id.localeCompare(b.id)), [panels])
   return (
-    <div className="flex min-h-0 min-w-0 flex-col pt-2 pr-3 pb-4 max-md:pl-3 max-md:pb-0 md:order-last">
+    <div
+      className={cn(
+        'flex min-h-0 min-w-0 flex-col pt-2 pr-3 pb-4 max-lg:pb-3 max-lg:pl-3 lg:order-last',
+        className,
+      )}
+    >
       <nav
         aria-label="Open tabs"
         className="z-10 -mb-px flex shrink-0 items-center gap-1 pl-3 pr-2 [&>button]:size-[30px]"
       >
+        <div className="shrink-0 lg:hidden">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="h-[30px] gap-1.5 px-2.5"
+            onClick={() => showChat('chat')}
+          >
+            <MessageSquare />
+            Chat
+          </Button>
+        </div>
         <TabStrip />
         <ToolbarButton label="Apps" icon={Plus} onClick={() => open({ component: 'Launchpad' })} />
       </nav>

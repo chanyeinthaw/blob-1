@@ -36,7 +36,7 @@ export function TabStrip() {
       }}
     >
       <SortableContext items={ids} strategy={horizontalListSortingStrategy}>
-        <div className="scrollbar-hide flex min-w-0 overflow-x-auto px-2 scroll-px-2">
+        <div className="scrollbar-hide flex min-w-0 flex-1 overflow-x-auto px-2 scroll-px-2">
           {panels.map((panel, index) => (
             <Tab key={panel.id} panel={panel} index={index} last={last} />
           ))}
@@ -65,7 +65,12 @@ const Tab = memo(function Tab({ panel, index, last }: TabProps) {
     apply({ action: 'close', id: panel.id, scope })
 
   useEffect(() => {
-    if (selected) ref.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    if (!selected) return
+    const reveal = () =>
+      ref.current?.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    reveal()
+    window.addEventListener('resize', reveal)
+    return () => window.removeEventListener('resize', reveal)
   }, [selected])
   return (
     <ContextMenu.Root>

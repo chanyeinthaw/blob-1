@@ -30,6 +30,7 @@ const contentTypes = new Map([
   ['.js', 'text/javascript'],
   ['.css', 'text/css'],
   ['.svg', 'image/svg+xml'],
+  ['.webmanifest', 'application/manifest+json'],
   ['.png', 'image/png'],
   ['.woff2', 'font/woff2'],
   ['.ico', 'image/x-icon'],

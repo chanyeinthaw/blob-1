@@ -19,6 +19,7 @@ import {
   applyAtom,
   hasPanelsAtom,
   liveWorkspaceAtom,
+  mobileScreenAtom,
   reconcileWorkspace,
   reduceWorkspace,
   useWorkspace,
@@ -115,6 +116,9 @@ function ConnectedWorkspace({ initial }: WorkspaceProps) {
       const current = registry.get(liveWorkspaceAtom)
       if (!current) return
       const next = reduceWorkspace(current, command)
+      if (command.action === 'open' || command.action === 'focus')
+        registry.set(mobileScreenAtom, 'tabs')
+      if (next.panels.length === 0) registry.set(mobileScreenAtom, 'chat')
       if (next === current && (command.action === 'focus' || command.action === 'reorder')) return
       registry.set(workspaceOverrideAtom, next)
       sync.current.inFlight += 1
@@ -164,6 +168,8 @@ function ConnectedWorkspace({ initial }: WorkspaceProps) {
 function LiveWorkspace({ initial }: WorkspaceProps) {
   const { open } = useWorkspace()
   const tabs = useAtomValue(hasPanelsAtom)
+  const screen = useAtomValue(mobileScreenAtom)
+  const showTabs = useAtomSet(mobileScreenAtom)
   const opened = useRef<BuiltinSurface | undefined>(undefined)
   useEffect(() => {
     if (initial && initial !== opened.current) {
@@ -174,21 +180,31 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
   return (
     <main
       className={cn(
-        'workspace-shell relative grid size-full min-w-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]',
+        'workspace-shell relative grid size-full min-w-0 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]',
         tabs && 'with-tabs',
       )}
     >
-      {tabs && <Panels />}
-      <section key="chat" aria-label="Chat" className="flex min-h-0 min-w-0 flex-col">
-        {!tabs && (
-          <div className="absolute top-3 right-3 z-10 rounded-xl bg-white shadow-xs">
-            <ToolbarButton
-              label="Apps"
-              icon={LayoutGrid}
-              onClick={() => open({ component: 'Launchpad' })}
-            />
-          </div>
+      {tabs && <Panels className={screen === 'chat' ? 'max-lg:hidden' : undefined} />}
+      <section
+        key="chat"
+        aria-label="Chat"
+        className={cn(
+          'flex min-h-0 min-w-0 flex-col',
+          tabs && screen === 'tabs' && 'max-lg:hidden',
         )}
+      >
+        <div
+          className={cn(
+            'absolute top-3 right-3 z-10 rounded-xl bg-white shadow-xs',
+            tabs && 'lg:hidden',
+          )}
+        >
+          <ToolbarButton
+            label={tabs ? 'Tabs' : 'Apps'}
+            icon={LayoutGrid}
+            onClick={() => (tabs ? showTabs('tabs') : open({ component: 'Launchpad' }))}
+          />
+        </div>
         <WebChatPage />
       </section>
     </main>

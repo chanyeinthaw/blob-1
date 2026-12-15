@@ -175,6 +175,8 @@ export const liveWorkspaceAtom = Atom.make(get => {
 export const panelsAtom = Atom.map(liveWorkspaceAtom, s => s?.panels ?? emptyPanels)
 export const activePanelIdAtom = Atom.map(liveWorkspaceAtom, s => s?.active ?? null)
 export const hasPanelsAtom = Atom.map(panelsAtom, panels => panels.length > 0)
+/** Below 1024px, chat and the open tabs are separate full screens; this picks which one shows. */
+export const mobileScreenAtom = Atom.make<'chat' | 'tabs'>('chat').pipe(Atom.keepAlive)
 export const isPanelActiveAtom = Atom.family((id: string) =>
   Atom.map(activePanelIdAtom, active => active === id),
 )
