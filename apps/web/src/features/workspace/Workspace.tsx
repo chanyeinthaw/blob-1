@@ -192,6 +192,7 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
         tabs && 'with-tabs',
       )}
     >
+      <BarTint key={host ? 'host' : 'chat'} color={host ? '#09090b' : '#ffffff'} />
       {tabs && <Panels className={screen === 'chat' ? 'max-lg:hidden' : undefined} />}
       <section
         key="chat"
@@ -214,6 +215,20 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
         <WebChatPage />
       </section>
     </main>
+  )
+}
+
+interface BarTintProps {
+  readonly color: string
+}
+/** Safari 26 tints its bars from a fixed element at the top and samples it only once, so callers remount this strip with a new key to recolor them. */
+function BarTint({ color }: BarTintProps) {
+  return (
+    <div
+      aria-hidden
+      style={{ backgroundColor: color }}
+      className="pointer-events-none fixed inset-x-0 top-0 z-[2147483000] h-3 lg:hidden"
+    />
   )
 }
 
