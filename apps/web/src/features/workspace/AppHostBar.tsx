@@ -51,7 +51,7 @@ export function AppHostBar() {
     setScreen('chat')
   }
   return (
-    <header className="grid shrink-0 grid-cols-[44px_minmax(0,1fr)_44px] items-center px-2 pt-[max(0.25rem,env(safe-area-inset-top))] pb-2 text-white lg:hidden">
+    <header className="grid shrink-0 grid-cols-[44px_minmax(0,1fr)_44px] items-center px-2 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2 text-white lg:hidden">
       <button
         type="button"
         aria-label={'Close ' + surfaceInfo(active.ui).label}

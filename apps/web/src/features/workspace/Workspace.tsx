@@ -20,7 +20,6 @@ import {
   hasPanelsAtom,
   liveWorkspaceAtom,
   mobileScreenAtom,
-  panelsAtom,
   reconcileWorkspace,
   reduceWorkspace,
   useWorkspace,
@@ -177,7 +176,7 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
     const mobile = window.matchMedia('(max-width: 1023px)').matches
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute('content', host && mobile ? '#09090b' : '#fafafa')
+      ?.setAttribute('content', host && mobile ? '#09090b' : '#ffffff')
   }, [host])
   useEffect(() => {
     if (initial && initial !== opened.current) {
@@ -192,7 +191,7 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
         tabs && 'with-tabs',
       )}
     >
-      <BarTint key={host ? 'host' : 'chat'} color={host ? '#09090b' : '#ffffff'} />
+      <BarTint key={host ? 'host' : 'chat'} host={host} />
       {tabs && <Panels className={screen === 'chat' ? 'max-lg:hidden' : undefined} />}
       <section
         key="chat"
@@ -219,37 +218,32 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
 }
 
 interface BarTintProps {
-  readonly color: string
+  readonly host: boolean
 }
-/** Safari 26 tints its bars from a fixed element at the top and samples it only once, so callers remount this strip with a new key to recolor them. */
-function BarTint({ color }: BarTintProps) {
+/** Safari 26 tints its bars from a fixed element at the top edge and only samples newly mounted ones, so callers remount this strip with a new key whenever its color changes. */
+function BarTint({ host }: BarTintProps) {
   return (
     <div
       aria-hidden
-      style={{ backgroundColor: color }}
-      className="pointer-events-none fixed inset-x-0 top-0 z-[2147483000] h-3 lg:hidden"
+      className={cn(
+        'pointer-events-none fixed inset-x-0 top-0 z-[2147483000] h-3 lg:hidden',
+        host ? 'bg-zinc-950' : 'bg-white',
+      )}
     />
   )
 }
 
-/** Mobile entry to the app layer, floating over chat; the badge counts apps that are already open. */
+/** Mobile entry to the app layer, floating over chat. */
 function AppsButton() {
-  const panels = useAtomValue(panelsAtom)
   const { open } = useWorkspace()
-  const count = panels.filter(panel => panel.ui.component !== 'Launchpad').length
   return (
     <button
       type="button"
-      aria-label={count ? `Apps, ${count} open` : 'Apps'}
+      aria-label="Apps"
       onClick={() => open({ component: 'Launchpad' })}
       className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-3 z-10 grid size-11 place-items-center rounded-full bg-zinc-950 text-white shadow-lg active:scale-95 lg:hidden"
     >
       <LayoutGrid className="size-5" />
-      {count > 0 && (
-        <span className="absolute -top-1 -right-1 grid h-5 min-w-5 place-items-center rounded-full bg-white px-1 text-xs font-semibold text-zinc-950 ring-2 ring-zinc-950">
-          {count}
-        </span>
-      )}
     </button>
   )
 }

@@ -501,6 +501,30 @@ function Composer(props: ComposerProps) {
     <div className="px-4 pt-1 pb-1.5">
       <div className="mx-auto w-full max-w-2xl">
         {images.files.length > 0 && <ChatGallery items={images.files} remove={images.remove} />}
+        <div className="mb-1 flex min-h-4 items-center justify-between gap-3 px-2 text-xs leading-4">
+          <div className="min-w-0 truncate">
+            {props.error !== null ? (
+              <p role="alert" className="truncate text-destructive">
+                {props.error}
+              </p>
+            ) : props.typing ? (
+              <output className="block truncate text-muted-foreground">
+                <ThinkingVerb />
+              </output>
+            ) : null}
+          </div>
+          {props.workingTasks > 0 ? (
+            <button
+              type="button"
+              onClick={() => open({ component: 'Extensions' })}
+              className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {props.workingTasks === 1
+                ? 'Working on 1 task'
+                : `Working on ${props.workingTasks} tasks`}
+            </button>
+          ) : null}
+        </div>
         <form
           onSubmit={submit}
           className="flex items-end gap-1.5 rounded-[26px] border border-border bg-background/95 p-1.5 shadow-sm backdrop-blur-md lg:gap-1 lg:rounded-[20px] lg:p-1"
@@ -529,30 +553,6 @@ function Composer(props: ComposerProps) {
             <ArrowUp />
           </Button>
         </form>
-        <div className="mt-1 flex min-h-4 items-center justify-between gap-3 px-2 text-xs leading-4">
-          <div className="min-w-0 truncate">
-            {props.error !== null ? (
-              <p role="alert" className="truncate text-destructive">
-                {props.error}
-              </p>
-            ) : props.typing ? (
-              <output className="block truncate text-muted-foreground">
-                <ThinkingVerb />
-              </output>
-            ) : null}
-          </div>
-          {props.workingTasks > 0 ? (
-            <button
-              type="button"
-              onClick={() => open({ component: 'Extensions' })}
-              className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
-            >
-              {props.workingTasks === 1
-                ? 'Working on 1 task'
-                : `Working on ${props.workingTasks} tasks`}
-            </button>
-          ) : null}
-        </div>
       </div>
     </div>
   )
