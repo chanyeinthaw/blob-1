@@ -17,6 +17,7 @@ const recentChannelTtlMs = 30 * 60 * 1000
 const recentThreadTtlMs = 2 * 60 * 60 * 1000
 const recentMaxMessages = 50
 const recentMaxChannels = 128
+const maxSeenUsers = 4096
 const directoryTtlMs = 10 * 60 * 1000
 
 export interface CachedChannel {
@@ -107,6 +108,11 @@ export const makeDiscordCache = () => {
   }
 
   const rememberUser = (id: string, name: string, username: string) => {
+    seenUsers.delete(id)
+    if (seenUsers.size >= maxSeenUsers) {
+      const oldest = seenUsers.keys().next().value
+      if (oldest) seenUsers.delete(oldest)
+    }
     seenUsers.set(id, { name, username })
   }
 

@@ -9,6 +9,7 @@ import { summarizeInbox, triageInboxBatch } from './decisions.ts'
 const quietWindowMs = 2 * 60 * 1000
 const maxWaitMs = 5 * 60 * 1000
 const maxBatchMessages = 25
+const maxInboxBatches = 128
 
 type BufferedInboxMessage = typeof MessengerMessage.Type
 
@@ -27,9 +28,26 @@ export interface InboxQueue {
     readonly guildId: string
     readonly where: string
     readonly message: BufferedInboxMessage
-  }) => Effect.Effect<void>
+  }) => Effect.Effect<void, never, Extension>
   readonly run: Effect.Effect<void, never, Extension>
 }
+
+const storeObservation = Effect.fn('Discord.storeObservation')(function* (
+  channel: string,
+  channelName: string,
+  msg: BufferedInboxMessage,
+) {
+  const ext = yield* Extension
+  yield* ext.inbox
+    .push({
+      channel,
+      channelName,
+      author: msg.author.name,
+      bot: msg.author.bot ?? false,
+      text: msg.text,
+    })
+    .pipe(Effect.catch(error => Effect.logWarning('Discord inbox storage failed', error)))
+})
 
 export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): InboxQueue => {
   const buffers = new Map<string, ChannelBuffer>()
@@ -43,6 +61,13 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
   }) {
     const now = yield* Clock.currentTimeMillis
     const existing = buffers.get(channelId)
+    if (
+      existing
+        ? existing.messages.length >= maxBatchMessages
+        : buffers.size + flushing.size >= maxInboxBatches
+    ) {
+      return yield* storeObservation(channelId, where, message)
+    }
     if (existing) {
       existing.lastAt = now
       existing.messages.push(message)
@@ -65,15 +90,7 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
     const shouldWake = yield* triageInboxBatch(xml.decision)
     if (!shouldWake) {
       for (const msg of batch.messages) {
-        yield* ext.inbox
-          .push({
-            channel: batch.channelId,
-            channelName: batch.where,
-            author: msg.author.name,
-            bot: msg.author.bot ?? false,
-            text: msg.text,
-          })
-          .pipe(Effect.ignore)
+        yield* storeObservation(batch.channelId, batch.where, msg)
       }
       return
     }
