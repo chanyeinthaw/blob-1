@@ -1,253 +1,117 @@
-import type { ChatMessage } from '@blob-1/contracts'
+import { ImagePicker, ChatGallery, useChatImages, type ChatImages } from './ChatImages'
+import { BlobTile } from '~/components/BlobMark'
+import { Generated } from '~/features/workspace/Panels'
+import { surfaceInfo, draftAtom, useWorkspace } from '~/features/workspace/workspaceState'
+import type { ChatMessage, ChatSurface, Surface } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
-import { Link } from '@tanstack/react-router'
-import { AtomMachine } from '@typeonce/effect-machine/reactivity'
-import { MachineState, useMachineResult } from '@typeonce/effect-machine-react'
-import { AsyncResult } from 'effect/reactivity'
-import { ArrowDown, ArrowUp, ChevronRight, PanelRight } from 'lucide-react'
+import { MachineState } from '@typeonce/effect-machine-react'
+import { ArrowDown, ArrowUp, ArrowUpRight, Maximize2 } from 'lucide-react'
 import {
+  Suspense,
   type FormEvent,
   type KeyboardEvent,
-  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from 'react'
-import Markdown from 'react-markdown'
+import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
-import { BotAvatar, botAvatarUrl } from '~/components/BotAvatar'
-import { EmptyLine, PageError, panelClassName } from '~/components/layout/Page'
+import { EmptyLine, PageError } from '~/components/layout/Page'
 import { Button } from '~/components/ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
-import { useBotInstanceKey, useBotsRoot } from '~/features/bots/CreateBotDialog'
-import { machineAtomsForBot } from '~/lib/runtime'
+import { MachineAtoms } from '~/lib/runtime'
 import { createPersistentMachineContext } from '~/lib/shellMachines'
 import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
 
-import { BrowserTabsPanel } from '~/features/browser/BrowserTabsPanel'
-
-import { WebChatEvents, type WebChatInput, WebChatMachine } from './webChatMachine'
-import { webChatAtomFor } from './webChatState'
+import { SecretRequestForm } from './SecretRequestForm'
+import { WebChatEvents, type WebChatInput, WebChatMachine } from './webchatMachine'
+import { webchatPageAtom } from './webchatState'
 
 const WebChatOwner = createPersistentMachineContext(
   'webchat',
-  ({ input, scopeKey }: { readonly input: WebChatInput; readonly scopeKey: string }) =>
-    machineAtomsForBot(scopeKey).make(WebChatMachine, input),
+  ({ input }: { readonly input: WebChatInput }) => MachineAtoms.make(WebChatMachine, input),
 )
 
-/** Distance from the top that loads older messages, and from the bottom that still counts as "at the end". */
 const EDGE_PX = 120
 
-interface WebChatPageProps {
-  readonly botId: string
-}
-
-/** A bot's web chat: the default page when a bot is selected. */
-export function WebChatPage(props: WebChatPageProps) {
-  const instanceKey = useBotInstanceKey(props.botId)
-  const atom = webChatAtomFor(instanceKey)
-  const result = useAtomValue(atom)
-  const retry = useAtomRefresh(atom)
-  const bots = useBotsRoot()?.bots ?? []
-  const bot = bots.find(entry => entry.id === props.botId)
-  const botName = bot?.name ?? props.botId
-
-  const [browserOpen, toggleBrowser] = useBrowserPanelOpen(instanceKey)
-  const frame = {
-    botId: props.botId,
-    botName,
-    instanceKey,
-    imageUrl: bot && botAvatarUrl(bot),
-    browserOpen,
-    toggleBrowser,
-  }
-
+export function WebChatPage() {
+  const result = useAtomValue(webchatPageAtom)
+  const retry = useAtomRefresh(webchatPageAtom)
   return matchCached(result, {
     onInitial: () => (
-      <ChatFrame {...frame}>
+      <div className="m-auto">
         <EmptyLine>Loading…</EmptyLine>
-      </ChatFrame>
+      </div>
     ),
     onFailure: failure => (
-      <ChatFrame {...frame}>
+      <div className="m-auto p-6">
         <PageError cause={failure.cause} onRetry={retry} />
-      </ChatFrame>
+      </div>
     ),
-    onSuccess: page => (
-      <ChatFrame {...frame}>
-        <WebChatOwner.Provider input={page} scopeKey={instanceKey}>
-          <ChatBody instanceKey={instanceKey} />
-        </WebChatOwner.Provider>
-      </ChatFrame>
+    onSuccess: value => (
+      <WebChatOwner.Provider input={value}>
+        <WebChatContent />
+      </WebChatOwner.Provider>
     ),
   })
 }
 
-interface ChatFrameProps extends ChatHeaderProps {
-  readonly children: ReactNode
-}
-
-/** The full-page panel with the floating bot button on top. */
-function ChatFrame(props: ChatFrameProps) {
-  return (
-    // On mobile the shell grows with its content, so the chat bounds itself
-    // to the viewport below the 53px bot bar and the list owns scrolling.
-    <div className={cn(panelClassName, 'relative flex-col max-md:h-[calc(100dvh-53px)]')}>
-      <ChatHeader
-        botId={props.botId}
-        botName={props.botName}
-        instanceKey={props.instanceKey}
-        imageUrl={props.imageUrl}
-        browserOpen={props.browserOpen}
-        toggleBrowser={props.toggleBrowser}
-      />
-      <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">{props.children}</div>
-        {props.browserOpen ? <BrowserTabsPanel instanceKey={props.instanceKey} /> : null}
-      </div>
-    </div>
-  )
-}
-
-interface ChatHeaderProps {
-  readonly botId: string
-  readonly botName: string
-  readonly instanceKey: string
-  readonly imageUrl: string | undefined
-  readonly browserOpen: boolean
-  readonly toggleBrowser: () => void
-}
-
-/** The bot's name over a fade, so messages scroll under it; it opens the bot's settings. */
-function ChatHeader(props: ChatHeaderProps) {
-  return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-background from-60% to-transparent px-4 pt-3 pb-6">
-      <div className="mx-auto w-full max-w-3xl">
-        <Link
-          to="/settings/bots/$botId"
-          params={{ botId: props.botId }}
-          aria-label={`${props.botName} settings`}
-          className="pointer-events-auto -ml-2 inline-flex max-w-full items-center gap-2.5 rounded-xl py-1.5 pr-2 pl-2 text-foreground transition-colors hover:bg-secondary"
-        >
-          <BotAvatar
-            seed={props.instanceKey}
-            imageUrl={props.imageUrl}
-            className="size-8 rounded-lg"
-          />
-          <span className="truncate text-base font-semibold tracking-tight">{props.botName}</span>
-          <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-        </Link>
-      </div>
-      <div className="pointer-events-auto absolute top-2.5 right-3">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={props.browserOpen ? 'Hide browser tabs' : 'Show browser tabs'}
-                aria-pressed={props.browserOpen}
-                onClick={props.toggleBrowser}
-                className={props.browserOpen ? 'bg-secondary' : undefined}
-              />
-            }
-          >
-            <PanelRight />
-          </TooltipTrigger>
-          <TooltipContent>
-            {props.browserOpen ? 'Hide browser tabs' : 'Show browser tabs'}
-          </TooltipContent>
-        </Tooltip>
-      </div>
-    </div>
-  )
-}
-
-/** Remembers the chat's browser panel per bot instance. */
-function useBrowserPanelOpen(instanceKey: string): readonly [boolean, () => void] {
-  const key = `browser-panel:${instanceKey}`
-  const [open, setOpen] = useState(() => window.localStorage.getItem(key) === '1')
-  const toggle = useCallback(() => {
-    setOpen(current => {
-      window.localStorage.setItem(key, current ? '0' : '1')
-      return !current
-    })
-  }, [key])
-  return [open, toggle]
-}
-
-interface ChatBodyProps {
-  readonly instanceKey: string
-}
-
-function ChatBody(props: ChatBodyProps) {
+function WebChatContent() {
   const machine = WebChatOwner.useMachine()
   const send = useAtomSet(machine.send)
-  useEffect(() => {
-    send(WebChatEvents.Refresh())
-  }, [send])
   const refresh = useCallback(() => send(WebChatEvents.Refresh()), [send])
-  useChangeRefresh(props.instanceKey, 'chat', refresh)
 
-  const sending = AsyncResult.getOrElse(
-    useMachineResult(AtomMachine.matches(machine, 'Send.Working')),
-    () => false,
-  )
-  const [composerHeight, setComposerHeight] = useState(0)
+  useEffect(() => {
+    refresh()
+  }, [refresh])
+  useChangeRefresh('chat', refresh)
 
   return (
-    <MachineState machine={machine} path="">
-      {({ value }) => (
-        <>
-          <MessageList
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <MachineState machine={machine} path="">
+        {({ value, states }) => (
+          <Conversation
             messages={value.messages}
             hasMore={value.hasMore}
             typingUntil={value.typingUntil}
-            composerHeight={composerHeight}
             onLoadOlder={() => send(WebChatEvents.LoadOlder())}
-          />
-          <Composer
-            sentSeq={value.sentSeq}
-            onResize={setComposerHeight}
-            sending={sending}
-            working={value.working}
-            error={value.sendError}
-            onSend={text => send(WebChatEvents.Send({ text }))}
-            onEdit={() => {
-              if (value.sendError !== null) send(WebChatEvents.ClearSendError())
+            composer={{
+              sentSeq: value.sentSeq,
+              sending: states.Send.state.path === 'Send.Sending',
+              working: value.working,
+              error: value.sendError,
+              onSend: (text, files) => send(WebChatEvents.Send({ text, files })),
+              onEdit: () => {
+                if (value.sendError !== null) send(WebChatEvents.ClearSendError())
+              },
             }}
           />
-        </>
-      )}
-    </MachineState>
+        )}
+      </MachineState>
+    </div>
   )
 }
 
-interface MessageListProps {
+interface ConversationProps {
   readonly messages: ReadonlyArray<ChatMessage>
   readonly hasMore: boolean
   readonly typingUntil: number | null
-  /** The composer's input height; a change resizes the list. */
-  readonly composerHeight: number
+  readonly composer: Omit<ComposerProps, 'onResize' | 'images'>
   readonly onLoadOlder: () => void
 }
 
-/** Messages oldest first; stays pinned to the end unless the user scrolled up. */
-function MessageList(props: MessageListProps) {
+function Conversation(props: ConversationProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
   const firstId = useRef<number | null>(null)
   const heightBefore = useRef(0)
   const [scrolledUp, setScrolledUp] = useState(false)
+  const images = useChatImages()
   const typing = useTyping(props.typingUntil)
-
-  // Older messages prepend: keep the view where it was. New ones append:
-  // follow them when the user was already at the end.
+  const { open } = useWorkspace()
   useLayoutEffect(() => {
     const element = scrollRef.current
     if (element === null) return
@@ -261,21 +125,24 @@ function MessageList(props: MessageListProps) {
     heightBefore.current = element.scrollHeight
   }, [props.messages])
 
-  // The composer changing height resizes this viewport without a scroll
-  // event: stay pinned to the end if the user was there.
-  useLayoutEffect(() => {
+  const keepAtEnd = useCallback(() => {
     const element = scrollRef.current
-    if (props.composerHeight > 0 && atEnd.current && element !== null) {
-      element.scrollTop = element.scrollHeight
+    if (atEnd.current && element) element.scrollTop = element.scrollHeight
+  }, [])
+
+  useEffect(() => {
+    const element = scrollRef.current
+    if (!element) return
+    const observer = new MutationObserver(keepAtEnd)
+    observer.observe(element, { childList: true, characterData: true, subtree: true })
+    window.addEventListener('resize', keepAtEnd)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', keepAtEnd)
     }
-  }, [props.composerHeight])
+  }, [keepAtEnd])
 
-  // The typing bubble also grows the list; follow it at the end.
-  useLayoutEffect(() => {
-    const element = scrollRef.current
-    if (typing && atEnd.current && element !== null) element.scrollTop = element.scrollHeight
-  }, [typing])
-
+  useLayoutEffect(keepAtEnd)
   const onScroll = () => {
     const element = scrollRef.current
     if (element === null) return
@@ -291,58 +158,84 @@ function MessageList(props: MessageListProps) {
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      <div
-        ref={scrollRef}
-        onScroll={onScroll}
-        className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges]"
-      >
-        <ol
-          aria-label="Messages"
-          aria-live="polite"
-          className="mx-auto flex w-full max-w-3xl flex-col px-4 pt-20 pb-4"
-        >
-          {props.messages.map((message, index) => (
-            <Bubble
-              key={message.id}
-              message={message}
-              grouped={props.messages[index - 1]?.bot === message.bot}
-            />
-          ))}
-          {typing ? (
-            <li
-              aria-label="Typing"
-              className={cn(
-                'flex items-center gap-1 self-start rounded-2xl bg-secondary px-4 py-3.5',
-                props.messages.at(-1)?.bot === true ? 'mt-1.5' : 'mt-5',
-              )}
-            >
-              <span className="typing-dot size-1.5 rounded-full bg-muted-foreground" />
-              <span className="typing-dot size-1.5 rounded-full bg-muted-foreground [animation-delay:150ms]" />
-              <span className="typing-dot size-1.5 rounded-full bg-muted-foreground [animation-delay:300ms]" />
-            </li>
-          ) : null}
-        </ol>
-      </div>
-      {scrolledUp ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            aria-label="Scroll to the newest message"
-            onClick={scrollToEnd}
-            className="pointer-events-auto size-9 rounded-full bg-background shadow-sm md:size-9"
-          >
-            <ArrowDown />
-          </Button>
+    <div
+      {...images.handlers}
+      ref={scrollRef}
+      onScroll={onScroll}
+      className="scrollbar-gutter-both scrollbar-hide flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+    >
+      {images.dragging && (
+        <div className="pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-primary bg-background/90 text-sm font-medium">
+          Drop images to attach
         </div>
-      ) : null}
+      )}
+      <ol
+        aria-label="Messages"
+        aria-live="polite"
+        className="mx-auto mt-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-6 pb-4"
+      >
+        {props.messages.length === 0 && !typing && (
+          <li className="flex flex-col items-center gap-4 pb-3">
+            <BlobTile className="size-12 rounded-[17px] shadow-lg" />
+            <h1 className="text-2xl font-semibold tracking-tight">What’s on your mind?</h1>
+            <div className="flex flex-wrap justify-center gap-2">
+              {(['ModelCatalog', 'Schedules', 'Extensions'] as const).map(component => {
+                const { Icon, label } = surfaceInfo({ component })
+                return (
+                  <Button
+                    key={component}
+                    variant="ghost"
+                    className="float-bar"
+                    onClick={() => open({ component })}
+                  >
+                    <Icon />
+                    {label}
+                  </Button>
+                )
+              })}
+            </div>
+          </li>
+        )}
+        {props.messages.map((message, index) => (
+          <Bubble
+            key={message.id}
+            message={message}
+            grouped={props.messages[index - 1]?.bot === message.bot}
+          />
+        ))}
+        {typing ? (
+          <li
+            aria-label="Typing"
+            className={cn(
+              'flex items-center gap-1 self-start rounded-2xl bg-secondary px-4 py-3.5',
+              props.messages.at(-1)?.bot === true ? 'mt-1.5' : 'mt-5',
+            )}
+          >
+            <span className="text-xs text-muted-foreground">Thinking…</span>
+          </li>
+        ) : null}
+      </ol>
+      <div className="sticky bottom-0 z-10 shrink-0">
+        {scrolledUp ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-full mb-3 flex justify-center">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="Scroll to the newest message"
+              onClick={scrollToEnd}
+              className="pointer-events-auto size-9 rounded-full bg-background shadow-sm md:size-9"
+            >
+              <ArrowDown />
+            </Button>
+          </div>
+        ) : null}
+        <Composer images={images} {...props.composer} onResize={keepAtEnd} />
+      </div>
     </div>
   )
 }
 
-/** Whether the bot shows as typing now; re-checks once when the signal lapses. */
 function useTyping(typingUntil: number | null): boolean {
   const [now, setNow] = useState(() => Date.now() / 1000)
   useEffect(() => {
@@ -356,7 +249,6 @@ function useTyping(typingUntil: number | null): boolean {
 
 interface BubbleProps {
   readonly message: ChatMessage
-  /** Follows a message from the same side, so it sits closer. */
   readonly grouped: boolean
 }
 
@@ -365,69 +257,133 @@ function Bubble(props: BubbleProps) {
   return (
     <li
       className={cn(
-        'max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words [overflow-wrap:anywhere] first:mt-0',
+        'flex max-w-[85%] flex-col gap-1 first:mt-0',
         props.grouped ? 'mt-1.5' : 'mt-5',
-        message.bot
-          ? 'self-start bg-secondary text-foreground'
-          : 'self-end bg-primary whitespace-pre-wrap text-primary-foreground',
+        message.bot ? 'self-start items-start' : 'self-end items-end',
       )}
     >
-      {message.bot ? (
-        <div className="chat-markdown">
-          <Markdown remarkPlugins={[remarkGfm]}>{message.text}</Markdown>
+      {!!message.images?.length && <ChatGallery items={message.images} />}
+      {(message.text.trim() || message.ui) && (
+        <div
+          className={cn(
+            'max-w-full rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words [overflow-wrap:anywhere]',
+            message.bot
+              ? 'float-bar text-foreground'
+              : 'bg-primary whitespace-pre-wrap text-primary-foreground shadow-sm',
+          )}
+        >
+          {message.bot && message.text ? (
+            <div className="chat-markdown">
+              <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                {message.text}
+              </Markdown>
+            </div>
+          ) : (
+            message.text
+          )}
+          {message.ui && <BubbleSurface id={message.id} ui={message.ui} />}
         </div>
-      ) : (
-        message.text
       )}
     </li>
   )
 }
 
+interface BubbleSurfaceProps {
+  readonly id: number
+  readonly ui: ChatSurface
+}
+function BubbleSurface({ id, ui }: BubbleSurfaceProps) {
+  return ui.component === 'SecretRequest' ? (
+    <SecretRequestForm ui={ui} />
+  ) : (
+    <SurfaceMessage id={id} ui={ui} />
+  )
+}
+
+const markdownComponents: Components = {
+  a: ({ node: _, children, ...props }) => (
+    <a {...props} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  ),
+}
+
+interface SurfaceMessageProps {
+  readonly id: number
+  readonly ui: Surface
+}
+function SurfaceMessage({ id, ui }: SurfaceMessageProps) {
+  const { open, state } = useWorkspace()
+  const { Icon, label } = surfaceInfo(ui)
+  const displayed = state.panels.some(panel => panel.message === id)
+  const inline = ui.component === 'OpenUI' && (!ui.display || ui.display === 'inline') && !displayed
+  return (
+    <div className="mt-2 first:mt-0">
+      <button
+        type="button"
+        onClick={() => open(ui, id)}
+        aria-label={'Open ' + label}
+        className={cn(
+          'flex w-full items-center gap-2 rounded-lg py-1 text-left font-semibold hover:text-indigo-600',
+        )}
+      >
+        <Icon className="size-4 shrink-0" />
+        <span className="flex-1">{label}</span>
+        {inline ? <Maximize2 className="size-3.5" /> : <ArrowUpRight className="size-4" />}
+      </button>
+      {inline && (
+        <div className="mt-3 min-w-[min(240px,50vw)] overflow-x-auto pb-1">
+          <Suspense fallback="Loading…">
+            <Generated id={id} />
+          </Suspense>
+        </div>
+      )}
+    </div>
+  )
+}
+
 interface ComposerProps {
-  /** Bumps when a send succeeds. */
   readonly sentSeq: number
-  /** Reports the input's new height after it grows or shrinks. */
-  readonly onResize: (height: number) => void
+  readonly onResize: () => void
   readonly sending: boolean
   readonly working: boolean
   readonly error: string | null
-  readonly onSend: (text: string) => void
+  readonly images: ChatImages
+  readonly onSend: (text: string, files: readonly File[]) => void
   readonly onEdit: () => void
 }
 
-/** Fits a textarea to its text, up to its CSS max height (Safari lacks `field-sizing`). */
-function grow(input: HTMLTextAreaElement): number {
-  input.style.height = 'auto'
-  input.style.height = `${input.scrollHeight}px`
-  return input.offsetHeight
-}
-
-/** The floating message box. Enter sends; Shift+Enter adds a line. */
 function Composer(props: ComposerProps) {
-  const [text, setText] = useState('')
-  const canSend = text.trim() !== '' && !props.sending
+  const text = useAtomValue(draftAtom)
+  const setText = useAtomSet(draftAtom)
+  const { images } = props
+  const canSend = (text.trim() !== '' || images.files.length > 0) && !props.sending
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const { onResize } = props
-  const [submitted, setSubmitted] = useState<string | null>(null)
+  const submitted = useRef<{ text: string; files: readonly File[] } | null>(null)
+  const seenSeq = useRef(props.sentSeq)
 
-  // After a send lands, clear the box only if it still holds what was sent,
-  // so text typed while sending survives.
-  const [seenSeq, setSeenSeq] = useState(props.sentSeq)
-  if (seenSeq !== props.sentSeq) {
-    setSeenSeq(props.sentSeq)
-    if (submitted !== null && text === submitted) setText('')
-    setSubmitted(null)
-  }
-  // Shrink back once the box is cleared.
+  useEffect(() => {
+    if (seenSeq.current !== props.sentSeq) {
+      seenSeq.current = props.sentSeq
+      if (text === submitted.current?.text) setText('')
+      if (submitted.current) images.sent(submitted.current.files)
+      submitted.current = null
+    }
+  }, [props.sentSeq, text, setText, images])
   useLayoutEffect(() => {
-    if (text === '' && inputRef.current !== null) onResize(grow(inputRef.current))
+    const element = inputRef.current
+    if (!element || element.value !== text) return
+    element.style.height = 'auto'
+    element.style.height = `${element.scrollHeight}px`
+    onResize()
   }, [text, onResize])
 
   const submit = (event?: FormEvent) => {
     event?.preventDefault()
     if (canSend) {
-      setSubmitted(text)
-      props.onSend(text)
+      submitted.current = { text, files: images.files }
+      props.onSend(text, images.files)
     }
   }
 
@@ -439,44 +395,44 @@ function Composer(props: ComposerProps) {
   }
 
   return (
-    // Its own row under the list, so a growing draft never covers messages.
-    <div className="shrink-0 px-4 pt-1 pb-4">
-      <div className="mx-auto w-full max-w-3xl">
+    <div className="px-4 pt-1 pb-4">
+      <div className="mx-auto w-full max-w-2xl">
         {props.working || props.error !== null ? (
           <p
             role={props.error === null ? 'status' : 'alert'}
             className={cn(
-              'mb-2 px-4 text-xs',
+              'mb-1.5 ml-2 w-fit rounded-xl bg-shelf/90 px-2 py-0.5 text-xs backdrop-blur-md',
               props.error === null ? 'text-muted-foreground' : 'text-destructive',
             )}
           >
             {props.error ?? 'Working on a task…'}
           </p>
         ) : null}
+        {images.files.length > 0 && <ChatGallery items={images.files} remove={images.remove} />}
         <form
           onSubmit={submit}
-          className="flex items-end gap-2 rounded-3xl border border-border bg-background p-1.5 shadow-[0_1px_4px_rgb(0_0_0/0.06),0_8px_28px_rgb(0_0_0/0.10)]"
+          className="flex items-end gap-1 rounded-[20px] border border-border bg-background/95 p-1 shadow-sm backdrop-blur-md"
         >
+          <ImagePicker add={images.add} />
           <textarea
             ref={inputRef}
             aria-label="Message"
-            placeholder="Message"
+            placeholder="Message Blob-1…"
             rows={1}
             value={text}
             onChange={event => {
               setText(event.target.value)
-              props.onResize(grow(event.target))
               props.onEdit()
             }}
             onKeyDown={onKeyDown}
-            className="block h-9 max-h-48 flex-1 resize-none overflow-y-auto bg-transparent px-3.5 py-2 text-sm leading-5 outline-none placeholder:text-muted-foreground"
+            className="block h-[30px] max-h-48 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-[5px] text-sm leading-5 outline-none placeholder:text-muted-foreground"
           />
           <Button
             type="submit"
             size="icon"
             aria-label="Send"
             disabled={!canSend}
-            className="size-9 shrink-0 rounded-full md:size-9"
+            className="size-[30px] shrink-0 rounded-full md:size-[30px]"
           >
             <ArrowUp />
           </Button>

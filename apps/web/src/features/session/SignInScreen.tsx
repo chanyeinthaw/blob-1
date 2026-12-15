@@ -1,111 +1,311 @@
-import { useAtomSet } from '@effect/atom-react'
-import { AtomMachine } from '@typeonce/effect-machine/reactivity'
-import {
-  createMachineContext,
-  MachineState,
-  useMachineResult,
-} from '@typeonce/effect-machine-react'
-import { Navigate } from '@tanstack/react-router'
-import { Option } from 'effect'
-import { AsyncResult } from 'effect/reactivity'
-import { useEffect, useRef, useState } from 'react'
+import { Session } from '@blob-1/client/session'
+import type { AuthState } from '@blob-1/contracts'
+import { useNavigate } from '@tanstack/react-router'
+import { Effect } from 'effect'
+import { Copy, KeyRound, Lock, RefreshCw } from 'lucide-react'
+import { type FormEvent, useEffect, useState } from 'react'
+import { toast } from 'sonner'
 
 import { BlobTile } from '~/components/BlobMark'
 import { FieldError } from '~/components/layout/Page'
 import { Button } from '~/components/ui/button'
 import { Input } from '~/components/ui/input'
-import { MachineAtoms } from '~/lib/runtime'
-import { markSignedIn } from '~/lib/session'
+import { Label } from '~/components/ui/label'
+import { sessionLayer } from '~/lib/runtime'
+import { fetchAuthState, markSignedIn } from '~/lib/session'
 
-import { SignInEvents, SignInMachine } from './signIn'
+function generateEncryptionKey(): string {
+  const bytes = new Uint8Array(32)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
 
-const SignIn = createMachineContext(MachineAtoms.factory(SignInMachine))
+function headingFor(state: AuthState | 'loading' | 'unreachable'): string {
+  if (state === 'setup') return 'Initialize Blob-1'
+  if (state === 'locked') return 'Unlock Blob-1'
+  return 'Sign in to Blob-1'
+}
 
 export function SignInScreen() {
+  const navigate = useNavigate()
+  const [authState, setAuthState] = useState<AuthState | 'loading' | 'unreachable'>('loading')
+
+  const enterApp = () => {
+    markSignedIn()
+    void navigate({ to: '/', replace: true })
+  }
+
+  useEffect(() => {
+    void fetchAuthState().then(state => {
+      if (state === 'authenticated') {
+        markSignedIn()
+        void navigate({ to: '/', replace: true })
+        return
+      }
+      setAuthState(state)
+    })
+  }, [navigate])
+
   return (
-    <SignIn.Provider>
-      <div className="grid min-h-dvh place-items-center bg-shelf px-5 pt-[max(4rem,env(safe-area-inset-top))] pb-[max(4rem,env(safe-area-inset-bottom))]">
-        <div className="flex w-full max-w-[340px] flex-col gap-6 rounded-2xl border border-border bg-background p-6 shadow-xs">
-          <div className="flex flex-col items-center gap-3">
-            <BlobTile className="size-9" />
-            <h1 className="text-xl font-semibold">Sign in to Blob-1</h1>
-          </div>
-          <SignInForm />
+    <div className="auth-page grid min-h-dvh place-items-center px-5 pt-[max(4rem,env(safe-area-inset-top))] pb-[max(4rem,env(safe-area-inset-bottom))]">
+      <div className="panel-card flex w-full max-w-[380px] flex-col gap-6 rounded-3xl bg-background p-7">
+        <div className="flex flex-col items-center gap-3">
+          <BlobTile className="size-9" />
+          <h1 className="text-xl font-semibold">{headingFor(authState)}</h1>
         </div>
+
+        {authState === 'loading' ? (
+          <p className="text-center text-sm text-muted-foreground">Checking server…</p>
+        ) : authState === 'unreachable' ? (
+          <div className="flex flex-col gap-3">
+            <FieldError>Cannot reach server.</FieldError>
+            <Button
+              type="button"
+              onClick={() => {
+                setAuthState('loading')
+                void fetchAuthState().then(setAuthState)
+              }}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : authState === 'setup' ? (
+          <SetupForm onDone={enterApp} />
+        ) : authState === 'locked' ? (
+          <UnlockForm
+            onUnlocked={nextState => {
+              if (nextState === 'authenticated') {
+                enterApp()
+              } else {
+                setAuthState('unauthenticated')
+              }
+            }}
+          />
+        ) : (
+          <LoginForm onDone={enterApp} />
+        )}
       </div>
-    </SignIn.Provider>
+    </div>
   )
 }
 
-function SignedInRedirect() {
-  markSignedIn()
-  return <Navigate to="/settings/bots/$botId/chat" params={{ botId: 'default' }} replace />
+interface DoneProps {
+  readonly onDone: () => void
 }
 
-function SignInForm() {
-  const machine = SignIn.useMachine()
-  const send = useAtomSet(machine.send)
+function SetupForm(props: DoneProps) {
+  const [appKey, setAppKey] = useState('')
   const [password, setPassword] = useState('')
-  const passwordRef = useRef<HTMLInputElement>(null)
-  const editing = Option.getOrNull(
-    AsyncResult.getOrElse(useMachineResult(AtomMachine.select(machine, 'Editing')), () =>
-      Option.none(),
-    ),
-  )
-  const isSubmitting = AsyncResult.getOrElse(
-    useMachineResult(AtomMachine.matches(machine, 'Submitting')),
-    () => false,
-  )
-  const error = editing?.error ?? null
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (window.matchMedia('(pointer: fine)').matches) {
-      passwordRef.current?.focus()
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault()
+    setError(null)
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.')
+      return
     }
-  }, [])
-
-  useEffect(() => {
-    if (error !== null) {
-      passwordRef.current?.focus()
-      passwordRef.current?.select()
+    setSubmitting(true)
+    const outcome = await Effect.runPromise(
+      Effect.flatMap(Session, s => s.setup(password, appKey)).pipe(
+        Effect.map((): string | null => null),
+        Effect.catch(err =>
+          Effect.succeed<string | null>(err._tag === 'AuthFailure' ? err.message : 'Setup failed.'),
+        ),
+        Effect.provide(sessionLayer),
+      ),
+    )
+    setSubmitting(false)
+    if (outcome !== null) {
+      setError(outcome)
+      return
     }
-  }, [error])
+    props.onDone()
+  }
 
   return (
-    <form
-      noValidate
-      className="flex flex-col gap-3"
-      onSubmit={event => {
-        event.preventDefault()
-        send(SignInEvents.Submit({ password }))
-      }}
-    >
-      <div>
-        <label htmlFor="password" className="sr-only">
-          Password
-        </label>
+    <form className="flex flex-col gap-4" onSubmit={e => void handleSubmit(e)}>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between">
+          <Label htmlFor="setup-key">Encryption key</Label>
+          <div className="flex gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setAppKey(generateEncryptionKey())}
+            >
+              <RefreshCw className="mr-1 size-3.5" />
+              Generate
+            </Button>
+            {appKey ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  void navigator.clipboard.writeText(appKey)
+                  toast.success('Encryption key copied')
+                }}
+              >
+                <Copy className="mr-1 size-3.5" />
+                Copy
+              </Button>
+            ) : null}
+          </div>
+        </div>
         <Input
-          ref={passwordRef}
-          id="password"
+          id="setup-key"
+          type="text"
+          autoComplete="off"
+          placeholder="Save this in your password manager"
+          value={appKey}
+          onChange={e => setAppKey(e.target.value)}
+          readOnly={submitting}
+        />
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="setup-password">Dashboard password</Label>
+        <Input
+          id="setup-password"
+          type="password"
+          autoComplete="new-password"
+          placeholder="Password"
+          value={password}
+          onChange={e => setPassword(e.target.value)}
+          readOnly={submitting}
+        />
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="setup-confirm">Confirm password</Label>
+        <Input
+          id="setup-confirm"
+          type="password"
+          autoComplete="new-password"
+          placeholder="Confirm password"
+          value={confirmPassword}
+          onChange={e => setConfirmPassword(e.target.value)}
+          readOnly={submitting}
+        />
+      </div>
+
+      {error ? <FieldError>{error}</FieldError> : null}
+
+      <Button type="submit" disabled={submitting || !appKey || !password}>
+        <KeyRound className="mr-1.5 size-4" />
+        {submitting ? 'Initializing…' : 'Initialize & Unlock'}
+      </Button>
+    </form>
+  )
+}
+
+interface UnlockFormProps {
+  readonly onUnlocked: (nextState: AuthState) => void
+}
+
+function UnlockForm(props: UnlockFormProps) {
+  const [appKey, setAppKey] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault()
+    setError(null)
+    setSubmitting(true)
+    const outcome = await Effect.runPromise(
+      Effect.flatMap(Session, s => s.unlock(appKey)).pipe(
+        Effect.map(nextState => ({ ok: true as const, nextState })),
+        Effect.catch(err =>
+          Effect.succeed({
+            ok: false as const,
+            message: err._tag === 'AuthFailure' ? err.message : 'Failed to unlock server.',
+          }),
+        ),
+        Effect.provide(sessionLayer),
+      ),
+    )
+    setSubmitting(false)
+    if (!outcome.ok) {
+      setError(outcome.message)
+      return
+    }
+    props.onUnlocked(outcome.nextState)
+  }
+
+  return (
+    <form className="flex flex-col gap-4" onSubmit={e => void handleSubmit(e)}>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="unlock-key">Encryption key</Label>
+        <Input
+          id="unlock-key"
+          type="password"
+          autoComplete="off"
+          placeholder="Enter encryption key"
+          value={appKey}
+          onChange={e => setAppKey(e.target.value)}
+          readOnly={submitting}
+        />
+      </div>
+      {error ? <FieldError>{error}</FieldError> : null}
+      <Button type="submit" disabled={submitting || !appKey}>
+        <Lock className="mr-1.5 size-4" />
+        {submitting ? 'Unlocking…' : 'Unlock'}
+      </Button>
+    </form>
+  )
+}
+
+function LoginForm(props: DoneProps) {
+  const [password, setPassword] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault()
+    setError(null)
+    setSubmitting(true)
+    const outcome = await Effect.runPromise(
+      Effect.flatMap(Session, s => s.signIn(password)).pipe(
+        Effect.map((): string | null => null),
+        Effect.catch(err =>
+          Effect.succeed<string | null>(
+            err._tag === 'AuthFailure' ? err.message : 'Sign in failed.',
+          ),
+        ),
+        Effect.provide(sessionLayer),
+      ),
+    )
+    setSubmitting(false)
+    if (outcome !== null) {
+      setError(outcome)
+      return
+    }
+    props.onDone()
+  }
+
+  return (
+    <form className="flex flex-col gap-4" onSubmit={e => void handleSubmit(e)}>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="signin-password" className="sr-only">
+          Password
+        </Label>
+        <Input
+          id="signin-password"
           type="password"
           autoComplete="current-password"
           placeholder="Password"
           value={password}
-          readOnly={isSubmitting}
-          aria-invalid={error !== null}
-          aria-describedby={error === null ? undefined : 'signin-error'}
-          onChange={event => {
-            setPassword(event.target.value)
-            if (error !== null) send(SignInEvents.ClearError())
-          }}
+          onChange={e => setPassword(e.target.value)}
+          readOnly={submitting}
         />
-        {error === null ? null : <FieldError id="signin-error">{error}</FieldError>}
       </div>
-      <MachineState machine={machine} path="SignedIn" inactive={null}>
-        {() => <SignedInRedirect />}
-      </MachineState>
-      <Button type="submit" disabled={isSubmitting || password === ''}>
-        {isSubmitting ? 'Signing in…' : 'Sign in'}
+      {error ? <FieldError>{error}</FieldError> : null}
+      <Button type="submit" disabled={submitting || !password}>
+        {submitting ? 'Signing in…' : 'Sign in'}
       </Button>
     </form>
   )

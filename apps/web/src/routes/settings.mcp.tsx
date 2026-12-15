@@ -1,7 +1,7 @@
-import { createFileRoute } from '@tanstack/react-router'
-
-import { McpPage } from '~/features/mcp/McpPage'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/settings/mcp')({
-  component: McpPage,
+  beforeLoad: () => {
+    throw redirect({ to: '/', search: { open: 'MCP' }, replace: true })
+  },
 })

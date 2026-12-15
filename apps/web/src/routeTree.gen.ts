@@ -14,30 +14,15 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
 import { Route as SettingsBackupsRouteImport } from './routes/settings.backups'
-import { Route as SettingsBrowserRouteImport } from './routes/settings.browser'
 import { Route as SettingsChatRouteImport } from './routes/settings.chat'
-import { Route as SettingsDiscordRouteImport } from './routes/settings.discord'
-import { Route as SettingsEnvironmentsRouteImport } from './routes/settings.environments'
+import { Route as SettingsExtensionsRouteImport } from './routes/settings.extensions'
 import { Route as SettingsGeneralRouteImport } from './routes/settings.general'
-import { Route as SettingsIdentityRouteImport } from './routes/settings.identity'
 import { Route as SettingsMcpRouteImport } from './routes/settings.mcp'
 import { Route as SettingsModelsRouteImport } from './routes/settings.models'
 import { Route as SettingsProvidersRouteImport } from './routes/settings.providers'
 import { Route as SettingsSchedulesRouteImport } from './routes/settings.schedules'
-import { Route as SettingsWebhooksRouteImport } from './routes/settings.webhooks'
-import { Route as SettingsBotsBotIdRouteImport } from './routes/settings.bots.$botId'
-import { Route as SettingsChatIndexRouteImport } from './routes/settings.chat.index'
-import { Route as SettingsChatDiscordRouteImport } from './routes/settings.chat.discord'
-import { Route as SettingsBotsBotIdIndexRouteImport } from './routes/settings.bots.$botId.index'
-import { Route as SettingsBotsBotIdChatRouteImport } from './routes/settings.bots.$botId.chat'
-import { Route as SettingsBotsBotIdDiscordRouteImport } from './routes/settings.bots.$botId.discord'
-import { Route as SettingsBotsBotIdGeneralRouteImport } from './routes/settings.bots.$botId.general'
-import { Route as SettingsBotsBotIdMcpRouteImport } from './routes/settings.bots.$botId.mcp'
-import { Route as SettingsBotsBotIdModelsRouteImport } from './routes/settings.bots.$botId.models'
-import { Route as SettingsBotsBotIdSchedulesRouteImport } from './routes/settings.bots.$botId.schedules'
-import { Route as SettingsBotsBotIdSecretsRouteImport } from './routes/settings.bots.$botId.secrets'
-import { Route as SettingsBotsBotIdSkillsRouteImport } from './routes/settings.bots.$botId.skills'
-import { Route as SettingsBotsBotIdWebhooksRouteImport } from './routes/settings.bots.$botId.webhooks'
+import { Route as SettingsSecretsRouteImport } from './routes/settings.secrets'
+import { Route as SettingsSkillsRouteImport } from './routes/settings.skills'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -64,34 +49,19 @@ const SettingsBackupsRoute = SettingsBackupsRouteImport.update({
   path: '/backups',
   getParentRoute: () => SettingsRoute,
 } as any)
-const SettingsBrowserRoute = SettingsBrowserRouteImport.update({
-  id: '/browser',
-  path: '/browser',
-  getParentRoute: () => SettingsRoute,
-} as any)
 const SettingsChatRoute = SettingsChatRouteImport.update({
   id: '/chat',
   path: '/chat',
   getParentRoute: () => SettingsRoute,
 } as any)
-const SettingsDiscordRoute = SettingsDiscordRouteImport.update({
-  id: '/discord',
-  path: '/discord',
-  getParentRoute: () => SettingsRoute,
-} as any)
-const SettingsEnvironmentsRoute = SettingsEnvironmentsRouteImport.update({
-  id: '/environments',
-  path: '/environments',
+const SettingsExtensionsRoute = SettingsExtensionsRouteImport.update({
+  id: '/extensions',
+  path: '/extensions',
   getParentRoute: () => SettingsRoute,
 } as any)
 const SettingsGeneralRoute = SettingsGeneralRouteImport.update({
   id: '/general',
   path: '/general',
-  getParentRoute: () => SettingsRoute,
-} as any)
-const SettingsIdentityRoute = SettingsIdentityRouteImport.update({
-  id: '/identity',
-  path: '/identity',
   getParentRoute: () => SettingsRoute,
 } as any)
 const SettingsMcpRoute = SettingsMcpRouteImport.update({
@@ -114,140 +84,47 @@ const SettingsSchedulesRoute = SettingsSchedulesRouteImport.update({
   path: '/schedules',
   getParentRoute: () => SettingsRoute,
 } as any)
-const SettingsWebhooksRoute = SettingsWebhooksRouteImport.update({
-  id: '/webhooks',
-  path: '/webhooks',
+const SettingsSecretsRoute = SettingsSecretsRouteImport.update({
+  id: '/secrets',
+  path: '/secrets',
   getParentRoute: () => SettingsRoute,
 } as any)
-const SettingsBotsBotIdRoute = SettingsBotsBotIdRouteImport.update({
-  id: '/bots/$botId',
-  path: '/bots/$botId',
-  getParentRoute: () => SettingsRoute,
-} as any)
-const SettingsChatIndexRoute = SettingsChatIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => SettingsChatRoute,
-} as any)
-const SettingsChatDiscordRoute = SettingsChatDiscordRouteImport.update({
-  id: '/discord',
-  path: '/discord',
-  getParentRoute: () => SettingsChatRoute,
-} as any)
-const SettingsBotsBotIdIndexRoute = SettingsBotsBotIdIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => SettingsBotsBotIdRoute,
-} as any)
-const SettingsBotsBotIdChatRoute = SettingsBotsBotIdChatRouteImport.update({
-  id: '/chat',
-  path: '/chat',
-  getParentRoute: () => SettingsBotsBotIdRoute,
-} as any)
-const SettingsBotsBotIdDiscordRoute =
-  SettingsBotsBotIdDiscordRouteImport.update({
-    id: '/discord',
-    path: '/discord',
-    getParentRoute: () => SettingsBotsBotIdRoute,
-  } as any)
-const SettingsBotsBotIdGeneralRoute =
-  SettingsBotsBotIdGeneralRouteImport.update({
-    id: '/general',
-    path: '/general',
-    getParentRoute: () => SettingsBotsBotIdRoute,
-  } as any)
-const SettingsBotsBotIdMcpRoute = SettingsBotsBotIdMcpRouteImport.update({
-  id: '/mcp',
-  path: '/mcp',
-  getParentRoute: () => SettingsBotsBotIdRoute,
-} as any)
-const SettingsBotsBotIdModelsRoute = SettingsBotsBotIdModelsRouteImport.update({
-  id: '/models',
-  path: '/models',
-  getParentRoute: () => SettingsBotsBotIdRoute,
-} as any)
-const SettingsBotsBotIdSchedulesRoute =
-  SettingsBotsBotIdSchedulesRouteImport.update({
-    id: '/schedules',
-    path: '/schedules',
-    getParentRoute: () => SettingsBotsBotIdRoute,
-  } as any)
-const SettingsBotsBotIdSecretsRoute =
-  SettingsBotsBotIdSecretsRouteImport.update({
-    id: '/secrets',
-    path: '/secrets',
-    getParentRoute: () => SettingsBotsBotIdRoute,
-  } as any)
-const SettingsBotsBotIdSkillsRoute = SettingsBotsBotIdSkillsRouteImport.update({
+const SettingsSkillsRoute = SettingsSkillsRouteImport.update({
   id: '/skills',
   path: '/skills',
-  getParentRoute: () => SettingsBotsBotIdRoute,
+  getParentRoute: () => SettingsRoute,
 } as any)
-const SettingsBotsBotIdWebhooksRoute =
-  SettingsBotsBotIdWebhooksRouteImport.update({
-    id: '/webhooks',
-    path: '/webhooks',
-    getParentRoute: () => SettingsBotsBotIdRoute,
-  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/settings': typeof SettingsRouteWithChildren
   '/settings/backups': typeof SettingsBackupsRoute
-  '/settings/browser': typeof SettingsBrowserRoute
-  '/settings/chat': typeof SettingsChatRouteWithChildren
-  '/settings/discord': typeof SettingsDiscordRoute
-  '/settings/environments': typeof SettingsEnvironmentsRoute
+  '/settings/chat': typeof SettingsChatRoute
+  '/settings/extensions': typeof SettingsExtensionsRoute
   '/settings/general': typeof SettingsGeneralRoute
-  '/settings/identity': typeof SettingsIdentityRoute
   '/settings/mcp': typeof SettingsMcpRoute
   '/settings/models': typeof SettingsModelsRoute
   '/settings/providers': typeof SettingsProvidersRoute
   '/settings/schedules': typeof SettingsSchedulesRoute
-  '/settings/webhooks': typeof SettingsWebhooksRoute
+  '/settings/secrets': typeof SettingsSecretsRoute
+  '/settings/skills': typeof SettingsSkillsRoute
   '/settings/': typeof SettingsIndexRoute
-  '/settings/bots/$botId': typeof SettingsBotsBotIdRouteWithChildren
-  '/settings/chat/discord': typeof SettingsChatDiscordRoute
-  '/settings/chat/': typeof SettingsChatIndexRoute
-  '/settings/bots/$botId/chat': typeof SettingsBotsBotIdChatRoute
-  '/settings/bots/$botId/discord': typeof SettingsBotsBotIdDiscordRoute
-  '/settings/bots/$botId/general': typeof SettingsBotsBotIdGeneralRoute
-  '/settings/bots/$botId/mcp': typeof SettingsBotsBotIdMcpRoute
-  '/settings/bots/$botId/models': typeof SettingsBotsBotIdModelsRoute
-  '/settings/bots/$botId/schedules': typeof SettingsBotsBotIdSchedulesRoute
-  '/settings/bots/$botId/secrets': typeof SettingsBotsBotIdSecretsRoute
-  '/settings/bots/$botId/skills': typeof SettingsBotsBotIdSkillsRoute
-  '/settings/bots/$botId/webhooks': typeof SettingsBotsBotIdWebhooksRoute
-  '/settings/bots/$botId/': typeof SettingsBotsBotIdIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/settings/backups': typeof SettingsBackupsRoute
-  '/settings/browser': typeof SettingsBrowserRoute
-  '/settings/discord': typeof SettingsDiscordRoute
-  '/settings/environments': typeof SettingsEnvironmentsRoute
+  '/settings/chat': typeof SettingsChatRoute
+  '/settings/extensions': typeof SettingsExtensionsRoute
   '/settings/general': typeof SettingsGeneralRoute
-  '/settings/identity': typeof SettingsIdentityRoute
   '/settings/mcp': typeof SettingsMcpRoute
   '/settings/models': typeof SettingsModelsRoute
   '/settings/providers': typeof SettingsProvidersRoute
   '/settings/schedules': typeof SettingsSchedulesRoute
-  '/settings/webhooks': typeof SettingsWebhooksRoute
+  '/settings/secrets': typeof SettingsSecretsRoute
+  '/settings/skills': typeof SettingsSkillsRoute
   '/settings': typeof SettingsIndexRoute
-  '/settings/chat/discord': typeof SettingsChatDiscordRoute
-  '/settings/chat': typeof SettingsChatIndexRoute
-  '/settings/bots/$botId/chat': typeof SettingsBotsBotIdChatRoute
-  '/settings/bots/$botId/discord': typeof SettingsBotsBotIdDiscordRoute
-  '/settings/bots/$botId/general': typeof SettingsBotsBotIdGeneralRoute
-  '/settings/bots/$botId/mcp': typeof SettingsBotsBotIdMcpRoute
-  '/settings/bots/$botId/models': typeof SettingsBotsBotIdModelsRoute
-  '/settings/bots/$botId/schedules': typeof SettingsBotsBotIdSchedulesRoute
-  '/settings/bots/$botId/secrets': typeof SettingsBotsBotIdSecretsRoute
-  '/settings/bots/$botId/skills': typeof SettingsBotsBotIdSkillsRoute
-  '/settings/bots/$botId/webhooks': typeof SettingsBotsBotIdWebhooksRoute
-  '/settings/bots/$botId': typeof SettingsBotsBotIdIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -255,31 +132,16 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/settings': typeof SettingsRouteWithChildren
   '/settings/backups': typeof SettingsBackupsRoute
-  '/settings/browser': typeof SettingsBrowserRoute
-  '/settings/chat': typeof SettingsChatRouteWithChildren
-  '/settings/discord': typeof SettingsDiscordRoute
-  '/settings/environments': typeof SettingsEnvironmentsRoute
+  '/settings/chat': typeof SettingsChatRoute
+  '/settings/extensions': typeof SettingsExtensionsRoute
   '/settings/general': typeof SettingsGeneralRoute
-  '/settings/identity': typeof SettingsIdentityRoute
   '/settings/mcp': typeof SettingsMcpRoute
   '/settings/models': typeof SettingsModelsRoute
   '/settings/providers': typeof SettingsProvidersRoute
   '/settings/schedules': typeof SettingsSchedulesRoute
-  '/settings/webhooks': typeof SettingsWebhooksRoute
+  '/settings/secrets': typeof SettingsSecretsRoute
+  '/settings/skills': typeof SettingsSkillsRoute
   '/settings/': typeof SettingsIndexRoute
-  '/settings/bots/$botId': typeof SettingsBotsBotIdRouteWithChildren
-  '/settings/chat/discord': typeof SettingsChatDiscordRoute
-  '/settings/chat/': typeof SettingsChatIndexRoute
-  '/settings/bots/$botId/chat': typeof SettingsBotsBotIdChatRoute
-  '/settings/bots/$botId/discord': typeof SettingsBotsBotIdDiscordRoute
-  '/settings/bots/$botId/general': typeof SettingsBotsBotIdGeneralRoute
-  '/settings/bots/$botId/mcp': typeof SettingsBotsBotIdMcpRoute
-  '/settings/bots/$botId/models': typeof SettingsBotsBotIdModelsRoute
-  '/settings/bots/$botId/schedules': typeof SettingsBotsBotIdSchedulesRoute
-  '/settings/bots/$botId/secrets': typeof SettingsBotsBotIdSecretsRoute
-  '/settings/bots/$botId/skills': typeof SettingsBotsBotIdSkillsRoute
-  '/settings/bots/$botId/webhooks': typeof SettingsBotsBotIdWebhooksRoute
-  '/settings/bots/$botId/': typeof SettingsBotsBotIdIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -288,90 +150,47 @@ export interface FileRouteTypes {
     | '/login'
     | '/settings'
     | '/settings/backups'
-    | '/settings/browser'
     | '/settings/chat'
-    | '/settings/discord'
-    | '/settings/environments'
+    | '/settings/extensions'
     | '/settings/general'
-    | '/settings/identity'
     | '/settings/mcp'
     | '/settings/models'
     | '/settings/providers'
     | '/settings/schedules'
-    | '/settings/webhooks'
+    | '/settings/secrets'
+    | '/settings/skills'
     | '/settings/'
-    | '/settings/bots/$botId'
-    | '/settings/chat/discord'
-    | '/settings/chat/'
-    | '/settings/bots/$botId/chat'
-    | '/settings/bots/$botId/discord'
-    | '/settings/bots/$botId/general'
-    | '/settings/bots/$botId/mcp'
-    | '/settings/bots/$botId/models'
-    | '/settings/bots/$botId/schedules'
-    | '/settings/bots/$botId/secrets'
-    | '/settings/bots/$botId/skills'
-    | '/settings/bots/$botId/webhooks'
-    | '/settings/bots/$botId/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/login'
     | '/settings/backups'
-    | '/settings/browser'
-    | '/settings/discord'
-    | '/settings/environments'
+    | '/settings/chat'
+    | '/settings/extensions'
     | '/settings/general'
-    | '/settings/identity'
     | '/settings/mcp'
     | '/settings/models'
     | '/settings/providers'
     | '/settings/schedules'
-    | '/settings/webhooks'
+    | '/settings/secrets'
+    | '/settings/skills'
     | '/settings'
-    | '/settings/chat/discord'
-    | '/settings/chat'
-    | '/settings/bots/$botId/chat'
-    | '/settings/bots/$botId/discord'
-    | '/settings/bots/$botId/general'
-    | '/settings/bots/$botId/mcp'
-    | '/settings/bots/$botId/models'
-    | '/settings/bots/$botId/schedules'
-    | '/settings/bots/$botId/secrets'
-    | '/settings/bots/$botId/skills'
-    | '/settings/bots/$botId/webhooks'
-    | '/settings/bots/$botId'
   id:
     | '__root__'
     | '/'
     | '/login'
     | '/settings'
     | '/settings/backups'
-    | '/settings/browser'
     | '/settings/chat'
-    | '/settings/discord'
-    | '/settings/environments'
+    | '/settings/extensions'
     | '/settings/general'
-    | '/settings/identity'
     | '/settings/mcp'
     | '/settings/models'
     | '/settings/providers'
     | '/settings/schedules'
-    | '/settings/webhooks'
+    | '/settings/secrets'
+    | '/settings/skills'
     | '/settings/'
-    | '/settings/bots/$botId'
-    | '/settings/chat/discord'
-    | '/settings/chat/'
-    | '/settings/bots/$botId/chat'
-    | '/settings/bots/$botId/discord'
-    | '/settings/bots/$botId/general'
-    | '/settings/bots/$botId/mcp'
-    | '/settings/bots/$botId/models'
-    | '/settings/bots/$botId/schedules'
-    | '/settings/bots/$botId/secrets'
-    | '/settings/bots/$botId/skills'
-    | '/settings/bots/$botId/webhooks'
-    | '/settings/bots/$botId/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -417,13 +236,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsBackupsRouteImport
       parentRoute: typeof SettingsRoute
     }
-    '/settings/browser': {
-      id: '/settings/browser'
-      path: '/browser'
-      fullPath: '/settings/browser'
-      preLoaderRoute: typeof SettingsBrowserRouteImport
-      parentRoute: typeof SettingsRoute
-    }
     '/settings/chat': {
       id: '/settings/chat'
       path: '/chat'
@@ -431,18 +243,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsChatRouteImport
       parentRoute: typeof SettingsRoute
     }
-    '/settings/discord': {
-      id: '/settings/discord'
-      path: '/discord'
-      fullPath: '/settings/discord'
-      preLoaderRoute: typeof SettingsDiscordRouteImport
-      parentRoute: typeof SettingsRoute
-    }
-    '/settings/environments': {
-      id: '/settings/environments'
-      path: '/environments'
-      fullPath: '/settings/environments'
-      preLoaderRoute: typeof SettingsEnvironmentsRouteImport
+    '/settings/extensions': {
+      id: '/settings/extensions'
+      path: '/extensions'
+      fullPath: '/settings/extensions'
+      preLoaderRoute: typeof SettingsExtensionsRouteImport
       parentRoute: typeof SettingsRoute
     }
     '/settings/general': {
@@ -450,13 +255,6 @@ declare module '@tanstack/react-router' {
       path: '/general'
       fullPath: '/settings/general'
       preLoaderRoute: typeof SettingsGeneralRouteImport
-      parentRoute: typeof SettingsRoute
-    }
-    '/settings/identity': {
-      id: '/settings/identity'
-      path: '/identity'
-      fullPath: '/settings/identity'
-      preLoaderRoute: typeof SettingsIdentityRouteImport
       parentRoute: typeof SettingsRoute
     }
     '/settings/mcp': {
@@ -487,182 +285,49 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsSchedulesRouteImport
       parentRoute: typeof SettingsRoute
     }
-    '/settings/webhooks': {
-      id: '/settings/webhooks'
-      path: '/webhooks'
-      fullPath: '/settings/webhooks'
-      preLoaderRoute: typeof SettingsWebhooksRouteImport
-      parentRoute: typeof SettingsRoute
-    }
-    '/settings/bots/$botId': {
-      id: '/settings/bots/$botId'
-      path: '/bots/$botId'
-      fullPath: '/settings/bots/$botId'
-      preLoaderRoute: typeof SettingsBotsBotIdRouteImport
-      parentRoute: typeof SettingsRoute
-    }
-    '/settings/chat/': {
-      id: '/settings/chat/'
-      path: '/'
-      fullPath: '/settings/chat/'
-      preLoaderRoute: typeof SettingsChatIndexRouteImport
-      parentRoute: typeof SettingsChatRoute
-    }
-    '/settings/chat/discord': {
-      id: '/settings/chat/discord'
-      path: '/discord'
-      fullPath: '/settings/chat/discord'
-      preLoaderRoute: typeof SettingsChatDiscordRouteImport
-      parentRoute: typeof SettingsChatRoute
-    }
-    '/settings/bots/$botId/': {
-      id: '/settings/bots/$botId/'
-      path: '/'
-      fullPath: '/settings/bots/$botId/'
-      preLoaderRoute: typeof SettingsBotsBotIdIndexRouteImport
-      parentRoute: typeof SettingsBotsBotIdRoute
-    }
-    '/settings/bots/$botId/chat': {
-      id: '/settings/bots/$botId/chat'
-      path: '/chat'
-      fullPath: '/settings/bots/$botId/chat'
-      preLoaderRoute: typeof SettingsBotsBotIdChatRouteImport
-      parentRoute: typeof SettingsBotsBotIdRoute
-    }
-    '/settings/bots/$botId/discord': {
-      id: '/settings/bots/$botId/discord'
-      path: '/discord'
-      fullPath: '/settings/bots/$botId/discord'
-      preLoaderRoute: typeof SettingsBotsBotIdDiscordRouteImport
-      parentRoute: typeof SettingsBotsBotIdRoute
-    }
-    '/settings/bots/$botId/general': {
-      id: '/settings/bots/$botId/general'
-      path: '/general'
-      fullPath: '/settings/bots/$botId/general'
-      preLoaderRoute: typeof SettingsBotsBotIdGeneralRouteImport
-      parentRoute: typeof SettingsBotsBotIdRoute
-    }
-    '/settings/bots/$botId/mcp': {
-      id: '/settings/bots/$botId/mcp'
-      path: '/mcp'
-      fullPath: '/settings/bots/$botId/mcp'
-      preLoaderRoute: typeof SettingsBotsBotIdMcpRouteImport
-      parentRoute: typeof SettingsBotsBotIdRoute
-    }
-    '/settings/bots/$botId/models': {
-      id: '/settings/bots/$botId/models'
-      path: '/models'
-      fullPath: '/settings/bots/$botId/models'
-      preLoaderRoute: typeof SettingsBotsBotIdModelsRouteImport
-      parentRoute: typeof SettingsBotsBotIdRoute
-    }
-    '/settings/bots/$botId/schedules': {
-      id: '/settings/bots/$botId/schedules'
-      path: '/schedules'
-      fullPath: '/settings/bots/$botId/schedules'
-      preLoaderRoute: typeof SettingsBotsBotIdSchedulesRouteImport
-      parentRoute: typeof SettingsBotsBotIdRoute
-    }
-    '/settings/bots/$botId/secrets': {
-      id: '/settings/bots/$botId/secrets'
+    '/settings/secrets': {
+      id: '/settings/secrets'
       path: '/secrets'
-      fullPath: '/settings/bots/$botId/secrets'
-      preLoaderRoute: typeof SettingsBotsBotIdSecretsRouteImport
-      parentRoute: typeof SettingsBotsBotIdRoute
+      fullPath: '/settings/secrets'
+      preLoaderRoute: typeof SettingsSecretsRouteImport
+      parentRoute: typeof SettingsRoute
     }
-    '/settings/bots/$botId/skills': {
-      id: '/settings/bots/$botId/skills'
+    '/settings/skills': {
+      id: '/settings/skills'
       path: '/skills'
-      fullPath: '/settings/bots/$botId/skills'
-      preLoaderRoute: typeof SettingsBotsBotIdSkillsRouteImport
-      parentRoute: typeof SettingsBotsBotIdRoute
-    }
-    '/settings/bots/$botId/webhooks': {
-      id: '/settings/bots/$botId/webhooks'
-      path: '/webhooks'
-      fullPath: '/settings/bots/$botId/webhooks'
-      preLoaderRoute: typeof SettingsBotsBotIdWebhooksRouteImport
-      parentRoute: typeof SettingsBotsBotIdRoute
+      fullPath: '/settings/skills'
+      preLoaderRoute: typeof SettingsSkillsRouteImport
+      parentRoute: typeof SettingsRoute
     }
   }
 }
 
-interface SettingsChatRouteChildren {
-  SettingsChatDiscordRoute: typeof SettingsChatDiscordRoute
-  SettingsChatIndexRoute: typeof SettingsChatIndexRoute
-}
-
-const SettingsChatRouteChildren: SettingsChatRouteChildren = {
-  SettingsChatDiscordRoute: SettingsChatDiscordRoute,
-  SettingsChatIndexRoute: SettingsChatIndexRoute,
-}
-
-const SettingsChatRouteWithChildren = SettingsChatRoute._addFileChildren(
-  SettingsChatRouteChildren,
-)
-
-interface SettingsBotsBotIdRouteChildren {
-  SettingsBotsBotIdChatRoute: typeof SettingsBotsBotIdChatRoute
-  SettingsBotsBotIdDiscordRoute: typeof SettingsBotsBotIdDiscordRoute
-  SettingsBotsBotIdGeneralRoute: typeof SettingsBotsBotIdGeneralRoute
-  SettingsBotsBotIdMcpRoute: typeof SettingsBotsBotIdMcpRoute
-  SettingsBotsBotIdModelsRoute: typeof SettingsBotsBotIdModelsRoute
-  SettingsBotsBotIdSchedulesRoute: typeof SettingsBotsBotIdSchedulesRoute
-  SettingsBotsBotIdSecretsRoute: typeof SettingsBotsBotIdSecretsRoute
-  SettingsBotsBotIdSkillsRoute: typeof SettingsBotsBotIdSkillsRoute
-  SettingsBotsBotIdWebhooksRoute: typeof SettingsBotsBotIdWebhooksRoute
-  SettingsBotsBotIdIndexRoute: typeof SettingsBotsBotIdIndexRoute
-}
-
-const SettingsBotsBotIdRouteChildren: SettingsBotsBotIdRouteChildren = {
-  SettingsBotsBotIdChatRoute: SettingsBotsBotIdChatRoute,
-  SettingsBotsBotIdDiscordRoute: SettingsBotsBotIdDiscordRoute,
-  SettingsBotsBotIdGeneralRoute: SettingsBotsBotIdGeneralRoute,
-  SettingsBotsBotIdMcpRoute: SettingsBotsBotIdMcpRoute,
-  SettingsBotsBotIdModelsRoute: SettingsBotsBotIdModelsRoute,
-  SettingsBotsBotIdSchedulesRoute: SettingsBotsBotIdSchedulesRoute,
-  SettingsBotsBotIdSecretsRoute: SettingsBotsBotIdSecretsRoute,
-  SettingsBotsBotIdSkillsRoute: SettingsBotsBotIdSkillsRoute,
-  SettingsBotsBotIdWebhooksRoute: SettingsBotsBotIdWebhooksRoute,
-  SettingsBotsBotIdIndexRoute: SettingsBotsBotIdIndexRoute,
-}
-
-const SettingsBotsBotIdRouteWithChildren =
-  SettingsBotsBotIdRoute._addFileChildren(SettingsBotsBotIdRouteChildren)
-
 interface SettingsRouteChildren {
   SettingsBackupsRoute: typeof SettingsBackupsRoute
-  SettingsBrowserRoute: typeof SettingsBrowserRoute
-  SettingsChatRoute: typeof SettingsChatRouteWithChildren
-  SettingsDiscordRoute: typeof SettingsDiscordRoute
-  SettingsEnvironmentsRoute: typeof SettingsEnvironmentsRoute
+  SettingsChatRoute: typeof SettingsChatRoute
+  SettingsExtensionsRoute: typeof SettingsExtensionsRoute
   SettingsGeneralRoute: typeof SettingsGeneralRoute
-  SettingsIdentityRoute: typeof SettingsIdentityRoute
   SettingsMcpRoute: typeof SettingsMcpRoute
   SettingsModelsRoute: typeof SettingsModelsRoute
   SettingsProvidersRoute: typeof SettingsProvidersRoute
   SettingsSchedulesRoute: typeof SettingsSchedulesRoute
-  SettingsWebhooksRoute: typeof SettingsWebhooksRoute
+  SettingsSecretsRoute: typeof SettingsSecretsRoute
+  SettingsSkillsRoute: typeof SettingsSkillsRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
-  SettingsBotsBotIdRoute: typeof SettingsBotsBotIdRouteWithChildren
 }
 
 const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsBackupsRoute: SettingsBackupsRoute,
-  SettingsBrowserRoute: SettingsBrowserRoute,
-  SettingsChatRoute: SettingsChatRouteWithChildren,
-  SettingsDiscordRoute: SettingsDiscordRoute,
-  SettingsEnvironmentsRoute: SettingsEnvironmentsRoute,
+  SettingsChatRoute: SettingsChatRoute,
+  SettingsExtensionsRoute: SettingsExtensionsRoute,
   SettingsGeneralRoute: SettingsGeneralRoute,
-  SettingsIdentityRoute: SettingsIdentityRoute,
   SettingsMcpRoute: SettingsMcpRoute,
   SettingsModelsRoute: SettingsModelsRoute,
   SettingsProvidersRoute: SettingsProvidersRoute,
   SettingsSchedulesRoute: SettingsSchedulesRoute,
-  SettingsWebhooksRoute: SettingsWebhooksRoute,
+  SettingsSecretsRoute: SettingsSecretsRoute,
+  SettingsSkillsRoute: SettingsSkillsRoute,
   SettingsIndexRoute: SettingsIndexRoute,
-  SettingsBotsBotIdRoute: SettingsBotsBotIdRouteWithChildren,
 }
 
 const SettingsRouteWithChildren = SettingsRoute._addFileChildren(

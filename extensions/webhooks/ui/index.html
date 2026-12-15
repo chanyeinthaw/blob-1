@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Webhooks</title>
+  <style>
+    .list > li {
+      flex-wrap: wrap;
+    }
+    .hook {
+      flex: 1;
+      min-width: 160px;
+    }
+    .hook strong {
+      display: block;
+      font-weight: 500;
+    }
+    .hook .muted {
+      font-size: 12px;
+    }
+    .url {
+      flex-basis: 100%;
+    }
+    .actions {
+      display: flex;
+      gap: 4px;
+    }
+    #create {
+      margin-bottom: 16px;
+    }
+  </style>
+  <div class="toolbar">
+    <button id="refresh" class="ghost icon sm" aria-label="Refresh webhooks">
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+        <path d="M21 3v5h-5" />
+        <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+        <path d="M8 16H3v5" />
+      </svg>
+    </button>
+  </div>
+  <div class="page">
+    <form id="create" class="row">
+      <input
+        name="name"
+        aria-label="Webhook name"
+        placeholder="Webhook name"
+        required
+        maxlength="100"
+      />
+      <button class="primary">Create</button>
+    </form>
+    <p id="error" class="error" role="alert"></p>
+    <ul id="hooks" class="list"></ul>
+    <p id="empty" class="empty" hidden>No webhooks</p>
+  </div>
+  <script>
+    const $ = id => document.getElementById(id)
+    const invoke = args => window.blob1.functions.call('webhooks', 'manage', args)
+    const svg = paths =>
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      paths +
+      '</svg>'
+    const icons = {
+      link: svg(
+        '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+      ),
+      trash: svg(
+        '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+      ),
+    }
+    function button(label, className, handler, icon) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = className
+      if (icon) {
+        b.innerHTML = icons[icon]
+        b.setAttribute('aria-label', label)
+      } else b.textContent = label
+      b.onclick = handler
+      return b
+    }
+    function row(hook) {
+      const li = document.createElement('li')
+      const info = document.createElement('div')
+      info.className = 'hook'
+      const name = document.createElement('strong')
+      name.textContent = hook.name
+      const status = document.createElement('span')
+      status.className = 'muted'
+      status.textContent = hook.expires
+        ? 'Expires ' + new Date(hook.expires).toLocaleString()
+        : hook.enabled
+          ? 'Enabled'
+          : 'Disabled'
+      info.append(name, status)
+
+      const url = document.createElement('input')
+      url.className = 'url mono'
+      url.readOnly = true
+      url.value = hook.url
+      url.hidden = true
+      url.setAttribute('aria-label', hook.name + ' URL')
+      url.onclick = () => url.select()
+
+      const show = button(
+        'Show URL',
+        'ghost icon sm',
+        () => {
+          url.hidden = !url.hidden
+          show.setAttribute('aria-pressed', String(!url.hidden))
+          if (!url.hidden) url.select()
+        },
+        'link',
+      )
+      show.setAttribute('aria-pressed', 'false')
+      const toggle = button(hook.enabled ? 'Disable' : 'Enable', 'sm', () =>
+        run({ action: hook.enabled ? 'disable' : 'enable', id: hook.id }),
+      )
+      const remove = button(
+        'Remove ' + hook.name,
+        'ghost icon sm',
+        () => {
+          if (remove.classList.contains('destructive')) run({ action: 'remove', id: hook.id })
+          else {
+            remove.className = 'destructive sm'
+            remove.textContent = 'Confirm'
+          }
+        },
+        'trash',
+      )
+      remove.onblur = () => {
+        remove.className = 'ghost icon sm'
+        remove.innerHTML = icons.trash
+      }
+      const actions = document.createElement('div')
+      actions.className = 'actions'
+      actions.append(show, toggle, remove)
+      li.append(info, actions, url)
+      return li
+    }
+    async function run(change) {
+      try {
+        $('error').textContent = ''
+        if (change) await invoke(change)
+        const hooks = await invoke({ action: 'list' })
+        $('hooks').replaceChildren(...hooks.map(row))
+        $('empty').hidden = hooks.length > 0
+        if (change?.action === 'create') $('create').reset()
+      } catch (e) {
+        $('error').textContent = e.message
+      }
+    }
+    $('create').onsubmit = e => {
+      e.preventDefault()
+      run({ action: 'create', name: e.target.elements.name.value })
+    }
+    $('refresh').onclick = () => run()
+    run()
+  </script>
+</html>

@@ -1,0 +1,212 @@
+import { Context, Effect, FiberMap, Predicate, Schema } from 'effect'
+import { version } from '@blob-1/shared/version'
+import { McpClient, McpProtocol } from 'effect/ai'
+import { ChildProcess } from 'effect/process'
+import { McpStore, type Server } from '@blob-1/storage/mcp'
+import type { McpServerStatus, RequestPayload } from '@blob-1/contracts'
+import { Settings, changed, problem, ok } from '@blob-1/shared'
+import { json, stringList } from '@blob-1/shared/encoding'
+import { Vault } from '@blob-1/secrets/vault'
+import { accessToken } from './oauth.ts'
+
+const map = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+)
+const args = Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.String))
+const object = Schema.decodeUnknownEffect(Schema.JsonObject)
+const servers = Effect.gen(function* () {
+  const db = yield* McpStore
+  return yield* db.list()
+})
+const validate = Effect.fn('Mcp.validate')(function* (p: RequestPayload<'mcp.add'>) {
+  if (!p.id.trim()) return yield* problem('Missing server ID')
+  if (p.transport === 'http' && (!p.url || !URL.canParse(p.url) || !/^https?:\/\//.test(p.url)))
+    return yield* problem('Invalid server URL')
+  if (p.transport === 'stdio' && !p.command) return yield* problem('Missing server command')
+})
+const save = Effect.fn('Mcp.save')(function* (p: RequestPayload<'mcp.add'>) {
+  const db = yield* McpStore
+  const vault = yield* Vault
+  yield* validate(p)
+  const env = yield* vault.seal(yield* json(p.env ?? {}))
+  const headers = yield* vault.seal(yield* json(p.headers ?? {}))
+  yield* db.insert({
+    id: p.id,
+    transport: p.transport,
+    command: p.command ?? null,
+    args: yield* json(p.args ?? []),
+    env,
+    url: p.url ?? null,
+    headers,
+    enabled: Number(p.enabled ?? true),
+  })
+})
+const connect = Effect.fn('Mcp.connect')(function* (s: Server) {
+  const vault = yield* Vault
+  const protocol = McpProtocol.v2025_11_25
+  const headers = yield* map(yield* vault.open(s.headers))
+  const bearer = yield* accessToken(s.id, s.credentials)
+  const env = yield* map(yield* vault.open(s.env))
+  const command = ChildProcess.make(s.command ?? '', [...(yield* stringList(s.args))], {
+    cwd: (yield* Settings).workspace,
+    extendEnv: true,
+    env: { ...env, BLOB_1_APP_KEY: undefined },
+  })
+  const transport =
+    s.transport === 'stdio'
+      ? yield* McpClient.stdio({ protocol, command })
+      : yield* McpClient.http({
+          url: s.url ?? '',
+          protocol,
+          headers: bearer ? { ...headers, authorization: 'Bearer ' + bearer } : headers,
+        })
+  const client = yield* McpClient.make({ name: 'Blob-1', version, timeout: '20 seconds' }).pipe(
+    Effect.provideService(McpClient.Transport, transport),
+  )
+  const tools = yield* client.listTools({ timeout: '20 seconds' })
+  return { client, tools }
+})
+type Connection = Effect.Success<ReturnType<typeof connect>>
+const invoke = Effect.fn('Mcp.invoke')(function* (
+  { client, tools }: Connection,
+  method: string,
+  p: Schema.JsonObject,
+) {
+  if (method === 'mcp_execute') {
+    const tool = tools.find(t => t.name === p.tool)
+    if (!tool) return yield* problem('Unknown MCP tool')
+    return yield* json(
+      yield* client.callTool({ tool, arguments: yield* object(p.arguments ?? {}) }),
+    )
+  }
+  if (method === 'mcp_read')
+    return yield* json(yield* client.readResource({ uri: String(p.uri ?? '') }))
+  const prompt = (yield* client.listPrompts()).find(t => t.name === p.name)
+  if (!prompt) return yield* problem('Unknown MCP prompt')
+  return yield* json(yield* client.getPrompt({ prompt, arguments: yield* args(p.arguments ?? {}) }))
+})
+const search = Effect.fn('Mcp.search')(function* (
+  connections: Map<string, Connection>,
+  method: string,
+  p: Schema.JsonObject,
+) {
+  const matches: string[] = []
+  const terms = String(p.query ?? '')
+    .toLowerCase()
+    .split(/\s+/)
+  for (const [server, { client, tools }] of connections) {
+    if (p.server && p.server !== server) continue
+    const entries =
+      method === 'mcp_resources'
+        ? yield* client.listResources()
+        : method === 'mcp_prompts'
+          ? yield* client.listPrompts()
+          : tools
+    for (const item of entries) {
+      const line = yield* json({ server, ...item })
+      if (terms.every(q => line.toLowerCase().includes(q))) matches.push(line)
+    }
+  }
+  const offset = Predicate.isNumber(p.offset) ? p.offset : 0
+  return matches.slice(offset, offset + 10).join('\n')
+})
+const serverStatus = (
+  s: Server,
+  connection: Connection | undefined,
+  error: string | undefined,
+  oauth: boolean,
+) =>
+  !s.enabled
+    ? 'disconnected'
+    : connection
+      ? 'connected'
+      : error
+        ? oauth
+          ? 'needs-login'
+          : 'error'
+        : 'connecting'
+export const mcp = Effect.gen(function* () {
+  const db = yield* McpStore
+  const live = new Map<string, Connection>()
+  const errors = new Map<string, string>()
+  const runners = yield* FiberMap.make<string>()
+  const reconnect = Effect.fn('Mcp.reconnect')(function* (id?: string) {
+    if (id) {
+      yield* FiberMap.remove(runners, id)
+      errors.delete(id)
+    }
+    for (const s of yield* servers) {
+      if (id && s.id !== id) continue
+      if (!s.enabled) continue
+      const run = Effect.gen(function* () {
+        errors.delete(s.id)
+        const connected = yield* connect(s)
+        live.set(s.id, connected)
+        yield* changed('mcp')
+        return yield* Effect.never
+      }).pipe(
+        Effect.scoped,
+        Effect.catch(e =>
+          Effect.sync(() => {
+            errors.set(s.id, e.message)
+          }),
+        ),
+        Effect.ensuring(
+          Effect.gen(function* () {
+            live.delete(s.id)
+            yield* changed('mcp')
+          }),
+        ),
+      )
+      yield* FiberMap.run(runners, s.id, run)
+    }
+    return ok
+  })
+  const list = Effect.gen(function* () {
+    const items: McpServerStatus[] = []
+    for (const s of yield* servers) {
+      const connection = live.get(s.id)
+      const error = errors.get(s.id)
+      const oauth = s.transport === 'http' && !!(s.credentials || error?.match(/401|unauthorized/i))
+      const status = serverStatus(s, connection, error, oauth)
+      items.push({
+        id: s.id,
+        transport: s.transport,
+        command: s.command ?? undefined,
+        url: s.url ?? undefined,
+        args: yield* stringList(s.args),
+        enabled: !!s.enabled,
+        status,
+        auth: oauth ? 'oauth' : 'none',
+        toolCount: connection?.tools.length,
+        error,
+      })
+    }
+    return { servers: items }
+  })
+  const execute = Effect.fn('Mcp.execute')(function* (method: string, p: Schema.JsonObject) {
+    if (['mcp_search', 'mcp_resources', 'mcp_prompts'].includes(method))
+      return yield* search(live, method, p)
+    const server = live.get(String(p.server))
+    if (!server) return yield* problem('MCP server is not connected')
+    return yield* invoke(server, method, p)
+  })
+  const operations = {
+    list: () => list,
+    add: (p: RequestPayload<'mcp.add'>) => save(p).pipe(Effect.andThen(reconnect(p.id))),
+    setEnabled: (p: RequestPayload<'mcp.setEnabled'>) =>
+      db.setEnabled(Number(p.enabled), p.id).pipe(Effect.andThen(reconnect(p.id))),
+    reconnect: (p: RequestPayload<'mcp.reconnect'>) => reconnect(p.id),
+    remove: (p: RequestPayload<'mcp.remove'>) =>
+      db.remove(p.id).pipe(Effect.andThen(reconnect(p.id))),
+    logout: (p: RequestPayload<'mcp.logout'>) =>
+      db.clearToken(p.id).pipe(Effect.andThen(reconnect(p.id))),
+  }
+  yield* reconnect()
+  return { operations, execute, reconnect, list }
+})
+
+export class Mcp extends Context.Service<
+  Mcp,
+  Pick<Effect.Success<typeof mcp>, 'list' | 'execute'>
+>()('@blob-1/mcp/mcp') {}

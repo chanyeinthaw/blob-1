@@ -1,157 +1,141 @@
 import { Api } from '@blob-1/client/api'
-import { BackupEntry, BackupState } from '@blob-1/contracts'
+import { BackupObject, BackupsPayload } from '@blob-1/contracts'
 import { Machine } from '@typeonce/effect-machine'
-import { Effect, Schedule, Schema } from 'effect'
-import { toast } from 'sonner'
+import { Effect, Schema } from 'effect'
 
 import { Notify } from '~/lib/notify'
 
-const SaveDraft = Schema.Struct({
+const S3SaveInput = Schema.Struct({
   enabled: Schema.Boolean,
   endpoint: Schema.String,
   region: Schema.String,
   bucket: Schema.String,
   prefix: Schema.String,
   accessKeyId: Schema.String,
-  secretAccessKey: Schema.NullOr(Schema.String),
+  secretAccessKey: Schema.optional(Schema.String),
   pathStyle: Schema.Boolean,
   every: Schema.Finite,
   keep: Schema.Finite,
 })
-type SaveDraft = typeof SaveDraft.Type
+type S3SaveInput = typeof S3SaveInput.Type
 
-const fetchState = Effect.gen(function* () {
-  const api = yield* Api
-  return yield* api.request('backup.get', {}).pipe(Effect.orElseSucceed(() => null))
+const RekeyInput = Schema.Struct({
+  currentKey: Schema.String,
+  newKey: Schema.String,
 })
+type RekeyInput = typeof RekeyInput.Type
 
-type BackupsListResult =
-  | { readonly ok: true; readonly backups: ReadonlyArray<BackupEntry> }
-  | { readonly ok: false; readonly error: string }
+const PasswordInput = Schema.Struct({
+  currentPassword: Schema.String,
+  newPassword: Schema.String,
+})
+type PasswordInput = typeof PasswordInput.Type
 
 const fetchBackups = Effect.gen(function* () {
   const api = yield* Api
-  return yield* api.request('backup.list', {}).pipe(
-    Effect.map((reply): BackupsListResult => ({ ok: true, backups: reply.backups })),
-    Effect.catch((error): Effect.Effect<BackupsListResult> =>
-      Effect.succeed({ ok: false, error: error.message || 'Could not load backups' }),
-    ),
-  )
+  return yield* api.request('backups.get', {}).pipe(Effect.orElseSucceed(() => null))
 })
 
-const saveConfig = Effect.fn('Backups.saveConfig')(function* (draft: SaveDraft) {
+const saveS3Config = Effect.fn('Backups.saveS3')(function* (input: S3SaveInput) {
   const api = yield* Api
   const notify = yield* Notify
-  return yield* api
-    .request('backup.save', draft)
-    .pipe(Effect.catch(error => notify.error(error.message).pipe(Effect.as(null))))
-})
-
-const destinationKey = (config: BackupState['config']) =>
-  config === null
-    ? ''
-    : JSON.stringify([
-        config.endpoint,
-        config.region,
-        config.bucket,
-        config.prefix.replace(/^\/+|\/+$/g, ''),
-        config.pathStyle,
-      ])
-
-const clearConfig = Effect.gen(function* () {
-  const api = yield* Api
-  const notify = yield* Notify
-  const state = yield* api
-    .request('backup.clear', {})
-    .pipe(Effect.catch(error => notify.error(error.message).pipe(Effect.as(null))))
-  if (state === null) return null
-  const list: BackupsListResult = { ok: true, backups: [] }
-  return { state, list }
-})
-
-const testConnection = Effect.gen(function* () {
-  const api = yield* Api
-  const notify = yield* Notify
-  return yield* api.request('backup.test', {}).pipe(
-    Effect.tap(() => Effect.sync(() => toast.success('Connection OK'))),
+  return yield* api.request('backups.set', input).pipe(
+    Effect.tap(() => notify.success('Backup settings saved')),
+    Effect.flatMap(() => api.request('backups.get', {})),
     Effect.catch(error => notify.error(error.message).pipe(Effect.as(null))),
   )
 })
 
-/** Reports a finished run once: an error toast on failure, a success toast otherwise. */
-const reportRunOutcome = Effect.fn('Backups.reportRunOutcome')(function* (
-  lastError: string | null,
-) {
-  const notify = yield* Notify
-  if (lastError === null) {
-    yield* Effect.sync(() => toast.success('Backup complete'))
-  } else {
-    yield* notify.error(lastError)
-  }
-})
-
-const runBackup = Effect.gen(function* () {
+const runBackupNow = Effect.gen(function* () {
   const api = yield* Api
   const notify = yield* Notify
-  const state = yield* api
-    .request('backup.run', {})
-    .pipe(Effect.catch(error => notify.error(error.message).pipe(Effect.as(null))))
-  if (state === null) return null
-  // `backup.run` starts the backup in the background; Sync.Polling takes over,
-  // refreshes the list, and reports the outcome once `running` clears.
-  if (state.running) return { state, list: null }
-  if (state.lastError !== null || state.lastBackupAt !== null) {
-    yield* reportRunOutcome(state.lastError)
-  }
-  return { state, list: yield* fetchBackups }
-})
-
-/** Polls `backup.get` until the server reports the run finished, then refreshes the backup list. */
-const pollBackup = Effect.gen(function* () {
-  const api = yield* Api
-  const state = yield* Effect.sleep('1500 millis').pipe(
-    Effect.andThen(api.request('backup.get', {})),
-    Effect.retry(Schedule.spaced('1500 millis')),
-    Effect.repeat({ until: next => !next.running }),
+  return yield* api.request('backups.run', {}).pipe(
+    Effect.tap(res => notify.success(`Uploaded ${res.key} (${res.size.toLocaleString()} bytes)`)),
+    Effect.flatMap(() => api.request('backups.get', {})),
+    Effect.catch(error => notify.error(error.message).pipe(Effect.as(null))),
   )
-  const list = state.config === null ? null : yield* fetchBackups
-  return { state, list }
 })
 
-export const BackupsInput = BackupState
+const disableS3Config = Effect.gen(function* () {
+  const api = yield* Api
+  const notify = yield* Notify
+  return yield* api.request('backups.disable', {}).pipe(
+    Effect.tap(() => notify.success('S3 backup config cleared')),
+    Effect.flatMap(() => api.request('backups.get', {})),
+    Effect.catch(error => notify.error(error.message).pipe(Effect.as(null))),
+  )
+})
+
+const listRemoteBackups = Effect.gen(function* () {
+  const api = yield* Api
+  return yield* api.request('backups.list', {})
+})
+
+const runRekey = Effect.fn('Backups.rekey')(function* (input: RekeyInput) {
+  const api = yield* Api
+  const notify = yield* Notify
+  return yield* api.request('security.rekey', input).pipe(
+    Effect.tap(res => notify.success(`Re-encrypted ${res.reencryptedRows} secret value(s)`)),
+    Effect.as(true),
+    Effect.catch(error => notify.error(error.message).pipe(Effect.as(false))),
+  )
+})
+
+const runSetPassword = Effect.fn('Backups.setPassword')(function* (input: PasswordInput) {
+  const api = yield* Api
+  const notify = yield* Notify
+  return yield* api.request('security.setPassword', input).pipe(
+    Effect.tap(() => notify.success('Dashboard password updated')),
+    Effect.as(true),
+    Effect.catch(error => notify.error(error.message).pipe(Effect.as(false))),
+  )
+})
+
+export const BackupsInput = BackupsPayload
 export type BackupsInput = typeof BackupsInput.Type
 
 export const BackupsStates = Machine.state({
   type: 'parallel',
   fields: {
-    data: BackupState,
-    backups: Schema.Array(BackupEntry),
-    listLoaded: Schema.Boolean,
-    listError: Schema.NullOr(Schema.String),
-    mutationSeq: Schema.Finite,
+    data: BackupsPayload,
+    remoteBackups: Schema.Array(BackupObject),
+    remoteLoaded: Schema.Boolean,
+    remoteError: Schema.NullOr(Schema.String),
+    s3SaveSeq: Schema.Finite,
+    rekeySeq: Schema.Finite,
+    passwordSeq: Schema.Finite,
   },
   states: {
     Sync: {
       states: {
         Idle: {},
-        Refreshing: { fields: { mutationSeq: Schema.Finite } },
-        Polling: { fields: { mutationSeq: Schema.Finite, destinationKey: Schema.String } },
-        Reporting: { fields: { lastError: Schema.NullOr(Schema.String) } },
+        Refreshing: {},
       },
     },
-    List: {
+    S3: {
       states: {
         Idle: {},
-        Loading: { fields: { destinationKey: Schema.String } },
-      },
-    },
-    Action: {
-      states: {
-        Idle: {},
-        Saving: { fields: { draft: SaveDraft } },
-        Clearing: {},
-        Testing: {},
+        Saving: { fields: { payload: S3SaveInput } },
         Running: {},
+        Disabling: {},
+      },
+    },
+    RemoteList: {
+      states: {
+        Idle: {},
+        Loading: {},
+      },
+    },
+    Rekey: {
+      states: {
+        Idle: {},
+        Working: { fields: { payload: RekeyInput } },
+      },
+    },
+    Password: {
+      states: {
+        Idle: {},
+        Working: { fields: { payload: PasswordInput } },
       },
     },
   },
@@ -159,310 +143,219 @@ export const BackupsStates = Machine.state({
 
 export const BackupsEvents = Machine.events({
   Refresh: {},
-  RefreshList: {},
-  Save: { draft: SaveDraft },
-  Clear: {},
-  Test: {},
-  Run: {},
+  SaveS3: { payload: S3SaveInput },
+  DisableS3: {},
+  RunNow: {},
+  LoadRemote: {},
+  Rekey: { currentKey: Schema.String, newKey: Schema.String },
+  SetPassword: { currentPassword: Schema.String, newPassword: Schema.String },
 })
 
-type Root = {
-  readonly data: BackupState
-  readonly backups: ReadonlyArray<BackupEntry>
-  readonly listLoaded: boolean
-  readonly listError: string | null
-  readonly mutationSeq: number
-}
-
-const applyListResult = (root: Root, list: BackupsListResult | null) => {
-  if (list === null) {
-    return { backups: root.backups, listLoaded: root.listLoaded, listError: root.listError }
-  }
-  if (list.ok) return { backups: list.backups, listLoaded: true, listError: null }
-  return { backups: [], listLoaded: false, listError: list.error }
-}
-
-/** Merges a whole-state reply into root; `null` (a notified failure) keeps the current state. */
-const mergeState = (root: Root, output: BackupState | null) => {
-  if (output === null) return { ...root, mutationSeq: root.mutationSeq + 1 }
-  const destinationChanged = destinationKey(output.config) !== destinationKey(root.data.config)
-  return {
-    ...root,
-    data: output,
-    backups: destinationChanged ? [] : root.backups,
-    listLoaded: destinationChanged ? false : root.listLoaded,
-    listError: destinationChanged ? null : root.listError,
-    mutationSeq: root.mutationSeq + 1,
-  }
-}
-
-/** Merges a mutation reply that also carries a refreshed backup list. */
-const mergeRun = (
-  root: Root,
-  output: {
-    readonly state: BackupState
-    readonly list: BackupsListResult | null
-  } | null,
-) => {
-  if (output === null) return { ...root, mutationSeq: root.mutationSeq + 1 }
-  const destinationChanged =
-    destinationKey(output.state.config) !== destinationKey(root.data.config)
-  const base: Root = destinationChanged
-    ? { ...root, backups: [], listLoaded: false, listError: null }
-    : root
-  const listFields = applyListResult(base, output.list)
-  return {
-    ...root,
-    data: output.state,
-    ...listFields,
-    mutationSeq: root.mutationSeq + 1,
-  }
-}
-
-/** Manages the backups page: config save/clear, connection test, manual runs, and the backup list. */
+/** Coordinates S3 backup config, manual backup runs, remote listing, live rekey, and password rotation. */
 export const BackupsMachine = Machine.make({
   id: 'Backups',
   root: BackupsStates,
   events: BackupsEvents,
   input: BackupsInput,
   effects: {
-    fetchState,
     fetchBackups,
-    saveConfig,
-    clearConfig,
-    testConnection,
-    runBackup,
-    pollBackup,
-    reportRunOutcome,
-  },
-  branches: {
-    synced: {
-      idle: { target: 'Sync.Idle', update: 'root' },
-      polling: { target: 'Sync.Polling', update: 'root' },
-    },
-    polled: {
-      idle: { target: 'Sync.Idle', update: 'root' },
-      reporting: { target: 'Sync.Reporting', update: 'root' },
-    },
+    saveS3Config,
+    disableS3Config,
+    runBackupNow,
+    listRemoteBackups,
+    runRekey,
+    runSetPassword,
   },
 }).handle({
   root: ({ input }) => ({
     data: input,
-    backups: [],
-    listLoaded: false,
-    listError: null,
-    mutationSeq: 0,
+    remoteBackups: [],
+    remoteLoaded: false,
+    remoteError: null,
+    s3SaveSeq: 0,
+    rekeySeq: 0,
+    passwordSeq: 0,
   }),
   states: {
     Sync: {
       initial: { target: 'Sync.Idle' },
       states: {
         Idle: {
-          always: {
-            target: 'Sync.Polling',
-            guard: ({ root }) => root.data.running,
-            data: ({ root }) => ({
-              mutationSeq: root.mutationSeq,
-              destinationKey: destinationKey(root.data.config),
-            }),
-          },
-          on: {
-            Refresh: {
-              target: 'Sync.Refreshing',
-              data: ({ root }) => ({ mutationSeq: root.mutationSeq }),
-            },
-          },
+          on: { Refresh: { target: 'Sync.Refreshing' } },
         },
         Refreshing: {
           invoke: {
-            src: 'fetchState',
-            onDone: {
-              branches: 'synced',
-              resolve: ({ root, state, output, select }) => {
-                let next = root
-                if (output !== null && state.mutationSeq === root.mutationSeq) {
-                  const destinationChanged =
-                    destinationKey(output.config) !== destinationKey(root.data.config)
-                  next = {
-                    ...root,
-                    data: output,
-                    backups: destinationChanged ? [] : root.backups,
-                    listLoaded: destinationChanged ? false : root.listLoaded,
-                    listError: destinationChanged ? null : root.listError,
-                  }
-                }
-                // Poll whenever a run was or is in progress so a refresh that
-                // lands just after completion still drains the outcome.
-                return root.data.running || next.data.running
-                  ? select.polling({
-                      data: {
-                        mutationSeq: next.mutationSeq,
-                        destinationKey: destinationKey(next.data.config),
-                      },
-                      update: { data: next },
-                    })
-                  : select.idle({ update: { data: next } })
-              },
-            },
-          },
-        },
-        Polling: {
-          invoke: {
-            src: 'pollBackup',
-            onDone: {
-              branches: 'polled',
-              resolve: ({ root, state, output, select }) => {
-                if (state.mutationSeq !== root.mutationSeq) {
-                  return select.idle({ update: { data: root } })
-                }
-                const sameDestination =
-                  output.state.config !== null &&
-                  destinationKey(output.state.config) === state.destinationKey
-                if (!sameDestination) {
-                  // Another session cleared or retargeted backups mid-run: apply
-                  // the returned status so polling stops and reset the list,
-                  // without emitting a completion toast for the old destination.
-                  const next: Root = {
-                    ...root,
-                    data: output.state,
-                    backups: [],
-                    listLoaded: false,
-                    listError: null,
-                    mutationSeq: root.mutationSeq + 1,
-                  }
-                  return select.idle({ update: { data: next } })
-                }
-                const next = mergeRun(root, output)
-                const hasOutcome =
-                  output.state.lastError !== null || output.state.lastBackupAt !== null
-                return hasOutcome
-                  ? select.reporting({
-                      data: { lastError: output.state.lastError },
-                      update: { data: next },
-                    })
-                  : select.idle({ update: { data: next } })
-              },
-            },
-            onFailure: { target: 'Sync.Idle' },
-          },
-          on: {
-            Refresh: {
-              target: 'Sync.Refreshing',
-              data: ({ root }) => ({ mutationSeq: root.mutationSeq }),
-            },
-          },
-        },
-        Reporting: {
-          invoke: {
-            src: 'reportRunOutcome',
-            input: ({ state }) => state.lastError,
-            onDone: { target: 'Sync.Idle' },
-          },
-        },
-      },
-    },
-    List: {
-      initial: { target: 'List.Idle' },
-      states: {
-        Idle: {
-          on: {
-            RefreshList: {
-              target: 'List.Loading',
-              data: ({ root }) => ({ destinationKey: destinationKey(root.data.config) }),
-            },
-          },
-        },
-        Loading: {
-          invoke: {
             src: 'fetchBackups',
             onDone: {
-              target: 'List.Idle',
+              target: 'Sync.Idle',
               update: 'root',
-              data: ({ root, state, output }) => ({
+              data: ({ root, output }) => ({
                 target: undefined,
-                update:
-                  state.destinationKey !== destinationKey(root.data.config)
-                    ? root
-                    : { ...root, ...applyListResult(root, output) },
+                update: output === null ? root : { ...root, data: output },
               }),
-            },
-          },
-          on: {
-            RefreshList: {
-              target: 'List.Loading',
-              reenter: true,
-              data: ({ root }) => ({ destinationKey: destinationKey(root.data.config) }),
             },
           },
         },
       },
     },
-    Action: {
-      initial: { target: 'Action.Idle' },
+    S3: {
+      initial: { target: 'S3.Idle' },
       states: {
         Idle: {
           on: {
-            Save: {
-              target: 'Action.Saving',
-              update: 'root',
-              data: ({ root, event }) => ({
-                target: { draft: event.draft },
-                update: { ...root, mutationSeq: root.mutationSeq + 1 },
-              }),
+            SaveS3: {
+              target: 'S3.Saving',
+              data: ({ event }) => ({ payload: event.payload }),
             },
-            Clear: {
-              target: 'Action.Clearing',
-              update: 'root',
-              data: ({ root }) => ({
-                target: undefined,
-                update: { ...root, mutationSeq: root.mutationSeq + 1 },
-              }),
-            },
-            Test: { target: 'Action.Testing' },
-            Run: {
-              target: 'Action.Running',
-              update: 'root',
-              data: ({ root }) => ({
-                target: undefined,
-                update: { ...root, mutationSeq: root.mutationSeq + 1 },
-              }),
-            },
+            DisableS3: { target: 'S3.Disabling' },
+            RunNow: { target: 'S3.Running' },
           },
         },
         Saving: {
           invoke: {
-            src: 'saveConfig',
-            input: ({ state }) => state.draft,
+            src: 'saveS3Config',
+            input: ({ state }) => state.payload,
             onDone: {
-              target: 'Action.Idle',
+              target: 'S3.Idle',
               update: 'root',
-              data: ({ root, output }) => ({ target: undefined, update: mergeState(root, output) }),
+              data: ({ root, output }) => ({
+                target: undefined,
+                update:
+                  output === null ? root : { ...root, data: output, s3SaveSeq: root.s3SaveSeq + 1 },
+              }),
             },
           },
         },
-        Clearing: {
+        Disabling: {
           invoke: {
-            src: 'clearConfig',
+            src: 'disableS3Config',
             onDone: {
-              target: 'Action.Idle',
+              target: 'S3.Idle',
               update: 'root',
-              data: ({ root, output }) => ({ target: undefined, update: mergeRun(root, output) }),
+              data: ({ root, output }) => ({
+                target: undefined,
+                update:
+                  output === null
+                    ? root
+                    : {
+                        ...root,
+                        data: output,
+                        remoteBackups: [],
+                        remoteLoaded: false,
+                        remoteError: null,
+                        s3SaveSeq: root.s3SaveSeq + 1,
+                      },
+              }),
             },
-          },
-        },
-        Testing: {
-          invoke: {
-            src: 'testConnection',
-            onDone: { target: 'Action.Idle' },
           },
         },
         Running: {
           invoke: {
-            src: 'runBackup',
+            src: 'runBackupNow',
             onDone: {
-              target: 'Action.Idle',
+              target: 'S3.Idle',
               update: 'root',
-              data: ({ root, output }) => ({ target: undefined, update: mergeRun(root, output) }),
+              data: ({ root, output }) => ({
+                target: undefined,
+                update: output === null ? root : { ...root, data: output },
+              }),
+            },
+          },
+        },
+      },
+    },
+    RemoteList: {
+      initial: { target: 'RemoteList.Idle' },
+      states: {
+        Idle: {
+          on: {
+            LoadRemote: { target: 'RemoteList.Loading' },
+          },
+        },
+        Loading: {
+          invoke: {
+            src: 'listRemoteBackups',
+            onDone: {
+              target: 'RemoteList.Idle',
+              update: 'root',
+              data: ({ root, output }) => ({
+                target: undefined,
+                update: {
+                  ...root,
+                  remoteBackups: output.objects,
+                  remoteLoaded: true,
+                  remoteError: null,
+                },
+              }),
+            },
+            onFailure: {
+              target: 'RemoteList.Idle',
+              update: 'root',
+              data: ({ root, error }) => ({
+                target: undefined,
+                update: { ...root, remoteLoaded: true, remoteError: error.message },
+              }),
+            },
+          },
+        },
+      },
+    },
+    Rekey: {
+      initial: { target: 'Rekey.Idle' },
+      states: {
+        Idle: {
+          on: {
+            Rekey: {
+              target: 'Rekey.Working',
+              data: ({ event }) => ({
+                payload: { currentKey: event.currentKey, newKey: event.newKey },
+              }),
+            },
+          },
+        },
+        Working: {
+          invoke: {
+            src: 'runRekey',
+            input: ({ state }) => state.payload,
+            onDone: {
+              target: 'Rekey.Idle',
+              update: 'root',
+              data: ({ root, output }) => ({
+                target: undefined,
+                update: output ? { ...root, rekeySeq: root.rekeySeq + 1 } : root,
+              }),
+            },
+          },
+        },
+      },
+    },
+    Password: {
+      initial: { target: 'Password.Idle' },
+      states: {
+        Idle: {
+          on: {
+            SetPassword: {
+              target: 'Password.Working',
+              data: ({ event }) => ({
+                payload: {
+                  currentPassword: event.currentPassword,
+                  newPassword: event.newPassword,
+                },
+              }),
+            },
+          },
+        },
+        Working: {
+          invoke: {
+            src: 'runSetPassword',
+            input: ({ state }) => state.payload,
+            onDone: {
+              target: 'Password.Idle',
+              update: 'root',
+              data: ({ root, output }) => ({
+                target: undefined,
+                update: output ? { ...root, passwordSeq: root.passwordSeq + 1 } : root,
+              }),
             },
           },
         },

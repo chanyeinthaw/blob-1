@@ -1,15 +1,22 @@
 import { Effect, Layer, PubSub, Schema, Stream, SubscriptionRef } from 'effect'
 
-import { ApiError, type BrowserFrameHandler, type DataChange, Transport } from './api.ts'
-import { parseBrowserFrame } from './browserFrames.ts'
+import { ApiError, type DataChange, Transport } from './api.ts'
 import { ChangeFrame, ReplyFrame, type RequestFrame } from '@blob-1/contracts'
 
-/** Everything the server sends on `/ws`: request replies and `changed` pushes. */
 const decodeServerFrame = Schema.decodeUnknownSync(Schema.Union([ChangeFrame, ReplyFrame]))
 
-/** GitHub skill requests download a repo archive; the server caps them at 120s. */
-const timeoutFor = (type: string): number =>
-  type === 'bot.skills.githubPreview' || type === 'bot.skills.githubImport' ? 130_000 : 15_000
+const functionTimeout = Schema.is(
+  Schema.Struct({
+    args: Schema.Struct({ timeout: Schema.Finite }),
+  }),
+)
+const timeoutFor = ({ type, payload }: RequestFrame): number => {
+  if (type === 'chat.invoke' || type === 'extensions.invoke') {
+    const seconds = functionTimeout(payload) ? payload.args.timeout : 300
+    return seconds * 1000 + 5000
+  }
+  return type === 'skills.githubPreview' || type === 'skills.githubImport' ? 130_000 : 20_000
+}
 
 type Pending = Readonly<{
   frame: RequestFrame
@@ -23,7 +30,6 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
     const unauthorized = yield* SubscriptionRef.make(false)
     const changes = yield* PubSub.unbounded<DataChange>()
     const pending = new Map<string, Pending>()
-    const frameSubscribers = new Map<string, Set<BrowserFrameHandler>>()
     let socket: WebSocket | undefined
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined
     let attempts = 0
@@ -43,7 +49,6 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
     const connect = () => {
       const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
       const current = new WebSocket(`${protocol}//${location.host}/ws?changes=1`)
-      current.binaryType = 'arraybuffer'
       socket = current
       let opened = false
 
@@ -64,38 +69,26 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
           sendFrame(frame)
         }
       })
+
       current.addEventListener('message', event => {
-        if (event.data instanceof ArrayBuffer) {
-          const frame = parseBrowserFrame(event.data)
-          if (frame === null) {
-            current.close()
-            return
-          }
-          for (const handler of frameSubscribers.get(frame.tab) ?? []) {
-            handler(frame)
-          }
-          return
-        }
         try {
           const frame = decodeServerFrame(JSON.parse(String(event.data)))
           if ('topic' in frame) {
             PubSub.publishUnsafe(changes, frame)
             return
           }
-          const reply = frame
-          const request = pending.get(reply.id)
+          const request = pending.get(frame.id)
           if (request !== undefined) {
-            pending.delete(reply.id)
-            request.resume(Effect.succeed(reply))
+            pending.delete(frame.id)
+            request.resume(Effect.succeed(frame))
           }
         } catch {
           current.close()
         }
       })
-      current.addEventListener('close', event => {
-        if (socket !== current) {
-          return
-        }
+
+      current.addEventListener('close', () => {
+        if (socket !== current) return
         setConnected(false)
         if (opened) {
           for (const request of pending.values()) {
@@ -103,19 +96,16 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
           }
           pending.clear()
         }
-        if (event.code === 4401) {
-          setUnauthorized(true)
-          return
-        }
         void fetch('/api/session')
-          .then(response => {
-            if (!stopped && socket === current && response.status === 401) {
+          .then(res => res.json())
+          .then((body: { state?: string }) => {
+            if (!stopped && socket === current && body.state !== 'authenticated') {
               setUnauthorized(true)
             }
           })
           .catch(() => {})
         if (!stopped) {
-          const delay = Math.min(1000 * 2 ** attempts, 30000)
+          const delay = Math.min(1000 * 2 ** attempts, 30_000)
           attempts = Math.min(attempts + 1, 5)
           reconnectTimer = setTimeout(connect, delay)
         }
@@ -138,52 +128,43 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
 
     yield* Effect.addFinalizer(() => Effect.sync(stop))
 
-    return Transport.of({
-      send: frame =>
-        Effect.callback<ReplyFrame, ApiError>(resume => {
-          const timer = setTimeout(() => {
-            pending.delete(frame.id)
-            resume(Effect.fail(new ApiError({ message: 'Request timed out' })))
-          }, timeoutFor(frame.type))
-          pending.set(frame.id, {
-            frame,
-            resume: result => {
-              clearTimeout(timer)
-              resume(result)
-            },
-          })
-          sendFrame(frame)
-          return Effect.sync(() => {
+    const ensureConnected = () => {
+      if (stopped) {
+        stopped = false
+        connect()
+      }
+    }
+
+    const send = (frame: RequestFrame): Effect.Effect<ReplyFrame, ApiError> =>
+      Effect.callback<ReplyFrame, ApiError>(resume => {
+        ensureConnected()
+        const timer = setTimeout(() => {
+          if (pending.delete(frame.id)) {
+            resume(Effect.fail(new ApiError({ message: `Request timed out: ${frame.type}` })))
+          }
+        }, timeoutFor(frame))
+
+        pending.set(frame.id, {
+          frame,
+          resume: result => {
             clearTimeout(timer)
-            pending.delete(frame.id)
-          })
-        }),
-      subscribeBrowserFrames: (tab, handler) => {
-        let handlers = frameSubscribers.get(tab)
-        if (handlers === undefined) {
-          handlers = new Set()
-          frameSubscribers.set(tab, handlers)
-        }
-        handlers.add(handler)
-        return () => {
-          const current = frameSubscribers.get(tab)
-          current?.delete(handler)
-          if (current?.size === 0) frameSubscribers.delete(tab)
-        }
-      },
-      status: Stream.unwrap(
-        Effect.acquireRelease(
-          Effect.sync(() => {
-            stopped = false
-            attempts = 0
-            setUnauthorized(false)
-            connect()
-            return SubscriptionRef.changes(connected)
-          }),
-          () => Effect.sync(stop),
-        ),
-      ),
-      unauthorized: SubscriptionRef.changes(unauthorized).pipe(Stream.filter(Boolean)),
+            resume(result)
+          },
+        })
+        sendFrame(frame)
+        return Effect.sync(() => {
+          clearTimeout(timer)
+          pending.delete(frame.id)
+        })
+      })
+
+    return Transport.of({
+      send,
+      status: Stream.suspend(() => {
+        ensureConnected()
+        return SubscriptionRef.changes(connected)
+      }),
+      unauthorized: SubscriptionRef.changes(unauthorized),
       changes: Stream.fromPubSub(changes),
     })
   }),

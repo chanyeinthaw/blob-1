@@ -1,8 +1,16 @@
+disallowWorkspaceCycles: true
+
 packages:
   - apps/*
   - packages/*
+  - extensions/*
 
 catalog:
+  '@effect/platform-bun': 4.1.0
+  '@effect/sql-sqlite-bun': 4.1.0
+  '@effect/ai-openai': 4.1.0
+  '@effect/ai-openai-compat': 4.1.0
+  typescript: 7.0.2
   '@base-ui/react': 1.9.0
   '@effect/atom-react': 4.1.0
   '@effect/tsgo': 0.73.2
@@ -14,6 +22,7 @@ catalog:
   '@tanstack/router-plugin': 1.169.0
   '@typeonce/effect-machine': 0.46.0
   '@typeonce/effect-machine-react': 0.46.0
+  '@types/bun': 1.4.2
   '@types/node': 24.12.4
   '@types/react': 19.3.0
   '@types/react-dom': 19.3.0
@@ -39,6 +48,7 @@ overrides:
 allowBuilds:
   esbuild: true
   '@tailwindcss/oxide': true
+  '@openuidev/lang-core': false
 
 # effect-machine-react 0.46.0 does not import scheduler; its stale peer range
 # predates react-dom 19.3, which resolves scheduler 0.28.0.

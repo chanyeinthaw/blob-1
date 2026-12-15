@@ -1,13 +1,21 @@
 import type { UsageKind, UsageSummary } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomValue } from '@effect/atom-react'
-import { AsyncResult } from 'effect/reactivity'
 import { useState } from 'react'
 
-import { PageError, Section } from '~/components/layout/Page'
+import { EmptyLine, PageError, Section } from '~/components/layout/Page'
 import { ToggleGroup, ToggleGroupItem } from '~/components/ui/toggle-group'
-import { matchCached, useBackgroundRefresh } from '~/lib/useBackgroundRefresh'
+import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
+import { cn } from '~/lib/utils'
 
-import { USAGE_RANGES, type UsageRange, usageAtomFor } from './usageState'
+import { usageAtomFor } from './generalState'
+
+type RangeDays = 1 | 7 | 30
+
+const RANGES: ReadonlyArray<{ readonly days: RangeDays; readonly label: string }> = [
+  { days: 1, label: '24h' },
+  { days: 7, label: '7d' },
+  { days: 30, label: '30d' },
+]
 
 const KIND_LABELS = {
   chat: 'Chat',
@@ -16,105 +24,101 @@ const KIND_LABELS = {
   compaction: 'Compaction',
 } satisfies Record<UsageKind, string>
 
-function formatTokens(count: number): string {
-  if (count >= 1_000_000) {
-    return `${(count / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`
-  }
-  if (count >= 1_000) {
-    return `${(count / 1_000).toFixed(1).replace(/\.0$/, '')}k`
-  }
-  return String(count)
+function formatCompact(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
+  if (n >= 10_000) return `${Math.round(n / 1_000)}k`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}k`
+  return String(n)
 }
 
-function formatHitRate(cached: number, input: number): string {
-  if (input <= 0) return '0%'
-  const pct = Math.min(100, Math.round((cached / input) * 100))
-  return `${pct}%`
+function cacheRate(input: number, cached: number): string {
+  if (input <= 0) return '—'
+  return `${Math.round((cached / input) * 100)}%`
 }
 
-interface StatCellProps {
+interface StatProps {
   readonly label: string
   readonly value: string
 }
 
-function StatCell(props: StatCellProps) {
+function Stat(props: StatProps) {
   return (
-    <div className="px-4 py-3">
-      <p className="text-xs text-muted-foreground">{props.label}</p>
-      <p className="mt-0.5 text-base font-semibold tracking-tight text-foreground tabular-nums">
-        {props.value}
-      </p>
+    <div className="min-w-0">
+      <div className="text-xs text-muted-foreground">{props.label}</div>
+      <div className="mt-1 text-lg font-semibold tracking-tight tabular-nums">{props.value}</div>
     </div>
   )
 }
 
 interface BreakdownRowProps {
   readonly label: string
-  readonly mono?: boolean
+  readonly sublabel?: string
   readonly calls: number
   readonly inputTokens: number
   readonly cachedTokens: number
   readonly outputTokens: number
+  readonly maxTokens: number
 }
 
 function BreakdownRow(props: BreakdownRowProps) {
+  const total = props.inputTokens + props.outputTokens
+  const widthPct =
+    props.maxTokens > 0 ? Math.max(2, Math.round((total / props.maxTokens) * 100)) : 0
   return (
-    <li className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 text-xs">
-      <div className="flex min-w-0 items-center gap-2">
-        <span
-          className={
-            props.mono === true
-              ? 'truncate font-mono text-foreground'
-              : 'font-medium text-foreground'
-          }
-        >
-          {props.label}
-        </span>
-        <span className="shrink-0 text-muted-foreground tabular-nums">
-          {props.calls.toLocaleString()} {props.calls === 1 ? 'call' : 'calls'}
-        </span>
+    <div className="space-y-1.5">
+      <div className="flex items-baseline justify-between gap-3 text-sm">
+        <div className="min-w-0 truncate">
+          <span className="font-medium text-foreground">{props.label}</span>
+          {props.sublabel ? (
+            <span className="ml-1.5 text-xs text-muted-foreground">{props.sublabel}</span>
+          ) : null}
+        </div>
+        <div className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+          <span>{formatCompact(props.inputTokens)} in</span>
+          <span className="mx-1.5 text-border">·</span>
+          <span>{formatCompact(props.outputTokens)} out</span>
+          <span className="mx-1.5 text-border">·</span>
+          <span>{cacheRate(props.inputTokens, props.cachedTokens)} cached</span>
+          <span className="mx-1.5 text-border">·</span>
+          <span>{props.calls}</span>
+        </div>
       </div>
-      <div className="flex shrink-0 items-center gap-3 text-muted-foreground tabular-nums">
-        <span>in {formatTokens(props.inputTokens)}</span>
-        <span>cached {formatTokens(props.cachedTokens)}</span>
-        <span>out {formatTokens(props.outputTokens)}</span>
-        <span className="w-9 text-right font-medium text-foreground">
-          {formatHitRate(props.cachedTokens, props.inputTokens)}
-        </span>
+      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+        <div
+          className="h-full rounded-full bg-foreground/75 transition-[width]"
+          style={{ width: `${widthPct}%` }}
+        />
       </div>
-    </li>
+    </div>
   )
 }
 
-interface UsageSummaryBodyProps {
-  readonly summary: UsageSummary
+interface UsageBodyProps {
+  readonly data: UsageSummary
 }
 
-function UsageSummaryBody(props: UsageSummaryBodyProps) {
-  const { totals, byKind, byModel } = props.summary
+function UsageBody(props: UsageBodyProps) {
+  const { totals, byKind, byModel } = props.data
   if (totals.calls === 0) {
-    return <p className="px-4 py-4 text-sm text-muted-foreground">No usage recorded yet.</p>
+    return <EmptyLine>No model calls in this window.</EmptyLine>
   }
 
-  const totalTokens = totals.inputTokens + totals.outputTokens
+  const maxKind = Math.max(...byKind.map(b => b.inputTokens + b.outputTokens), 0)
+  const maxModel = Math.max(...byModel.map(b => b.inputTokens + b.outputTokens), 0)
 
   return (
-    <div className="divide-y divide-border">
-      <div className="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-4 sm:divide-y-0">
-        <StatCell label="Total tokens" value={formatTokens(totalTokens)} />
-        <StatCell
-          label="Cache hit"
-          value={formatHitRate(totals.cachedTokens, totals.inputTokens)}
-        />
-        <StatCell label="Calls" value={totals.calls.toLocaleString()} />
-        <StatCell label="Output" value={formatTokens(totals.outputTokens)} />
+    <div className="space-y-5">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <Stat label="Calls" value={formatCompact(totals.calls)} />
+        <Stat label="Input" value={formatCompact(totals.inputTokens)} />
+        <Stat label="Output" value={formatCompact(totals.outputTokens)} />
+        <Stat label="Cached" value={cacheRate(totals.inputTokens, totals.cachedTokens)} />
       </div>
-      {byKind.length === 0 ? null : (
-        <div>
-          <p className="px-4 pt-2.5 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-            By role
-          </p>
-          <ul className="divide-y divide-border/60 pb-1">
+
+      {byKind.length > 0 ? (
+        <div className="space-y-2.5 border-t border-border pt-4">
+          <div className="text-xs font-medium text-muted-foreground">By role</div>
+          <div className="space-y-2.5">
             {byKind.map(bucket => (
               <BreakdownRow
                 key={bucket.kind}
@@ -123,100 +127,94 @@ function UsageSummaryBody(props: UsageSummaryBodyProps) {
                 inputTokens={bucket.inputTokens}
                 cachedTokens={bucket.cachedTokens}
                 outputTokens={bucket.outputTokens}
+                maxTokens={maxKind}
               />
             ))}
-          </ul>
+          </div>
         </div>
-      )}
-      {byModel.length === 0 ? null : (
-        <div>
-          <p className="px-4 pt-2.5 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-            By model
-          </p>
-          <ul className="divide-y divide-border/60 pb-1">
+      ) : null}
+
+      {byModel.length > 0 ? (
+        <div className="space-y-2.5 border-t border-border pt-4">
+          <div className="text-xs font-medium text-muted-foreground">By model</div>
+          <div className="space-y-2.5">
             {byModel.map(bucket => (
               <BreakdownRow
                 key={`${bucket.provider}/${bucket.model}`}
-                label={`${bucket.provider}/${bucket.model}`}
-                mono
+                label={bucket.model}
+                sublabel={bucket.provider}
                 calls={bucket.calls}
                 inputTokens={bucket.inputTokens}
                 cachedTokens={bucket.cachedTokens}
                 outputTokens={bucket.outputTokens}
+                maxTokens={maxModel}
               />
             ))}
-          </ul>
+          </div>
         </div>
-      )}
+      ) : null}
     </div>
   )
 }
 
 interface UsageCardProps {
-  readonly instanceKey: string
-  readonly days: UsageRange
+  readonly days: RangeDays
 }
 
-function UsageCard(props: UsageCardProps) {
-  const atom = usageAtomFor(props.instanceKey, props.days)
+function UsageCardContent(props: UsageCardProps) {
+  const atom = usageAtomFor(props.days)
   const result = useAtomValue(atom)
   const refresh = useAtomRefresh(atom)
-  useBackgroundRefresh(refresh, AsyncResult.isSuccess(result))
+  useChangeRefresh('usage', refresh)
 
   return matchCached(result, {
-    onInitial: () => (
-      <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
-        <p className="px-4 py-4 text-sm text-muted-foreground">Loading…</p>
-      </div>
-    ),
-    onFailure: failure => (
-      <div className="overflow-hidden rounded-2xl border border-border bg-card px-4 py-3 shadow-xs">
-        <PageError cause={failure.cause} onRetry={refresh} />
-      </div>
-    ),
-    onSuccess: summary => (
-      <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
-        <UsageSummaryBody summary={summary} />
-      </div>
-    ),
+    onInitial: () => <EmptyLine>Loading…</EmptyLine>,
+    onFailure: failure => <PageError cause={failure.cause} onRetry={refresh} />,
+    onSuccess: value => <UsageBody data={value} />,
   })
 }
 
-interface UsageSectionProps {
-  readonly instanceKey: string
+function UsageCard(props: UsageCardProps) {
+  return (
+    <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
+      <UsageCardContent days={props.days} />
+    </div>
+  )
 }
 
-/** Compact token and cache usage summary with a 24h / 7d / 30d window toggle. */
-export function UsageSection(props: UsageSectionProps) {
-  const [days, setDays] = useState<UsageRange>(7)
+const toggleItemClassName =
+  'h-full rounded-full px-2.5 text-xs text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm'
+
+export function UsageSection() {
+  const [days, setDays] = useState<RangeDays>(7)
 
   return (
     <Section
       title="Usage"
       action={
         <ToggleGroup
-          aria-label="Usage window"
+          aria-label="Usage range"
           spacing={1}
           value={[String(days)]}
           onValueChange={values => {
-            const next = USAGE_RANGES.find(option => String(option.days) === values[0])?.days
-            if (next !== undefined) setDays(next)
+            const next = Number(values[0])
+            if (next === 1 || next === 7 || next === 30) setDays(next)
           }}
           className="h-8 rounded-full bg-muted p-[3px]"
         >
-          {USAGE_RANGES.map(option => (
+          {RANGES.map(range => (
             <ToggleGroupItem
-              key={option.days}
-              value={String(option.days)}
-              className="h-full rounded-full px-2.5 text-xs text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+              key={range.days}
+              value={String(range.days)}
+              className={cn(toggleItemClassName)}
             >
-              {option.label}
+              {range.label}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
       }
     >
-      <UsageCard key={`${props.instanceKey}:${days}`} instanceKey={props.instanceKey} days={days} />
+      <UsageCard days={days} />
     </Section>
   )
 }

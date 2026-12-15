@@ -1,3 +1,5 @@
+import { noReturnTypeAnnotationsRule } from "./rules/no-return-type-annotations.ts";
+import { noCodeCommentsRule } from "./rules/no-code-comments.ts";
 import { eslintCompatPlugin } from "@oxlint/plugins";
 
 import { noChainedTypeAssertionsRule } from "./rules/no-chained-type-assertions.ts";
@@ -20,6 +22,8 @@ import { requireSafetyCommentForTypeAssertionRule } from "./rules/require-safety
 const antiSlopPlugin = eslintCompatPlugin({
 	meta: { name: "anti-slop" },
 	rules: {
+    "no-return-type-annotations": noReturnTypeAnnotationsRule,
+    "no-code-comments": noCodeCommentsRule,
 		"no-chained-type-assertions": noChainedTypeAssertionsRule,
 		"no-conditional-empty-object-spread": noConditionalEmptyObjectSpreadRule,
 		"no-known-value-widening": noKnownValueWideningRule,

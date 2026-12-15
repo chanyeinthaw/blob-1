@@ -1,28 +1,24 @@
-import type { BackupConfig, BackupEntry, BackupState } from '@blob-1/contracts'
+import type { BackupObject, BackupsPayload } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
-import { AtomMachine } from '@typeonce/effect-machine/reactivity'
-import { MachineState, useMachineResult } from '@typeonce/effect-machine-react'
-import { AsyncResult } from 'effect/reactivity'
-import { RefreshCw } from 'lucide-react'
-import { type FormEvent, useEffect, useState } from 'react'
+import { MachineState } from '@typeonce/effect-machine-react'
+import { Download, KeyRound, List, Play, RefreshCw, Trash2 } from 'lucide-react'
+import { type FormEvent, useCallback, useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '~/components/ConfirmDialog'
-import { EmptyLine, FieldError, FieldRow, Page, PageError, Section } from '~/components/layout/Page'
+import { EmptyLine, FieldRow, Page, PageError, Section } from '~/components/layout/Page'
 import { Button } from '~/components/ui/button'
 import { Input } from '~/components/ui/input'
 import {
   Select,
   SelectContent,
-  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from '~/components/ui/select'
 import { Switch } from '~/components/ui/switch'
-import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
 import { MachineAtoms } from '~/lib/runtime'
 import { createPersistentMachineContext } from '~/lib/shellMachines'
-import { matchCached } from '~/lib/useBackgroundRefresh'
+import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 
 import { BackupsEvents, type BackupsInput, BackupsMachine } from './backupsMachine'
 import { backupsPageAtom } from './backupsState'
@@ -39,31 +35,13 @@ const INTERVAL_OPTIONS = [
   { value: '604800', label: 'Weekly' },
 ]
 
-const formatBackupInterval = (seconds: number): string => {
-  if (seconds % 86400 === 0) {
-    const days = seconds / 86400
-    return `Every ${days} day${days === 1 ? '' : 's'}`
-  }
-  if (seconds % 3600 === 0) {
-    const hours = seconds / 3600
-    return `Every ${hours} hour${hours === 1 ? '' : 's'}`
-  }
-  const minutes = Math.round(seconds / 60)
-  return `Every ${minutes} minutes`
+function generateKey(): string {
+  const bytes = new Uint8Array(32)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
 }
 
-const formatDateTime = (date: Date): string =>
-  Number.isNaN(date.getTime())
-    ? '—'
-    : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-
-const formatBackupTimestamp = (seconds: number | null): string =>
-  seconds === null ? '—' : formatDateTime(new Date(seconds * 1000))
-
-const formatBackupIso = (iso: string | null): string =>
-  iso === null ? '—' : formatDateTime(new Date(iso))
-
-const formatBytes = (size: number): string => {
+function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`
   const units = ['KiB', 'MiB', 'GiB', 'TiB'] as const
   let value = size / 1024
@@ -76,18 +54,23 @@ const formatBytes = (size: number): string => {
   return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${unit}`
 }
 
-/** The S3 backups settings page. */
+function formatDateTime(value: Date): string {
+  return Number.isNaN(value.getTime())
+    ? '—'
+    : value.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
 export function BackupsPage() {
   const result = useAtomValue(backupsPageAtom)
   const retry = useAtomRefresh(backupsPageAtom)
   return matchCached(result, {
     onInitial: () => (
-      <Page title="Backups">
+      <Page title="Backups & Security">
         <EmptyLine>Loading…</EmptyLine>
       </Page>
     ),
     onFailure: failure => (
-      <Page title="Backups">
+      <Page title="Backups & Security">
         <PageError cause={failure.cause} onRetry={retry} />
       </Page>
     ),
@@ -102,597 +85,491 @@ export function BackupsPage() {
 function BackupsContent() {
   const machine = BackupsOwner.useMachine()
   const send = useAtomSet(machine.send)
+  const refresh = useCallback(() => send(BackupsEvents.Refresh()), [send])
+
   useEffect(() => {
-    send(BackupsEvents.Refresh())
-  }, [send])
-  const isRefreshing = AsyncResult.getOrElse(
-    useMachineResult(AtomMachine.matches(machine, 'Sync.Refreshing')),
-    () => false,
-  )
+    refresh()
+  }, [refresh])
+  useChangeRefresh('backups', refresh)
 
   return (
-    <Page
-      title="Backups"
-      actions={
-        <>
-          <span aria-live="polite" className="text-xs text-muted-foreground empty:sr-only">
-            {isRefreshing ? 'Refreshing…' : null}
-          </span>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="outline"
-                  size="icon"
-                  aria-label="Refresh backup status"
-                  disabled={isRefreshing}
-                  onClick={() => send(BackupsEvents.Refresh())}
-                >
-                  <RefreshCw />
-                </Button>
-              }
-            />
-            <TooltipContent>
-              {isRefreshing ? 'Refreshing…' : 'Refresh backup status'}
-            </TooltipContent>
-          </Tooltip>
-        </>
-      }
-    >
+    <Page title="Backups & Security">
       <MachineState machine={machine} path="">
         {({ value, states }) => (
-          <BackupsBody
-            data={value.data}
-            backups={value.backups}
-            listLoaded={value.listLoaded}
-            listError={value.listError}
-            busy={states.Action.state.path !== 'Action.Idle'}
-            testing={states.Action.state.path === 'Action.Testing'}
-            runningAction={states.Action.state.path === 'Action.Running'}
-            listLoading={states.List.state.path === 'List.Loading'}
-          />
+          <div className="flex flex-col gap-8">
+            <Section title="Local Snapshot">
+              <div className="rounded-2xl border border-border bg-card px-4 py-3 shadow-xs">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    window.location.href = '/api/backup/download'
+                  }}
+                >
+                  <Download data-icon="inline-start" />
+                  Download encrypted backup
+                </Button>
+              </div>
+            </Section>
+
+            <Section title="S3 Scheduled Backups">
+              <div className="rounded-2xl border border-border bg-card px-4 py-3 shadow-xs">
+                <S3BackupForm
+                  key={`${value.s3SaveSeq}:${JSON.stringify(value.data.config)}`}
+                  data={value.data}
+                  saving={states.S3.state.path === 'S3.Saving'}
+                  running={states.S3.state.path === 'S3.Running'}
+                  disabling={states.S3.state.path === 'S3.Disabling'}
+                  onSave={payload => send(BackupsEvents.SaveS3({ payload }))}
+                  onRunNow={() => send(BackupsEvents.RunNow())}
+                  onDisable={() => send(BackupsEvents.DisableS3())}
+                />
+                {value.data.config ? (
+                  <RemoteBackupsList
+                    objects={value.remoteBackups}
+                    loaded={value.remoteLoaded}
+                    loading={states.RemoteList.state.path === 'RemoteList.Loading'}
+                    error={value.remoteError}
+                    onLoad={() => send(BackupsEvents.LoadRemote())}
+                  />
+                ) : null}
+              </div>
+            </Section>
+
+            <RekeySection
+              key={value.rekeySeq}
+              working={states.Rekey.state.path === 'Rekey.Working'}
+              onRekey={(currentKey, newKey) => send(BackupsEvents.Rekey({ currentKey, newKey }))}
+            />
+
+            <PasswordSection
+              key={value.passwordSeq}
+              working={states.Password.state.path === 'Password.Working'}
+              onSubmit={(currentPassword, newPassword) =>
+                send(BackupsEvents.SetPassword({ currentPassword, newPassword }))
+              }
+            />
+          </div>
         )}
       </MachineState>
     </Page>
   )
 }
 
-interface BackupsBodyProps {
-  readonly data: BackupState
-  readonly backups: ReadonlyArray<BackupEntry>
-  readonly listLoaded: boolean
-  readonly listError: string | null
-  readonly busy: boolean
-  readonly testing: boolean
-  readonly runningAction: boolean
-  readonly listLoading: boolean
+interface S3BackupFormProps {
+  readonly data: BackupsPayload
+  readonly saving: boolean
+  readonly running: boolean
+  readonly disabling: boolean
+  readonly onSave: (payload: {
+    readonly enabled: boolean
+    readonly endpoint: string
+    readonly region: string
+    readonly bucket: string
+    readonly prefix: string
+    readonly accessKeyId: string
+    readonly secretAccessKey?: string
+    readonly pathStyle: boolean
+    readonly every: number
+    readonly keep: number
+  }) => void
+  readonly onRunNow: () => void
+  readonly onDisable: () => void
 }
 
-function BackupsBody(props: BackupsBodyProps) {
-  const machine = BackupsOwner.useMachine()
-  const send = useAtomSet(machine.send)
-  const config = props.data.config
-  const destinationKey =
-    config === null
-      ? ''
-      : JSON.stringify([
-          config.endpoint,
-          config.region,
-          config.bucket,
-          config.prefix.replace(/^\/+|\/+$/g, ''),
-          config.pathStyle,
-        ])
-  useEffect(() => {
-    if (destinationKey !== '') send(BackupsEvents.RefreshList())
-  }, [send, destinationKey])
-
-  return (
-    <>
-      <Section title="Configuration">
-        <ConfigForm
-          key={props.data.config === null ? 'new' : 'edit'}
-          config={props.data.config}
-          busy={props.busy}
-        />
-      </Section>
-      {props.data.config === null ? null : (
-        <>
-          <StatusSection
-            state={props.data}
-            busy={props.busy}
-            testing={props.testing}
-            runningAction={props.runningAction}
-          />
-          <RecentBackups
-            backups={props.backups}
-            loaded={props.listLoaded}
-            error={props.listError}
-            loading={props.listLoading}
-          />
-        </>
-      )}
-    </>
-  )
-}
-
-interface BackupDraft {
-  readonly enabled: boolean
-  readonly endpoint: string
-  readonly region: string
-  readonly bucket: string
-  readonly prefix: string
-  readonly accessKeyId: string
-  readonly secretAccessKey: string
-  readonly pathStyle: boolean
-  readonly every: string
-  readonly keep: string
-}
-
-type FieldErrors = Partial<Record<keyof BackupDraft, string>>
-
-const emptyBackupDraft: BackupDraft = {
+const DEFAULT_S3_STATE = {
   enabled: true,
   endpoint: '',
   region: 'auto',
   bucket: '',
-  prefix: '',
+  prefix: 'blob-1',
   accessKeyId: '',
   secretAccessKey: '',
   pathStyle: false,
-  every: '86400',
+  everySeconds: '86400',
   keep: '14',
 }
 
-const draftFromConfig = (config: BackupConfig | null): BackupDraft =>
-  config === null
-    ? emptyBackupDraft
-    : {
-        enabled: config.enabled,
-        endpoint: config.endpoint,
-        region: config.region,
-        bucket: config.bucket,
-        prefix: config.prefix,
-        accessKeyId: config.accessKeyId,
-        secretAccessKey: '',
-        pathStyle: config.pathStyle,
-        every: String(config.every),
-        keep: String(config.keep),
-      }
-
-const fieldIds = {
-  endpoint: 'backup-endpoint',
-  region: 'backup-region',
-  bucket: 'backup-bucket',
-  accessKeyId: 'backup-access-key-id',
-  secretAccessKey: 'backup-secret-access-key',
-  keep: 'backup-keep',
-} as const
-type ValidatedField = keyof typeof fieldIds
-
-const validateDraft = (draft: BackupDraft, secretRequired: boolean) => {
-  const errors: FieldErrors = {}
-  if (draft.endpoint.trim() === '') errors.endpoint = 'Required'
-  if (draft.region.trim() === '') errors.region = 'Required'
-  if (draft.bucket.trim() === '') errors.bucket = 'Required'
-  if (draft.accessKeyId.trim() === '') errors.accessKeyId = 'Required'
-  if (secretRequired && draft.secretAccessKey.trim() === '') {
-    errors.secretAccessKey = 'Required'
+function initialS3State(cfg: BackupsPayload['config']) {
+  if (!cfg) return DEFAULT_S3_STATE
+  return {
+    enabled: cfg.enabled,
+    endpoint: cfg.endpoint,
+    region: cfg.region,
+    bucket: cfg.bucket,
+    prefix: cfg.prefix,
+    accessKeyId: cfg.accessKeyId,
+    secretAccessKey: '',
+    pathStyle: cfg.pathStyle,
+    everySeconds: String(cfg.every),
+    keep: String(cfg.keep),
   }
-  if (!/^\d+$/.test(draft.keep.trim())) {
-    errors.keep = 'Enter a whole number (0 keeps all backups)'
-  }
-  const order: ReadonlyArray<ValidatedField> = [
-    'endpoint',
-    'region',
-    'bucket',
-    'accessKeyId',
-    'secretAccessKey',
-    'keep',
-  ]
-  const firstField = order.find(field => errors[field] !== undefined) ?? null
-  return { errors, firstField }
 }
 
-interface ConfigFormProps {
-  readonly config: BackupConfig | null
-  readonly busy: boolean
-}
+function S3BackupForm(props: S3BackupFormProps) {
+  const cfg = props.data.config
+  const [form, setForm] = useState(() => initialS3State(cfg))
 
-function ConfigForm(props: ConfigFormProps) {
-  const machine = BackupsOwner.useMachine()
-  const send = useAtomSet(machine.send)
-  const [draft, setDraft] = useState<BackupDraft>(() => draftFromConfig(props.config))
-  const [errors, setErrors] = useState<FieldErrors>({})
-  const hasStoredSecret = props.config?.hasSecretKey ?? false
-  const intervalOptions = INTERVAL_OPTIONS.some(option => option.value === draft.every)
+  const update = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => {
+    setForm(prev => ({ ...prev, [key]: value }))
+  }
+
+  const intervalOptions = INTERVAL_OPTIONS.some(o => o.value === form.everySeconds)
     ? INTERVAL_OPTIONS
     : [
         ...INTERVAL_OPTIONS,
-        { value: draft.every, label: formatBackupInterval(Number(draft.every)) },
+        {
+          value: form.everySeconds,
+          label: `Every ${Math.max(1, Math.round(Number(form.everySeconds) / 3600))}h`,
+        },
       ]
 
-  const editField = <K extends keyof BackupDraft>(field: K, value: BackupDraft[K]) => {
-    setDraft(current => ({ ...current, [field]: value }))
-    setErrors(current => {
-      if (current[field] === undefined) return current
-      const next = { ...current }
-      delete next[field]
-      return next
-    })
-  }
-
-  const submit = (event: FormEvent) => {
+  const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
-    const validation = validateDraft(draft, !hasStoredSecret)
-    setErrors(validation.errors)
-    if (validation.firstField !== null) {
-      document.getElementById(fieldIds[validation.firstField])?.focus()
-      return
+    const secret = form.secretAccessKey.trim()
+    const payload = {
+      enabled: form.enabled,
+      endpoint: form.endpoint.trim(),
+      region: form.region.trim() || 'auto',
+      bucket: form.bucket.trim(),
+      prefix: form.prefix.trim(),
+      accessKeyId: form.accessKeyId.trim(),
+      pathStyle: form.pathStyle,
+      every: Math.max(3600, Number(form.everySeconds) || 86400),
+      keep: Math.max(0, Number(form.keep) || 14),
     }
-    const secret = draft.secretAccessKey.trim()
-    send(
-      BackupsEvents.Save({
-        draft: {
-          enabled: draft.enabled,
-          endpoint: draft.endpoint.trim(),
-          region: draft.region.trim(),
-          bucket: draft.bucket.trim(),
-          prefix: draft.prefix.trim(),
-          accessKeyId: draft.accessKeyId.trim(),
-          secretAccessKey: secret === '' ? null : secret,
-          pathStyle: draft.pathStyle,
-          every: Number(draft.every),
-          keep: Number(draft.keep.trim()),
-        },
-      }),
-    )
+    props.onSave(secret ? { ...payload, secretAccessKey: secret } : payload)
   }
 
   return (
-    <form noValidate onSubmit={submit}>
-      <ConfigSwitch
-        id="backup-enabled"
-        label="Enabled"
-        checked={draft.enabled}
-        disabled={props.busy}
-        onChange={enabled => editField('enabled', enabled)}
-      />
-      <ConfigField
-        id="backup-endpoint"
-        label="Endpoint"
-        value={draft.endpoint}
-        error={errors.endpoint}
-        placeholder="https://<account>.r2.cloudflarestorage.com"
-        disabled={props.busy}
-        onChange={value => editField('endpoint', value)}
-      />
-      <ConfigField
-        id="backup-region"
-        label="Region"
-        value={draft.region}
-        error={errors.region}
-        placeholder="auto"
-        disabled={props.busy}
-        onChange={value => editField('region', value)}
-      />
-      <ConfigField
-        id="backup-bucket"
-        label="Bucket"
-        value={draft.bucket}
-        error={errors.bucket}
-        disabled={props.busy}
-        onChange={value => editField('bucket', value)}
-      />
-      <ConfigField
-        id="backup-prefix"
-        label="Prefix"
-        value={draft.prefix}
-        placeholder="blob-1/backups"
-        disabled={props.busy}
-        onChange={value => editField('prefix', value)}
-      />
-      <ConfigField
-        id="backup-access-key-id"
-        label="Access key ID"
-        value={draft.accessKeyId}
-        error={errors.accessKeyId}
-        disabled={props.busy}
-        onChange={value => editField('accessKeyId', value)}
-      />
-      <ConfigField
-        id="backup-secret-access-key"
-        label="Secret access key"
-        value={draft.secretAccessKey}
-        error={errors.secretAccessKey}
-        placeholder={hasStoredSecret ? 'Leave blank to keep stored key' : 'Secret access key'}
-        password
-        disabled={props.busy}
-        onChange={value => editField('secretAccessKey', value)}
-      />
-      <ConfigSwitch
-        id="backup-path-style"
-        label="Path-style URLs"
-        checked={draft.pathStyle}
-        disabled={props.busy}
-        onChange={pathStyle => editField('pathStyle', pathStyle)}
-      />
-      <FieldRow id="backup-interval" label="Interval">
+    <form className="flex flex-col gap-1" onSubmit={handleSubmit}>
+      <FieldRow labelId="bk-enabled-label" label="Enabled">
+        <Switch
+          aria-labelledby="bk-enabled-label"
+          checked={form.enabled}
+          onCheckedChange={v => update('enabled', v)}
+        />
+      </FieldRow>
+
+      <FieldRow id="bk-endpoint" label="Endpoint">
+        <Input
+          id="bk-endpoint"
+          className="font-mono"
+          placeholder="https://s3.amazonaws.com"
+          value={form.endpoint}
+          onChange={e => update('endpoint', e.target.value)}
+        />
+      </FieldRow>
+
+      <FieldRow id="bk-region" label="Region">
+        <Input
+          id="bk-region"
+          className="font-mono"
+          placeholder="auto"
+          value={form.region}
+          onChange={e => update('region', e.target.value)}
+        />
+      </FieldRow>
+
+      <FieldRow id="bk-bucket" label="Bucket">
+        <Input
+          id="bk-bucket"
+          className="font-mono"
+          placeholder="my-backups"
+          value={form.bucket}
+          onChange={e => update('bucket', e.target.value)}
+        />
+      </FieldRow>
+
+      <FieldRow id="bk-prefix" label="Prefix">
+        <Input
+          id="bk-prefix"
+          className="font-mono"
+          placeholder="blob-1"
+          value={form.prefix}
+          onChange={e => update('prefix', e.target.value)}
+        />
+      </FieldRow>
+
+      <FieldRow id="bk-access-key" label="Access key ID">
+        <Input
+          id="bk-access-key"
+          className="font-mono"
+          placeholder="AKIA..."
+          value={form.accessKeyId}
+          onChange={e => update('accessKeyId', e.target.value)}
+        />
+      </FieldRow>
+
+      <FieldRow id="bk-secret-key" label="Secret access key">
+        <Input
+          id="bk-secret-key"
+          type="password"
+          placeholder={cfg?.hasSecretAccessKey ? 'Leave blank to keep existing key' : 'Secret key'}
+          value={form.secretAccessKey}
+          onChange={e => update('secretAccessKey', e.target.value)}
+        />
+      </FieldRow>
+
+      <FieldRow labelId="bk-interval-label" label="Schedule">
         <Select
-          value={draft.every}
-          items={intervalOptions}
-          disabled={props.busy}
-          onValueChange={value => {
-            if (value !== null) editField('every', value)
+          value={form.everySeconds}
+          onValueChange={v => {
+            if (v) update('everySeconds', v)
           }}
         >
-          <SelectTrigger id="backup-interval" className="w-full">
+          <SelectTrigger aria-labelledby="bk-interval-label" className="w-full sm:w-48">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectGroup>
-              {intervalOptions.map(option => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectGroup>
+            {intervalOptions.map(option => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </FieldRow>
-      <ConfigField
-        id="backup-keep"
-        label="Retention"
-        value={draft.keep}
-        error={errors.keep}
-        placeholder="0 = keep all"
-        numeric
-        disabled={props.busy}
-        onChange={value => editField('keep', value)}
-      />
-      <div className="flex items-center justify-end gap-2 pt-3">
-        {props.config === null ? null : (
-          <ConfirmDialog
-            tooltip="Remove backup configuration"
-            trigger={
-              <Button type="button" variant="outline" disabled={props.busy}>
-                Remove config
-              </Button>
-            }
-            title="Remove backup configuration?"
-            detail="The stored S3 settings and backup status are removed."
-            confirmLabel="Remove"
-            onConfirm={() => send(BackupsEvents.Clear())}
-          />
-        )}
-        <Button type="submit" disabled={props.busy}>
-          Save
+
+      <FieldRow id="bk-keep" label="Keep snapshots">
+        <Input
+          id="bk-keep"
+          type="number"
+          min={0}
+          className="w-full font-mono sm:w-28"
+          placeholder="14"
+          value={form.keep}
+          onChange={e => update('keep', e.target.value)}
+        />
+      </FieldRow>
+
+      <FieldRow labelId="bk-path-style-label" label="Path-style URLs">
+        <Switch
+          aria-labelledby="bk-path-style-label"
+          checked={form.pathStyle}
+          onCheckedChange={v => update('pathStyle', v)}
+        />
+      </FieldRow>
+
+      <BackupStatusSummary status={props.data.status} />
+
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button type="submit" disabled={props.saving || props.disabling}>
+          {props.saving ? 'Saving…' : 'Save'}
         </Button>
+        {cfg ? (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={props.running || props.disabling}
+              onClick={props.onRunNow}
+            >
+              <Play data-icon="inline-start" />
+              {props.running ? 'Running…' : 'Run backup now'}
+            </Button>
+            <ConfirmDialog
+              trigger={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={props.disabling}
+                  className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                >
+                  <Trash2 data-icon="inline-start" />
+                  Clear config
+                </Button>
+              }
+              title="Clear S3 backup config?"
+              detail="Removes stored S3 credentials and stops scheduled uploads. Existing files in S3 are not deleted."
+              confirmLabel="Clear"
+              onConfirm={props.onDisable}
+            />
+          </>
+        ) : null}
       </div>
     </form>
   )
 }
 
-interface ConfigFieldProps {
-  readonly id: string
-  readonly label: string
-  readonly value: string
-  readonly error?: string | undefined
-  readonly placeholder?: string
-  readonly password?: boolean
-  readonly numeric?: boolean
-  readonly disabled: boolean
-  readonly onChange: (value: string) => void
+interface BackupStatusSummaryProps {
+  readonly status: BackupsPayload['status']
 }
 
-function ConfigField(props: ConfigFieldProps) {
-  return (
-    <FieldRow id={props.id} label={props.label}>
-      <Input
-        id={props.id}
-        type={props.password === true ? 'password' : 'text'}
-        autoComplete={props.password === true ? 'off' : undefined}
-        inputMode={props.numeric === true ? 'numeric' : undefined}
-        className="font-mono"
-        placeholder={props.placeholder}
-        value={props.value}
-        disabled={props.disabled}
-        aria-invalid={props.error !== undefined}
-        aria-describedby={props.error === undefined ? undefined : `${props.id}-error`}
-        onChange={event => props.onChange(event.target.value)}
-      />
-      {props.error === undefined ? null : (
-        <FieldError id={`${props.id}-error`}>{props.error}</FieldError>
-      )}
-    </FieldRow>
-  )
-}
-
-interface ConfigSwitchProps {
-  readonly id: string
-  readonly label: string
-  readonly checked: boolean
-  readonly disabled: boolean
-  readonly onChange: (checked: boolean) => void
-}
-
-function ConfigSwitch(props: ConfigSwitchProps) {
-  return (
-    <FieldRow labelId={props.id} label={props.label}>
-      <div className="flex h-10 items-center md:h-8">
-        <Switch
-          aria-labelledby={props.id}
-          checked={props.checked}
-          disabled={props.disabled}
-          onCheckedChange={props.onChange}
-        />
-      </div>
-    </FieldRow>
-  )
-}
-
-interface StatusSectionProps {
-  readonly state: BackupState
-  readonly busy: boolean
-  readonly testing: boolean
-  readonly runningAction: boolean
-}
-
-function StatusSection(props: StatusSectionProps) {
-  const machine = BackupsOwner.useMachine()
-  const send = useAtomSet(machine.send)
-  const running = props.runningAction || props.state.running
-
-  return (
-    <Section
-      title="Status"
-      action={
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={props.busy}
-            onClick={() => send(BackupsEvents.Test())}
-          >
-            {props.testing ? 'Testing…' : 'Test connection'}
-          </Button>
-          <Button
-            size="sm"
-            disabled={props.busy || props.state.running}
-            onClick={() => send(BackupsEvents.Run())}
-          >
-            {running ? 'Running…' : 'Back up now'}
-          </Button>
-        </div>
-      }
-    >
-      <StatusBody state={props.state} />
-    </Section>
-  )
-}
-
-interface StatusBodyProps {
-  readonly state: BackupState
-}
-
-function StatusBody(props: StatusBodyProps) {
-  const { state } = props
-  const hasLastBackup =
-    state.lastBackupAt !== null || state.lastBackupKey !== null || state.lastBackupSize !== null
-
+function BackupStatusSummary(props: BackupStatusSummaryProps) {
+  const { status } = props
   return (
     <>
-      {state.lastError === null ? null : (
-        <p className="py-1 text-sm break-words text-destructive [overflow-wrap:anywhere]">
-          {state.lastError}
-        </p>
-      )}
-      {hasLastBackup ? (
-        <LastBackupDetails state={state} />
-      ) : state.lastError === null ? (
-        <EmptyLine>No backups yet.</EmptyLine>
+      {status.lastError ? (
+        <p className="pt-2 text-xs text-destructive">Last error: {status.lastError}</p>
       ) : null}
-      {state.running ? (
-        <p className="pt-1 text-xs text-muted-foreground">Backup in progress…</p>
+      {status.lastBackupKey ? (
+        <p className="pt-2 text-xs text-muted-foreground">
+          Last backup: <span className="font-mono">{status.lastBackupKey}</span>
+          {status.lastBackupSize !== null ? ` · ${formatBytes(status.lastBackupSize)}` : ''}
+          {status.lastBackupAt !== null
+            ? ` · ${formatDateTime(new Date(status.lastBackupAt * 1000))}`
+            : ''}
+        </p>
       ) : null}
     </>
   )
 }
 
-interface LastBackupDetailsProps {
-  readonly state: BackupState
+interface RemoteBackupsListProps {
+  readonly objects: ReadonlyArray<BackupObject>
+  readonly loaded: boolean
+  readonly loading: boolean
+  readonly error: string | null
+  readonly onLoad: () => void
 }
 
-function LastBackupDetails(props: LastBackupDetailsProps) {
-  const { state } = props
+function RemoteBackupsList(props: RemoteBackupsListProps) {
   return (
-    <dl className="flex flex-col gap-2 py-1 text-sm">
-      {state.lastBackupAt === null ? null : (
-        <div className="flex items-baseline justify-between gap-4">
-          <dt className="shrink-0 text-muted-foreground">Last backup</dt>
-          <dd className="text-right tabular-nums">{formatBackupTimestamp(state.lastBackupAt)}</dd>
-        </div>
-      )}
-      {state.lastBackupKey === null ? null : (
-        <div className="flex items-baseline justify-between gap-4">
-          <dt className="shrink-0 text-muted-foreground">Key</dt>
-          <dd className="min-w-0 truncate font-mono text-xs">{state.lastBackupKey}</dd>
-        </div>
-      )}
-      {state.lastBackupSize === null ? null : (
-        <div className="flex items-baseline justify-between gap-4">
-          <dt className="shrink-0 text-muted-foreground">Size</dt>
-          <dd className="tabular-nums">{formatBytes(state.lastBackupSize)}</dd>
-        </div>
-      )}
-    </dl>
+    <div className="mt-4 space-y-2 border-t border-border pt-4">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-muted-foreground">Remote snapshots</span>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={props.loading}
+          onClick={props.onLoad}
+        >
+          <List data-icon="inline-start" className="size-3.5" />
+          {props.loading ? 'Loading…' : props.loaded ? 'Refresh list' : 'List snapshots'}
+        </Button>
+      </div>
+      {props.error ? <p className="text-xs text-destructive">{props.error}</p> : null}
+      {props.loaded && !props.error ? (
+        props.objects.length === 0 ? (
+          <EmptyLine>No snapshots in bucket yet.</EmptyLine>
+        ) : (
+          <ul className="divide-y divide-border rounded-xl border border-border bg-background">
+            {props.objects.map(obj => (
+              <li
+                key={obj.key}
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+              >
+                <span className="truncate font-mono text-foreground">{obj.key}</span>
+                <span className="shrink-0 text-muted-foreground tabular-nums">
+                  {formatBytes(obj.size)}
+                  {obj.lastModified ? ` · ${formatDateTime(new Date(obj.lastModified))}` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : null}
+    </div>
   )
 }
 
-interface RecentBackupsProps {
-  readonly backups: ReadonlyArray<BackupEntry>
-  readonly loaded: boolean
-  readonly error: string | null
-  readonly loading: boolean
+interface RekeySectionProps {
+  readonly working: boolean
+  readonly onRekey: (currentKey: string, newKey: string) => void
 }
 
-function RecentBackups(props: RecentBackupsProps) {
-  const machine = BackupsOwner.useMachine()
-  const send = useAtomSet(machine.send)
+function RekeySection(props: RekeySectionProps) {
+  const [currentKey, setCurrentKey] = useState('')
+  const [newKey, setNewKey] = useState('')
+
+  const handleRekey = (event: FormEvent) => {
+    event.preventDefault()
+    if (!currentKey || !newKey) return
+    props.onRekey(currentKey, newKey)
+  }
+
   return (
-    <Section
-      title="Recent backups"
-      action={
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="outline"
-                size="icon"
-                aria-label="Refresh backups"
-                disabled={props.loading}
-                onClick={() => send(BackupsEvents.RefreshList())}
-              >
-                <RefreshCw />
-              </Button>
-            }
+    <Section title="Rotate Encryption Key">
+      <form
+        className="flex flex-col gap-1 rounded-2xl border border-border bg-card px-4 py-3 shadow-xs"
+        onSubmit={handleRekey}
+      >
+        <FieldRow id="rekey-current" label="Current key">
+          <Input
+            id="rekey-current"
+            type="password"
+            placeholder="Current encryption key"
+            value={currentKey}
+            onChange={e => setCurrentKey(e.target.value)}
           />
-          <TooltipContent>{props.loading ? 'Refreshing…' : 'Refresh backups'}</TooltipContent>
-        </Tooltip>
-      }
-    >
-      {props.error !== null ? (
-        <p className="text-xs text-destructive">{props.error}</p>
-      ) : !props.loaded ? (
-        <EmptyLine>Loading…</EmptyLine>
-      ) : props.backups.length === 0 ? (
-        <EmptyLine>No backups yet.</EmptyLine>
-      ) : (
-        <ul className="flex flex-col divide-y">
-          {props.backups.map(entry => (
-            <BackupRow key={entry.key} entry={entry} />
-          ))}
-        </ul>
-      )}
+        </FieldRow>
+        <FieldRow id="rekey-new" label="New key">
+          <div className="flex gap-2">
+            <Input
+              id="rekey-new"
+              className="font-mono"
+              placeholder="New encryption key"
+              value={newKey}
+              onChange={e => setNewKey(e.target.value)}
+            />
+            <Button type="button" variant="outline" onClick={() => setNewKey(generateKey())}>
+              <RefreshCw data-icon="inline-start" className="size-3.5" />
+              Generate
+            </Button>
+          </div>
+        </FieldRow>
+        <div className="mt-3">
+          <Button type="submit" disabled={props.working || !currentKey || !newKey}>
+            <KeyRound data-icon="inline-start" />
+            {props.working ? 'Rekeying…' : 'Rekey Database'}
+          </Button>
+        </div>
+      </form>
     </Section>
   )
 }
 
-interface BackupRowProps {
-  readonly entry: BackupEntry
+interface PasswordSectionProps {
+  readonly working: boolean
+  readonly onSubmit: (currentPassword: string, newPassword: string) => void
 }
 
-function BackupRow(props: BackupRowProps) {
+function PasswordSection(props: PasswordSectionProps) {
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+
+  const handlePasswordChange = (event: FormEvent) => {
+    event.preventDefault()
+    if (!currentPassword || !newPassword) return
+    props.onSubmit(currentPassword, newPassword)
+  }
+
   return (
-    <li className="flex items-center gap-3 px-1 py-2.5">
-      <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-        {props.entry.key}
-      </span>
-      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-        {formatBytes(props.entry.size)}
-      </span>
-      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-        {formatBackupIso(props.entry.lastModified)}
-      </span>
-    </li>
+    <Section title="Dashboard Password">
+      <form
+        className="flex flex-col gap-1 rounded-2xl border border-border bg-card px-4 py-3 shadow-xs"
+        onSubmit={handlePasswordChange}
+      >
+        <FieldRow id="pw-current" label="Current password">
+          <Input
+            id="pw-current"
+            type="password"
+            placeholder="Current password"
+            value={currentPassword}
+            onChange={e => setCurrentPassword(e.target.value)}
+          />
+        </FieldRow>
+        <FieldRow id="pw-new" label="New password">
+          <Input
+            id="pw-new"
+            type="password"
+            placeholder="New password"
+            value={newPassword}
+            onChange={e => setNewPassword(e.target.value)}
+          />
+        </FieldRow>
+        <div className="mt-3">
+          <Button
+            type="submit"
+            variant="outline"
+            disabled={props.working || !currentPassword || !newPassword}
+          >
+            {props.working ? 'Updating…' : 'Update Password'}
+          </Button>
+        </div>
+      </form>
+    </Section>
   )
 }

@@ -1,18 +1,18 @@
 import type { ApiError } from '@blob-1/client/api'
 import { Cause, Option } from 'effect'
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
 
 import { Button } from '~/components/ui/button'
+import { ToolbarTarget, PanelToolbar } from './PanelToolbar'
 import { cn } from '~/lib/utils'
 
 export const focusRingClassName =
   'outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring/40'
 
-export const panelClassName =
-  'flex min-h-0 flex-1 bg-background md:relative md:z-10 md:overflow-hidden md:rounded-l-2xl md:shadow-[0_1px_4px_rgb(0_0_0/0.06),0_8px_28px_rgb(0_0_0/0.10)]'
+export const panelClassName = 'flex min-w-0 min-h-0 flex-1 bg-background'
 
 export const scrollClassName =
-  'min-w-0 flex-1 px-5 pb-[max(2.5rem,env(safe-area-inset-bottom))] md:flex md:min-h-0 md:flex-col md:overflow-y-auto md:pt-4 md:pb-10 md:px-8'
+  'min-w-0 flex-1 px-5 pb-[max(2.5rem,env(safe-area-inset-bottom))] flex min-h-0 flex-col overflow-y-auto pt-4 md:pb-10 md:px-6'
 
 /** Content column widths: forms by default, `wide` for lists, `full` for dense lists. */
 export type ColumnWidth = 'form' | 'wide' | 'full'
@@ -29,33 +29,24 @@ export const tableRowHoverClassName = 'transition-colors hover:bg-border/40'
 interface PageProps {
   readonly title: string
   readonly actions?: ReactNode
-  /** Puts the actions on their own full-width row on mobile. */
-  readonly wideActions?: boolean
   readonly width?: ColumnWidth
   readonly children: ReactNode
 }
 
-/** The content panel: a fixed title row with actions above a scrolling body. */
 export function Page(props: PageProps) {
+  const scope = useContext(ToolbarTarget)
   const columnWidth = columnClassName[props.width ?? 'form']
   return (
     <div className={cn(panelClassName, 'flex-col')}>
-      <div className="shrink-0 px-5 pt-5 pb-4 md:px-8 md:py-4">
-        <div className="flex w-full flex-wrap items-center gap-x-4 gap-y-3">
+      {scope ? (
+        <PanelToolbar>{props.actions}</PanelToolbar>
+      ) : (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 pt-5 pb-4">
           <h1 className="mr-auto text-lg font-semibold tracking-tight">{props.title}</h1>
-          {props.actions === undefined || props.actions === null ? null : (
-            <div
-              className={cn(
-                'flex flex-wrap items-center gap-2',
-                props.wideActions === true ? 'w-full md:ml-auto md:w-auto' : 'ml-auto',
-              )}
-            >
-              {props.actions}
-            </div>
-          )}
+          {props.actions}
         </div>
-      </div>
-      <div className={cn(scrollClassName)}>
+      )}
+      <div className={cn(scrollClassName, props.actions && 'pt-2')}>
         <div className={cn('flex w-full flex-col md:flex-1', columnWidth)}>{props.children}</div>
       </div>
     </div>

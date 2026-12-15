@@ -1,7 +1,7 @@
-import { createFileRoute } from '@tanstack/react-router'
-
-import { ProvidersPage } from '~/features/providers/ProvidersPage'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/settings/providers')({
-  component: ProvidersPage,
+  beforeLoad: () => {
+    throw redirect({ to: '/', search: { open: 'Providers' }, replace: true })
+  },
 })

@@ -1,0 +1,110 @@
+import { AutomationStoreLive, discardDisabledInbox } from './automation.ts'
+import { BackupStoreLive } from './backup.ts'
+import { ExtensionStoreLive } from './extensions.ts'
+import { ModelStoreLive } from './llm.ts'
+import { McpStoreLive } from './mcp.ts'
+import { MessengerStoreLive } from './messenger.ts'
+import { SecretStoreLive } from './secrets.ts'
+import { WorkspaceStoreLive } from './workspace.ts'
+import { SkillStoreLive } from './skills.ts'
+import { SessionStore } from '../sessions.ts'
+import { MemoryStore } from '../memory.ts'
+import { memoryStore } from './memory.ts'
+import { sessionStore } from './sessions.ts'
+import { Effect, Layer } from 'effect'
+import ddl from './schema.sql' with { type: 'text' }
+import { SqliteClient } from '@effect/sql-sqlite-bun'
+import { SqlClient } from 'effect/sql'
+
+const migrateExtensions = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql`alter table workers rename to extensions`
+  yield* sql`alter table worker_kv rename to extension_kv`
+  yield* sql`alter table extension_kv rename column worker_id to extension_id`
+  yield* sql`update extensions set args=replace(args, '"/examples/reference-worker/worker.mjs"', '"/examples/reference-extension/extension.mjs"') where kind='local'`
+  yield* sql`update pending_events set source='extension:' || substr(source,8) where source glob 'worker:*'`
+  yield* sql`update inbox_pending set messenger='extension:' || substr(messenger,8) where messenger glob 'worker:*'`
+  yield* sql`update inbox_batches set messenger='extension:' || substr(messenger,8) where messenger glob 'worker:*'`
+  yield* sql`update bot_skill_modes set name='extension-dev' where name='worker-dev'`
+})
+
+const upgrade = Effect.fn('Database.upgrade')(function* (tables: Set<string>) {
+  const sql = yield* SqlClient.SqlClient
+  if (tables.has('identity')) {
+    yield* sql`insert or ignore into instructions(id,text) select id,text from identity`
+    yield* sql`drop table identity`
+  }
+  if (tables.has('home')) {
+    yield* sql`insert or ignore into homes(messenger,target) select messenger,target from home where id=1`
+    yield* sql`delete from home`
+  }
+  if (!tables.has('model_enabled')) {
+    yield* sql`insert or ignore into model_enabled(provider,model)
+ select refs.provider,refs.model from (
+ select default_provider provider,default_model model from settings
+ union select compaction_provider,compaction_model from settings
+ union select default_provider,default_model from bot_models
+ union select compaction_provider,compaction_model from bot_models
+ union select utility_provider,utility_model from bot_models
+ union select decision_provider,decision_model from bot_models
+ ) refs join models m on m.provider=refs.provider and m.id=refs.model`
+  }
+  const columns = new Set(
+    (yield* sql<{ name: string }>`pragma table_info(extensions)`).map(c => c.name),
+  )
+  if (!columns.has('origin'))
+    yield* sql`alter table extensions add column origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('builtin', 'agent'))`
+  if (!columns.has('builtin_hash')) yield* sql`alter table extensions add column builtin_hash TEXT`
+})
+export const init = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql`pragma foreign_keys=on`
+  yield* sql`pragma synchronous=normal`
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const tables = new Set(
+        (yield* sql<{ name: string }>`select name from sqlite_schema where type='table'`).map(
+          r => r.name,
+        ),
+      )
+      if (tables.has('workers')) yield* migrateExtensions
+      const [existing] = yield* sql<{
+        sql: string
+      }>`select sql from sqlite_schema where name='extensions' and type='table'`
+      const rebuild = existing && !existing.sql.includes("'ui'")
+      if (rebuild) {
+        yield* sql`alter table extension_kv rename to previous_extension_kv`
+        yield* sql`alter table extensions rename to previous_extensions`
+      }
+      for (const statement of ddl
+        .split(';')
+        .map(s => s.trim())
+        .filter(Boolean))
+        yield* sql.unsafe(statement)
+      if (rebuild) {
+        yield* sql`insert into extensions(id,name,kind,command,args,cwd,token_hash,enabled,auto_restart,http_enabled,allowed_secrets,last_seen,created_at) select id,name,kind,command,args,cwd,token_hash,enabled,auto_restart,http_enabled,allowed_secrets,last_seen,created_at from previous_extensions`
+        yield* sql`insert into extension_kv select extension_id,key,value,updated_at from previous_extension_kv`
+        yield* sql`drop table previous_extension_kv`
+        yield* sql`drop table previous_extensions`
+      }
+      yield* upgrade(tables)
+      yield* discardDisabledInbox
+    }),
+  )
+})
+
+export const sqliteLayer = (directory: string) =>
+  Layer.mergeAll(
+    Layer.effect(SessionStore, sessionStore),
+    Layer.effect(MemoryStore, memoryStore),
+    Layer.effectDiscard(init),
+    AutomationStoreLive,
+    BackupStoreLive,
+    ExtensionStoreLive,
+    ModelStoreLive,
+    McpStoreLive,
+    MessengerStoreLive,
+    SecretStoreLive,
+    SkillStoreLive,
+    WorkspaceStoreLive,
+  ).pipe(Layer.provideMerge(SqliteClient.layer({ filename: directory + '/agent.db' })))

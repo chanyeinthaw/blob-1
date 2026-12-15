@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Discord</title>
+    <style>
+      .toolbar {
+        padding-left: 16px;
+      }
+      #status {
+        font-size: 12px;
+      }
+      .person {
+        flex: 1;
+        min-width: 0;
+      }
+      .person .mono {
+        color: var(--muted-foreground);
+      }
+      .field .list {
+        margin-bottom: 8px;
+      }
+      .field .list > li {
+        min-height: 44px;
+        padding: 6px 8px;
+      }
+      [role='option'] .mono {
+        margin-left: auto;
+        color: var(--muted-foreground);
+      }
+      #error {
+        margin-bottom: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="toolbar">
+      <div id="status" class="row grow muted" role="status">
+        <span id="dot" class="dot"></span><span id="status-text">Loading…</span>
+      </div>
+      <button id="refresh" class="ghost icon sm" type="button" aria-label="Refresh">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+          <path d="M21 3v5h-5" />
+          <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+          <path d="M8 16H3v5" />
+        </svg>
+      </button>
+    </div>
+
+    <main class="page">
+      <p id="error" class="error" role="alert"></p>
+
+      <div class="field">
+        <label for="owner-input">Your account</label>
+        <div>
+          <ul id="owner-view" class="list"></ul>
+          <form id="owner-form" class="row">
+            <div class="combobox grow">
+              <input id="owner-input" placeholder="Search members or paste a user ID" />
+              <div class="popover" role="listbox" aria-label="Members" hidden></div>
+            </div>
+            <button id="owner-save" class="primary" type="submit" disabled>Save</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="home-input">Home</label>
+        <form id="home-form" class="row">
+          <div class="combobox grow">
+            <input id="home-input" placeholder="Search servers and channels" />
+            <div class="popover" role="listbox" aria-label="Home destination" hidden></div>
+          </div>
+          <button id="home-save" class="primary" type="submit" disabled>Save</button>
+        </form>
+      </div>
+
+      <div class="field">
+        <label for="allow-input">Allowed users</label>
+        <div>
+          <ul id="allowlist" class="list"></ul>
+          <form id="allow-form" class="row">
+            <div class="combobox grow">
+              <input id="allow-input" placeholder="Search members or paste a user ID" />
+              <div class="popover" role="listbox" aria-label="Members" hidden></div>
+            </div>
+            <button id="allow-save" class="primary" type="submit" disabled>Add</button>
+          </form>
+        </div>
+      </div>
+    </main>
+
+    <script>
+      const $ = id => document.getElementById(id)
+      const userId = /^[0-9]{15,22}$/
+      const state = { status: null, busy: false }
+
+      function combobox(input, { freeform, onChange }) {
+        const menu = input.nextElementSibling
+        const prefix = input.id + '-option-'
+        let items = []
+        let visible = []
+        let active = -1
+        let value = null
+        menu.id = input.id + '-list'
+        input.setAttribute('role', 'combobox')
+        input.setAttribute('aria-controls', menu.id)
+        input.setAttribute('aria-autocomplete', 'list')
+        input.setAttribute('aria-expanded', 'false')
+        input.autocomplete = 'off'
+
+        const text = c => (c.group ? c.group + ' / ' : '') + c.label
+        const sync = () => {
+          const choice = items.find(c => c.value === value)
+          input.value = choice ? text(choice) : (value ?? '')
+        }
+        const set = next => {
+          value = next
+          onChange()
+        }
+        function close() {
+          menu.hidden = true
+          input.setAttribute('aria-expanded', 'false')
+          input.removeAttribute('aria-activedescendant')
+          sync()
+        }
+        function highlight(index) {
+          menu.querySelector('.active')?.classList.remove('active')
+          active = index
+          const el = $(prefix + index)
+          if (!el) return input.removeAttribute('aria-activedescendant')
+          el.classList.add('active')
+          input.setAttribute('aria-activedescendant', el.id)
+          el.scrollIntoView({ block: 'nearest' })
+        }
+        function choose(next) {
+          set(next)
+          close()
+        }
+        function open(query = '') {
+          const term = query.trim().toLowerCase()
+          visible = items.filter(c =>
+            [c.group, c.label, c.sub, c.value].join(' ').toLowerCase().includes(term),
+          )
+          menu.replaceChildren()
+          menu.hidden = false
+          input.setAttribute('aria-expanded', 'true')
+          let parent = menu
+          let group
+          visible.forEach((choice, i) => {
+            if (choice.group !== group) {
+              group = choice.group
+              parent = document.createElement('div')
+              parent.setAttribute('role', 'group')
+              parent.setAttribute('aria-label', group)
+              const heading = document.createElement('div')
+              heading.className = 'group-label'
+              heading.textContent = group
+              parent.append(heading)
+              menu.append(parent)
+            }
+            const el = document.createElement('div')
+            el.id = prefix + i
+            el.setAttribute('role', 'option')
+            el.setAttribute('aria-selected', String(choice.value === value))
+            const label = document.createElement('span')
+            label.textContent = choice.label
+            el.append(label)
+            if (choice.sub) {
+              const sub = document.createElement('span')
+              sub.className = 'mono'
+              sub.textContent = choice.sub
+              el.append(sub)
+            }
+            el.onpointermove = () => {
+              if (active !== i) highlight(i)
+            }
+            el.onclick = () => choose(choice.value)
+            parent.append(el)
+          })
+          if (!visible.length) {
+            const empty = document.createElement('div')
+            empty.className = 'empty'
+            empty.textContent =
+              freeform && userId.test(query.trim()) ? 'Press Enter to use this ID' : 'No matches'
+            menu.append(empty)
+          }
+          highlight(term ? (visible.length ? 0 : -1) : visible.findIndex(c => c.value === value))
+        }
+        const typed = () => {
+          const id = input.value.trim()
+          return freeform && userId.test(id) ? id : null
+        }
+
+        menu.onmousedown = e => e.preventDefault()
+        input.onclick = () => {
+          if (!menu.hidden) return
+          input.select()
+          open()
+        }
+        input.oninput = () => open(input.value)
+        input.onblur = () => {
+          const id = typed()
+          if (id && !items.some(c => c.value === id)) set(id)
+          close()
+        }
+        input.onkeydown = e => {
+          if (e.key === 'Escape' && !menu.hidden) {
+            e.preventDefault()
+            close()
+          } else if (e.key === 'Enter' && !menu.hidden) {
+            e.preventDefault()
+            if (visible[active]) choose(visible[active].value)
+            else if (typed()) choose(typed())
+          } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault()
+            if (menu.hidden) open()
+            else if (visible.length)
+              highlight(
+                (active + (e.key === 'ArrowDown' ? 1 : -1) + visible.length) % visible.length,
+              )
+          }
+        }
+        return {
+          get value() {
+            return value
+          },
+          update(next, reset) {
+            items = next
+            if (reset !== undefined) value = reset
+            input.disabled = state.busy
+            if (menu.hidden) sync()
+          },
+        }
+      }
+
+      const personChoice = p => ({
+        value: p.id,
+        label: p.name + (p.bot ? ' · Bot' : ''),
+        sub: '@' + p.username,
+      })
+      const owner = combobox($('owner-input'), { freeform: true, onChange: syncButtons })
+      const allow = combobox($('allow-input'), { freeform: true, onChange: syncButtons })
+      const home = combobox($('home-input'), { onChange: syncButtons })
+
+      function syncButtons() {
+        const s = state.status
+        $('owner-save').disabled = state.busy || !owner.value || owner.value === s?.ownerUserId
+        $('allow-save').disabled =
+          state.busy || !allow.value || !!s?.allowedUserIds.includes(allow.value)
+        $('home-save').disabled = state.busy || home.value === s?.home
+      }
+
+      function personItem(id, map, action, label) {
+        const p = map.get(id)
+        const li = document.createElement('li')
+        const info = document.createElement('div')
+        info.className = 'person'
+        const name = document.createElement('div')
+        name.textContent = p ? p.name + (p.bot ? ' · Bot' : '') : id
+        const sub = document.createElement('div')
+        sub.className = 'mono'
+        sub.textContent = p ? '@' + p.username + ' · ' + id : ''
+        info.append(name, sub)
+        const remove = document.createElement('button')
+        remove.type = 'button'
+        remove.className = 'ghost sm'
+        remove.textContent = label
+        remove.disabled = state.busy
+        remove.onclick = action
+        li.append(info, remove)
+        return li
+      }
+
+      function statusText(s) {
+        if (s.connection === 'online') {
+          const count = s.guilds.length
+          return (
+            'Online · ' +
+            (s.botName || 'Bot') +
+            ' · ' +
+            count +
+            ' server' +
+            (count === 1 ? '' : 's')
+          )
+        }
+        if (s.connection === 'connecting') return 'Connecting…'
+        if (s.connection === 'error') return s.error || 'Connection error'
+        if (!s.tokenReady)
+          return s.unauthorizedSecrets.length
+            ? 'Authorize DISCORD_BOT_TOKEN in Extensions'
+            : 'Add DISCORD_BOT_TOKEN in Secrets'
+        return 'Offline'
+      }
+
+      function render(reset = false) {
+        const s = state.status
+        if (!s) return
+        $('dot').className =
+          'dot ' + ({ online: 'ok', connecting: 'warn', error: 'bad' }[s.connection] ?? '')
+        $('status-text').textContent = statusText(s)
+        $('refresh').disabled = state.busy
+
+        const map = new Map((s.people ?? []).map(p => [p.id, p]))
+        const ids = s.allowedUserIds ?? []
+
+        $('owner-view').replaceChildren(
+          ...(s.ownerUserId
+            ? [personItem(s.ownerUserId, map, () => saveOwner(null), 'Clear')]
+            : []),
+        )
+        $('owner-input').placeholder = s.ownerUserId
+          ? 'Change account'
+          : 'Search members or paste a user ID'
+        owner.update(
+          (s.people ?? []).filter(p => !p.bot).map(personChoice),
+          reset ? null : undefined,
+        )
+
+        const homeChoices = [{ value: null, label: 'Off' }]
+        if (s.ownerUserId) homeChoices.push({ value: 'dm', label: 'Direct message to you' })
+        for (const guild of s.guilds)
+          for (const c of s.channels
+            .filter(c => c.guildId === guild.id)
+            .sort((a, b) => a.name.localeCompare(b.name)))
+            homeChoices.push({ value: c.id, label: '#' + c.name, group: guild.name })
+        if (s.home && !homeChoices.some(c => c.value === s.home))
+          homeChoices.push({ value: s.home, label: 'Unavailable channel · ' + s.home })
+        home.update(homeChoices, reset ? s.home : undefined)
+
+        $('allowlist').replaceChildren(
+          ...ids.map(id =>
+            personItem(id, map, () => saveAllowlist(ids.filter(x => x !== id)), 'Remove'),
+          ),
+        )
+        allow.update(
+          (s.people ?? [])
+            .filter(p => !ids.includes(p.id) && p.id !== s.ownerUserId)
+            .map(personChoice),
+          reset ? null : undefined,
+        )
+        syncButtons()
+      }
+
+      async function load(refresh = false) {
+        try {
+          $('error').textContent = ''
+          const prev = state.status
+          state.status = await window.blob1.functions.call('discord', 'get_status', { refresh })
+          const s = state.status
+          render(
+            !prev ||
+              prev.home !== s.home ||
+              prev.ownerUserId !== s.ownerUserId ||
+              prev.allowedUserIds.join() !== s.allowedUserIds.join(),
+          )
+        } catch (err) {
+          $('error').textContent = err?.message || String(err)
+        }
+      }
+
+      async function save(name, args) {
+        state.busy = true
+        render()
+        try {
+          $('error').textContent = ''
+          await window.blob1.functions.call('discord', name, args)
+          await load(false)
+        } catch (err) {
+          $('error').textContent = err?.message || String(err)
+        } finally {
+          state.busy = false
+          render()
+        }
+      }
+      const saveOwner = ownerUserId => save('set_owner', { ownerUserId })
+      const saveAllowlist = allowedUserIds => save('set_allowlist', { allowedUserIds })
+
+      $('owner-form').onsubmit = e => {
+        e.preventDefault()
+        if (!$('owner-save').disabled) saveOwner(owner.value)
+      }
+      $('allow-form').onsubmit = e => {
+        e.preventDefault()
+        if (!$('allow-save').disabled)
+          saveAllowlist([...(state.status?.allowedUserIds ?? []), allow.value])
+      }
+      $('home-form').onsubmit = e => {
+        e.preventDefault()
+        if (!$('home-save').disabled) save('set_home', { home: home.value })
+      }
+      $('refresh').onclick = () => load(true)
+      window.blob1.onChange(() => load(false))
+      load(false)
+    </script>
+  </body>
+</html>

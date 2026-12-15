@@ -1,4 +1,5 @@
 import { Session } from '@blob-1/client/session'
+import type { AuthState } from '@blob-1/contracts'
 import { redirect } from '@tanstack/react-router'
 import { Effect } from 'effect'
 
@@ -14,42 +15,31 @@ export function clearSignedIn() {
   confirmedSignedIn = false
 }
 
-const sessionState = Effect.flatMap(Session, session => session.isSignedIn).pipe(
-  Effect.map(signedIn => (signedIn ? 'signedIn' : 'signedOut')),
-  Effect.orElseSucceed(() => 'unreachable' as const),
-  Effect.provide(sessionLayer),
-)
+export const fetchAuthState = (): Promise<AuthState | 'unreachable'> =>
+  Effect.runPromise(
+    Effect.flatMap(Session, session => session.state).pipe(
+      Effect.orElseSucceed(() => 'unreachable' as const),
+      Effect.provide(sessionLayer),
+    ),
+  )
 
-/**
- * Route guard: sends a signed-out browser to the sign-in screen. Once confirmed
- * signed in, subsequent settings tab switches return immediately without another
- * `/api/session` round-trip; `UnauthorizedRedirect` clears the cache on expiry.
- */
 export async function requireSession() {
   if (confirmedSignedIn) return
-  const state = await Effect.runPromise(sessionState)
-  if (state === 'signedIn') {
+  const state = await fetchAuthState()
+  if (state === 'authenticated') {
     confirmedSignedIn = true
-  } else if (state === 'signedOut') {
+  } else if (state !== 'unreachable') {
     throw redirect({ to: '/login', replace: true })
   }
 }
 
-/** Route guard: skips the sign-in screen for a signed-in browser. */
 export async function skipSignInWhenSignedIn() {
   if (confirmedSignedIn) {
-    throw redirect({
-      to: '/settings/bots/$botId/chat',
-      params: { botId: 'default' },
-      replace: true,
-    })
+    throw redirect({ to: '/', replace: true })
   }
-  if ((await Effect.runPromise(sessionState)) === 'signedIn') {
+  const state = await fetchAuthState()
+  if (state === 'authenticated') {
     confirmedSignedIn = true
-    throw redirect({
-      to: '/settings/bots/$botId/chat',
-      params: { botId: 'default' },
-      replace: true,
-    })
+    throw redirect({ to: '/', replace: true })
   }
 }

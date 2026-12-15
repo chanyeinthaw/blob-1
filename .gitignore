@@ -2,6 +2,8 @@
 :memory:*
 node_modules
 dist
+apps/server/builtins
 .vite-plus
 *.tsbuildinfo
 .vite-hooks/_
+/companions/browser/target

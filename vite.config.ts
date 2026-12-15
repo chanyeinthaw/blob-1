@@ -2,9 +2,9 @@ import { defineConfig } from 'vite-plus'
 
 const ignorePatterns = [
   'target/**',
-  'crates/**',
   'node_modules/**',
   '**/dist/**',
+  'apps/server/builtins/**',
   'pnpm-lock.yaml',
   '*.tsbuildinfo',
   '**/routeTree.gen.ts',
@@ -121,6 +121,47 @@ export default defineConfig({
         },
       ],
     },
+    overrides: [
+      {
+        files: [
+          'apps/server/**/*.ts',
+          'packages/{automation,backup,environment,extensions,harness,llm,mcp,memory,messenger,secrets,shared,skills,storage,workspace}/src/**/*.ts',
+        ],
+        rules: {
+          'no-restricted-imports': [
+            'error',
+            {
+              patterns: [
+                {
+                  group: [
+                    '**/apps/**',
+                    '**/packages/*/src/**',
+                    '@blob-1/*/src/**',
+                    '../../*/src/**',
+                    '../../../*/src/**',
+                    '@blob-1/server',
+                  ],
+                  message: 'Use public workspace package exports.',
+                },
+              ],
+            },
+          ],
+          'typescript/consistent-type-assertions': ['error', { assertionStyle: 'as' }],
+          'typescript/no-extraneous-class': 'error',
+          complexity: ['error', { max: 10 }],
+          'anti-slop/no-code-comments': 'error',
+          'anti-slop/no-return-type-annotations': 'error',
+          'effect-local/no-service-constructor-imports': 'error',
+          'effect-local/namespace-node-imports': 'error',
+          'effect-local/no-wall-clock-in-tests': 'error',
+          'effect-local/no-polling-loop-in-tests': 'error',
+          'effect-local/no-test-timeout-or-unreasoned-skip': 'error',
+          'effect-local/no-real-time-wait-in-tests': 'error',
+          'effect-local/prefer-effect-fn': 'error',
+          'effect-local/no-raw-mcp-registration': 'error',
+        },
+      },
+    ],
     options: { typeAware: false, typeCheck: false },
   },
 })

@@ -1,44 +1,107 @@
-import type { McpServer, RequestPayload } from '@blob-1/contracts'
+import type { McpServerStatus } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
-import { AtomMachine } from '@typeonce/effect-machine/reactivity'
-import { MachineState, useMachineResult } from '@typeonce/effect-machine-react'
-import { Option } from 'effect'
-import { AsyncResult } from 'effect/reactivity'
-import { ExternalLink, Link2, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react'
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { MachineState } from '@typeonce/effect-machine-react'
+import { ExternalLink, Link2, LogOut, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react'
+import { type FormEvent, useCallback, useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '~/components/ConfirmDialog'
 import {
-  Empty,
   EmptyLine,
   FieldError,
   FieldRow,
   Page,
   PageError,
-  Section,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
+import { ToolbarButton } from '~/components/layout/PanelToolbar'
 import { Button } from '~/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '~/components/ui/dialog'
 import { Input } from '~/components/ui/input'
 import { Switch } from '~/components/ui/switch'
+import { Textarea } from '~/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '~/components/ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
 import { MachineAtoms } from '~/lib/runtime'
 import { createPersistentMachineContext } from '~/lib/shellMachines'
-import { matchCached } from '~/lib/useBackgroundRefresh'
+import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
 
 import { McpEvents, type McpInput, McpMachine } from './mcpMachine'
 import { mcpPageAtom } from './mcpState'
 
-const McpOwner = createPersistentMachineContext('mcp', ({ input }: { input: McpInput }) =>
+const McpOwner = createPersistentMachineContext('mcp', ({ input }: { readonly input: McpInput }) =>
   MachineAtoms.make(McpMachine, input),
 )
 
-/** Server | Target | Status | On | actions, shared by the header and every row. */
-const gridClassName = 'sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_152px_48px_120px]'
+const gridClassName = '@2xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_148px_48px_124px]'
 
-/** The MCP settings page. */
+const toggleItemClassName =
+  'h-full rounded-full px-3 text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm'
+
+function mcpDotClass(status: string): string {
+  if (status === 'connected') return 'bg-ok'
+  if (status === 'error' || status === 'needs-login') return 'bg-destructive'
+  return 'bg-ring'
+}
+
+function mcpStatusLabel(server: McpServerStatus): string {
+  if (!server.enabled || server.status === 'disconnected') return 'Disabled'
+  if (server.status === 'connected') {
+    if (server.toolCount === undefined) return 'Connected'
+    return `Connected · ${server.toolCount} ${server.toolCount === 1 ? 'tool' : 'tools'}`
+  }
+  if (server.status === 'connecting') return 'Connecting…'
+  if (server.status === 'idle') return 'Standby'
+  if (server.status === 'needs-login') return 'Needs sign-in'
+  return 'Error'
+}
+
+function needsOauth(server: McpServerStatus): boolean {
+  return (
+    server.enabled &&
+    server.transport === 'http' &&
+    (server.status === 'needs-login' || (server.auth === 'oauth' && server.status !== 'connected'))
+  )
+}
+
+function parseKeyValues(raw: string, separator: '=' | ':'): Record<string, string> | null {
+  const result: Record<string, string> = {}
+  const lines = raw
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean)
+  for (const line of lines) {
+    const idx = line.indexOf(separator)
+    if (idx <= 0) return null
+    const key = line.slice(0, idx).trim()
+    const val = line.slice(idx + 1).trim()
+    if (!key) return null
+    result[key] = val
+  }
+  return result
+}
+
+interface ProbePollerProps {
+  readonly active: boolean
+  readonly onRefresh: () => void
+}
+
+function McpProbePoller(props: ProbePollerProps) {
+  const { active, onRefresh } = props
+  useEffect(() => {
+    if (!active) return
+    const timer = window.setInterval(onRefresh, 1500)
+    return () => window.clearInterval(timer)
+  }, [active, onRefresh])
+  return null
+}
+
 export function McpPage() {
   const result = useAtomValue(mcpPageAtom)
   const retry = useAtomRefresh(mcpPageAtom)
@@ -54,60 +117,22 @@ export function McpPage() {
       </Page>
     ),
     onSuccess: value => (
-      <McpOwner.Provider input={{ servers: value }}>
+      <McpOwner.Provider input={value}>
         <McpContent />
       </McpOwner.Provider>
     ),
   })
 }
 
-function McpProbeWatcher() {
-  const machine = McpOwner.useMachine()
-  const send = useAtomSet(machine.send)
-  return (
-    <MachineState machine={machine} path="">
-      {({ value }) => {
-        const hasProbing = value.servers.some(
-          server => server.enabled && (server.status === 'connecting' || server.status === 'idle'),
-        )
-        return <McpProbePoller active={hasProbing} onRefresh={() => send(McpEvents.Refresh())} />
-      }}
-    </MachineState>
-  )
-}
-
-function McpProbePoller(props: { readonly active: boolean; readonly onRefresh: () => void }) {
-  const { active, onRefresh } = props
-  useEffect(() => {
-    if (!active) return
-    const timer = window.setInterval(onRefresh, 1500)
-    return () => window.clearInterval(timer)
-  }, [active, onRefresh])
-  return null
-}
-
 function McpContent() {
   const machine = McpOwner.useMachine()
   const send = useAtomSet(machine.send)
+  const refresh = useCallback(() => send(McpEvents.Refresh()), [send])
+
   useEffect(() => {
-    send(McpEvents.Refresh())
-  }, [send])
-  const addButtonRef = useRef<HTMLButtonElement>(null)
-  const isAddClosed = AsyncResult.getOrElse(
-    useMachineResult(AtomMachine.matches(machine, 'Add.Closed')),
-    () => true,
-  )
-  const isRefreshing = AsyncResult.getOrElse(
-    useMachineResult(AtomMachine.matches(machine, 'Refresh.Working')),
-    () => false,
-  )
-  const wasAddClosed = useRef(isAddClosed)
-  useEffect(() => {
-    if (!wasAddClosed.current && isAddClosed) {
-      addButtonRef.current?.focus()
-    }
-    wasAddClosed.current = isAddClosed
-  }, [isAddClosed])
+    refresh()
+  }, [refresh])
+  useChangeRefresh('mcp', refresh)
 
   return (
     <Page
@@ -115,647 +140,383 @@ function McpContent() {
       width="wide"
       actions={
         <>
-          <span aria-live="polite" className="text-xs text-muted-foreground empty:sr-only">
-            {isRefreshing ? 'Refreshing…' : null}
-          </span>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="outline"
-                  size="icon"
-                  aria-label="Refresh servers"
-                  disabled={isRefreshing}
-                  onClick={() => send(McpEvents.Refresh())}
-                >
-                  <RefreshCw />
-                </Button>
-              }
-            />
-            <TooltipContent>{isRefreshing ? 'Refreshing…' : 'Refresh servers'}</TooltipContent>
-          </Tooltip>
-          <MachineState machine={machine} path="Add.Closed">
-            {() => (
-              <Button ref={addButtonRef} onClick={() => send(McpEvents.OpenAdd())}>
-                <Plus data-icon="inline-start" />
-                Add server
-              </Button>
-            )}
-          </MachineState>
+          <ToolbarButton
+            label="Refresh servers"
+            icon={RefreshCw}
+            onClick={() => send(McpEvents.Reconnect({}))}
+          />
+          <ToolbarButton label="Add server" icon={Plus} onClick={() => send(McpEvents.OpenAdd())} />
         </>
       }
     >
-      <MachineState machine={machine} path="Add.Closed" inactive={<AddSection />}>
-        {() => null}
+      <MachineState machine={machine} path="">
+        {({ value, states }) => {
+          const busy = states.Action.state.path !== 'Action.Idle'
+          const addState = states.Add.state
+          const addOpen = addState.path !== 'Add.Closed'
+          const addSaving = addState.path === 'Add.Submitting'
+          const addError = addState.path === 'Add.Open' ? addState.value.error : null
+          const hasProbing = value.servers.some(
+            server =>
+              server.enabled && (server.status === 'connecting' || server.status === 'idle'),
+          )
+
+          return (
+            <>
+              <McpProbePoller active={hasProbing} onRefresh={refresh} />
+              {value.servers.length === 0 ? (
+                <EmptyLine>No MCP servers yet.</EmptyLine>
+              ) : (
+                <div className="@container">
+                  <div
+                    className={cn(
+                      'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground @2xl:grid',
+                      gridClassName,
+                    )}
+                  >
+                    <span>Server</span>
+                    <span>Target</span>
+                    <span>Status</span>
+                    <span className="text-right">On</span>
+                    <span />
+                  </div>
+                  <ul className="flex flex-col divide-y">
+                    {value.servers.map(server => (
+                      <McpRow
+                        key={server.id}
+                        server={server}
+                        disabled={busy}
+                        onToggle={enabled => send(McpEvents.SetEnabled({ id: server.id, enabled }))}
+                        onReconnect={() => send(McpEvents.Reconnect({ id: server.id }))}
+                        onLogout={() => send(McpEvents.Logout({ id: server.id }))}
+                        onRemove={() => send(McpEvents.Remove({ id: server.id }))}
+                      />
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <AddMcpDialog
+                key={String(addOpen)}
+                open={addOpen}
+                saving={addSaving}
+                error={addError}
+                onClose={() => send(McpEvents.CloseAdd())}
+                onSubmit={draft => send(McpEvents.SubmitAdd({ draft }))}
+              />
+            </>
+          )
+        }}
       </MachineState>
-      <McpProbeWatcher />
-      <ServersList />
     </Page>
   )
 }
 
-function ServersList() {
-  const machine = McpOwner.useMachine()
-  return (
-    <MachineState machine={machine} path="">
-      {({ value, states }) =>
-        value.servers.length === 0 ? (
-          <Empty>No MCP servers configured yet.</Empty>
-        ) : (
-          <div>
-            <ServersHeader />
-            <ul className="flex flex-col divide-y">
-              {value.servers.map(server => {
-                const removeState = states.Remove.state
-                const loginState = states.Login.state
-                return (
-                  <ServerRow
-                    key={server.id}
-                    server={server}
-                    removing={removeState.path === 'Remove.Working'}
-                    loggingIn={loginState.path === 'Login.Working'}
-                    loggingInThis={
-                      loginState.path === 'Login.Working' && loginState.value.id === server.id
-                    }
-                  />
-                )
-              })}
-            </ul>
-          </div>
-        )
-      }
-    </MachineState>
-  )
+interface McpRowProps {
+  readonly server: McpServerStatus
+  readonly disabled: boolean
+  readonly onToggle: (enabled: boolean) => void
+  readonly onReconnect: () => void
+  readonly onLogout: () => void
+  readonly onRemove: () => void
 }
 
-function ServersHeader() {
-  return (
-    <div
-      className={cn(
-        'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground sm:grid',
-        gridClassName,
-      )}
-    >
-      <span>Server</span>
-      <span>Target</span>
-      <span>Status</span>
-      <span className="text-right">On</span>
-      <span />
-    </div>
-  )
-}
-
-interface ChipProps {
-  readonly className?: string
-  readonly children: ReactNode
-}
-
-function Chip(props: ChipProps) {
-  return (
-    <span
-      className={cn(
-        'inline-flex items-center gap-1.5 rounded-full bg-muted px-2 py-px text-xs font-medium',
-        props.className,
-      )}
-    >
-      {props.children}
-    </span>
-  )
-}
-
-function statusBadge(server: McpServer) {
-  if (!server.enabled || server.status === 'disconnected') {
-    return <Chip className="text-muted-foreground">Disabled</Chip>
-  }
-  switch (server.status) {
-    case 'connected':
-      return (
-        <Chip className="text-foreground">
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-ok" />
-          {server.toolCount === undefined
-            ? 'Connected'
-            : `Connected · ${server.toolCount} ${server.toolCount === 1 ? 'tool' : 'tools'}`}
-        </Chip>
-      )
-    case 'connecting':
-      return <Chip className="text-muted-foreground">Connecting…</Chip>
-    case 'idle':
-      return <Chip className="text-muted-foreground">Standby</Chip>
-    case 'needs-login':
-      return <Chip className="text-destructive">Needs sign-in</Chip>
-    case 'error':
-      return <Chip className="text-destructive">Error</Chip>
-  }
-}
-
-const serverDetail = (server: McpServer): string =>
-  server.transport === 'stdio'
-    ? [server.command, ...(server.args ?? [])].join(' ')
-    : (server.url ?? '')
-
-const needsOauth = (server: McpServer): boolean =>
-  server.enabled &&
-  server.transport === 'http' &&
-  (server.status === 'needs-login' || (server.auth === 'oauth' && server.status !== 'connected'))
-
-interface ServerRowProps {
-  readonly server: McpServer
-  readonly removing: boolean
-  readonly loggingIn: boolean
-  readonly loggingInThis: boolean
-}
-
-function ServerRow(props: ServerRowProps) {
-  const machine = McpOwner.useMachine()
-  const send = useAtomSet(machine.send)
-  const { server, removing, loggingIn, loggingInThis } = props
-  const switchId = `mcp-enabled-${encodeURIComponent(server.id)}`
+function McpRow(props: McpRowProps) {
+  const { server } = props
+  const target = server.url ?? `${server.command ?? ''} ${(server.args ?? []).join(' ')}`.trim()
   return (
     <li
       className={cn(
-        'group grid grid-cols-1 items-center gap-x-3 gap-y-2.5 px-1 py-3 sm:min-h-12 sm:gap-y-1.5 sm:px-2 sm:py-2',
-        tableRowHoverClassName,
+        'grid grid-cols-1 items-center gap-x-3 gap-y-2 px-2 py-2.5 @2xl:min-h-12 @2xl:py-2',
         gridClassName,
+        tableRowHoverClassName,
       )}
     >
-      <div className="flex min-w-0 items-center">
-        <span className="min-w-0 break-words text-sm font-medium text-foreground [overflow-wrap:anywhere] sm:truncate">
-          {server.id}
-        </span>
+      <div className="flex min-w-0 items-center gap-2">
+        {server.transport === 'http' ? (
+          <Link2 className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          <Terminal className="size-3.5 shrink-0 text-muted-foreground" />
+        )}
+        <span className="truncate font-mono text-sm font-medium text-foreground">{server.id}</span>
       </div>
-      <div className="flex flex-wrap items-start gap-x-3 gap-y-2 sm:contents">
-        <ServerTarget server={server} />
-        <div className="flex min-w-0 items-center">{statusBadge(server)}</div>
-        <div className="flex h-10 shrink-0 items-center justify-end gap-1.5 sm:h-auto sm:gap-2">
-          <label
-            htmlFor={switchId}
-            className="cursor-pointer text-xs font-medium text-muted-foreground sm:hidden"
-          >
-            Enabled
-          </label>
-          <Switch
-            id={switchId}
-            aria-label={`Enable ${server.id}`}
-            checked={server.enabled}
-            onCheckedChange={enabled => send(McpEvents.SetEnabled({ id: server.id, enabled }))}
-          />
-        </div>
-        <div className="flex shrink-0 items-center justify-end gap-1">
-          {needsOauth(server) ? (
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={loggingIn}
-              onClick={() => send(McpEvents.Login({ id: server.id }))}
-            >
-              {loggingInThis ? 'Signing in…' : 'Sign in'}
-              {loggingInThis ? null : <ExternalLink data-icon="inline-end" className="size-3.5" />}
-            </Button>
-          ) : null}
-          <ConfirmDialog
-            tooltip="Remove server"
-            trigger={
+      <div className="min-w-0">
+        <p className="truncate font-mono text-xs text-muted-foreground">{target}</p>
+        {server.error ? (
+          <p role="alert" className="mt-0.5 truncate text-xs text-destructive">
+            {server.error}
+          </p>
+        ) : null}
+      </div>
+      <div className="flex min-w-0 items-center gap-1.5 text-xs">
+        <span
+          aria-hidden="true"
+          className={cn(
+            'size-1.5 shrink-0 rounded-full',
+            server.enabled ? mcpDotClass(server.status) : 'bg-ring',
+          )}
+        />
+        <span className="truncate text-muted-foreground">{mcpStatusLabel(server)}</span>
+      </div>
+      <div className="flex @2xl:justify-end">
+        <Switch
+          aria-label={`Enable ${server.id}`}
+          checked={server.enabled}
+          disabled={props.disabled}
+          onCheckedChange={props.onToggle}
+        />
+      </div>
+      <div className="flex items-center justify-end gap-1">
+        {needsOauth(server) ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Sign in to ${server.id}`}
+                  onClick={() => {
+                    window.location.href = `/api/mcp/login?server=${encodeURIComponent(server.id)}`
+                  }}
+                >
+                  <ExternalLink />
+                </Button>
+              }
+            />
+            <TooltipContent>OAuth login</TooltipContent>
+          </Tooltip>
+        ) : server.transport === 'http' &&
+          server.auth === 'oauth' &&
+          server.status === 'connected' ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Clear OAuth token for ${server.id}`}
+                  disabled={props.disabled}
+                  onClick={props.onLogout}
+                >
+                  <LogOut />
+                </Button>
+              }
+            />
+            <TooltipContent>Sign out</TooltipContent>
+          </Tooltip>
+        ) : null}
+        <Tooltip>
+          <TooltipTrigger
+            render={
               <Button
                 variant="ghost"
                 size="icon-xs"
-                aria-label={`Remove ${server.id}`}
-                className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                disabled={removing}
+                aria-label={`Reconnect ${server.id}`}
+                disabled={props.disabled}
+                onClick={props.onReconnect}
               >
-                <Trash2 />
+                <RefreshCw />
               </Button>
             }
-            title="Remove MCP server?"
-            detail={server.id}
-            confirmLabel="Remove"
-            onConfirm={() => send(McpEvents.RemoveServer({ id: server.id }))}
           />
-        </div>
+          <TooltipContent>Reconnect</TooltipContent>
+        </Tooltip>
+        <ConfirmDialog
+          tooltip="Remove server"
+          trigger={
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`Remove ${server.id}`}
+              disabled={props.disabled}
+              className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+            >
+              <Trash2 />
+            </Button>
+          }
+          title={`Remove ${server.id}?`}
+          detail="Its configuration and OAuth credentials will be deleted."
+          confirmLabel="Remove"
+          onConfirm={props.onRemove}
+        />
       </div>
     </li>
   )
 }
 
-interface ServerTargetProps {
-  readonly server: McpServer
+interface McpDraft {
+  id: string
+  transport: 'http' | 'stdio'
+  url?: string
+  headers?: Record<string, string>
+  command?: string
+  args?: ReadonlyArray<string>
+  env?: Record<string, string>
 }
 
-function ServerTarget(props: ServerTargetProps) {
-  const { server } = props
-  return (
-    <div className="w-full min-w-0">
-      <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-        <span className="shrink-0">
-          {server.transport === 'stdio' ? (
-            <Terminal className="size-3.5" />
-          ) : (
-            <Link2 className="size-3.5" />
-          )}
-        </span>
-        <span className="min-w-0 break-words font-mono text-xs select-text [overflow-wrap:anywhere] sm:truncate">
-          {serverDetail(server)}
-        </span>
-      </div>
-      {server.error === undefined ? null : (
-        <p
-          role="alert"
-          className="mt-1 break-words text-xs text-destructive [overflow-wrap:anywhere]"
-        >
-          {server.error}
-        </p>
-      )}
-    </div>
-  )
+interface AddMcpDialogProps {
+  readonly open: boolean
+  readonly saving: boolean
+  readonly error: string | null
+  readonly onClose: () => void
+  readonly onSubmit: (draft: McpDraft) => void
 }
 
-type AddKind = McpServer['transport']
-type AddField = 'id' | 'command' | 'env' | 'url' | 'headers'
-type FieldErrors = Partial<Record<AddField, string>>
+function AddMcpDialog(props: AddMcpDialogProps) {
+  const [id, setId] = useState('')
+  const [transport, setTransport] = useState<'http' | 'stdio'>('http')
+  const [url, setUrl] = useState('')
+  const [headersText, setHeadersText] = useState('')
+  const [command, setCommand] = useState('')
+  const [argsText, setArgsText] = useState('')
+  const [envText, setEnvText] = useState('')
+  const [localError, setLocalError] = useState<string | null>(null)
 
-const addKinds: ReadonlyArray<{ readonly kind: AddKind; readonly label: string }> = [
-  { kind: 'stdio', label: 'Stdio' },
-  { kind: 'http', label: 'HTTP' },
-]
+  const displayError = localError ?? props.error
 
-interface AddDraft {
-  readonly kind: AddKind
-  readonly id: string
-  readonly command: string
-  readonly args: string
-  readonly env: string
-  readonly url: string
-  readonly headers: string
-}
-
-const fieldElementIds = {
-  id: 'mcp-add-id',
-  command: 'mcp-add-command',
-  env: 'mcp-add-env',
-  url: 'mcp-add-url',
-  headers: 'mcp-add-headers',
-} satisfies Record<AddField, string>
-
-const MCP_ID = /^[a-z0-9-]+$/
-
-// Env entries are whitespace-separated `KEY=VALUE`; header entries are
-// `;`-separated `Name: value`, matching the CLI flag shapes. A header value
-// is literal; `${VAR}` in it reads that environment variable on the server.
-const parseEnv = (input: string): Record<string, string> | null => {
-  const env: Record<string, string> = {}
-  for (const entry of input.trim().split(/\s+/)) {
-    if (entry === '') continue
-    const index = entry.indexOf('=')
-    if (index < 1) return null
-    env[entry.slice(0, index)] = entry.slice(index + 1)
-  }
-  return env
-}
-
-const parseHeaders = (input: string): Record<string, string> | null => {
-  const headers: Record<string, string> = {}
-  for (const entry of input.split(';')) {
-    const trimmed = entry.trim()
-    if (trimmed === '') continue
-    const index = trimmed.indexOf(':')
-    if (index < 1) return null
-    headers[trimmed.slice(0, index).trim()] = trimmed.slice(index + 1).trim()
-  }
-  return headers
-}
-
-const validateDraft = (draft: AddDraft, existingIds: ReadonlyArray<string>) => {
-  const errors: Partial<Record<AddField, string>> = {}
-  const id = draft.id.trim()
-  if (!MCP_ID.test(id)) {
-    errors.id = 'Use lowercase letters, digits, and -.'
-  } else if (existingIds.includes(id)) {
-    errors.id = 'A server with this ID already exists.'
-  }
-  if (draft.kind === 'stdio') {
-    if (draft.command.trim() === '') {
-      errors.command = 'Required'
-    }
-    if (parseEnv(draft.env) === null) {
-      errors.env = 'Use KEY=VALUE pairs separated by spaces.'
-    }
-  } else {
-    if (!URL.canParse(draft.url.trim())) {
-      errors.url = 'Enter a valid URL.'
-    }
-    if (parseHeaders(draft.headers) === null) {
-      errors.headers = 'Use Name: value entries separated by ;.'
-    }
-  }
-  const order: ReadonlyArray<AddField> =
-    draft.kind === 'stdio' ? ['id', 'command', 'env'] : ['id', 'url', 'headers']
-  const firstField = order.find(field => errors[field] !== undefined) ?? null
-  return { errors, firstField }
-}
-
-const buildPayload = (draft: AddDraft): RequestPayload<'mcp.add'> => {
-  const id = draft.id.trim()
-  if (draft.kind === 'stdio') {
-    return {
-      id,
-      transport: 'stdio',
-      command: draft.command.trim(),
-      args: draft.args
-        .trim()
-        .split(/\s+/)
-        .filter(arg => arg !== ''),
-      env: parseEnv(draft.env) ?? {},
-    }
-  }
-  return {
-    id,
-    transport: 'http',
-    url: draft.url.trim(),
-    headers: parseHeaders(draft.headers) ?? {},
-  }
-}
-
-function AddSection() {
-  const machine = McpOwner.useMachine()
-  return (
-    <Section title="New server" className="mb-8 max-w-[720px]">
-      <MachineState machine={machine} path="">
-        {({ value }) => <AddForm existingIds={value.servers.map(server => server.id)} />}
-      </MachineState>
-    </Section>
-  )
-}
-
-const initialDraft: AddDraft = {
-  kind: 'stdio',
-  id: '',
-  command: '',
-  args: '',
-  env: '',
-  url: '',
-  headers: '',
-}
-
-interface AddFormProps {
-  readonly existingIds: ReadonlyArray<string>
-}
-
-interface TransportFieldsProps {
-  readonly draft: AddDraft
-  readonly errors: FieldErrors
-  readonly disabled: boolean
-  readonly onEditValidated: (field: AddField, value: string) => void
-  readonly onEditArgs: (value: string) => void
-}
-
-function StdioFields(props: TransportFieldsProps) {
-  return (
-    <>
-      <FieldRow id="mcp-add-command" label="Command">
-        <Input
-          id="mcp-add-command"
-          className="font-mono"
-          placeholder="npx"
-          value={props.draft.command}
-          disabled={props.disabled}
-          aria-invalid={props.errors.command !== undefined}
-          aria-describedby={
-            props.errors.command === undefined ? undefined : 'mcp-add-command-error'
-          }
-          onChange={event => props.onEditValidated('command', event.target.value)}
-        />
-        {props.errors.command === undefined ? null : (
-          <FieldError id="mcp-add-command-error">{props.errors.command}</FieldError>
-        )}
-      </FieldRow>
-      <FieldRow id="mcp-add-args" label="Arguments">
-        <Input
-          id="mcp-add-args"
-          className="font-mono"
-          placeholder="-y @modelcontextprotocol/server-filesystem /tmp"
-          value={props.draft.args}
-          disabled={props.disabled}
-          onChange={event => props.onEditArgs(event.target.value)}
-        />
-      </FieldRow>
-      <FieldRow id="mcp-add-env" label="Environment">
-        <Input
-          id="mcp-add-env"
-          className="font-mono"
-          placeholder="KEY=VALUE OTHER=VALUE"
-          value={props.draft.env}
-          disabled={props.disabled}
-          aria-invalid={props.errors.env !== undefined}
-          aria-describedby={props.errors.env === undefined ? undefined : 'mcp-add-env-error'}
-          onChange={event => props.onEditValidated('env', event.target.value)}
-        />
-        {props.errors.env === undefined ? null : (
-          <FieldError id="mcp-add-env-error">{props.errors.env}</FieldError>
-        )}
-      </FieldRow>
-    </>
-  )
-}
-
-function HttpFields(props: Omit<TransportFieldsProps, 'onEditArgs'>) {
-  return (
-    <>
-      <FieldRow id="mcp-add-url" label="URL">
-        <Input
-          id="mcp-add-url"
-          className="font-mono"
-          placeholder="https://mcp.example.com/mcp"
-          value={props.draft.url}
-          disabled={props.disabled}
-          aria-invalid={props.errors.url !== undefined}
-          aria-describedby={props.errors.url === undefined ? undefined : 'mcp-add-url-error'}
-          onChange={event => props.onEditValidated('url', event.target.value)}
-        />
-        {props.errors.url === undefined ? null : (
-          <FieldError id="mcp-add-url-error">{props.errors.url}</FieldError>
-        )}
-      </FieldRow>
-      <FieldRow id="mcp-add-headers" label="Headers">
-        <Input
-          id="mcp-add-headers"
-          type="password"
-          autoComplete="off"
-          className="font-mono"
-          placeholder="Authorization: Bearer ${API_TOKEN}; X-Team: blob"
-          value={props.draft.headers}
-          disabled={props.disabled}
-          aria-invalid={props.errors.headers !== undefined}
-          aria-describedby={
-            props.errors.headers === undefined ? undefined : 'mcp-add-headers-error'
-          }
-          onChange={event => props.onEditValidated('headers', event.target.value)}
-        />
-        {props.errors.headers === undefined ? null : (
-          <FieldError id="mcp-add-headers-error">{props.errors.headers}</FieldError>
-        )}
-      </FieldRow>
-    </>
-  )
-}
-
-function AddForm(props: AddFormProps) {
-  const machine = McpOwner.useMachine()
-  const send = useAtomSet(machine.send)
-  const idRef = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    idRef.current?.focus()
-  }, [])
-  const [draft, setDraft] = useState<AddDraft>(initialDraft)
-  const [errors, setErrors] = useState<FieldErrors>({})
-  const isSubmitting = AsyncResult.getOrElse(
-    useMachineResult(AtomMachine.matches(machine, 'Add.Submitting')),
-    () => false,
-  )
-  const serverError = Option.getOrNull(
-    AsyncResult.getOrElse(useMachineResult(AtomMachine.select(machine, 'Add.Editing')), () =>
-      Option.none(),
-    ),
-  )?.error
-
-  const clearServerError = () => {
-    if (serverError != null) send(McpEvents.ClearAddError())
-  }
-
-  const editValidatedField = (field: AddField, value: string) => {
-    setDraft(current => ({ ...current, [field]: value }))
-    setErrors(current => {
-      if (current[field] === undefined) return current
-      const next = { ...current }
-      delete next[field]
-      return next
-    })
-    clearServerError()
-  }
-
-  const submit = (event: FormEvent) => {
+  const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
-    const validation = validateDraft(draft, props.existingIds)
-    setErrors(validation.errors)
-    if (validation.firstField !== null) {
-      document.getElementById(fieldElementIds[validation.firstField])?.focus()
+    setLocalError(null)
+    if (transport === 'http') {
+      const draft: McpDraft = { id: id.trim(), transport: 'http', url: url.trim() }
+      if (headersText.trim()) {
+        const headers = parseKeyValues(headersText, ':')
+        if (headers === null) {
+          setLocalError('Headers must be one "Name: Value" per line.')
+          return
+        }
+        draft.headers = headers
+      }
+      props.onSubmit(draft)
       return
     }
-    send(McpEvents.SubmitAdd({ payload: buildPayload(draft) }))
+    const draft: McpDraft = { id: id.trim(), transport: 'stdio', command: command.trim() }
+    if (argsText.trim()) {
+      draft.args = argsText.trim().split(/\s+/)
+    }
+    if (envText.trim()) {
+      const env = parseKeyValues(envText, '=')
+      if (env === null) {
+        setLocalError('Env vars must be one "KEY=VALUE" per line.')
+        return
+      }
+      draft.env = env
+    }
+    props.onSubmit(draft)
   }
 
   return (
-    <form noValidate onSubmit={submit}>
-      <FieldRow labelId="mcp-add-kind-label" label="Transport">
-        <ToggleGroup
-          aria-labelledby="mcp-add-kind-label"
-          spacing={1}
-          disabled={isSubmitting}
-          value={[draft.kind]}
-          onValueChange={values => {
-            const next = addKinds.find(option => option.kind === values[0])?.kind
-            if (next === undefined) return
-            setDraft(current => ({ ...current, kind: next }))
-            setErrors(current => (current.id === undefined ? {} : { id: current.id }))
-            clearServerError()
-          }}
-          className="h-10 rounded-full bg-muted p-[3px] md:h-8"
-        >
-          {addKinds.map(option => (
-            <ToggleGroupItem
-              key={option.kind}
-              value={option.kind}
-              className="h-full rounded-full px-3 text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+    <Dialog open={props.open} onOpenChange={open => (!open ? props.onClose() : undefined)}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Add MCP server</DialogTitle>
+        </DialogHeader>
+        <form className="space-y-1" onSubmit={handleSubmit}>
+          <FieldRow id="mcp-id" label="ID">
+            <Input
+              id="mcp-id"
+              className="font-mono"
+              placeholder="linear"
+              value={id}
+              disabled={props.saving}
+              onChange={e => setId(e.target.value)}
+            />
+          </FieldRow>
+          <FieldRow labelId="mcp-transport-label" label="Transport">
+            <ToggleGroup
+              aria-labelledby="mcp-transport-label"
+              spacing={1}
+              value={[transport]}
+              disabled={props.saving}
+              onValueChange={values => {
+                const next = values[0]
+                if (next === 'http' || next === 'stdio') setTransport(next)
+              }}
+              className="h-9 rounded-full bg-muted p-[3px] md:h-8"
             >
-              {option.label}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      </FieldRow>
-      <FieldRow id="mcp-add-id" label="ID">
-        <Input
-          ref={idRef}
-          id="mcp-add-id"
-          className="font-mono"
-          placeholder="filesystem"
-          value={draft.id}
-          disabled={isSubmitting}
-          aria-invalid={errors.id !== undefined}
-          aria-describedby={errors.id === undefined ? undefined : 'mcp-add-id-error'}
-          onChange={event => editValidatedField('id', event.target.value)}
-        />
-        {errors.id === undefined ? null : (
-          <FieldError id="mcp-add-id-error">{errors.id}</FieldError>
-        )}
-      </FieldRow>
-      {draft.kind === 'stdio' ? (
-        <StdioFields
-          draft={draft}
-          errors={errors}
-          disabled={isSubmitting}
-          onEditValidated={editValidatedField}
-          onEditArgs={value => {
-            setDraft(current => ({ ...current, args: value }))
-            clearServerError()
-          }}
-        />
-      ) : (
-        <HttpFields
-          draft={draft}
-          errors={errors}
-          disabled={isSubmitting}
-          onEditValidated={editValidatedField}
-        />
-      )}
-      <div className="mt-3 flex flex-col items-start gap-2 md:pl-[120px]">
-        <AddButtons />
-        <AddError />
-      </div>
-    </form>
-  )
-}
-
-function AddButtons() {
-  const machine = McpOwner.useMachine()
-  const send = useAtomSet(machine.send)
-  return (
-    <div className="flex items-center gap-2">
-      <MachineState
-        machine={machine}
-        path="Add.Submitting"
-        inactive={
-          <>
-            <Button type="submit">Add server</Button>
-            <Button type="button" variant="secondary" onClick={() => send(McpEvents.CloseAdd())}>
+              <ToggleGroupItem value="http" className={toggleItemClassName}>
+                HTTP
+              </ToggleGroupItem>
+              <ToggleGroupItem value="stdio" className={toggleItemClassName}>
+                Stdio
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </FieldRow>
+          {transport === 'http' ? (
+            <>
+              <FieldRow id="mcp-url" label="URL">
+                <Input
+                  id="mcp-url"
+                  className="font-mono"
+                  placeholder="https://mcp.example.com/mcp"
+                  value={url}
+                  disabled={props.saving}
+                  onChange={e => setUrl(e.target.value)}
+                />
+              </FieldRow>
+              <FieldRow id="mcp-headers" label="Headers">
+                <Textarea
+                  id="mcp-headers"
+                  rows={2}
+                  className="font-mono text-xs"
+                  placeholder="Optional (Name: Value per line)"
+                  value={headersText}
+                  disabled={props.saving}
+                  onChange={e => setHeadersText(e.target.value)}
+                />
+              </FieldRow>
+            </>
+          ) : (
+            <>
+              <FieldRow id="mcp-cmd" label="Command">
+                <Input
+                  id="mcp-cmd"
+                  className="font-mono"
+                  placeholder="npx"
+                  value={command}
+                  disabled={props.saving}
+                  onChange={e => setCommand(e.target.value)}
+                />
+              </FieldRow>
+              <FieldRow id="mcp-args" label="Args">
+                <Input
+                  id="mcp-args"
+                  className="font-mono"
+                  placeholder="-y @modelcontextprotocol/server-..."
+                  value={argsText}
+                  disabled={props.saving}
+                  onChange={e => setArgsText(e.target.value)}
+                />
+              </FieldRow>
+              <FieldRow id="mcp-env" label="Env">
+                <Textarea
+                  id="mcp-env"
+                  rows={2}
+                  className="font-mono text-xs"
+                  placeholder="Optional (KEY=VALUE per line)"
+                  value={envText}
+                  disabled={props.saving}
+                  onChange={e => setEnvText(e.target.value)}
+                />
+              </FieldRow>
+            </>
+          )}
+          {displayError ? <FieldError>{displayError}</FieldError> : null}
+          <DialogFooter className="mt-4">
+            <Button type="button" variant="ghost" disabled={props.saving} onClick={props.onClose}>
               Cancel
             </Button>
-          </>
-        }
-      >
-        {() => (
-          <>
-            <Button type="submit" disabled>
-              Adding server…
+            <Button
+              type="submit"
+              disabled={
+                props.saving || !id.trim() || (transport === 'http' ? !url.trim() : !command.trim())
+              }
+            >
+              {props.saving ? 'Adding…' : 'Add'}
             </Button>
-            <Button type="button" variant="secondary" disabled>
-              Cancel
-            </Button>
-          </>
-        )}
-      </MachineState>
-    </div>
-  )
-}
-
-function AddError() {
-  const machine = McpOwner.useMachine()
-  return (
-    <MachineState machine={machine} path="Add.Editing">
-      {({ value }) =>
-        value.error === null ? null : (
-          <p role="alert" className="break-words text-sm text-destructive [overflow-wrap:anywhere]">
-            {value.error}
-          </p>
-        )
-      }
-    </MachineState>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }

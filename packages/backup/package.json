@@ -1,0 +1,25 @@
+{
+  "name": "@blob-1/backup",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/backups.ts",
+    "./restore": "./src/restore.ts",
+    "./snapshot": "./src/snapshot.ts"
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "dependencies": {
+    "@blob-1/contracts": "workspace:*",
+    "@blob-1/secrets": "workspace:*",
+    "@blob-1/shared": "workspace:*",
+    "@blob-1/storage": "workspace:*",
+    "@effect/platform-bun": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "catalog:",
+    "@types/bun": "catalog:"
+  }
+}

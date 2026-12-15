@@ -1,7 +1,7 @@
-import { createFileRoute } from '@tanstack/react-router'
-
-import { ModelsPage } from '~/features/models/ModelsPage'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/settings/models')({
-  component: ModelsPage,
+  beforeLoad: () => {
+    throw redirect({ to: '/', search: { open: 'ModelCatalog' }, replace: true })
+  },
 })

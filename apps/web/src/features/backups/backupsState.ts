@@ -3,5 +3,5 @@ import { Atom } from 'effect/reactivity'
 
 import { AppRuntime } from '~/lib/runtime'
 
-/** Loads and caches the backup configuration and status across tab switches. */
-export const backupsPageAtom = AppRuntime.atom(request('backup.get', {})).pipe(Atom.keepAlive)
+/** Loads and caches backup configuration and latest run status. */
+export const backupsPageAtom = AppRuntime.atom(request('backups.get', {})).pipe(Atom.keepAlive)

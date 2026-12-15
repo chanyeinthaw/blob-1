@@ -36,6 +36,7 @@ interface PickerProps {
   readonly disabled?: boolean
   readonly clearOnSelect?: boolean
   readonly clearOnEdit?: boolean
+  readonly required?: boolean
   readonly customOption?: (query: string) => PickerOption | null
   readonly emptyMessage?: (query: string) => string
   readonly onChange: (value: string) => void
@@ -137,6 +138,12 @@ export function Picker(props: PickerProps) {
       setInputValue(current => (current === prev.label ? resolvedLabel : current))
     }
   }, [props.value, resolvedLabel])
+
+  useEffect(() => {
+    if (props.required === undefined) return
+    const missing = !props.value && (props.required || inputValue !== '')
+    inputRef.current?.setCustomValidity(missing ? 'Choose an option from the list.' : '')
+  }, [props.required, props.value, inputValue])
 
   const emptyText = props.emptyMessage?.(inputValue) ?? 'No matches'
 

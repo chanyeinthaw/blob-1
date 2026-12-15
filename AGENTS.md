@@ -1,39 +1,33 @@
 # AGENTS.md
 
-## Feature map
+`apps/server` assembles the Bun + TypeScript + Effect backend from domain packages. React workspace tabs and chat live in `apps/web`. Shared contracts live in `packages/contracts` and the dashboard client in `packages/client`.
 
-`FEATURES.md` maps every feature to its code, model tools, CLI commands and tables. Update it in the same commit whenever a change adds, removes, renames or moves any of these:
+## Commands
 
-- a crate or source file that holds a feature
-- a chat or task tool
-- an `agent` CLI command or flag
-- a database table
-- a model input element (`<message>`, `<report>`, `<reminder>`, `<scheduled>`, `<checkin>`, and their children)
-- a behavior described in the map
+- Use the Bun version in `.bun-version` for core and Node.js 26 for pnpm and Vite+. Install and check with `pnpm install` and `pnpm check`.
+- Run `pnpm build` to build the dashboard and package `apps/server/dist/blob-1` for the current OS and architecture. The executable includes the full Bun CLI, the dashboard, the SQL schema, and the built-in skills and extension protocol. In agent shell commands, use `BUN_BE_BUN=1 "$BLOB_EXECUTABLE"` for Bun. Keep this variable scoped to the command.
+- Releases archive only `blob-1` at the root of the platform tarball.
+- Run the server with `pnpm server serve` (`pnpm core serve` remains an alias). Use an isolated `--data-dir` and `--skills-dir` for development checks.
+- Run the web development server with `pnpm dev`.
 
-## Web workspace
+## Backend packages
 
-The web settings app is a pnpm workspace beside the Rust crates. Tooling is vite-plus (`vp`): oxfmt, oxlint with the unslop plugins in `tools/oxlint`, and `effect-tsgo` (TypeScript 7) for type checks.
+- Keep the CLI, service setup, HTTP endpoints, RPC bindings and Effect composition in `apps/server`. Domain packages depend on public package exports and never import from apps.
+- Keep SQL, storage contracts and SQLite implementations together in `packages/storage`. Keep memory tree logic and task checkpoints in `packages/memory`.
+- The harness consumes Effect services. Wire concrete layers in the server. `packages/environment` owns execution and `packages/llm` owns generation.
+- Keep tab management, OpenUI surfaces and Mini App presentation in `packages/workspace`. The server provides `MiniAppHost` using the extension registry and manifest reader.
+- Web and extension messengers share the registry in `packages/messenger`. Import wire schemas from `@blob-1/extensions/protocol` without loading the extension runtime.
+- Keep backend compiler settings in `tsconfig.backend.json` and package-specific settings in the package tsconfig.
 
-- `apps/web`: React 19, TanStack Router (file routes in `src/routes`), Tailwind 4, shadcn on Base UI (`src/components/ui`), Effect, and `@typeonce/effect-machine` for page workflows.
-- `packages/contracts`: Effect Schemas for the WebSocket protocol. The Rust code in `crates/agent/src/web.rs` is the source of truth; keep both in sync by hand.
-- `packages/client`: the API client (WebSocket transport, request/reply, session, mock). Import subpaths: `@blob-1/client/api`, `/ws`, `/session`, `/mock`.
-- `crates/agent` embeds `apps/web/dist`; the Dockerfile builds it.
+## Core conventions
 
-Commands, from the repo root: `pnpm install`, `pnpm dev` (proxies `/api` and `/ws` to `127.0.0.1:7878`; `VITE_MOCK=1 pnpm dev` uses the in-memory mock, password `blob`), `pnpm check` (format check, lint with warnings as errors, typecheck), `pnpm fmt`, `pnpm build`.
+- Use Effect services, BunPlatform, Effect SQL, Effect AI, and Schema. Only use code comments for required directives and `SAFETY:` justifications of non-const type assertions.
+- Preserve UTF-8 byte accounting in chat memory and UTF-16 token estimates in task checkpoints.
 
-### Folder structure
+## Web conventions
 
-- Keep `src/routes` thin: route options and one feature component. Features live in `src/features/<feature>`.
-- A feature holds its machine (`<name>Machine.ts`, React-free), its data atoms (`<name>State.ts`), and its components.
-- Shared layout lives in `src/components/layout` (`Page`, `Section`, `FieldRow`, `EmptyLine`, `SplitPage`, `Shell`). Shared widgets live in `src/components` (`ConfirmDialog`, `Picker`).
-- Keep generated shadcn primitives in `src/components/ui` in their upstream style. Change radii there so every page follows: pills (`rounded-full`) for buttons, inputs and triggers; `rounded-xl` for menus and popovers with `rounded-lg` items; `rounded-2xl` for dialogs and multi-line text areas. Selection checkmarks sit at the end of a row.
+- Render built-in and OpenUI surfaces from chat. Keep OpenUI content in web_surfaces and out of agent memory.
 
-### React and state
-
-- Declare components as named functions with a named props interface; prefer named exports.
-- Load page data with an atom from `AppRuntime` (`src/lib/runtime.ts`); it reloads each time the page mounts.
-- Model workflows (save, remove, polling) with an effect-machine owned by `createMachineContext` and `MachineAtoms`. Pass loaded data as machine input. Render state with `MachineState`; send events with `useAtomSet(machine.send)`.
-- Never mirror machine state into `useState` or sync it with `useEffect`. Plain form drafts and UI toggles stay in local state.
-- Report background failures with the `Notify` service; show field errors inline.
-- No native `title` tooltips; use the `Tooltip` component.
+- Keep dashboard payloads and RPCs together in the feature files under `packages/contracts/src`. Compose the request registry in `protocol.ts` and bind handlers with `rpc` in `apps/server/src/runtime.ts`.
+- Routes in `apps/web/src/routes` stay thin; features live in `apps/web/src/features/<feature>` with `<name>Machine.ts` (React-free effect-machine) and `<name>State.ts`.
+- Components are named functions with a named props interface. No native `title` tooltips; use `Tooltip`.

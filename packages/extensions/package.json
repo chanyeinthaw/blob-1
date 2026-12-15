@@ -1,0 +1,30 @@
+{
+  "name": "@blob-1/extensions",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/runtime/extensions.ts",
+    "./distribution": "./src/distribution/index.ts",
+    "./protocol": "./src/protocol/index.ts",
+    "./sdk": "./src/sdk/index.ts"
+  },
+  "scripts": {
+    "build": "bun scripts/package-builtins.ts",
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "dependencies": {
+    "@blob-1/contracts": "workspace:*",
+    "@blob-1/llm": "workspace:*",
+    "@blob-1/messenger": "workspace:*",
+    "@blob-1/secrets": "workspace:*",
+    "@blob-1/shared": "workspace:*",
+    "@blob-1/storage": "workspace:*",
+    "@blob-1/workspace": "workspace:*",
+    "@effect/platform-bun": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "catalog:",
+    "@types/bun": "catalog:"
+  }
+}

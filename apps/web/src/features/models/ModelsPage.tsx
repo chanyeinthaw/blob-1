@@ -1,26 +1,18 @@
-import {
-  type ModelInfo,
-  type Models,
-  type ProviderApi,
-  type ProviderModels,
-  Reasoning,
-} from '@blob-1/contracts'
+import type { ProviderFormProps } from '~/features/providers/ProvidersPage'
+import type { ModelInfo, ModelsPayload, ProviderApi, Reasoning } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
-import { Link } from '@tanstack/react-router'
 import { MachineState } from '@typeonce/effect-machine-react'
-import { ChevronDown, Search, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { ChevronDown, Plus, Search, X } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
 
 import {
   EmptyLine,
-  FieldRow,
-  focusRingClassName,
   Page,
   PageError,
-  Section,
+  panelClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
-import { SplitDetail } from '~/components/layout/SplitPage'
+import { PanelNavigation } from '~/components/layout/PanelToolbar'
 import { Picker } from '~/components/Picker'
 import { Button } from '~/components/ui/button'
 import {
@@ -31,787 +23,763 @@ import {
   DropdownMenuTrigger,
 } from '~/components/ui/dropdown-menu'
 import { Input } from '~/components/ui/input'
+import { Label } from '~/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '~/components/ui/select'
 import { Switch } from '~/components/ui/switch'
-import { useBotInstanceKey, useBotsRoot } from '~/features/bots/CreateBotDialog'
-import { machineAtomsForBot } from '~/lib/runtime'
+import { ToggleGroup, ToggleGroupItem } from '~/components/ui/toggle-group'
+import {
+  AddProviderDialog,
+  EditProviderKeyDialog,
+  ProviderForm,
+  ProvidersTable,
+} from '~/features/providers/ProvidersPage'
+import { MachineAtoms } from '~/lib/runtime'
 import { createPersistentMachineContext } from '~/lib/shellMachines'
-import { matchCached } from '~/lib/useBackgroundRefresh'
+import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
 
-import {
-  type ContextDraft,
-  contextKey,
-  contextText,
-  ModelsEvents,
-  type ModelsInput,
-  ModelsMachine,
-  parseContextLimit,
-} from './modelsMachine'
-import { modelsCatalogAtom, modelsPageAtomFor } from './modelsState'
+import { ModelsEvents, type ModelsInput, ModelsMachine } from './modelsMachine'
+import { modelsPageAtom } from './modelsState'
 
 const ModelsOwner = createPersistentMachineContext(
   'models',
-  ({ input, scopeKey }: { readonly input: ModelsInput; readonly scopeKey: string }) =>
-    machineAtomsForBot(scopeKey).make(ModelsMachine, input),
+  ({ input }: { readonly input: ModelsInput }) => MachineAtoms.make(ModelsMachine, input),
 )
 
+const REASONING_LEVELS: ReadonlyArray<Reasoning> = ['off', 'low', 'medium', 'high', 'xhigh', 'max']
 const PAGE_SIZE = 25
 const ALL = '\0all'
+const NONE_MODEL = '\0none'
 
-interface Filters {
-  readonly query: string
-  readonly providerFilter: string
-  readonly visibleCount: number
+const toggleItemClassName =
+  'h-full rounded-full px-3 text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm'
+
+function isReasoning(value: string): value is Reasoning {
+  return (
+    value === 'off' ||
+    value === 'low' ||
+    value === 'medium' ||
+    value === 'high' ||
+    value === 'xhigh' ||
+    value === 'max'
+  )
 }
 
-interface Entry {
+function splitModelKey(key: string) {
+  const slash = key.indexOf('/')
+  return { provider: key.slice(0, slash), model: key.slice(slash + 1) }
+}
+
+interface CatalogEntry {
   readonly provider: string
   readonly api: ProviderApi
   readonly info: ModelInfo
 }
 
-const entriesOf = (shown: Models): ReadonlyArray<Entry> =>
-  shown.providers.flatMap(provider =>
-    provider.models.map(info => ({ provider: provider.id, api: provider.api, info })),
-  )
-
-const isMatch = (filters: Filters, entry: Entry): boolean =>
-  (filters.providerFilter === '' || entry.provider === filters.providerFilter) &&
-  `${entry.info.id} ${entry.provider}`.toLowerCase().includes(filters.query.trim().toLowerCase())
-
-const gridClassName = (showProvider: boolean): string =>
+const gridClassName = (showProvider: boolean) =>
   showProvider
-    ? 'sm:grid-cols-[minmax(0,1fr)_104px_132px_48px_48px]'
-    : 'sm:grid-cols-[minmax(0,1fr)_132px_48px_48px]'
+    ? '@xl:grid-cols-[minmax(0,1fr)_104px_132px_56px_52px]'
+    : '@xl:grid-cols-[minmax(0,1fr)_132px_56px_52px]'
 
-/** Global Model catalog: context limits and image capabilities across all providers. */
-export function ModelsPage() {
-  const result = useAtomValue(modelsCatalogAtom)
-  const retry = useAtomRefresh(modelsCatalogAtom)
+function parseContextLimit(input: string): number | null | undefined {
+  const trimmed = input.trim().replace(/,/g, '')
+  if (trimmed === '') return null
+  const match = /^(\d+)([kKmM])?$/.exec(trimmed)
+  if (!match) return undefined
+  const base = Number(match[1])
+  if (!Number.isSafeInteger(base) || base <= 0) return undefined
+  const unit = match[2]?.toLowerCase()
+  const multiplier = unit === 'm' ? 1_000_000 : unit === 'k' ? 1_000 : 1
+  const total = base * multiplier
+  return Number.isSafeInteger(total) && total > 0 ? total : undefined
+}
+
+export interface ModelsPageProps {
+  readonly initialTab?: 'models' | 'providers' | 'roles' | undefined
+  readonly enabled?: boolean | undefined
+  readonly onFinish?: (() => void) | undefined
+}
+
+export function ModelsPage(props: ModelsPageProps) {
+  const result = useAtomValue(modelsPageAtom)
+  const retry = useAtomRefresh(modelsPageAtom)
   return matchCached(result, {
     onInitial: () => (
-      <Page title="Model catalog" width="wide">
+      <Page title="Models" width="wide">
         <EmptyLine>Loading…</EmptyLine>
       </Page>
     ),
     onFailure: failure => (
-      <Page title="Model catalog" width="wide">
+      <Page title="Models" width="wide">
         <PageError cause={failure.cause} onRetry={retry} />
       </Page>
     ),
     onSuccess: value => (
-      <ModelsOwner.Provider input={value} scopeKey="default@0">
-        <ModelsLoaded />
+      <ModelsOwner.Provider input={value}>
+        <ModelsContent {...props} />
       </ModelsOwner.Provider>
     ),
   })
 }
 
-interface BotModelsPageProps {
-  readonly botId: string
+const stepLabels = { providers: 'Choose models', models: 'Assign roles', roles: 'Start chatting' }
+function setupStep(models: ModelsPayload, selected: ModelsPageProps['initialTab'], setup: boolean) {
+  const choices = models.providers.filter(p => p.api !== 'decision').flatMap(p => p.models)
+  const first = setup && !models.providers.length
+  const tab = selected ?? (setup && !choices.length ? 'providers' : 'models')
+  const canAdvance =
+    tab === 'roles'
+      ? !!models.main
+      : tab === 'models'
+        ? choices.some(m => m.enabled)
+        : choices.length > 0
+  return { first, tab, canAdvance }
 }
-
-/** Per-bot Models page: assigns Main, Compaction, Utility, and Decision roles from the shared catalog. */
-export function BotModelsPage(props: BotModelsPageProps) {
-  const instanceKey = useBotInstanceKey(props.botId)
-  const atom = modelsPageAtomFor(instanceKey)
-  const result = useAtomValue(atom)
-  const retry = useAtomRefresh(atom)
-  const bots = useBotsRoot()?.bots ?? []
-  const botName = bots.find(entry => entry.id === props.botId)?.name ?? props.botId
-
-  const wrap = (children: React.ReactNode) => (
-    <SplitDetail
-      title="Models"
-      isListView={false}
-      backTo="/settings/bots/$botId"
-      backParams={{ botId: props.botId }}
-      backLabel={botName}
-      actions={
-        <Button variant="outline" size="sm" render={<Link to="/settings/models" />}>
-          Model catalog
-        </Button>
-      }
-    >
-      {children}
-    </SplitDetail>
+interface SetupFooterProps {
+  readonly tab: keyof typeof stepLabels
+  readonly disabled: boolean
+  readonly onFinish: () => void
+  readonly onSelect: (tab: keyof typeof stepLabels) => void
+}
+function SetupFooter({ tab, disabled, onFinish, onSelect }: SetupFooterProps) {
+  return (
+    <footer className="flex justify-end border-t px-5 py-4">
+      <Button
+        disabled={disabled}
+        onClick={tab === 'roles' ? onFinish : () => onSelect(tab === 'models' ? 'roles' : 'models')}
+      >
+        {stepLabels[tab]}
+      </Button>
+    </footer>
   )
+}
+function ModelsContent(props: ModelsPageProps) {
+  const machine = ModelsOwner.useMachine()
+  const send = useAtomSet(machine.send)
+  const refresh = useCallback(() => send(ModelsEvents.Refresh()), [send])
+  const [selected, setTab] = useState(props.initialTab)
+  const setup = !!props.onFinish
+  const submit: ProviderFormProps['onSubmit'] = draft =>
+    send(ModelsEvents.SubmitAddProvider({ draft }))
 
-  return matchCached(result, {
-    onInitial: () => wrap(<EmptyLine>Loading…</EmptyLine>),
-    onFailure: failure => wrap(<PageError cause={failure.cause} onRetry={retry} />),
-    onSuccess: value => (
-      <ModelsOwner.Provider input={value} scopeKey={instanceKey}>
-        {wrap(<BotModelRoles />)}
-      </ModelsOwner.Provider>
-    ),
-  })
+  useEffect(() => {
+    refresh()
+  }, [refresh])
+  useChangeRefresh('models', refresh)
+
+  return (
+    <MachineState machine={machine} path="">
+      {({ value, states }) => {
+        const busy = states.Action.state.path !== 'Action.Idle'
+        const addState = states.AddProvider.state
+        const addOpen = addState.path !== 'AddProvider.Closed'
+        const addSaving = addState.path === 'AddProvider.Submitting'
+        const addError = addState.path === 'AddProvider.Open' ? addState.value.error : null
+
+        const keyState = states.KeyDialog.state
+        const keyProvider = keyState.path === 'KeyDialog.Closed' ? null : keyState.value.provider
+        const keySaving = keyState.path === 'KeyDialog.Submitting'
+        const keyError = keyState.path === 'KeyDialog.Open' ? keyState.value.error : null
+
+        const { tab, first, canAdvance } = setupStep(value.models, selected, setup)
+        if (first)
+          return (
+            <div className="overflow-auto p-5 sm:p-6">
+              <h2 className="mb-4 font-semibold text-base">Connect a provider</h2>
+              <ProviderForm saving={addSaving} error={addError} onSubmit={submit} />
+            </div>
+          )
+        return (
+          <div className={cn(panelClassName, 'flex-col overflow-hidden')}>
+            <PanelNavigation>
+              <ToggleGroup
+                aria-label="Model settings"
+                spacing={1}
+                value={[tab]}
+                onValueChange={values => {
+                  const next = values[0]
+                  if (next === 'models' || next === 'providers' || next === 'roles') setTab(next)
+                }}
+                className="h-9 rounded-full bg-secondary p-[3px] @xl/bar:h-8"
+              >
+                <ToggleGroupItem value="providers" className={toggleItemClassName}>
+                  Providers
+                </ToggleGroupItem>
+                <ToggleGroupItem value="models" className={toggleItemClassName}>
+                  Models
+                </ToggleGroupItem>
+                <ToggleGroupItem value="roles" className={toggleItemClassName}>
+                  Roles
+                </ToggleGroupItem>
+              </ToggleGroup>
+              {tab === 'providers' && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => send(ModelsEvents.OpenAddProvider())}
+                >
+                  <Plus /> Add provider
+                </Button>
+              )}
+            </PanelNavigation>
+            <div className="min-h-0 flex-1 overflow-auto px-5 py-5">
+              {tab === 'models' && (
+                <ModelCatalogSection
+                  data={value.models}
+                  enabled={props.enabled}
+                  onToggleEnabled={(provider, model, enabled) =>
+                    send(ModelsEvents.SetEnabled({ provider, model, enabled }))
+                  }
+                  onToggleImages={(provider, model, images) =>
+                    send(ModelsEvents.SetImages({ provider, model, images }))
+                  }
+                  onSetLimit={(provider, model, limit) =>
+                    send(ModelsEvents.SetLimit({ provider, model, limit }))
+                  }
+                />
+              )}
+              {tab === 'providers' && (
+                <ProvidersTable
+                  providers={value.providers}
+                  refreshingId={value.refreshingProviderId}
+                  busy={busy}
+                  onChangeApi={(id, api) => send(ModelsEvents.SetProviderApi({ id, api }))}
+                  onRefresh={id => send(ModelsEvents.RefreshProvider({ id }))}
+                  onEditKey={provider => send(ModelsEvents.OpenKeyDialog({ provider }))}
+                  onRemove={id => send(ModelsEvents.RemoveProvider({ id }))}
+                />
+              )}
+              {tab === 'roles' && (
+                <div className="w-full">
+                  <ModelRolesPanel
+                    data={value.models}
+                    onSetMain={(provider, model, reasoning) =>
+                      send(ModelsEvents.SetMain({ provider, model, reasoning }))
+                    }
+                    onSetCompaction={pair => send(ModelsEvents.SetCompaction(pair))}
+                    onSetUtility={pair => send(ModelsEvents.SetUtility(pair))}
+                    onSetDecision={pair => send(ModelsEvents.SetDecision(pair))}
+                  />
+                </div>
+              )}
+            </div>
+            {props.onFinish && (
+              <SetupFooter
+                tab={tab}
+                disabled={busy || !canAdvance}
+                onFinish={props.onFinish}
+                onSelect={setTab}
+              />
+            )}
+            <AddProviderDialog
+              key={String(addOpen)}
+              open={addOpen}
+              saving={addSaving}
+              error={addError}
+              onClose={() => send(ModelsEvents.CloseAddProvider())}
+              onSubmit={submit}
+            />
+            <EditProviderKeyDialog
+              key={'key-' + String(keyProvider !== null)}
+              provider={keyProvider}
+              saving={keySaving}
+              error={keyError}
+              onClose={() => send(ModelsEvents.CloseKeyDialog())}
+              onSubmit={apiKey => send(ModelsEvents.SubmitKey({ apiKey }))}
+            />
+          </div>
+        )
+      }}
+    </MachineState>
+  )
 }
 
-const NONE_MODEL = '\0none'
-
-const slotKeyOf = (slot: { readonly provider: string; readonly model: string } | null): string =>
-  slot === null || slot.provider === '' || slot.model === ''
-    ? NONE_MODEL
-    : `${slot.provider}/${slot.model}`
-
-const parseSlotKey = (
-  value: string,
-): { readonly provider: string; readonly model: string } | null => {
-  if (value === NONE_MODEL) return null
-  const slash = value.indexOf('/')
-  if (slash <= 0) return null
-  return { provider: value.slice(0, slash), model: value.slice(slash + 1) }
+interface ModelRolesPanelProps {
+  readonly data: ModelsPayload
+  readonly onSetMain: (provider: string, model: string, reasoning: Reasoning) => void
+  readonly onSetCompaction: (pair: {
+    readonly provider?: string
+    readonly model?: string
+    readonly reasoning?: Reasoning
+  }) => void
+  readonly onSetUtility: (pair: {
+    readonly provider?: string
+    readonly model?: string
+    readonly reasoning?: Reasoning
+  }) => void
+  readonly onSetDecision: (pair: { readonly provider?: string; readonly model?: string }) => void
 }
 
-interface RoleOption {
+interface PickerItem {
   readonly value: string
   readonly label: string
   readonly hint: string | null
+  readonly group: string | null
 }
 
-/** Keeps the assigned model visible in a picker even after it's disabled in the catalog. */
-const withCurrent = (
-  options: ReadonlyArray<RoleOption>,
-  value: string,
-): ReadonlyArray<RoleOption> =>
-  value !== '' && value !== NONE_MODEL && options.every(option => option.value !== value)
-    ? [...options, { value, label: value.slice(value.indexOf('/') + 1), hint: 'disabled' }]
-    : options
+function withCurrent(
+  options: ReadonlyArray<PickerItem>,
+  current: string,
+): ReadonlyArray<PickerItem> {
+  if (!current || current === NONE_MODEL || options.some(o => o.value === current)) return options
+  const { provider, model } = splitModelKey(current)
+  return [
+    { value: current, label: model, hint: `${provider} (disabled)`, group: provider },
+    ...options,
+  ]
+}
 
-function BotModelRoles() {
-  const machine = ModelsOwner.useMachine()
-  const send = useAtomSet(machine.send)
+interface ReasoningSelectProps {
+  readonly id: string
+  readonly label: string
+  readonly value: Reasoning
+  readonly disabled?: boolean
+  readonly onChange: (reasoning: Reasoning) => void
+}
 
-  useEffect(() => {
-    send(ModelsEvents.Refresh())
-  }, [send])
-
+function ReasoningSelect(props: ReasoningSelectProps) {
   return (
-    <MachineState machine={machine} path="">
-      {({ value }) => {
-        const { shown, roleStatuses } = value
-        const all = entriesOf(shown)
-        const llmOptions = all
-          .filter(entry => entry.api !== 'decision' && entry.info.enabled)
-          .map(entry => ({
-            value: `${entry.provider}/${entry.info.id}`,
-            label: entry.info.id,
-            hint: entry.provider,
-          }))
-        const decisionOptions = all
-          .filter(entry => entry.api === 'decision' && entry.info.enabled)
-          .map(entry => ({
-            value: `${entry.provider}/${entry.info.id}`,
-            label: entry.info.id,
-            hint: entry.provider,
-          }))
-        const reasoningOptions = Reasoning.literals.map(level => ({
-          value: level,
-          label: level,
-          hint: null,
-        }))
-
-        const mainValue = slotKeyOf(shown.main)
-        const compactionValue = slotKeyOf(shown.compaction)
-        const utilityValue = slotKeyOf(shown.utility)
-        const decisionValue = slotKeyOf(shown.decision)
-
-        return (
-          <div className="space-y-6">
-            {all.length === 0 ? (
-              <EmptyLine>
-                No models discovered yet.{' '}
-                <Link to="/settings/providers" className="underline underline-offset-4">
-                  Add a provider
-                </Link>
-              </EmptyLine>
-            ) : (
-              <Section title="Roles">
-                <div className="divide-y divide-border/60">
-                  <FieldRow id="bot-model-main" label="Main">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <Picker
-                          id="bot-model-main"
-                          value={mainValue === NONE_MODEL ? '' : mainValue}
-                          options={withCurrent(llmOptions, mainValue)}
-                          placeholder="Choose a main model"
-                          onChange={next => {
-                            const parsed = parseSlotKey(next)
-                            if (parsed === null) return
-                            send(
-                              ModelsEvents.AssignMain({
-                                slot: {
-                                  provider: parsed.provider,
-                                  model: parsed.model,
-                                  reasoning: shown.main.reasoning,
-                                },
-                              }),
-                            )
-                          }}
-                        />
-                      </div>
-                      <div className="w-28 shrink-0">
-                        <Picker
-                          id="bot-model-main-reasoning"
-                          value={shown.main.reasoning}
-                          options={reasoningOptions}
-                          placeholder="Reasoning"
-                          disabled={mainValue === NONE_MODEL}
-                          onChange={next => {
-                            const level = Reasoning.literals.find(l => l === next)
-                            if (level === undefined || mainValue === NONE_MODEL) return
-                            send(
-                              ModelsEvents.AssignMain({
-                                slot: { ...shown.main, reasoning: level },
-                              }),
-                            )
-                          }}
-                        />
-                      </div>
-                    </div>
-                    {roleStatuses.main ? (
-                      <p className="mt-1 text-xs text-muted-foreground">{roleStatuses.main}</p>
-                    ) : null}
-                  </FieldRow>
-
-                  <FieldRow id="bot-model-compaction" label="Compaction">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <Picker
-                          id="bot-model-compaction"
-                          value={compactionValue}
-                          options={[
-                            { value: NONE_MODEL, label: 'Use main model', hint: null },
-                            ...withCurrent(llmOptions, compactionValue),
-                          ]}
-                          placeholder="Use main model"
-                          onChange={next => {
-                            const parsed = parseSlotKey(next)
-                            send(
-                              ModelsEvents.AssignCompaction({
-                                slot:
-                                  parsed === null
-                                    ? null
-                                    : {
-                                        provider: parsed.provider,
-                                        model: parsed.model,
-                                        reasoning: shown.compaction?.reasoning ?? 'medium',
-                                      },
-                              }),
-                            )
-                          }}
-                        />
-                      </div>
-                      {shown.compaction !== null ? (
-                        <div className="w-28 shrink-0">
-                          <Picker
-                            id="bot-model-compaction-reasoning"
-                            value={shown.compaction.reasoning}
-                            options={reasoningOptions}
-                            placeholder="Reasoning"
-                            onChange={next => {
-                              const level = Reasoning.literals.find(l => l === next)
-                              if (level === undefined || shown.compaction === null) return
-                              send(
-                                ModelsEvents.AssignCompaction({
-                                  slot: { ...shown.compaction, reasoning: level },
-                                }),
-                              )
-                            }}
-                          />
-                        </div>
-                      ) : null}
-                    </div>
-                    {roleStatuses.compaction ? (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {roleStatuses.compaction}
-                      </p>
-                    ) : null}
-                  </FieldRow>
-
-                  <FieldRow id="bot-model-utility" label="Utility">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <Picker
-                          id="bot-model-utility"
-                          value={utilityValue}
-                          options={[
-                            { value: NONE_MODEL, label: 'Off', hint: null },
-                            ...withCurrent(llmOptions, utilityValue),
-                          ]}
-                          placeholder="Off"
-                          onChange={next => {
-                            const parsed = parseSlotKey(next)
-                            send(
-                              ModelsEvents.AssignUtility({
-                                slot:
-                                  parsed === null
-                                    ? null
-                                    : {
-                                        provider: parsed.provider,
-                                        model: parsed.model,
-                                        reasoning: shown.utility?.reasoning ?? 'low',
-                                      },
-                              }),
-                            )
-                          }}
-                        />
-                      </div>
-                      {shown.utility !== null ? (
-                        <div className="w-28 shrink-0">
-                          <Picker
-                            id="bot-model-utility-reasoning"
-                            value={shown.utility.reasoning}
-                            options={reasoningOptions}
-                            placeholder="Reasoning"
-                            onChange={next => {
-                              const level = Reasoning.literals.find(l => l === next)
-                              if (level === undefined || shown.utility === null) return
-                              send(
-                                ModelsEvents.AssignUtility({
-                                  slot: { ...shown.utility, reasoning: level },
-                                }),
-                              )
-                            }}
-                          />
-                        </div>
-                      ) : null}
-                    </div>
-                    {roleStatuses.utility ? (
-                      <p className="mt-1 text-xs text-muted-foreground">{roleStatuses.utility}</p>
-                    ) : null}
-                  </FieldRow>
-
-                  <FieldRow id="bot-model-decision" label="Decision">
-                    <Picker
-                      id="bot-model-decision"
-                      value={decisionValue}
-                      options={[
-                        { value: NONE_MODEL, label: 'Off', hint: null },
-                        ...withCurrent(decisionOptions, decisionValue),
-                      ]}
-                      placeholder="Off"
-                      onChange={next => {
-                        const parsed = parseSlotKey(next)
-                        send(
-                          ModelsEvents.AssignDecision({
-                            slot: parsed,
-                          }),
-                        )
-                      }}
-                    />
-                    {roleStatuses.decision ? (
-                      <p className="mt-1 text-xs text-muted-foreground">{roleStatuses.decision}</p>
-                    ) : null}
-                  </FieldRow>
-                </div>
-              </Section>
-            )}
-          </div>
-        )
+    <Select
+      value={props.value}
+      disabled={props.disabled ?? false}
+      onValueChange={v => {
+        if (v && isReasoning(v)) props.onChange(v)
       }}
-    </MachineState>
-  )
-}
-
-function ModelsLoaded() {
-  const machine = ModelsOwner.useMachine()
-  const send = useAtomSet(machine.send)
-  useEffect(() => {
-    send(ModelsEvents.Refresh())
-  }, [send])
-  const [filters, setFilters] = useState<Filters>({
-    query: '',
-    providerFilter: '',
-    visibleCount: PAGE_SIZE,
-  })
-  const apply = (change: Partial<Filters>) =>
-    setFilters(current => ({ ...current, ...change, visibleCount: PAGE_SIZE }))
-  const showMore = () =>
-    setFilters(current => ({ ...current, visibleCount: current.visibleCount + PAGE_SIZE }))
-  return (
-    <Page
-      title="Model catalog"
-      width="wide"
-      wideActions
-      actions={<FilterBar filters={filters} onChange={apply} />}
     >
-      <Catalog filters={filters} onShowMore={showMore} />
-    </Page>
+      <SelectTrigger aria-label={props.label} id={props.id} className="w-full">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {REASONING_LEVELS.map(level => (
+          <SelectItem key={level} value={level}>
+            {level}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
 
-interface FilterBarProps {
-  readonly filters: Filters
-  readonly onChange: (change: Partial<Filters>) => void
+function ModelRolesPanel(props: ModelRolesPanelProps) {
+  const llmOptions: ReadonlyArray<PickerItem> = props.data.providers
+    .filter(p => p.api !== 'decision')
+    .flatMap(p =>
+      p.models
+        .filter(m => m.enabled)
+        .map(m => ({
+          value: `${p.id}/${m.id}`,
+          label: m.id,
+          hint: p.id,
+          group: p.id,
+        })),
+    )
+
+  const decisionBase: ReadonlyArray<PickerItem> = props.data.providers
+    .filter(p => p.api === 'decision')
+    .flatMap(p =>
+      p.models
+        .filter(m => m.enabled)
+        .map(m => ({
+          value: `${p.id}/${m.id}`,
+          label: m.id,
+          hint: p.id,
+          group: p.id,
+        })),
+    )
+
+  const mainValue = props.data.main ? `${props.data.main.provider}/${props.data.main.model}` : ''
+  const compactionValue = props.data.compaction
+    ? `${props.data.compaction.provider}/${props.data.compaction.model}`
+    : NONE_MODEL
+  const utilityValue = props.data.utility
+    ? `${props.data.utility.provider}/${props.data.utility.model}`
+    : NONE_MODEL
+  const decisionValue = props.data.decision
+    ? `${props.data.decision.provider}/${props.data.decision.model}`
+    : NONE_MODEL
+
+  const compactionOptions = [
+    { value: NONE_MODEL, label: 'Same as main', hint: null, group: null },
+    ...withCurrent(llmOptions, compactionValue),
+  ]
+  const utilityOptions = [
+    { value: NONE_MODEL, label: 'None', hint: null, group: null },
+    ...withCurrent(llmOptions, utilityValue),
+  ]
+  const decisionOptions = [
+    { value: NONE_MODEL, label: 'None', hint: null, group: null },
+    ...withCurrent(decisionBase, decisionValue),
+  ]
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-1.5">
+        <Label htmlFor="role-main" className="text-xs font-medium text-muted-foreground">
+          Main
+        </Label>
+        <Picker
+          id="role-main"
+          placeholder="Choose main model"
+          value={mainValue}
+          options={withCurrent(llmOptions, mainValue)}
+          onChange={v => {
+            if (!v) return
+            const { provider, model } = splitModelKey(v)
+            props.onSetMain(provider, model, props.data.main?.reasoning ?? 'medium')
+          }}
+        />
+        <ReasoningSelect
+          id="role-main-reasoning"
+          label="Main reasoning"
+          value={props.data.main?.reasoning ?? 'medium'}
+          disabled={!mainValue}
+          onChange={reasoning => {
+            if (!mainValue) return
+            const { provider, model } = splitModelKey(mainValue)
+            props.onSetMain(provider, model, reasoning)
+          }}
+        />
+      </div>
+
+      <div className="h-px bg-border" />
+
+      <div className="space-y-1.5">
+        <Label htmlFor="role-compaction" className="text-xs font-medium text-muted-foreground">
+          Compaction
+        </Label>
+        <Picker
+          id="role-compaction"
+          placeholder="Same as main"
+          value={compactionValue}
+          options={compactionOptions}
+          onChange={v => {
+            if (v === NONE_MODEL) {
+              props.onSetCompaction({})
+              return
+            }
+            const { provider, model } = splitModelKey(v)
+            props.onSetCompaction({
+              provider,
+              model,
+              reasoning: props.data.compaction?.reasoning ?? 'medium',
+            })
+          }}
+        />
+        {props.data.compaction !== null ? (
+          <ReasoningSelect
+            id="role-compaction-reasoning"
+            label="Compaction reasoning"
+            value={props.data.compaction.reasoning}
+            onChange={reasoning => {
+              if (!props.data.compaction) return
+              props.onSetCompaction({
+                provider: props.data.compaction.provider,
+                model: props.data.compaction.model,
+                reasoning,
+              })
+            }}
+          />
+        ) : null}
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor="role-utility" className="text-xs font-medium text-muted-foreground">
+          Utility
+        </Label>
+        <Picker
+          id="role-utility"
+          placeholder="None"
+          value={utilityValue}
+          options={utilityOptions}
+          onChange={v => {
+            if (v === NONE_MODEL) {
+              props.onSetUtility({})
+              return
+            }
+            const { provider, model } = splitModelKey(v)
+            props.onSetUtility({
+              provider,
+              model,
+              reasoning: props.data.utility?.reasoning ?? 'off',
+            })
+          }}
+        />
+        {props.data.utility !== null ? (
+          <ReasoningSelect
+            id="role-utility-reasoning"
+            label="Utility reasoning"
+            value={props.data.utility.reasoning}
+            onChange={reasoning => {
+              if (!props.data.utility) return
+              props.onSetUtility({
+                provider: props.data.utility.provider,
+                model: props.data.utility.model,
+                reasoning,
+              })
+            }}
+          />
+        ) : null}
+      </div>
+
+      {decisionOptions.length > 1 ? (
+        <div className="space-y-1.5">
+          <Label htmlFor="role-decision" className="text-xs font-medium text-muted-foreground">
+            Decision
+          </Label>
+          <Picker
+            id="role-decision"
+            placeholder="None"
+            value={decisionValue}
+            options={decisionOptions}
+            onChange={v => props.onSetDecision(v === NONE_MODEL ? {} : splitModelKey(v))}
+          />
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
-function FilterBar(props: FilterBarProps) {
-  const machine = ModelsOwner.useMachine()
+interface ModelCatalogSectionProps {
+  readonly enabled?: boolean | undefined
+  readonly data: ModelsPayload
+  readonly onToggleEnabled: (provider: string, model: string, enabled: boolean) => void
+  readonly onToggleImages: (provider: string, model: string, images: boolean) => void
+  readonly onSetLimit: (provider: string, model: string, limit: number | null) => void
+}
+
+function ModelCatalogSection(props: ModelCatalogSectionProps) {
+  const [search, setSearch] = useState('')
+  const [enabled, setEnabled] = useState(props.enabled)
+  const [providerFilter, setProviderFilter] = useState('')
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
+
+  const allEntries: ReadonlyArray<CatalogEntry> = props.data.providers.flatMap(provider =>
+    provider.models.map(info => ({ provider: provider.id, api: provider.api, info })),
+  )
+  const providerIds = props.data.providers.map(p => p.id)
+  const showProvider = providerFilter === '' && providerIds.length > 1
+  const needle = search.trim().toLowerCase()
+  const matched = allEntries.filter(
+    entry =>
+      (enabled === undefined || entry.info.enabled === enabled) &&
+      (providerFilter === '' || entry.provider === providerFilter) &&
+      (needle === '' || `${entry.info.id} ${entry.provider}`.toLowerCase().includes(needle)),
+  )
+  const shown = matched.slice(0, visibleCount)
+
   return (
-    <div className="flex w-full flex-wrap items-center gap-2 md:w-auto md:flex-nowrap">
-      <div className="basis-full sm:basis-auto sm:flex-1 md:w-[220px] md:flex-none">
-        <div className="relative">
-          <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-muted-foreground">
-            <Search className="size-4" />
-          </span>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {enabled !== undefined && (
+          <Button variant="secondary" size="sm" onClick={() => setEnabled(undefined)}>
+            {enabled ? 'Enabled' : 'Disabled'}
+            <X />
+          </Button>
+        )}
+        <div className="relative min-w-0 flex-1 sm:max-w-xs">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
-            aria-label="Search models"
-            placeholder="Search models"
-            className={cn('bg-background pl-9 shadow-xs', props.filters.query !== '' && 'pr-9')}
-            value={props.filters.query}
-            onChange={event => props.onChange({ query: event.target.value })}
+            aria-label="Filter models"
+            placeholder="Filter models"
+            value={search}
+            onChange={e => {
+              setSearch(e.target.value)
+              setVisibleCount(PAGE_SIZE)
+            }}
+            className="h-8 pr-7 pl-8 text-xs"
           />
-          {props.filters.query === '' ? null : (
+          {search ? (
             <button
               type="button"
-              aria-label="Clear search"
-              onClick={() => props.onChange({ query: '' })}
-              className={cn(
-                'absolute inset-y-0 right-1 my-auto grid size-8 cursor-pointer place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground md:right-1.5 md:size-6',
-                focusRingClassName,
-              )}
+              aria-label="Clear filter"
+              onClick={() => setSearch('')}
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
             >
               <X className="size-3.5" />
             </button>
-          )}
+          ) : null}
         </div>
-      </div>
-      <MachineState machine={machine} path="">
-        {({ value }) => (
-          <ProviderFilter
-            providers={value.shown.providers}
-            selected={props.filters.providerFilter}
-            onChange={providerFilter => props.onChange({ providerFilter })}
-          />
-        )}
-      </MachineState>
-    </div>
-  )
-}
-
-interface ProviderFilterProps {
-  readonly providers: ReadonlyArray<ProviderModels>
-  readonly selected: string
-  readonly onChange: (provider: string) => void
-}
-
-function ProviderFilter(props: ProviderFilterProps) {
-  const total = props.providers.reduce((count, provider) => count + provider.models.length, 0)
-  const label = props.selected === '' ? 'All providers' : props.selected
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="outline"
-            aria-label={`Provider: ${label}`}
-            className="min-w-0 flex-1 justify-between sm:w-40 sm:flex-none md:w-44"
-          >
-            <span className="truncate">{label}</span>
-            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-          </Button>
-        }
-      />
-      <DropdownMenuContent align="end" className="w-48">
-        <DropdownMenuRadioGroup
-          value={props.selected === '' ? ALL : props.selected}
-          onValueChange={value => props.onChange(value === ALL ? '' : value)}
-        >
-          <DropdownMenuRadioItem value={ALL}>
-            <span className="truncate">All providers</span>
-            <span className="ml-auto shrink-0 pl-3 text-xs text-muted-foreground tabular-nums">
-              {total}
-            </span>
-          </DropdownMenuRadioItem>
-          {props.providers.map(provider => (
-            <DropdownMenuRadioItem key={provider.id} value={provider.id}>
-              <span className="truncate">{provider.id}</span>
-              <span className="ml-auto shrink-0 pl-3 text-xs text-muted-foreground tabular-nums">
-                {provider.models.length}
-              </span>
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
-interface CatalogProps {
-  readonly filters: Filters
-  readonly onShowMore: () => void
-}
-
-function Catalog(props: CatalogProps) {
-  const machine = ModelsOwner.useMachine()
-  return (
-    <MachineState machine={machine} path="">
-      {({ value }) => {
-        const all = entriesOf(value.shown)
-        const matching = all.filter(entry => isMatch(props.filters, entry))
-        const visible = matching.slice(0, props.filters.visibleCount)
-        const remaining = matching.length - visible.length
-        const showProvider = props.filters.providerFilter === ''
-        return (
-          <div>
-            {matching.length === 0 ? (
-              <EmptyLine>
-                {all.length === 0 ? 'No models available.' : 'No models match.'}
-              </EmptyLine>
-            ) : (
-              <div>
-                <ColumnHeader showProvider={showProvider} />
-                <ul className="flex flex-col divide-y">
-                  {visible.map(entry => (
-                    <ModelRow
-                      key={`${entry.provider}/${entry.info.id}`}
-                      entry={entry}
-                      draft={value.contextDrafts[contextKey(entry.provider, entry.info.id)]}
-                      showProvider={showProvider}
-                    />
-                  ))}
-                </ul>
-              </div>
-            )}
-            {remaining > 0 ? (
-              <div className="mt-3">
-                <Button variant="secondary" onClick={props.onShowMore}>
-                  Show {Math.min(PAGE_SIZE, remaining)} more
+        {providerIds.length > 1 ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button type="button" variant="outline" size="sm">
+                  {providerFilter || 'All providers'}
+                  <ChevronDown data-icon="inline-end" className="text-muted-foreground" />
                 </Button>
-              </div>
-            ) : null}
+              }
+            />
+            <DropdownMenuContent align="end">
+              <DropdownMenuRadioGroup
+                value={providerFilter || ALL}
+                onValueChange={v => {
+                  setProviderFilter(v === ALL ? '' : v)
+                  setVisibleCount(PAGE_SIZE)
+                }}
+              >
+                <DropdownMenuRadioItem value={ALL}>All providers</DropdownMenuRadioItem>
+                {providerIds.map(id => (
+                  <DropdownMenuRadioItem key={id} value={id}>
+                    {id}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+      </div>
+
+      {allEntries.length === 0 ? (
+        <EmptyLine>Add a provider and refresh models first.</EmptyLine>
+      ) : matched.length === 0 ? (
+        <EmptyLine>No models match.</EmptyLine>
+      ) : (
+        <div className="@container">
+          <div
+            className={cn(
+              'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground @xl:grid',
+              gridClassName(showProvider),
+            )}
+          >
+            <span>Model</span>
+            {showProvider ? <span>Provider</span> : null}
+            <span className="text-right">Context</span>
+            <span className="text-right">Images</span>
+            <span className="text-right">On</span>
           </div>
-        )
-      }}
-    </MachineState>
-  )
-}
-
-interface ColumnHeaderProps {
-  readonly showProvider: boolean
-}
-
-function ColumnHeader(props: ColumnHeaderProps) {
-  return (
-    <div
-      className={cn(
-        'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground sm:grid',
-        gridClassName(props.showProvider),
+          <ul className="flex flex-col divide-y">
+            {shown.map(entry => (
+              <li
+                key={`${entry.provider}/${entry.info.id}`}
+                className={cn(
+                  'grid grid-cols-[1fr_auto_auto] items-center gap-x-3 gap-y-2 px-2 py-3 @xl:min-h-11 @xl:py-2',
+                  gridClassName(showProvider),
+                  tableRowHoverClassName,
+                )}
+              >
+                <span
+                  className={cn(
+                    'col-span-full truncate font-mono text-xs font-medium @xl:col-auto',
+                    entry.info.enabled ? 'text-foreground' : 'text-muted-foreground',
+                  )}
+                >
+                  {entry.info.id}
+                </span>
+                {showProvider ? (
+                  <span className="col-span-full truncate text-xs text-muted-foreground @xl:col-auto">
+                    {entry.provider}
+                  </span>
+                ) : null}
+                <ContextInput
+                  key={`${entry.provider}/${entry.info.id}:${entry.info.limit ?? 'none'}`}
+                  info={entry.info}
+                  onCommit={limit => props.onSetLimit(entry.provider, entry.info.id, limit)}
+                />
+                <div className="flex flex-col items-center gap-2 @xl:items-end">
+                  <span className="text-xs text-muted-foreground @xl:hidden">Images</span>
+                  <Switch
+                    aria-label={`Images for ${entry.info.id}`}
+                    checked={entry.info.images}
+                    onCheckedChange={v => props.onToggleImages(entry.provider, entry.info.id, v)}
+                  />
+                </div>
+                <div className="flex flex-col items-center gap-2 @xl:items-end">
+                  <span className="text-xs text-muted-foreground @xl:hidden">Enabled</span>
+                  <Switch
+                    aria-label={`Enable ${entry.info.id}`}
+                    checked={entry.info.enabled}
+                    onCheckedChange={v => props.onToggleEnabled(entry.provider, entry.info.id, v)}
+                  />
+                </div>
+              </li>
+            ))}
+          </ul>
+          {matched.length > shown.length ? (
+            <div className="mt-3 flex justify-center">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setVisibleCount(c => c + PAGE_SIZE)}
+              >
+                Show more ({matched.length - shown.length} remaining)
+              </Button>
+            </div>
+          ) : null}
+        </div>
       )}
-    >
-      <span>Model</span>
-      {props.showProvider ? <span>Provider</span> : null}
-      <span className="text-right whitespace-nowrap">Context</span>
-      <span className="text-right">Images</span>
-      <span className="text-right">On</span>
     </div>
   )
-}
-
-interface ModelRowProps {
-  readonly entry: Entry
-  readonly draft: ContextDraft | undefined
-  readonly showProvider: boolean
-}
-
-function ModelRow(props: ModelRowProps) {
-  return (
-    <li
-      className={cn(
-        'group grid grid-cols-1 items-center gap-x-3 gap-y-2.5 px-1 py-3 sm:min-h-12 sm:gap-y-1.5 sm:px-2 sm:py-2',
-        tableRowHoverClassName,
-        gridClassName(props.showProvider),
-      )}
-    >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
-        <span
-          className={cn(
-            'min-w-0 break-words font-mono text-sm [overflow-wrap:anywhere] sm:truncate',
-            !props.entry.info.enabled && 'text-muted-foreground',
-          )}
-        >
-          {props.entry.info.id}
-        </span>
-        {props.showProvider ? (
-          <span className="text-xs text-muted-foreground sm:hidden">{props.entry.provider}</span>
-        ) : null}
-      </div>
-      <div className="flex flex-wrap items-start gap-x-2 gap-y-2 sm:contents">
-        {props.showProvider ? (
-          <span className="hidden min-w-0 truncate text-sm text-muted-foreground sm:block">
-            {props.entry.provider}
-          </span>
-        ) : null}
-        <ContextInput entry={props.entry} draft={props.draft} />
-        <ImagesSwitch provider={props.entry.provider} info={props.entry.info} />
-        <EnabledSwitch provider={props.entry.provider} info={props.entry.info} />
-      </div>
-    </li>
-  )
-}
-
-interface FlagSwitchProps {
-  readonly provider: string
-  readonly info: ModelInfo
-}
-
-function ImagesSwitch(props: FlagSwitchProps) {
-  const machine = ModelsOwner.useMachine()
-  const send = useAtomSet(machine.send)
-  const switchId = `images-${encodeURIComponent(JSON.stringify([props.provider, props.info.id]))}`
-  return (
-    <div className="flex h-10 shrink-0 items-center justify-end gap-1.5 sm:h-auto sm:gap-2">
-      <label
-        htmlFor={switchId}
-        className="cursor-pointer text-xs font-medium text-muted-foreground sm:hidden"
-      >
-        Images
-      </label>
-      <Switch
-        id={switchId}
-        aria-label={`Images for ${props.info.id}`}
-        checked={props.info.images}
-        onCheckedChange={checked =>
-          send(
-            ModelsEvents.ToggleImages({
-              provider: props.provider,
-              modelId: props.info.id,
-              images: checked,
-            }),
-          )
-        }
-      />
-    </div>
-  )
-}
-
-function EnabledSwitch(props: FlagSwitchProps) {
-  const machine = ModelsOwner.useMachine()
-  const send = useAtomSet(machine.send)
-  const switchId = `enabled-${encodeURIComponent(JSON.stringify([props.provider, props.info.id]))}`
-  return (
-    <div className="flex h-10 shrink-0 items-center justify-end gap-1.5 sm:h-auto sm:gap-2">
-      <label
-        htmlFor={switchId}
-        className="cursor-pointer text-xs font-medium text-muted-foreground sm:hidden"
-      >
-        Enabled
-      </label>
-      <Switch
-        id={switchId}
-        aria-label={`Enabled for ${props.info.id}`}
-        checked={props.info.enabled}
-        onCheckedChange={checked =>
-          send(
-            ModelsEvents.ToggleEnabled({
-              provider: props.provider,
-              modelId: props.info.id,
-              enabled: checked,
-            }),
-          )
-        }
-      />
-    </div>
-  )
-}
-
-const isInvalidStatus = (status: string): boolean =>
-  status !== '' && status !== 'Saved' && status !== 'Saving…'
-
-const isCappedOverride = (info: ModelInfo, value: string): boolean => {
-  const parsed = parseContextLimit(value)
-  return parsed !== undefined && parsed !== null && info.context !== null && parsed > info.context
 }
 
 interface ContextInputProps {
-  readonly entry: Entry
-  readonly draft: ContextDraft | undefined
+  readonly info: ModelInfo
+  readonly onCommit: (limit: number | null) => void
 }
 
 function ContextInput(props: ContextInputProps) {
-  const machine = ModelsOwner.useMachine()
-  const send = useAtomSet(machine.send)
-  const { provider, info } = props.entry
-  const value = props.draft?.value ?? (info.limit === null ? '' : contextText(info.limit))
-  const status = props.draft?.status ?? ''
-  const key = encodeURIComponent(JSON.stringify([provider, info.id]))
-  const inputId = `context-input-${key}`
-  const descriptionId = `context-${key}`
-  const flush = () => send(ModelsEvents.FlushContext({ provider, modelId: info.id }))
-  const contextLabel =
-    info.limit === null
-      ? `Context limit for ${info.id} (inherited: ${contextText(info.context)})`
-      : `Context limit for ${info.id} (custom override)`
+  const { info } = props
+  const saved = info.limit === null ? '' : String(info.limit)
+  const [value, setValue] = useState(saved)
+  const [invalid, setInvalid] = useState(false)
+
+  const parsed = parseContextLimit(value)
+  const capped =
+    parsed !== undefined && parsed !== null && info.context !== null && parsed > info.context
+
+  const commit = () => {
+    const next = parseContextLimit(value)
+    if (next === undefined) {
+      setInvalid(true)
+      return
+    }
+    setInvalid(false)
+    if (next !== info.limit) {
+      props.onCommit(next)
+    }
+  }
+
   return (
-    <div className="flex shrink-0 flex-col items-end">
-      <div className="flex items-center gap-1.5 sm:gap-2">
-        <label
-          htmlFor={inputId}
-          className="cursor-pointer text-xs font-medium text-muted-foreground sm:hidden"
-        >
-          Context
-        </label>
-        <Input
-          id={inputId}
-          aria-label={contextLabel}
-          aria-invalid={isInvalidStatus(status)}
-          aria-describedby={descriptionId}
-          inputMode="numeric"
-          placeholder={contextText(info.context)}
-          value={value}
-          onChange={event =>
-            send(
-              ModelsEvents.UpdateContext({
-                provider,
-                modelId: info.id,
-                value: event.target.value,
-              }),
-            )
+    <div className="flex min-w-0 flex-col gap-1 @xl:items-end">
+      <span className="text-xs text-muted-foreground @xl:hidden">Context limit</span>
+      <Input
+        aria-label={`Context limit for ${info.id}`}
+        aria-invalid={invalid}
+        inputMode="numeric"
+        placeholder={info.context === null ? '—' : String(info.context)}
+        value={value}
+        onChange={e => {
+          setValue(e.target.value)
+          if (invalid) setInvalid(false)
+        }}
+        onKeyDown={e => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            commit()
+          } else if (e.key === 'Escape') {
+            setValue(saved)
+            setInvalid(false)
           }
-          onKeyDown={event => {
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              flush()
-            }
-          }}
-          onBlur={flush}
-          className={cn(
-            'h-10 w-[120px] px-2.5 text-right font-mono text-base tabular-nums sm:h-7 sm:w-[116px] sm:px-3 sm:text-sm',
-            value === '' ? 'bg-secondary/70' : 'bg-secondary',
-          )}
-        />
-      </div>
-      <ContextStatus id={descriptionId} info={info} value={value} status={status} />
+        }}
+        onBlur={commit}
+        className={cn(
+          'h-8 w-full max-w-[120px] px-2.5 text-right font-mono text-xs tabular-nums @xl:h-7 @xl:w-[116px]',
+          value === '' ? 'bg-secondary/70' : 'bg-secondary',
+        )}
+      />
+      {invalid ? (
+        <span className="mt-1 text-right text-[11px] text-destructive">Positive integer</span>
+      ) : capped ? (
+        <span className="mt-1 text-right text-[11px] text-muted-foreground">
+          Max {info.context?.toLocaleString()}
+        </span>
+      ) : null}
     </div>
-  )
-}
-
-interface ContextStatusProps {
-  readonly id: string
-  readonly info: ModelInfo
-  readonly value: string
-  readonly status: string
-}
-
-function ContextStatus(props: ContextStatusProps) {
-  const capped = isCappedOverride(props.info, props.value)
-  const visibleStatus = props.status === 'Saved' ? '' : props.status
-  const text = capped
-    ? `Max ${contextText(props.info.context)}${visibleStatus === '' ? '' : ` · ${visibleStatus}`}`
-    : visibleStatus
-  return (
-    <span
-      id={props.id}
-      aria-live="polite"
-      className={cn(
-        'mt-1 max-w-[120px] break-words text-right text-xs [overflow-wrap:anywhere] empty:sr-only sm:max-w-[132px]',
-        isInvalidStatus(props.status) ? 'text-destructive' : 'text-muted-foreground',
-      )}
-    >
-      {text}
-    </span>
   )
 }

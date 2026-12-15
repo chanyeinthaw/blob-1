@@ -1,16 +1,20 @@
 services:
   agent:
     build: .
-    command:
-      ['serve', '--web', '127.0.0.1:7878', '--public-url', 'https://silicon.tailcd7ccb.ts.net:7878']
-    network_mode: host
+    command: ['serve', '--web', '0.0.0.0:7878']
+    shm_size: 1gb
+    ports:
+      - '127.0.0.1:${BLOB_PORT:-7888}:7878'
     restart: unless-stopped
-    environment:
-      # Optional: only read once when upgrading a legacy DB from api_key_env to encrypted DB keys; safe to remove after migration.
-      CPA1_KEY: ${CPA1_KEY:-}
-      BLOB_1_APP_KEY: ${BLOB_1_APP_KEY:?}
     volumes:
       - agent-data:/data
+      - ./examples:/examples:ro
 
 volumes:
   agent-data:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.213.78.0/24
