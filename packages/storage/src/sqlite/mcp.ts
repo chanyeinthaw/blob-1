@@ -55,6 +55,8 @@ const repository = Effect.gen(function* () {
       sealed: string
       now: number
     }) => sql`insert into mcp_oauth_states values(${state},${id},${sealed},${now})`,
+    token: (id: string) =>
+      sql<{ credentials: string }>`select credentials from mcp_tokens where server=${id}`,
     saveToken: (id: string, sealed: string, registration: string) =>
       sql`insert or replace into mcp_tokens values(${id},${sealed},${registration})`,
     consume: (state: string | null, since: number) =>

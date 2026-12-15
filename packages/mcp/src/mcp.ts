@@ -1,4 +1,4 @@
-import { Context, Effect, FiberMap, Predicate, Schema } from 'effect'
+import { Context, Deferred, Effect, FiberMap, Predicate, Schema } from 'effect'
 import { version } from '@blob-1/shared/version'
 import { McpClient, McpClientError, McpProtocol } from 'effect/ai'
 import { ChildProcess } from 'effect/process'
@@ -50,10 +50,14 @@ const fallbackProtocols: ReadonlyArray<Protocol> = [
   // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- the adapter is runtime-compatible but outside the client's version union
   McpProtocol.v2025_03_26 as unknown as Protocol,
 ]
-const connectWith = Effect.fn('Mcp.connectWith')(function* (s: Server, protocol: Protocol) {
+const connectWith = Effect.fn('Mcp.connectWith')(function* (
+  s: Server,
+  protocol: Protocol,
+  rejected: boolean,
+) {
   const vault = yield* Vault
   const headers = yield* map(yield* vault.open(s.headers))
-  const bearer = yield* accessToken(s.id, s.credentials)
+  const bearer = yield* accessToken(s.id, rejected)
   const env = yield* map(yield* vault.open(s.env))
   const command = ChildProcess.make(s.command ?? '', [...(yield* stringList(s.args))], {
     cwd: (yield* Settings).workspace,
@@ -77,13 +81,21 @@ const connectWith = Effect.fn('Mcp.connectWith')(function* (s: Server, protocol:
 type ConnectError = Effect.Error<ReturnType<typeof connectWith>>
 const isVersionRejection = (error: ConnectError) =>
   McpClientError.isMcpClientError(error) && error.reason._tag === 'UnsupportedError'
-const connect = (s: Server) =>
+const connect = (s: Server, rejected: boolean) =>
   fallbackProtocols.reduce(
     (attempt, protocol) =>
-      attempt.pipe(Effect.catchIf(isVersionRejection, () => connectWith(s, protocol))),
-    connectWith(s, McpProtocol.v2025_11_25),
+      attempt.pipe(Effect.catchIf(isVersionRejection, () => connectWith(s, protocol, false))),
+    connectWith(s, McpProtocol.v2025_11_25, rejected),
   )
 type Connection = Effect.Success<ReturnType<typeof connect>>
+type InvokeError = Effect.Error<ReturnType<typeof invoke>>
+const isUnauthorized = (error: InvokeError) =>
+  McpClientError.isMcpClientError(error) &&
+  error.reason._tag === 'HttpError' &&
+  error.reason.status === 401
+const isRetryable = (error: InvokeError) =>
+  isUnauthorized(error) ||
+  (McpClientError.isMcpClientError(error) && error.reason._tag === 'ClosedError')
 const invoke = Effect.fn('Mcp.invoke')(function* (
   { client, tools }: Connection,
   method: string,
@@ -147,7 +159,8 @@ export const mcp = Effect.gen(function* () {
   const live = new Map<string, Connection>()
   const errors = new Map<string, string>()
   const runners = yield* FiberMap.make<string>()
-  const reconnect = Effect.fn('Mcp.reconnect')(function* (id?: string) {
+  const settled = new Map<string, Deferred.Deferred<void>>()
+  const reconnect = Effect.fn('Mcp.reconnect')(function* (id?: string, rejected = false) {
     if (id) {
       yield* FiberMap.remove(runners, id)
       errors.delete(id)
@@ -155,10 +168,13 @@ export const mcp = Effect.gen(function* () {
     for (const s of yield* servers) {
       if (id && s.id !== id) continue
       if (!s.enabled) continue
+      const done = yield* Deferred.make<void>()
+      settled.set(s.id, done)
       const run = Effect.gen(function* () {
         errors.delete(s.id)
-        const connected = yield* connect(s)
+        const connected = yield* connect(s, rejected)
         live.set(s.id, connected)
+        yield* Deferred.succeed(done, undefined)
         yield* changed('mcp')
         return yield* Effect.never
       }).pipe(
@@ -168,6 +184,7 @@ export const mcp = Effect.gen(function* () {
             errors.set(s.id, e.message)
           }),
         ),
+        Effect.ensuring(Deferred.succeed(done, undefined)),
         Effect.ensuring(
           Effect.gen(function* () {
             live.delete(s.id)
@@ -201,12 +218,51 @@ export const mcp = Effect.gen(function* () {
     }
     return { servers: items }
   })
+  const renewing = new Map<string, Deferred.Deferred<void>>()
+  const renew = Effect.fn('Mcp.renew')(
+    function* (id: string) {
+      const shared = renewing.get(id)
+      if (shared) yield* Deferred.await(shared)
+      else {
+        const mine = yield* Deferred.make<void>()
+        renewing.set(id, mine)
+        yield* Effect.gen(function* () {
+          yield* reconnect(id, true)
+          const done = settled.get(id)
+          if (done) yield* Deferred.await(done).pipe(Effect.timeout('30 seconds'), Effect.ignore)
+        }).pipe(
+          Effect.ensuring(
+            Effect.suspend(() => {
+              renewing.delete(id)
+              return Deferred.succeed(mine, undefined)
+            }),
+          ),
+        )
+      }
+      const fresh = live.get(id)
+      if (!fresh) return yield* problem('MCP server needs sign-in again: ' + (errors.get(id) ?? id))
+      return fresh
+    },
+    Effect.provideService(McpStore, db),
+  )
   const execute = Effect.fn('Mcp.execute')(function* (method: string, p: Schema.JsonObject) {
     if (['mcp_search', 'mcp_resources', 'mcp_prompts'].includes(method))
       return yield* search(live, method, p)
-    const server = live.get(String(p.server))
+    const id = String(p.server)
+    const server = live.get(id)
     if (!server) return yield* problem('MCP server is not connected')
-    return yield* invoke(server, method, p)
+    return yield* invoke(server, method, p).pipe(
+      Effect.catchIf(isRetryable, error =>
+        Effect.gen(function* () {
+          const shared = renewing.get(id)
+          if (!isUnauthorized(error) && shared) yield* Deferred.await(shared)
+          const current = live.get(id)
+          if (current && current !== server) return yield* invoke(current, method, p)
+          if (!isUnauthorized(error)) return yield* error
+          return yield* invoke(yield* renew(id), method, p)
+        }),
+      ),
+    )
   })
   const operations = {
     list: () => list,

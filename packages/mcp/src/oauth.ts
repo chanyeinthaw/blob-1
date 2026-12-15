@@ -186,12 +186,14 @@ export const finishLogin = Effect.fn('OAuth.finish')(function* (query: URLSearch
 })
 export const accessToken = Effect.fn('OAuth.accessToken')(function* (
   id: string,
-  stored: string | null,
+  rejected: boolean,
 ) {
+  const [stored] = yield* (yield* McpStore).token(id)
   if (!stored) return
   const vault = yield* Vault
-  const value = yield* credentials(yield* vault.open(stored))
+  const value = yield* credentials(yield* vault.open(stored.credentials))
   const t = value.token_response
+  if (rejected && t.refresh_token) return yield* refreshToken(id, t.refresh_token)
   if (
     !value.token_received_at ||
     !t.expires_in ||
