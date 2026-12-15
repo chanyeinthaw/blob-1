@@ -127,7 +127,7 @@ export function Launchpad() {
           ))}
         </div>
       </div>
-      <footer className="mt-auto flex shrink-0 justify-end empty:hidden px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-7">
+      <footer className="mt-auto flex shrink-0 justify-end empty:hidden px-4 pt-2 pb-2 sm:px-7 @lg:pb-4">
         {extensions.length > 0 && (
           <Button
             variant="ghost"
