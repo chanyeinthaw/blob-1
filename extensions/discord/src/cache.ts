@@ -29,6 +29,7 @@ export interface CachedChannel {
 }
 
 export interface DirectoryChannel {
+  readonly type: number
   readonly id: string
   readonly name: string
   readonly server: string
@@ -289,6 +290,7 @@ export const makeDiscordCache = () => {
       if (!isTextChannelType(ch.type)) continue
       rememberChannel(ch, guild.id)
       outChannels.push({
+        type: ch.type,
         id: ch.id,
         name: ch.name ?? ch.id,
         server: guild.name,

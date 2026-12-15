@@ -34,6 +34,7 @@ const chat = [
   catalog.jobs,
   catalog.stop_job,
   catalog.share_stored,
+  catalog.attention,
   catalog.checkin,
   catalog.settings,
   catalog.status,

@@ -180,6 +180,62 @@
       .banner:empty {
         display: none;
       }
+      .combo {
+        position: relative;
+        min-width: 0;
+        flex: 1;
+      }
+      #home-input {
+        width: 100%;
+        font: inherit;
+        font-size: 13px;
+        padding-right: 28px;
+      }
+      .combo::after {
+        content: '';
+        position: absolute;
+        top: 11px;
+        right: 13px;
+        width: 6px;
+        height: 6px;
+        border: solid var(--muted-foreground, #5f5f68);
+        border-width: 0 1.5px 1.5px 0;
+        transform: rotate(45deg);
+        pointer-events: none;
+      }
+      #home-options {
+        position: absolute;
+        z-index: 1;
+        inset: calc(100% + 4px) 0 auto;
+        padding: 4px;
+        background: var(--popover, white);
+        border: 1px solid var(--border, #e4e4e7);
+        border-radius: var(--radius, 12px);
+        box-shadow: 0 6px 20px #0001;
+        max-height: min(260px, 45vh);
+        overflow-y: auto;
+        font-size: 13px;
+      }
+      #home-options [role='option'],
+      .group-label {
+        padding: 6px 8px;
+        border-radius: 6px;
+      }
+      .group-label {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--muted-foreground, #5f5f68);
+      }
+      #home-options [role='option'] {
+        cursor: pointer;
+      }
+      #home-options .active {
+        background: var(--accent, #f4f4f5);
+      }
+      #home-options [aria-selected='true']::after {
+        content: '✓';
+        float: right;
+      }
     </style>
   </head>
   <body>
@@ -217,6 +273,26 @@
           <select id="owner-picker" aria-label="Your Discord user ID from members"></select>
           <button id="owner-pick-btn" type="button">Use</button>
         </div>
+      </section>
+
+      <section>
+        <h2><label for="home-input">Home</label></h2>
+        <form id="home-form" class="row">
+          <div class="combo">
+            <input
+              id="home-input"
+              role="combobox"
+              aria-expanded="false"
+              aria-controls="home-options"
+              aria-autocomplete="list"
+              placeholder="Search servers and channels"
+              autocomplete="off"
+              disabled
+            />
+            <div id="home-options" role="listbox" aria-label="Home destination" hidden></div>
+          </div>
+          <button id="home-save" class="primary" type="submit" disabled>Save</button>
+        </form>
       </section>
 
       <section>
@@ -265,9 +341,138 @@
         return { title: p.name, sub }
       }
 
+      const homeInput = $('home-input')
+      const menu = $('home-options')
+      let choices = []
+      let selected
+      let active = -1
+      let visible = []
+
+      function syncHome(s) {
+        choices = [{ value: null, label: 'Off' }]
+        if (s.ownerUserId) choices.push({ value: 'dm', label: 'Direct message to you' })
+        for (const guild of s.guilds) {
+          const channels = s.channels.filter(c => c.guildId === guild.id)
+          channels.sort((a, b) => a.name.localeCompare(b.name))
+          for (const c of channels) {
+            choices.push({ value: c.id, label: '#' + c.name, guild })
+          }
+        }
+        if (selected === undefined || !choices.some(c => c.value === selected)) selected = s.home
+        homeInput.disabled = state.busy
+        if (menu.hidden) closeMenu()
+      }
+
+      function closeMenu() {
+        menu.hidden = true
+        homeInput.setAttribute('aria-expanded', 'false')
+        homeInput.removeAttribute('aria-activedescendant')
+        const choice = choices.find(c => c.value === selected)
+        homeInput.value = choice?.guild
+          ? choice.guild.name + ' / ' + choice.label
+          : (choice?.label ?? 'Unavailable channel · ' + selected)
+        $('home-save').disabled = state.busy || selected === state.status?.home
+      }
+
+      function highlight(index) {
+        menu.querySelector('.active')?.classList.remove('active')
+        active = index
+        const el = $('home-option-' + index)
+        if (!el) return homeInput.removeAttribute('aria-activedescendant')
+        el.classList.add('active')
+        homeInput.setAttribute('aria-activedescendant', el.id)
+        el.scrollIntoView({ block: 'nearest' })
+      }
+
+      function choose(choice) {
+        selected = choice.value
+        closeMenu()
+      }
+
+      function openMenu(query = '') {
+        const term = query.trim().toLowerCase()
+        visible = choices.filter(c =>
+          [c.guild?.name, c.label, c.value].join(' ').toLowerCase().includes(term),
+        )
+        menu.replaceChildren()
+        menu.hidden = false
+        homeInput.setAttribute('aria-expanded', 'true')
+        let group = menu
+        let currentGuild
+        visible.forEach((choice, i) => {
+          if (choice.guild !== currentGuild) {
+            currentGuild = choice.guild
+            group = document.createElement('div')
+            group.setAttribute('role', 'group')
+            group.setAttribute('aria-label', currentGuild.name)
+            const heading = document.createElement('div')
+            heading.className = 'group-label'
+            heading.textContent = currentGuild.name
+            group.append(heading)
+            menu.append(group)
+          }
+          const el = document.createElement('div')
+          el.id = 'home-option-' + i
+          el.setAttribute('role', 'option')
+          el.setAttribute('aria-selected', String(choice.value === selected))
+          el.textContent = choice.label
+          el.onpointermove = () => {
+            if (active !== i) highlight(i)
+          }
+          el.onclick = () => choose(choice)
+          group.append(el)
+        })
+        if (!visible.length) menu.textContent = 'No matches'
+        highlight(term ? 0 : visible.findIndex(c => c.value === selected))
+      }
+
+      menu.onmousedown = e => e.preventDefault()
+      homeInput.onclick = () => {
+        if (menu.hidden) {
+          homeInput.select()
+          openMenu()
+        }
+      }
+      homeInput.onfocus = () => homeInput.select()
+      homeInput.oninput = () => openMenu(homeInput.value)
+      homeInput.onblur = closeMenu
+      homeInput.onkeydown = e => {
+        if (e.key === 'Escape' && !menu.hidden) {
+          e.preventDefault()
+          closeMenu()
+        }
+        if (e.key === 'Enter' && !menu.hidden) {
+          e.preventDefault()
+          if (visible[active]) choose(visible[active])
+        }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault()
+          if (menu.hidden) openMenu()
+          else if (visible.length)
+            highlight((active + (e.key === 'ArrowDown' ? 1 : -1) + visible.length) % visible.length)
+        }
+      }
+      $('home-form').onsubmit = async e => {
+        e.preventDefault()
+        if ($('home-save').disabled) return
+        state.busy = true
+        render()
+        try {
+          await window.blob1.functions.call('discord', 'set_home', { home: selected })
+          selected = undefined
+          await load(false)
+        } catch (err) {
+          showError(err?.message || String(err))
+        } finally {
+          state.busy = false
+          render()
+        }
+      }
+
       function render() {
         const s = state.status
         if (!s) return
+        syncHome(s)
         const dot = $('dot')
         dot.className = 'dot ' + s.connection
         if (s.connection === 'online') {
@@ -378,7 +583,12 @@
       async function load(refresh = false) {
         try {
           showError('')
-          state.status = await window.blob1.functions.call('discord', 'get_status', { refresh })
+          const next = await window.blob1.functions.call('discord', 'get_status', { refresh })
+          if (next.home !== state.status?.home || next.ownerUserId !== state.status?.ownerUserId) {
+            selected = next.home
+            menu.hidden = true
+          }
+          state.status = next
           render()
         } catch (err) {
           showError(err?.message || String(err))

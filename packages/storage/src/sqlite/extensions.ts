@@ -53,7 +53,11 @@ const repository = Effect.gen(function* () {
       date: string
       text: string
     }) =>
-      sql`insert into inbox_pending values(${messenger},'',${channel},${location},'',${token},${author},${date},${text},'[]')`,
+      sql`insert into inbox_pending
+          select ${messenger},'',${channel},${location},'',${token},${author},${date},${text},'[]'
+          from checkin where discord_inbox=1 returning rowid`.pipe(
+        Effect.map(rows => rows.length > 0),
+      ),
     allowedSecrets: (id: string) =>
       sql<{
         allowed_secrets: string

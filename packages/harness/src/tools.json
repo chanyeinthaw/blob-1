@@ -586,9 +586,38 @@
       "properties": {}
     }
   },
+  "attention": {
+    "name": "attention",
+    "description": "Set or clear the owner's interruption instruction. Defer a concise update for later without scheduling a notification. List originals by ids or page through 20 at a time using after. Dismiss specific ids after delivery. Clear leaves deferred items intact.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "enum": ["set", "clear", "defer", "list", "dismiss"] },
+        "instruction": {
+          "type": "string",
+          "description": "Owner's interruption preferences for set"
+        },
+        "until": {
+          "type": "string",
+          "description": "Optional ISO timestamp with offset. Omit for indefinite."
+        },
+        "text": {
+          "type": "string",
+          "description": "Update for defer, up to 900 XML-escaped bytes including reference"
+        },
+        "reference": {
+          "type": "string",
+          "description": "Optional source, such as a zoom ID or message URL"
+        },
+        "ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 20 },
+        "after": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["action"]
+    }
+  },
   "checkin": {
     "name": "checkin",
-    "description": "Show, configure, or turn off the recurring check-in. Intervals are at least 5 minutes; days use comma-separated day names, daily, or weekdays; hours use HH-HH in local time. Updates are partial when a check-in already exists, so omitted fields keep their current values. Turning discord_inbox off clears pending Discord inbox messages. Only run set or off when asked from a DM, web chat, or the bot's home channel.",
+    "description": "Show, configure, or turn off the recurring check-in. Intervals are at least 5 minutes; days use comma-separated day names, daily, or weekdays; hours use HH-HH in local time. Updates are partial when a check-in already exists, so omitted fields keep their current values. Turning off check-ins or discord_inbox clears pending extension inbox messages and discards new ones until both are enabled. Only run set or off when asked from a DM, web chat, or the bot's home channel.",
     "input_schema": {
       "type": "object",
       "properties": {

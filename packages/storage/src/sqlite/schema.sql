@@ -314,3 +314,22 @@ CREATE TABLE IF NOT EXISTS model_enabled (
                  PRIMARY KEY (provider, model),
                  FOREIGN KEY (provider, model) REFERENCES models (provider, id) ON DELETE CASCADE
              ) STRICT;
+
+CREATE TABLE IF NOT EXISTS attention (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    instruction TEXT NOT NULL,
+    until INTEGER
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS deferred_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    reference TEXT,
+    created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS attention_summary (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    through_id INTEGER NOT NULL,
+    text TEXT NOT NULL
+) STRICT;

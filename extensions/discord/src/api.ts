@@ -133,6 +133,7 @@ export interface DiscordApi {
   ) => Effect.Effect<boolean, DiscordApiError>
   readonly renameChannel: (channelId: string, name: string) => Effect.Effect<void, DiscordApiError>
   readonly triggerTyping: (channelId: string) => Effect.Effect<void, DiscordApiError>
+  readonly openDm: (recipient: string) => Effect.Effect<DiscordChannel, DiscordApiError>
   readonly getChannel: (channelId: string) => Effect.Effect<DiscordChannel, DiscordApiError>
   readonly getMessage: (
     channelId: string,
@@ -278,6 +279,9 @@ export const makeDiscordApi = Effect.gen(function* () {
       Effect.asVoid,
     )
 
+  const openDm = (recipient: string) =>
+    decodeText(decodeChannel, execute(jsonPost('/users/@me/channels', { recipient_id: recipient })))
+
   const getChannel = (channelId: string) =>
     decodeText(decodeChannel, execute(HttpClientRequest.get(apiBase + '/channels/' + channelId)))
 
@@ -336,6 +340,7 @@ export const makeDiscordApi = Effect.gen(function* () {
     createThreadFromMessage,
     renameChannel,
     triggerTyping,
+    openDm,
     getChannel,
     getMessage,
     getMessages,

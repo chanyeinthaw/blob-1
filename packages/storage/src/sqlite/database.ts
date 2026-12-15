@@ -1,4 +1,4 @@
-import { AutomationStoreLive } from './automation.ts'
+import { AutomationStoreLive, discardDisabledInbox } from './automation.ts'
 import { BackupStoreLive } from './backup.ts'
 import { ExtensionStoreLive } from './extensions.ts'
 import { ModelStoreLive } from './llm.ts'
@@ -88,6 +88,7 @@ export const init = Effect.gen(function* () {
         yield* sql`drop table previous_extensions`
       }
       yield* upgrade(tables)
+      yield* discardDisabledInbox
     }),
   )
 })

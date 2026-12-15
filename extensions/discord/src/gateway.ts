@@ -315,7 +315,6 @@ export const runGateway = Effect.fn('DiscordGateway.run')(function* <R>(
     seq: null,
   }
   let backoffMs = 1000
-  yield* api.setToken(token)
   yield* Ref.set(configStore.connection, { status: 'connecting' })
 
   while (true) {

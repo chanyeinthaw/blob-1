@@ -1,8 +1,16 @@
 import { Context, Effect, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
 import type { ScheduleItem, WatchItem } from '@blob-1/contracts'
+
+export const discardDisabledInbox = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql`delete from inbox_pending where not exists (select 1 from checkin where discord_inbox=1)`
+})
+
 const repository = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
+  const configure = <A, E>(statement: Effect.Effect<A, E>) =>
+    sql.withTransaction(statement.pipe(Effect.andThen(discardDisabledInbox)))
   return {
     transaction: sql.withTransaction,
     pendingChannels: () =>
@@ -95,8 +103,10 @@ const repository = Effect.gen(function* () {
       endHour: number
       enabled: number
     }) =>
-      sql`insert or replace into checkin values(1,${every},${days},${startHour},${endHour},${enabled})`,
-    clearCheckin: () => sql`delete from checkin`,
+      configure(
+        sql`insert or replace into checkin values(1,${every},${days},${startHour},${endHour},${enabled})`,
+      ),
+    clearCheckin: () => configure(sql`delete from checkin`),
   }
 })
 export class AutomationStore extends Context.Service<

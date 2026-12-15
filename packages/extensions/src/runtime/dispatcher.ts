@@ -83,7 +83,7 @@ const activity = Effect.fn('Extension.activity')(function* (peer: Peer, p: Schem
       bot: p.bot === true,
     })
     const location = yield* getString(p.channel_name ?? channel)
-    yield* db.pushInbox({
+    const queued = yield* db.pushInbox({
       messenger: 'extension:' + id,
       channel,
       location,
@@ -92,7 +92,7 @@ const activity = Effect.fn('Extension.activity')(function* (peer: Peer, p: Schem
       date: DateTime.formatIso(yield* DateTime.now),
       text,
     })
-    return { queued: true }
+    return { queued }
   }
   peer.eventTimes = peer.eventTimes.filter(t => t > ts - 60)
   if (peer.eventTimes.length >= 30) return yield* problem('Extension event rate exceeded')

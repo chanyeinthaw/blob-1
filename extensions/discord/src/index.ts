@@ -4,9 +4,10 @@ import { Extension, fn, messenger, serve } from '@blob-1/extensions/sdk'
 import type { MessengerMessage } from '@blob-1/extensions/protocol'
 import { makeDiscordApi, type DiscordApi } from './api.ts'
 import { makeDiscordCache, type DiscordCache } from './cache.ts'
-import { isAllowedUser, makeConfigStore, type ConfigStore } from './config.ts'
+import { DiscordConfig, isAllowedUser, makeConfigStore, type ConfigStore } from './config.ts'
 import { shouldAutoReply, shouldReplyInline } from './decisions.ts'
 import { makeDelivery } from './delivery.ts'
+import { isHomeChannel, makeHome } from './home.ts'
 import { runGateway } from './gateway.ts'
 import { makeInboxQueue, type InboxQueue } from './inbox.ts'
 import { makeLookups } from './lookups.ts'
@@ -37,15 +38,12 @@ const StatusOutput = Schema.Struct({
   tokenReady: Schema.Boolean,
   missingSecrets: Schema.Array(Schema.String),
   unauthorizedSecrets: Schema.Array(Schema.String),
-  ownerUserId: Schema.NullOr(Schema.String),
-  allowedUserIds: Schema.Array(Schema.String),
+  ...DiscordConfig.fields,
+  channels: Schema.Array(
+    Schema.Struct({ id: Schema.String, name: Schema.String, guildId: Schema.String }),
+  ),
   guilds: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
   people: Schema.Array(StatusPerson),
-})
-
-const ConfigOutput = Schema.Struct({
-  ownerUserId: Schema.NullOr(Schema.String),
-  allowedUserIds: Schema.Array(Schema.String),
 })
 
 const resolveQuote = Effect.fn('Discord.resolveQuote')(function* (
@@ -208,6 +206,7 @@ const program = Effect.gen(function* () {
   const cache = makeDiscordCache()
   const inboxQueue = makeInboxQueue(configStore, cache)
   const lookups = makeLookups(api, cache)
+  const home = makeHome(configStore, api)
   const delivery = makeDelivery(api, cache)
   const onMessage = handleInboundMessage(configStore, api, cache, inboxQueue)
 
@@ -232,6 +231,11 @@ const program = Effect.gen(function* () {
         !secrets.unauthorized.includes(tokenSecretName),
       missingSecrets: [...secrets.missing],
       unauthorizedSecrets: [...secrets.unauthorized],
+      home: cfg.home,
+      channels:
+        dir?.channels
+          .filter(ch => isHomeChannel(ch.type))
+          .map(({ id, name, guildId }) => ({ id, name, guildId })) ?? [],
       ownerUserId: cfg.ownerUserId,
       allowedUserIds: [...cfg.allowedUserIds],
       guilds: dir ? [...dir.guilds] : [],
@@ -249,7 +253,7 @@ const program = Effect.gen(function* () {
   const getStatus = fn({
     name: 'get_status',
     description:
-      'Return Discord connection state, owner/allowlist config, and known server members.',
+      'Return Discord connection state, home destination, owner, allowed users, server channels and members.',
     kind: 'query',
     input: Schema.Struct({ refresh: Schema.optional(Schema.Boolean) }),
     output: StatusOutput,
@@ -261,8 +265,19 @@ const program = Effect.gen(function* () {
     description: 'Set or clear the Discord user ID representing the owner.',
     kind: 'mutation',
     input: Schema.Struct({ ownerUserId: Schema.NullOr(Schema.String) }),
-    output: ConfigOutput,
-    handler: ({ ownerUserId }) => configStore.setOwner(ownerUserId),
+    output: DiscordConfig,
+    handler: ({ ownerUserId }) =>
+      configStore.setOwner(ownerUserId).pipe(Effect.tap(() => home.sync)),
+  })
+
+  const setHome = fn({
+    name: 'set_home',
+    description:
+      'Forward home notifications to a Discord server channel ID, "dm" for the owner, or null to disable.',
+    kind: 'mutation',
+    input: Schema.Struct({ home: DiscordConfig.fields.home }),
+    output: DiscordConfig,
+    handler: ({ home: destination }) => home.set(destination),
   })
 
   const setAllowlist = fn({
@@ -270,7 +285,7 @@ const program = Effect.gen(function* () {
     description: 'Set the global Discord user ID allowlist.',
     kind: 'mutation',
     input: Schema.Struct({ allowedUserIds: Schema.Array(Schema.String) }),
-    output: ConfigOutput,
+    output: DiscordConfig,
     handler: ({ allowedUserIds }) => configStore.setAllowlist(allowedUserIds),
   })
 
@@ -299,8 +314,9 @@ const program = Effect.gen(function* () {
         yield* Fiber.interrupt(gatewayFiber)
         gatewayFiber = null
       }
+      yield* api.setToken(nextToken)
+      yield* home.sync
       if (!nextToken) {
-        yield* api.setToken(null)
         yield* Ref.set(configStore.connection, { status: 'off' })
         return
       }
@@ -318,7 +334,8 @@ const program = Effect.gen(function* () {
 
   yield* serve({
     secrets: [tokenSecretName],
-    functions: [getStatus, setOwner, setAllowlist],
+    functions: [getStatus, setOwner, setHome, setAllowlist],
+    home: { register: false, onMessage: home.onMessage },
     messenger: messenger({
       origins: ['https://discord.com', 'https://ptb.discord.com', 'https://canary.discord.com'],
       send: delivery.send,

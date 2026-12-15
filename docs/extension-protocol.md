@@ -399,7 +399,7 @@ Appends a passive message to core's durable inbox without waking the agent immed
 
 - `text` (required).
 - `channel` (optional, default `"default"`), `channel_name` (optional, defaults to `channel`), `author` (optional, defaults to `extension_id`), `bot` (optional boolean, default `false`).
-- Result: `{ "queued": true }`.
+- Returns `{ "queued": true }` when stored. If check-ins or inbox processing are disabled, core discards the message and returns `{ "queued": false }`. Disabling either clears pending messages. Outside scheduled hours, messages still queue for the next check-in.
 
 ### Durable Key/Value Storage (`kv.*`)
 

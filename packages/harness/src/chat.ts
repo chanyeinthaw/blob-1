@@ -10,12 +10,13 @@ import { Changes, changed, now, problem } from '@blob-1/shared'
 import { json } from '@blob-1/shared/encoding'
 import { str, params, num } from '@blob-1/shared/arguments'
 import { webMessage } from '@blob-1/messenger/web'
+import { attention, attentionContext } from './attention.ts'
 import { context } from './context.ts'
 import { tasks, jobs } from './tasks.ts'
 import { automation, scheduler } from '@blob-1/automation'
 import { toolReplies } from './history.ts'
 import { models, slots } from '@blob-1/llm/models'
-import { generate } from '@blob-1/llm'
+import { generate, type Generation } from '@blob-1/llm'
 import { localDate, renderInput } from '@blob-1/memory/inputs'
 import { timezone } from '@blob-1/storage'
 import { readSkill } from '@blob-1/skills'
@@ -88,6 +89,7 @@ const controls = Effect.fn('Chat.controls')(function* () {
     stop_job: (p: Schema.JsonObject) => job.stop(str(p, 'id')),
     send: (p: Schema.JsonObject) => registry.send(p),
     workspace: workspaceTool,
+    attention,
     models: () => models.pipe(Effect.flatMap(json)),
     skill: (p: Schema.JsonObject) => readChatSkill(str(p, 'name'), num(p, 'offset', 1)),
   }
@@ -149,40 +151,56 @@ export const chat = Effect.fn('Chat.open')(function* () {
       ...(yield* loadImages(images)).map(i => Prompt.filePart({ mediaType: i.mime, data: i.data })),
     ]
   })
+  const runTool = Effect.fn('Chat.runTool')(function* (
+    ctx: Effect.Success<ReturnType<typeof context>>,
+    call: Generation['output']['toolCalls'][number],
+    replies: ReturnType<typeof toolReplies>,
+  ) {
+    if (call.name !== 'attention')
+      yield* memory.append(
+        'tool',
+        call.name + ' ' + (yield* json(messageSummary(call.name, call.params))),
+      )
+    const result = yield* params(call.params).pipe(
+      Effect.flatMap(p => execute(ctx, call.name, p)),
+      Effect.catch(e => Effect.succeed('error: ' + e.message)),
+    )
+    const body = Predicate.isString(result) ? result : result.content
+    const content = toolText(call.name, body)
+    const reply = replies.result(
+      call.id,
+      call.name,
+      content,
+      Predicate.isString(result) ? undefined : result.images,
+    )
+    if (call.name !== 'attention') yield* memory.append('echo', content)
+    return reply
+  })
   const turn = Effect.fn('Chat.turn')(function* (input: Input) {
     const view = yield* memory.settle
     const message = yield* admit(input)
     const ctx = yield* context('chat')
-    let prompt = Prompt.make([
-      { role: 'system', content: ctx.system },
-      { role: 'user', content: view },
-      { role: 'user', content: message },
-    ])
+    let prompt = Prompt.make([{ role: 'user', content: message }])
     while (true) {
-      const { output } = yield* generate('chat', prompt, ctx.specs, undefined, 'chat')
+      const current = yield* attentionContext
+      const prefix = Prompt.make([
+        { role: 'system', content: ctx.system },
+        { role: 'user', content: current ? view + '\n' + current : view },
+      ])
+      const { output } = yield* generate(
+        'chat',
+        Prompt.concat(prefix, prompt),
+        ctx.specs,
+        undefined,
+        'chat',
+      )
       if (!output.toolCalls.length && output.text.trim() === 'NO_UPDATES') return
       if (output.text) yield* memory.append('assistant', output.text)
       if (!output.toolCalls.length) return
       prompt = Prompt.concat(prompt, Prompt.fromResponseParts(output.content))
       const replies = toolReplies(yield* acceptsImages)
       for (const call of output.toolCalls) {
-        yield* memory.append(
-          'tool',
-          call.name + ' ' + (yield* json(messageSummary(call.name, call.params))),
-        )
-        const result = yield* params(call.params).pipe(
-          Effect.flatMap(p => execute(ctx, call.name, p)),
-          Effect.catch(e => Effect.succeed('error: ' + e.message)),
-        )
-        const body = Predicate.isString(result) ? result : result.content
-        const content = toolText(call.name, body)
-        const reply = replies.result(
-          call.id,
-          call.name,
-          content,
-          Predicate.isString(result) ? undefined : result.images,
-        )
-        yield* memory.append('echo', content)
+        const reply = yield* runTool(ctx, call, replies)
         prompt = Prompt.concat(prompt, Prompt.fromMessages([reply]))
       }
       prompt = Prompt.concat(prompt, Prompt.fromMessages(replies.flush()))

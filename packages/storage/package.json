@@ -9,6 +9,7 @@
     ".": "./src/settings.ts",
     "./appKv": "./src/appKv.ts",
     "./events": "./src/events.ts",
+    "./attention": "./src/attention.ts",
     "./sqlite": "./src/sqlite/database.ts",
     "./automation": "./src/sqlite/automation.ts",
     "./backup": "./src/sqlite/backup.ts",
