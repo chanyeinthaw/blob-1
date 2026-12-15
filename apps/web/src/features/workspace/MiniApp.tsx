@@ -4,6 +4,7 @@ import { useAtomSubscribe, useAtomSuspense, useAtomRefresh, useAtomValue } from 
 import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?inline'
 import mono from '@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?inline'
 import theme from '~/theme.css?raw'
+import kit from './miniAppKit.css?raw'
 import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -29,7 +30,8 @@ const policy =
 const frameStyles = `<style>
 @font-face { font-family: 'Inter Variable'; font-weight: 100 900; src: url("${inter}") }
 @font-face { font-family: 'JetBrains Mono Variable'; font-weight: 100 800; src: url("${mono}") }
-@layer blob1 { ${theme} }
+@layer blob1 { ${theme}
+${kit} }
 </style>`
 function documentSource(html: string, ui: MiniAppSurface) {
   const params = JSON.stringify(ui.params ?? {}).replaceAll('<', '\\u003c')
@@ -111,7 +113,7 @@ function AppFrame({ ui, panelId, html }: FrameProps) {
     <iframe
       title={ui.title ?? ui.id}
       className="mini-app min-h-0 w-full flex-1 border-0"
-      sandbox="allow-scripts"
+      sandbox="allow-scripts allow-forms"
       referrerPolicy="no-referrer"
       srcDoc={srcDoc}
       onLoad={e => connect(e.currentTarget)}

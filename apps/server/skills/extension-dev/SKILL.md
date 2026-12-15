@@ -19,7 +19,7 @@ Each extension can expose one sandboxed Mini App. Use `kind="ui"` for a UI with 
 
 ### Dashboard styling
 
-Mini Apps receive CSS variables and fonts automatically. For a dashboard look, use a flat page with 16–24px padding, 14px body text, 32px controls, and thin dividers. Use `font: 14px/1.45 var(--app-sans, system-ui)` on the body and `var(--app-mono, monospace)` for IDs. Set controls to inherit the font.
+Mini Apps receive CSS variables, fonts and a dashboard kit automatically, so plain elements already match the dashboard. Build with the kit classes from the Mini App section of the extension protocol (`toolbar`, `page`, `field`, `list`, `combobox`, and button modifiers such as `primary`, `ghost` and `icon`) and add only layout-specific CSS. Use inline Lucide SVG icons instead of text glyphs.
 
 Pair `--background` with `--foreground` and `--primary` with `--primary-foreground`. Use `--muted-foreground` for secondary text, `--border` for dividers, `--ring` for focus, and `calc(var(--radius, 12px) - 4px)` for controls. The full list is in `references/protocol.md`. Custom designs can override or ignore these defaults.
 

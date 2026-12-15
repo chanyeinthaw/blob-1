@@ -3,135 +3,115 @@
   <meta charset="utf-8" />
   <title>Browser</title>
   <style>
-    * {
-      box-sizing: border-box;
-    }
     body {
-      margin: 0;
-      height: 100dvh;
-      background: var(--background);
-      color: var(--foreground);
-      font: 13px var(--app-sans);
       display: flex;
       flex-direction: column;
+      height: 100dvh;
     }
-    header,
-    form,
+    .toolbar {
+      justify-content: flex-start;
+      gap: 6px;
+      padding: 6px 8px;
+    }
+    #profiles {
+      width: auto;
+      max-width: 180px;
+      height: 28px;
+      font-size: 13px;
+    }
     nav {
       display: flex;
-      gap: 6px;
-      padding: 8px 12px;
-      align-items: center;
-      border-bottom: 1px solid var(--border);
-      overflow: auto;
-    }
-    header {
-      flex-wrap: wrap;
-    }
-    button,
-    input,
-    select {
-      font: inherit;
-      color: inherit;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background: var(--background);
-      height: 32px;
-      padding: 0 10px;
-      min-width: 0;
-    }
-    button {
-      cursor: pointer;
-      flex: none;
-      white-space: nowrap;
-    }
-    button:hover,
-    button[aria-pressed='true'] {
-      background: var(--muted);
-    }
-    button:disabled {
-      opacity: 0.45;
-      cursor: default;
-    }
-    input {
       flex: 1;
-      min-width: 100px;
-    }
-    nav:empty,
-    [hidden],
-    p:empty {
-      display: none;
+      gap: 2px;
+      min-width: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
     nav button {
-      max-width: 210px;
+      max-width: 200px;
+      min-width: 0;
+      font-weight: 400;
+    }
+    nav button[aria-pressed='true'] {
+      font-weight: 500;
+    }
+    nav button span {
       overflow: hidden;
       text-overflow: ellipsis;
-      border: 0;
     }
-    #take {
-      margin-left: auto;
-      background: var(--primary);
-      color: var(--primary-foreground);
+    #url {
+      height: 28px;
+      font-size: 13px;
     }
-    #status {
-      color: var(--muted-foreground);
-      padding: 0 12px;
+    #new-profile input {
+      max-width: 240px;
+      height: 28px;
     }
     #error {
-      color: var(--destructive);
-      padding: 0 12px;
-      overflow-wrap: anywhere;
+      padding: 6px 12px;
+      border-bottom: 1px solid var(--border);
     }
     main {
-      min-height: 0;
-      flex: 1;
       display: grid;
-      place-items: center;
-      background: var(--shelf);
+      flex: 1;
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+      min-height: 0;
       overflow: hidden;
+      background: var(--shelf);
       outline: none;
     }
+    main > * {
+      grid-area: 1 / 1;
+    }
+    #status {
+      place-self: center;
+    }
     main:focus-visible {
-      outline: 2px solid var(--ring);
-      outline-offset: -2px;
+      box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ring) 40%, transparent);
+    }
+    main.control {
+      box-shadow: inset 0 0 0 2px var(--primary);
     }
     img {
-      max-height: 100%;
-      max-width: 100%;
+      place-self: start center;
+      display: block;
       width: auto;
       height: auto;
-      display: block;
+      max-width: 100%;
+      max-height: 100%;
       user-select: none;
     }
-    main {
-      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-    }
   </style>
-  <header>
+  <div class="toolbar">
     <select id="profiles" aria-label="Browser profile"></select>
-    <button id="new">New profile</button><button id="delete">Delete profile</button>
-    <button id="keep">Keep tab</button><button id="close">Close tab</button>
-    <button id="take">Take control</button>
-  </header>
-  <form id="profile" hidden>
+    <button id="delete" class="ghost icon sm" aria-label="Delete profile"></button>
+    <nav aria-label="Tabs"></nav>
+    <button id="open" class="ghost icon sm" aria-label="New tab"></button>
+  </div>
+  <form id="new-profile" class="toolbar" hidden>
     <input
       id="name"
+      aria-label="Profile name"
       placeholder="Profile name"
       required
       pattern="[a-z0-9][a-z0-9\-]{0,63}"
-    /><button>Create</button>
+    />
+    <button class="primary sm">Create</button>
+    <button id="cancel-profile" type="button" class="ghost sm">Cancel</button>
   </form>
-  <nav aria-label="Tabs"></nav>
-  <form id="bar">
-    <button type="button" id="back" aria-label="Back">←</button>
-    <button type="button" id="forward" aria-label="Forward">→</button>
-    <button type="button" id="reload" aria-label="Reload">↻</button>
-    <input id="url" aria-label="Address" placeholder="Enter a URL" autocomplete="off" />
-    <button id="go">Open tab</button><button type="button" id="open" aria-label="New tab">+</button>
+  <form id="bar" class="toolbar">
+    <button type="button" id="back" class="ghost icon sm" aria-label="Back"></button>
+    <button type="button" id="forward" class="ghost icon sm" aria-label="Forward"></button>
+    <button type="button" id="reload" class="ghost icon sm" aria-label="Reload"></button>
+    <input id="url" aria-label="Address" autocomplete="off" />
+    <button type="button" id="keep" class="ghost icon sm" aria-label="Keep tab"></button>
+    <button type="button" id="close" class="ghost icon sm" aria-label="Close tab"></button>
+    <button type="button" id="take" class="primary sm"></button>
   </form>
-  <p id="error" role="alert"></p>
+  <p id="error" class="error" role="alert"></p>
   <main tabindex="0" aria-label="Browser view">
-    <span id="status">Connecting…</span><img hidden draggable="false" alt="Live page" />
+    <span id="status" class="muted">Connecting…</span
+    ><img hidden draggable="false" alt="Live page" />
   </main>
   <script>
     const $ = id => document.getElementById(id)
@@ -151,12 +131,38 @@
     const error = e => {
       $('error').textContent = e.message
     }
+    const svg = paths =>
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      paths +
+      '</svg>'
+    const icons = {
+      back: svg('<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>'),
+      forward: svg('<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>'),
+      reload: svg(
+        '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+      ),
+      open: svg('<path d="M5 12h14"/><path d="M12 5v14"/>'),
+      close: svg('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
+      delete: svg(
+        '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+      ),
+      keep: svg(
+        '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+      ),
+      globe: svg(
+        '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+      ),
+    }
+    for (const name of ['back', 'forward', 'reload', 'open', 'close', 'delete', 'keep'])
+      $(name).innerHTML = icons[name]
     function display() {
       $('take').textContent = control ? 'Release control' : 'Take control'
-      $('go').textContent = control ? 'Go' : 'Open tab'
+      $('take').className = (control ? '' : 'primary ') + 'sm'
+      $('url').placeholder = control ? 'Enter a URL' : 'Open a URL in a new tab'
+      main.classList.toggle('control', control)
       for (const name of ['back', 'forward', 'reload']) $(name).disabled = !control
       for (const name of ['take', 'close']) $(name).disabled = !tab
-      $('open').disabled = $('go').disabled = !connected
+      $('open').disabled = $('url').disabled = !connected
     }
     function select(id) {
       if (id === tab) return
@@ -179,13 +185,22 @@
       signature = key
       $('profiles').replaceChildren(
         ...s.profiles.map(p => new Option(p, p, false, p === s.profile)),
+        new Option('New profile…', '', false, false),
       )
       $('delete').disabled = s.profile === 'default'
-      $('keep').disabled = !tab || s.tabs.find(t => t.id === tab)?.kept
+      const kept = !!s.tabs.find(t => t.id === tab)?.kept
+      $('keep').disabled = !tab || kept
+      $('keep').setAttribute('aria-pressed', String(kept))
+      $('keep').setAttribute('aria-label', kept ? 'Kept tab' : 'Keep tab')
       nav.replaceChildren(
         ...s.tabs.map(t => {
           const b = document.createElement('button')
-          b.textContent = (t.kept ? '● ' : '') + (t.title || t.url || 'New tab')
+          b.type = 'button'
+          b.className = 'ghost sm'
+          b.innerHTML = t.kept ? icons.keep : icons.globe
+          const label = document.createElement('span')
+          label.textContent = t.title || t.url || 'New tab'
+          b.append(label)
           b.setAttribute('aria-pressed', String(t.id === tab))
           b.onclick = () => {
             select(t.id)
@@ -207,26 +222,34 @@
       }
       await refresh()
     }
-    $('profiles').onchange = e => change('profile', { profile: e.target.value }).catch(error)
-    $('new').onclick = () => {
-      $('profile').hidden = !$('profile').hidden
+    $('profiles').onchange = e => {
+      if (e.target.value) return change('profile', { profile: e.target.value }).catch(error)
+      signature = ''
+      refresh().catch(error)
+      $('new-profile').hidden = false
       $('name').focus()
     }
-    $('profile').onsubmit = e => {
+    $('cancel-profile').onclick = () => {
+      $('new-profile').hidden = true
+      $('new-profile').reset()
+    }
+    $('new-profile').onsubmit = e => {
       e.preventDefault()
       change('profile', { profile: $('name').value })
-        .then(() => {
-          $('profile').hidden = true
-        })
+        .then(() => $('cancel-profile').click())
         .catch(error)
     }
     $('delete').onclick = () => {
-      if ($('delete').textContent === 'Confirm deletion')
+      if ($('delete').classList.contains('destructive'))
         change('deleteProfile', { profile: $('profiles').value }).catch(error)
-      else $('delete').textContent = 'Confirm deletion'
+      else {
+        $('delete').className = 'destructive sm'
+        $('delete').textContent = 'Delete ' + $('profiles').value
+      }
     }
     $('delete').onblur = () => {
-      $('delete').textContent = 'Delete profile'
+      $('delete').className = 'ghost icon sm'
+      $('delete').innerHTML = icons.delete
     }
     $('take').onclick = () => change(control ? 'release' : 'take').catch(error)
     for (const action of ['close', 'open', 'keep', 'back', 'forward', 'reload'])
