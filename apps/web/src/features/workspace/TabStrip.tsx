@@ -9,15 +9,19 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import type { Panel } from '@blob-1/contracts'
+import { useAtomValue } from '@effect/atom-react'
 import { X } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import { DropdownMenuItem, DropdownMenuSeparator } from '~/components/ui/dropdown-menu'
+import { registry } from '~/lib/registry'
 import { cn } from '~/lib/utils'
-import { surfaceInfo, useWorkspace } from './workspaceState'
+import { isPanelActiveAtom, panelsAtom, surfaceInfo, useWorkspace } from './workspaceState'
 
 export function TabStrip() {
-  const { state, apply } = useWorkspace()
-  const ids = state.panels.map(p => p.id)
+  const panels = useAtomValue(panelsAtom)
+  const { apply } = useWorkspace()
+  const ids = useMemo(() => panels.map(p => p.id), [panels])
+  const last = ids.length - 1
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
   return (
     <DndContext
@@ -33,8 +37,8 @@ export function TabStrip() {
     >
       <SortableContext items={ids} strategy={horizontalListSortingStrategy}>
         <div className="scrollbar-hide flex min-w-0 overflow-x-auto px-2 scroll-px-2">
-          {state.panels.map(panel => (
-            <Tab key={panel.id} panel={panel} />
+          {panels.map((panel, index) => (
+            <Tab key={panel.id} panel={panel} index={index} last={last} />
           ))}
         </div>
       </SortableContext>
@@ -43,17 +47,20 @@ export function TabStrip() {
 }
 interface TabProps {
   readonly panel: Panel
+  readonly index: number
+  readonly last: number
 }
-function Tab({ panel }: TabProps) {
-  const { state, apply } = useWorkspace()
-  const selected = state.active === panel.id
+const Tab = memo(function Tab({ panel, index, last }: TabProps) {
+  const { apply } = useWorkspace()
+  const selected = useAtomValue(isPanelActiveAtom(panel.id))
   const { Icon, label } = surfaceInfo(panel.ui)
   const ref = useRef<HTMLButtonElement>(null)
   const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id: panel.id })
-  const ids = state.panels.map(p => p.id)
-  const index = ids.indexOf(panel.id)
-  const last = ids.length - 1
-  const move = (to: number) => apply({ action: 'reorder', order: arrayMove(ids, index, to) })
+  const move = (to: number) => {
+    const ids = registry.get(panelsAtom).map(p => p.id)
+    const from = ids.indexOf(panel.id)
+    if (from >= 0) apply({ action: 'reorder', order: arrayMove(ids, from, to) })
+  }
   const close = (scope?: 'others' | 'right' | 'all') =>
     apply({ action: 'close', id: panel.id, scope })
 
@@ -79,7 +86,13 @@ function Tab({ panel }: TabProps) {
           type="button"
           className="flex touch-none h-full max-w-44 items-center gap-2 px-1 text-[13px] font-medium"
           aria-pressed={selected}
-          onClick={() => apply({ action: 'focus', id: panel.id })}
+          onPointerDown={e => {
+            listeners?.onPointerDown?.(e)
+            if (e.button === 0 && !selected) apply({ action: 'focus', id: panel.id })
+          }}
+          onClick={() => {
+            if (!selected) apply({ action: 'focus', id: panel.id })
+          }}
         >
           <Icon className="size-3.5 shrink-0" />
           <span className="truncate">{label}</span>
@@ -116,4 +129,4 @@ function Tab({ panel }: TabProps) {
       </ContextMenu.Portal>
     </ContextMenu.Root>
   )
-}
+})

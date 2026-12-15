@@ -2,6 +2,7 @@ import { SignOut } from '~/components/layout/Shell'
 import { BlobTile } from '~/components/BlobMark'
 import type { BuiltinSurface, Surface, WorkspaceCommand, WorkspaceState } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
+import { AsyncResult } from 'effect/reactivity'
 import { useCallback, useState, useMemo, useEffect, useRef } from 'react'
 import { LayoutGrid } from 'lucide-react'
 import { toast } from 'sonner'
@@ -10,9 +11,20 @@ import { PageError } from '~/components/layout/Page'
 import { modelsPageAtom } from '~/features/models/modelsState'
 import { ModelsPage } from '~/features/models/ModelsPage'
 import { WebChatPage } from '~/features/webchat/WebChatPage'
+import { registry } from '~/lib/registry'
 import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
-import { WorkspaceContext, workspaceAtom, applyAtom } from './workspaceState'
+import {
+  WorkspaceContext,
+  applyAtom,
+  hasPanelsAtom,
+  liveWorkspaceAtom,
+  reconcileWorkspace,
+  reduceWorkspace,
+  useWorkspace,
+  workspaceAtom,
+  workspaceOverrideAtom,
+} from './workspaceState'
 import { Panels, usePreloadPages } from './Panels'
 
 interface WorkspaceProps {
@@ -72,63 +84,113 @@ function Desktop({ initial, needsSetup }: DesktopProps) {
 function ConnectedWorkspace({ initial }: WorkspaceProps) {
   const result = useAtomValue(workspaceAtom)
   const retry = useAtomRefresh(workspaceAtom)
-  useChangeRefresh('workspace', retry)
+  const submit = useAtomSet(applyAtom, { mode: 'promise' })
+  const sync = useRef({ inFlight: 0, expectedEchoes: 0, queue: Promise.resolve() })
+  const syncedRef = useRef<WorkspaceState | null>(null)
+  const fetchedValue = AsyncResult.isSuccess(result) ? result.value : null
+
+  useEffect(() => {
+    if (!fetchedValue || fetchedValue === syncedRef.current) return
+    syncedRef.current = fetchedValue
+    if (sync.current.inFlight === 0) {
+      registry.set(
+        workspaceOverrideAtom,
+        reconcileWorkspace(registry.get(liveWorkspaceAtom), fetchedValue),
+      )
+    }
+  }, [fetchedValue])
+
+  const onWorkspaceChange = useCallback(() => {
+    if (sync.current.expectedEchoes > 0) {
+      sync.current.expectedEchoes -= 1
+      return
+    }
+    retry()
+  }, [retry])
+
+  useChangeRefresh('workspace', onWorkspaceChange)
+
+  const apply = useCallback(
+    (command: WorkspaceCommand) => {
+      const current = registry.get(liveWorkspaceAtom)
+      if (!current) return
+      const next = reduceWorkspace(current, command)
+      if (next === current && (command.action === 'focus' || command.action === 'reorder')) return
+      registry.set(workspaceOverrideAtom, next)
+      sync.current.inFlight += 1
+      sync.current.expectedEchoes += 1
+      sync.current.queue = sync.current.queue.then(() =>
+        submit(command).then(
+          serverState => {
+            sync.current.inFlight -= 1
+            if (sync.current.inFlight === 0) {
+              registry.set(
+                workspaceOverrideAtom,
+                reconcileWorkspace(registry.get(liveWorkspaceAtom), serverState),
+              )
+            }
+          },
+          () => {
+            sync.current.inFlight = Math.max(0, sync.current.inFlight - 1)
+            sync.current.expectedEchoes = Math.max(0, sync.current.expectedEchoes - 1)
+            toast.error('Could not change workspace')
+            if (sync.current.inFlight === 0) retry()
+          },
+        ),
+      )
+    },
+    [submit, retry],
+  )
+
+  const open = useCallback(
+    (ui: Surface, message?: number) =>
+      apply(message ? { action: 'open', ui, message } : { action: 'open', ui }),
+    [apply],
+  )
+
+  const actions = useMemo(() => ({ apply, open }), [apply, open])
+
   return matchCached(result, {
     onInitial: () => <div className="m-auto">Connecting…</div>,
     onFailure: f => <PageError cause={f.cause} onRetry={retry} />,
-    onSuccess: value => <LiveWorkspace state={value} initial={initial} />,
+    onSuccess: () => (
+      <WorkspaceContext.Provider value={actions}>
+        <LiveWorkspace initial={initial} />
+      </WorkspaceContext.Provider>
+    ),
   })
 }
-interface LiveProps extends WorkspaceProps {
-  readonly state: WorkspaceState
-}
-function LiveWorkspace({ state, initial }: LiveProps) {
-  const submit = useAtomSet(applyAtom, { mode: 'promise' })
-  const apply = useCallback(
-    (p: WorkspaceCommand) => {
-      void submit(p).catch(() => toast.error('Could not change workspace'))
-    },
-    [submit],
-  )
+
+function LiveWorkspace({ initial }: WorkspaceProps) {
+  const { open } = useWorkspace()
+  const tabs = useAtomValue(hasPanelsAtom)
   const opened = useRef<BuiltinSurface | undefined>(undefined)
   useEffect(() => {
     if (initial && initial !== opened.current) {
       opened.current = initial
-      apply({ action: 'open', ui: { component: initial } })
+      open({ component: initial })
     }
-  }, [initial, apply])
-  const actions = useMemo(
-    () => ({
-      state,
-      apply,
-      open: (ui: Surface, message?: number) =>
-        apply(message ? { action: 'open', message } : { action: 'open', ui }),
-    }),
-    [state, apply],
-  )
-  const tabs = state.panels.length > 0
+  }, [initial, open])
   return (
-    <WorkspaceContext.Provider value={actions}>
-      <main
-        className={cn(
-          'workspace-shell relative grid size-full min-w-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]',
-          tabs && 'with-tabs',
+    <main
+      className={cn(
+        'workspace-shell relative grid size-full min-w-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]',
+        tabs && 'with-tabs',
+      )}
+    >
+      {tabs && <Panels />}
+      <section key="chat" aria-label="Chat" className="flex min-h-0 min-w-0 flex-col">
+        {!tabs && (
+          <div className="absolute top-3 right-3 z-10 rounded-xl bg-white shadow-xs">
+            <ToolbarButton
+              label="Apps"
+              icon={LayoutGrid}
+              onClick={() => open({ component: 'Launchpad' })}
+            />
+          </div>
         )}
-      >
-        {tabs && <Panels />}
-        <section key="chat" aria-label="Chat" className="flex min-h-0 min-w-0 flex-col">
-          {!tabs && (
-            <div className="absolute top-3 right-3 z-10 rounded-xl bg-white shadow-xs">
-              <ToolbarButton
-                label="Apps"
-                icon={LayoutGrid}
-                onClick={() => actions.open({ component: 'Launchpad' })}
-              />
-            </div>
-          )}
-          <WebChatPage />
-        </section>
-      </main>
-    </WorkspaceContext.Provider>
+        <WebChatPage />
+      </section>
+    </main>
   )
 }

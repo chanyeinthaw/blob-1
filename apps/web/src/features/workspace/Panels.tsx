@@ -1,6 +1,7 @@
 import type { Panel } from '@blob-1/contracts'
+import { useAtomValue } from '@effect/atom-react'
 import { Plus } from 'lucide-react'
-import { lazy, memo, Suspense, useEffect, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react'
 import { backupsPageAtom } from '~/features/backups/backupsState'
 import { skillsPageAtom } from '~/features/bots/skillsState'
 import { extensionsPageAtom } from '~/features/extensions/extensionsState'
@@ -12,7 +13,7 @@ import { registry } from '~/lib/registry'
 import { ToolbarTarget, ToolbarButton } from '~/components/layout/PanelToolbar'
 import { TabStrip } from './TabStrip'
 import { cn } from '~/lib/utils'
-import { surfaceInfo, useWorkspace } from './workspaceState'
+import { isPanelActiveAtom, panelsAtom, surfaceInfo, useWorkspace } from './workspaceState'
 import { Launchpad } from './Launcher'
 import { ModelsPage } from '~/features/models/ModelsPage'
 import { MiniApp } from './MiniApp'
@@ -88,16 +89,13 @@ const Content = memo(function Content({ data }: ContentProps) {
 interface TabProps {
   readonly panel: Panel
 }
-function TabPage({ panel }: TabProps) {
+const TabPage = memo(function TabPage({ panel }: TabProps) {
   const [target, setTarget] = useState<HTMLDivElement | null>(null)
-  const { state } = useWorkspace()
+  const active = useAtomValue(isPanelActiveAtom(panel.id))
   return (
     <section
       aria-label={surfaceInfo(panel.ui).label}
-      className={cn(
-        'min-h-0 min-w-0 flex-1 flex-col',
-        state.active === panel.id ? 'flex' : 'hidden',
-      )}
+      className={cn('min-h-0 min-w-0 flex-1 flex-col', active ? 'flex' : 'hidden')}
     >
       <div
         className="@container/bar flex shrink-0 items-center justify-end gap-1 border-b p-2 empty:hidden"
@@ -117,9 +115,12 @@ function TabPage({ panel }: TabProps) {
       </ToolbarTarget.Provider>
     </section>
   )
-}
+})
 export function Panels() {
-  const { state, open } = useWorkspace()
+  const panels = useAtomValue(panelsAtom)
+  const { open } = useWorkspace()
+  // Keep panel DOM order independent of tab-strip order so sorting tabs never moves subtrees or reloads Mini App iframes.
+  const stablePanels = useMemo(() => panels.toSorted((a, b) => a.id.localeCompare(b.id)), [panels])
   return (
     <div className="flex min-h-0 min-w-0 flex-col pt-2 pr-3 pb-4 max-md:pl-3 max-md:pb-0 md:order-last">
       <nav
@@ -130,7 +131,7 @@ export function Panels() {
         <ToolbarButton label="Apps" icon={Plus} onClick={() => open({ component: 'Launchpad' })} />
       </nav>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-white shadow-xs">
-        {state.panels.map(panel => (
+        {stablePanels.map(panel => (
           <TabPage key={panel.id} panel={panel} />
         ))}
       </div>

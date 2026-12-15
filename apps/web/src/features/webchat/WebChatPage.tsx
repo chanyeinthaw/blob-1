@@ -1,7 +1,12 @@
 import { ImagePicker, ChatGallery, useChatImages, type ChatImages } from './ChatImages'
 import { BlobTile } from '~/components/BlobMark'
 import { Generated } from '~/features/workspace/Panels'
-import { surfaceInfo, draftAtom, useWorkspace } from '~/features/workspace/workspaceState'
+import {
+  surfaceInfo,
+  draftAtom,
+  isMessageOpenAtom,
+  useWorkspace,
+} from '~/features/workspace/workspaceState'
 import type { ChatMessage, ChatSurface, Surface } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
 import { MachineState } from '@typeonce/effect-machine-react'
@@ -343,9 +348,9 @@ interface SurfaceMessageProps {
   readonly ui: Surface
 }
 function SurfaceMessage({ id, ui }: SurfaceMessageProps) {
-  const { open, state } = useWorkspace()
+  const { open } = useWorkspace()
   const { Icon, label } = surfaceInfo(ui)
-  const displayed = state.panels.some(panel => panel.message === id)
+  const displayed = useAtomValue(isMessageOpenAtom(id))
   const inline = ui.component === 'OpenUI' && (!ui.display || ui.display === 'inline') && !displayed
   return (
     <div className="mt-2 first:mt-0">
