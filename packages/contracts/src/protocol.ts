@@ -24,6 +24,7 @@ export {
   ChatMessage,
   ChatPage,
   Surface,
+  ChatSurface,
   builtins,
   BuiltinSurface,
 } from './chat.ts'

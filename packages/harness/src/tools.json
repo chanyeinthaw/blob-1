@@ -490,7 +490,7 @@
   },
   "request_secret": {
     "name": "request_secret",
-    "description": "Create a one-time link, valid 10 minutes, where the user enters a secret (an API key, token or password) instead of sending it in chat. Give the link to the user. When they submit it, an event tells you the secret is stored; a task can then read it with the secret tool. Submitting under an existing name replaces it. Returns the link.",
+    "description": "Ask the user for a secret (an API key, token or password) without it entering chat. In web chat this posts a one-time input form in place; elsewhere it returns a one-time link, valid 60 minutes, to give the user. When they submit it, an event tells you the secret is stored; a task can then read it with the secret tool. Submitting under an existing name replaces it.",
     "input_schema": {
       "type": "object",
       "properties": {

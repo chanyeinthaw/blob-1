@@ -34,9 +34,8 @@ const publicUrl = Settings.pipe(
     () => problem('Set --public-url first'),
   ),
 )
-export const link = Effect.fn('link')(function* (name: string, label?: string) {
+export const secretRequest = Effect.fn('secretRequest')(function* (name: string, label?: string) {
   yield* validate(name)
-  const url = yield* publicUrl
   const db = yield* SecretStore
   const ts = yield* now
   const id = 'req_' + Hex.encode(yield* random(24))
@@ -48,6 +47,11 @@ export const link = Effect.fn('link')(function* (name: string, label?: string) {
     expires: expiresAt,
     now: ts,
   })
+  return { id, expiresAt }
+})
+export const link = Effect.fn('link')(function* (name: string, label?: string) {
+  const url = yield* publicUrl
+  const { id, expiresAt } = yield* secretRequest(name, label)
   return { url: url + '/secret/' + id, expiresAt }
 })
 export const share = Effect.fn('share')(function* (

@@ -9,7 +9,7 @@ import { Prompt } from 'effect/ai'
 import { Changes, changed, now, problem } from '@blob-1/shared'
 import { json } from '@blob-1/shared/encoding'
 import { str, params, num } from '@blob-1/shared/arguments'
-import { webMessage } from '@blob-1/messenger/web'
+import { secretForm, webMessage } from '@blob-1/messenger/web'
 import { attention, attentionContext } from './attention.ts'
 import { context } from './context.ts'
 import { tasks, jobs } from './tasks.ts'
@@ -99,8 +99,10 @@ const controls = Effect.fn('Chat.controls')(function* () {
     ctx: Effect.Success<ReturnType<typeof context>>,
     name: string,
     p: Schema.JsonObject,
+    web: boolean,
   ) {
     if (isControl(name)) return yield* operations[name](p)
+    if (name === 'request_secret' && web) return yield* secretForm(str(p, 'name'), str(p, 'label'))
     if (
       [
         'schedule',
@@ -155,6 +157,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
     ctx: Effect.Success<ReturnType<typeof context>>,
     call: Generation['output']['toolCalls'][number],
     replies: ReturnType<typeof toolReplies>,
+    web: boolean,
   ) {
     if (call.name !== 'attention')
       yield* memory.append(
@@ -162,7 +165,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
         call.name + ' ' + (yield* json(messageSummary(call.name, call.params))),
       )
     const result = yield* params(call.params).pipe(
-      Effect.flatMap(p => execute(ctx, call.name, p)),
+      Effect.flatMap(p => execute(ctx, call.name, p, web)),
       Effect.catch(e => Effect.succeed('error: ' + e.message)),
     )
     const body = Predicate.isString(result) ? result : result.content
@@ -180,6 +183,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
     const view = yield* memory.settle
     const message = yield* admit(input)
     const ctx = yield* context('chat')
+    const web = input.meta.type === 'message' && input.meta.messenger === 'web'
     let prompt = Prompt.make([{ role: 'user', content: message }])
     while (true) {
       const current = yield* attentionContext
@@ -200,7 +204,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
       prompt = Prompt.concat(prompt, Prompt.fromResponseParts(output.content))
       const replies = toolReplies(yield* acceptsImages)
       for (const call of output.toolCalls) {
-        const reply = yield* runTool(ctx, call, replies)
+        const reply = yield* runTool(ctx, call, replies, web)
         prompt = Prompt.concat(prompt, Prompt.fromMessages([reply]))
       }
       prompt = Prompt.concat(prompt, Prompt.fromMessages(replies.flush()))

@@ -2,7 +2,7 @@ import { ImagePicker, ChatGallery, useChatImages, type ChatImages } from './Chat
 import { BlobTile } from '~/components/BlobMark'
 import { Generated } from '~/features/workspace/Panels'
 import { surfaceInfo, draftAtom, useWorkspace } from '~/features/workspace/workspaceState'
-import type { ChatMessage, Surface } from '@blob-1/contracts'
+import type { ChatMessage, ChatSurface, Surface } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
 import { MachineState } from '@typeonce/effect-machine-react'
 import { ArrowDown, ArrowUp, ArrowUpRight, Maximize2 } from 'lucide-react'
@@ -16,7 +16,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import Markdown from 'react-markdown'
+import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 import { EmptyLine, PageError } from '~/components/layout/Page'
@@ -26,6 +26,7 @@ import { createPersistentMachineContext } from '~/lib/shellMachines'
 import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
 
+import { SecretRequestForm } from './SecretRequestForm'
 import { WebChatEvents, type WebChatInput, WebChatMachine } from './webchatMachine'
 import { webchatPageAtom } from './webchatState'
 
@@ -273,16 +274,38 @@ function Bubble(props: BubbleProps) {
         >
           {message.bot && message.text ? (
             <div className="chat-markdown">
-              <Markdown remarkPlugins={[remarkGfm]}>{message.text}</Markdown>
+              <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                {message.text}
+              </Markdown>
             </div>
           ) : (
             message.text
           )}
-          {message.ui && <SurfaceMessage id={message.id} ui={message.ui} />}
+          {message.ui && <BubbleSurface id={message.id} ui={message.ui} />}
         </div>
       )}
     </li>
   )
+}
+
+interface BubbleSurfaceProps {
+  readonly id: number
+  readonly ui: ChatSurface
+}
+function BubbleSurface({ id, ui }: BubbleSurfaceProps) {
+  return ui.component === 'SecretRequest' ? (
+    <SecretRequestForm ui={ui} />
+  ) : (
+    <SurfaceMessage id={id} ui={ui} />
+  )
+}
+
+const markdownComponents: Components = {
+  a: ({ node: _, children, ...props }) => (
+    <a {...props} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  ),
 }
 
 interface SurfaceMessageProps {

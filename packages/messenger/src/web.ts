@@ -1,10 +1,14 @@
-import { prepareSurface, storedUi, type PreparedSurface } from '@blob-1/workspace/surfaces'
-import { Effect, type Schema } from 'effect'
+import { prepareSurface, type PreparedSurface } from '@blob-1/workspace/surfaces'
+import { ChatSurface } from '@blob-1/contracts'
+import { Effect, Schema } from 'effect'
+import { WorkspaceStore } from '@blob-1/storage/workspace'
 import { MessengerStore } from '@blob-1/storage/messenger'
 import { changed, now, problem } from '@blob-1/shared'
 import { json, stringList } from '@blob-1/shared/encoding'
 import { str } from '@blob-1/shared/arguments'
-import { expandShares } from '@blob-1/secrets'
+import { expandShares, secretRequest } from '@blob-1/secrets'
+
+const chatUi = Schema.decodeUnknownEffect(Schema.fromJsonString(ChatSurface))
 
 export const webMessage = Effect.fn('webMessage')(function* (
   body: string,
@@ -30,6 +34,21 @@ export const webMessage = Effect.fn('webMessage')(function* (
   )
   yield* changed('chat')
   return id
+})
+export const secretForm = Effect.fn('WebChat.secretForm')(function* (name: string, label: string) {
+  const { id: request } = yield* secretRequest(name, label)
+  const descriptor = yield* json({
+    component: 'SecretRequest',
+    request,
+    name,
+    label,
+  } satisfies ChatSurface)
+  const db = yield* WorkspaceStore
+  const id = yield* webMessage('', true, {
+    attach: message => db.attachSurface(message, descriptor, null),
+    open: () => Effect.undefined,
+  })
+  return 'Posted secret form m' + id + '. An event follows when the user submits it.'
 })
 const homeText = (p: Schema.JsonObject, text: string) =>
   p.to === 'home' && !p.reply && text.trim()
@@ -72,7 +91,7 @@ export const webHistory = Effect.fn('webHistory')(function* (
           if (!descriptor) return message
           return {
             ...message,
-            ui: yield* storedUi(descriptor),
+            ui: yield* chatUi(descriptor),
           }
         }),
     ),
