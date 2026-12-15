@@ -10,12 +10,21 @@ import { expandShares, secretRequest } from '@blob-1/secrets'
 
 const chatUi = Schema.decodeUnknownEffect(Schema.fromJsonString(ChatSurface))
 
+const validateGroup = (group: string | null) =>
+  group === null || /^[\w-]{1,64}$/.test(group)
+    ? Effect.void
+    : Effect.fail(problem('Use a group key of up to 64 letters, digits, - or _'))
+interface WebMessageOptions {
+  readonly bot?: boolean
+  readonly ui?: PreparedSurface | undefined
+  readonly images?: readonly string[]
+  readonly group?: string | null
+}
 export const webMessage = Effect.fn('webMessage')(function* (
   body: string,
-  bot = true,
-  ui?: PreparedSurface,
-  images: readonly string[] = [],
+  { bot = true, ui, images = [], group = null }: WebMessageOptions = {},
 ) {
+  yield* validateGroup(group)
   if ((!body.trim() && !ui && !images.length) || Array.from(body).length > 20000)
     return yield* problem('Supply text up to 20000 characters, images or a UI')
   const db = yield* MessengerStore
@@ -25,6 +34,7 @@ export const webMessage = Effect.fn('webMessage')(function* (
         Number(bot),
         bot ? yield* expandShares(body) : body,
         yield* now,
+        group,
       )
       if (!row) return yield* problem('Failed to save message')
       if (images.length) yield* db.attachImages(row.id, yield* json(images))
@@ -44,9 +54,11 @@ export const secretForm = Effect.fn('WebChat.secretForm')(function* (name: strin
     label,
   } satisfies ChatSurface)
   const db = yield* WorkspaceStore
-  const id = yield* webMessage('', true, {
-    attach: message => db.attachSurface(message, descriptor, null),
-    open: () => Effect.undefined,
+  const id = yield* webMessage('', {
+    ui: {
+      attach: message => db.attachSurface(message, descriptor, null),
+      open: () => Effect.undefined,
+    },
   })
   return 'Posted secret form m' + id + '. An event follows when the user submits it.'
 })
@@ -63,7 +75,7 @@ export const sendMessage = Effect.fn('WebChat.send')(function* (
   const text = str(p, 'text')
   if (hasFiles(p.files)) return yield* problem('Web chat cannot send files')
   const ui = p.ui === undefined ? undefined : yield* prepareSurface(p.ui)
-  const id = yield* webMessage(text, true, ui)
+  const id = yield* webMessage(text, { ui, group: p.group === undefined ? null : str(p, 'group') })
   const notification = homeText(p, text)
   if (notification) yield* notifyHome(id, notification)
   const tab = ui ? yield* ui.open(id) : null
@@ -79,12 +91,13 @@ export const webHistory = Effect.fn('webHistory')(function* (
   return {
     messages: yield* Effect.forEach(
       rows.slice(0, size).toReversed(),
-      ({ id, bot, text, createdAt, descriptor, names }) =>
+      ({ id, bot, text, createdAt, group, descriptor, names }) =>
         Effect.gen(function* () {
           const message = {
             id,
             text,
             createdAt,
+            group,
             bot: !!bot,
             images: names ? yield* stringList(names) : [],
           }

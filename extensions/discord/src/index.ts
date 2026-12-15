@@ -5,7 +5,8 @@ import type { MessengerMessage, MessengerInbound } from '@blob-1/extensions/prot
 import { makeDiscordApi, type DiscordApi } from './api.ts'
 import { makeDiscordCache, type DiscordCache } from './cache.ts'
 import { DiscordConfig, isAllowedUser, makeConfigStore, type ConfigStore } from './config.ts'
-import { shouldAutoReply, shouldReplyInline } from './decisions.ts'
+import { shouldReplyInline, shouldRespond } from './decisions.ts'
+import { makeBursts, type Bursts } from './burst.ts'
 import { discordActions } from './actions.ts'
 import { makeDelivery } from './delivery.ts'
 import { isHomeChannel, makeHome } from './home.ts'
@@ -143,11 +144,85 @@ const deliverInbound = Effect.fn('Discord.deliverInbound')(function* (
     .receive(missed ? { ...inbound, ordered: true, missed } : inbound)
     .pipe(Effect.catch(Effect.logWarning))
 })
+interface Arrival {
+  readonly msg: DiscordMessage
+  readonly info: Effect.Success<ReturnType<typeof resolveChannelInfo>>
+  readonly authorName: string
+  readonly text: string
+  readonly attachments: ReturnType<typeof toAttachments>
+  readonly history: readonly (typeof MessengerMessage.Type)[] | null
+  readonly config: DiscordConfig
+  readonly botId: string
+  readonly botName: string
+}
+const recentOf = (arrival: Arrival) => arrival.history ?? emptyHistory
+const byMessageId = (a: Arrival, b: Arrival) =>
+  a.msg.id.length - b.msg.id.length || a.msg.id.localeCompare(b.msg.id)
+
+const deliver = Effect.fn('Discord.deliver')(function* (
+  api: DiscordApi,
+  arrival: Arrival,
+  addressed: boolean,
+  inline: boolean,
+) {
+  const { msg, info } = arrival
+  const inbound = {
+    place: info.place,
+    message: msg.id,
+    text: arrival.text,
+    author: messageAuthor(msg),
+    where: info.where,
+    inline,
+    unaddressed: !addressed,
+    quote: yield* resolveQuote(api, msg),
+    attachments: arrival.attachments,
+  }
+  yield* deliverInbound(inbound, arrival.history, arrival.config, arrival.botId)
+})
+
+const replyInline = (arrival: Arrival, text: string) =>
+  !arrival.msg.guild_id || arrival.info.isThread
+    ? Effect.succeed(true)
+    : shouldReplyInline({
+        where: arrival.info.where,
+        history: recentOf(arrival).slice(-5),
+        authorName: arrival.authorName,
+        text,
+      })
+
+const incoming = (item: Arrival) => ({
+  authorName: item.authorName,
+  text: item.text,
+  attachments: item.attachments.map(a => a.name),
+})
+
+const decideBurst = (api: DiscordApi, inboxQueue: InboxQueue) =>
+  Effect.fn('Discord.decideBurst')(function* (items: readonly Arrival[]) {
+    const [first, ...rest] = items
+    if (!first) return
+    const respond = yield* shouldRespond({
+      botId: first.botId,
+      botName: first.botName,
+      where: first.info.where,
+      isThread: first.info.isThread,
+      history: recentOf(first),
+      messages: [incoming(first), ...rest.map(incoming)],
+    })
+    if (!respond) {
+      for (const item of items)
+        yield* inboxQueue.store(item.msg.channel_id, item.info.where, toMessengerMessage(item.msg))
+      return
+    }
+    const inline = yield* replyInline(first, items.map(item => item.text).join('\n'))
+    for (const item of items) yield* deliver(api, item, false, inline)
+  })
+
 const handleInboundMessage = (
   configStore: ConfigStore,
   api: DiscordApi,
   cache: DiscordCache,
   inboxQueue: InboxQueue,
+  bursts: Bursts<Arrival>,
 ) =>
   Effect.fn('Discord.onMessage')(function* (msg: DiscordMessage, botId: string, botName: string) {
     const config = yield* Ref.get(configStore.ref)
@@ -160,56 +235,27 @@ const handleInboundMessage = (
     if (!text.trim() && !attachments.length) return
 
     const info = yield* resolveChannelInfo(api, cache, msg)
-    const authorName = displayName(msg.author) + (messageAuthor(msg).bot ? ' (bot)' : '')
     if (!isAllowedUser(config, msg.author.id)) {
       yield* enqueueObservation(inboxQueue, msg, info.where)
       return
     }
-
-    const dm = !msg.guild_id
-    const addressed = isAddressedToBot(msg, botId)
     const history = yield* cache
       .fetchHistory(api, msg.channel_id, msg.id, 10, info.isThread)
       .pipe(Effect.orElseSucceed(() => null))
-    const recent = history ?? emptyHistory
-
-    if (!addressed) {
-      const replyNow = yield* shouldAutoReply({
-        botName,
-        where: info.where,
-        history: recent,
-        authorName,
-        text,
-      })
-      if (!replyNow) {
-        yield* enqueueObservation(inboxQueue, msg, info.where)
-        return
-      }
-    }
-
-    const inline =
-      dm || info.isThread
-        ? true
-        : yield* shouldReplyInline({
-            where: info.where,
-            history: recent.slice(-5),
-            authorName,
-            text,
-          })
-
-    const quote = yield* resolveQuote(api, msg)
-    const inbound = {
-      place: info.place,
-      message: msg.id,
+    const arrival: Arrival = {
+      msg,
+      info,
+      authorName: displayName(msg.author) + (messageAuthor(msg).bot ? ' (bot)' : ''),
       text,
-      author: messageAuthor(msg),
-      where: info.where,
-      inline,
-      unaddressed: !addressed,
-      quote,
       attachments,
+      history,
+      config,
+      botId,
+      botName,
     }
-    yield* deliverInbound(inbound, history, config, botId)
+    if (!isAddressedToBot(msg, botId)) return yield* bursts.add(msg.channel_id, arrival)
+    yield* bursts.settle(msg.channel_id)
+    yield* deliver(api, arrival, true, yield* replyInline(arrival, text))
   })
 
 const program = Effect.gen(function* () {
@@ -220,7 +266,8 @@ const program = Effect.gen(function* () {
   const lookups = makeLookups(api, cache)
   const home = makeHome(configStore, api)
   const delivery = makeDelivery(api, cache)
-  const onMessage = handleInboundMessage(configStore, api, cache, inboxQueue)
+  const bursts = makeBursts(byMessageId, decideBurst(api, inboxQueue))
+  const onMessage = handleInboundMessage(configStore, api, cache, inboxQueue, bursts)
 
   const getStatusHandler = Effect.fn('Discord.getStatus')(function* (input: {
     readonly refresh?: boolean | undefined

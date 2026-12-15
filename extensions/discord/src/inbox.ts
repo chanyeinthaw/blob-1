@@ -29,6 +29,11 @@ export interface InboxQueue {
     readonly where: string
     readonly message: BufferedInboxMessage
   }) => Effect.Effect<void, never, Extension>
+  readonly store: (
+    channel: string,
+    channelName: string,
+    message: BufferedInboxMessage,
+  ) => Effect.Effect<void, never, Extension>
   readonly run: Effect.Effect<void, never, Extension>
 }
 
@@ -131,5 +136,5 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
 
   const run = tick.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(5))), Effect.asVoid)
 
-  return { enqueue, run }
+  return { enqueue, store: storeObservation, run }
 }

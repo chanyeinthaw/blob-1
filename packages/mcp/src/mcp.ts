@@ -1,6 +1,6 @@
 import { Context, Effect, FiberMap, Predicate, Schema } from 'effect'
 import { version } from '@blob-1/shared/version'
-import { McpClient, McpProtocol } from 'effect/ai'
+import { McpClient, McpClientError, McpProtocol } from 'effect/ai'
 import { ChildProcess } from 'effect/process'
 import { McpStore, type Server } from '@blob-1/storage/mcp'
 import type { McpServerStatus, RequestPayload } from '@blob-1/contracts'
@@ -41,9 +41,17 @@ const save = Effect.fn('Mcp.save')(function* (p: RequestPayload<'mcp.add'>) {
     enabled: Number(p.enabled ?? true),
   })
 })
-const connect = Effect.fn('Mcp.connect')(function* (s: Server) {
+type Protocol = Parameters<typeof McpClient.http>[0]['protocol']
+const fallbackProtocols: ReadonlyArray<Protocol> = [
+  // SAFETY: the client negotiates the 2025-06-18 revision through the same initialize handshake; its type lists only the newest revisions.
+  // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- the adapter is runtime-compatible but outside the client's version union
+  McpProtocol.v2025_06_18 as unknown as Protocol,
+  // SAFETY: as above, for servers that negotiate only 2025-03-26.
+  // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- the adapter is runtime-compatible but outside the client's version union
+  McpProtocol.v2025_03_26 as unknown as Protocol,
+]
+const connectWith = Effect.fn('Mcp.connectWith')(function* (s: Server, protocol: Protocol) {
   const vault = yield* Vault
-  const protocol = McpProtocol.v2025_11_25
   const headers = yield* map(yield* vault.open(s.headers))
   const bearer = yield* accessToken(s.id, s.credentials)
   const env = yield* map(yield* vault.open(s.env))
@@ -66,6 +74,15 @@ const connect = Effect.fn('Mcp.connect')(function* (s: Server) {
   const tools = yield* client.listTools({ timeout: '20 seconds' })
   return { client, tools }
 })
+type ConnectError = Effect.Error<ReturnType<typeof connectWith>>
+const isVersionRejection = (error: ConnectError) =>
+  McpClientError.isMcpClientError(error) && error.reason._tag === 'UnsupportedError'
+const connect = (s: Server) =>
+  fallbackProtocols.reduce(
+    (attempt, protocol) =>
+      attempt.pipe(Effect.catchIf(isVersionRejection, () => connectWith(s, protocol))),
+    connectWith(s, McpProtocol.v2025_11_25),
+  )
 type Connection = Effect.Success<ReturnType<typeof connect>>
 const invoke = Effect.fn('Mcp.invoke')(function* (
   { client, tools }: Connection,

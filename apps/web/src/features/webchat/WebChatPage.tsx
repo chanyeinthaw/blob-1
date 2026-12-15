@@ -196,11 +196,11 @@ function Conversation(props: ConversationProps) {
             </div>
           </li>
         )}
-        {props.messages.map((message, index) => (
+        {groupMessages(props.messages).map((group, index, groups) => (
           <Bubble
-            key={message.id}
-            message={message}
-            grouped={props.messages[index - 1]?.bot === message.bot}
+            key={group[0].id}
+            messages={group}
+            grouped={groups[index - 1]?.[0].bot === group[0].bot}
           />
         ))}
         {typing ? (
@@ -247,44 +247,74 @@ function useTyping(typingUntil: number | null): boolean {
   return typingUntil !== null && typingUntil > now
 }
 
+type MessageGroup = readonly [ChatMessage, ...ChatMessage[]]
+
+/** Joins consecutive bot messages sent with the same `send` group key into one bubble. */
+function groupMessages(messages: readonly ChatMessage[]): MessageGroup[] {
+  const groups: MessageGroup[] = []
+  for (const message of messages) {
+    const last = groups.at(-1)
+    const previous = last?.at(-1)
+    if (last && previous?.bot && message.bot && message.group && previous.group === message.group)
+      groups[groups.length - 1] = [...last, message]
+    else groups.push([message])
+  }
+  return groups
+}
+
 interface BubbleProps {
-  readonly message: ChatMessage
+  readonly messages: MessageGroup
   readonly grouped: boolean
 }
 
 function Bubble(props: BubbleProps) {
-  const { message } = props
+  const [first] = props.messages
+  const images = props.messages.flatMap(message => message.images ?? [])
+  const content = props.messages.filter(message => message.text.trim() || message.ui)
   return (
     <li
       className={cn(
         'flex max-w-[85%] flex-col gap-1 first:mt-0',
         props.grouped ? 'mt-1.5' : 'mt-5',
-        message.bot ? 'self-start items-start' : 'self-end items-end',
+        first.bot ? 'self-start items-start' : 'self-end items-end',
       )}
     >
-      {!!message.images?.length && <ChatGallery items={message.images} />}
-      {(message.text.trim() || message.ui) && (
+      {images.length > 0 && <ChatGallery items={images} />}
+      {content.length > 0 && (
         <div
           className={cn(
-            'max-w-full rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words [overflow-wrap:anywhere]',
-            message.bot
+            'flex max-w-full flex-col gap-3 rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words [overflow-wrap:anywhere]',
+            first.bot
               ? 'float-bar text-foreground'
               : 'bg-primary whitespace-pre-wrap text-primary-foreground shadow-sm',
           )}
         >
-          {message.bot && message.text ? (
-            <div className="chat-markdown">
-              <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-                {message.text}
-              </Markdown>
-            </div>
-          ) : (
-            message.text
-          )}
-          {message.ui && <BubbleSurface id={message.id} ui={message.ui} />}
+          {content.map(message => (
+            <BubbleContent key={message.id} message={message} />
+          ))}
         </div>
       )}
     </li>
+  )
+}
+
+interface BubbleContentProps {
+  readonly message: ChatMessage
+}
+function BubbleContent({ message }: BubbleContentProps) {
+  return (
+    <div>
+      {message.bot && message.text ? (
+        <div className="chat-markdown">
+          <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+            {message.text}
+          </Markdown>
+        </div>
+      ) : (
+        message.text
+      )}
+      {message.ui && <BubbleSurface id={message.id} ui={message.ui} />}
+    </div>
   )
 }
 
@@ -361,7 +391,18 @@ function Composer(props: ComposerProps) {
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const { onResize } = props
   const submitted = useRef<{ text: string; files: readonly File[] } | null>(null)
+  const lastText = useRef('')
+  const currentText = useRef(text)
+  useEffect(() => {
+    currentText.current = text
+  }, [text])
   const seenSeq = useRef(props.sentSeq)
+
+  useEffect(() => {
+    if (props.error === null || !lastText.current) return
+    if (!currentText.current) setText(lastText.current)
+    lastText.current = ''
+  }, [props.error, setText])
 
   useEffect(() => {
     if (seenSeq.current !== props.sentSeq) {
@@ -383,6 +424,7 @@ function Composer(props: ComposerProps) {
     event?.preventDefault()
     if (canSend) {
       submitted.current = { text, files: images.files }
+      lastText.current = text
       props.onSend(text, images.files)
     }
   }

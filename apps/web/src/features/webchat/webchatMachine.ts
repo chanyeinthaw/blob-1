@@ -42,6 +42,14 @@ const sendChat = Effect.fn('WebChat.send')(function* ({ text, files }: typeof dr
   return yield* api.request('chat.history', { limit: 60 })
 })
 
+/** A placeholder for a text message the server hasn't confirmed yet; negative ids never collide with real ones. */
+const pendingMessage = (seq: number, text: string): ChatMessage => ({
+  id: -(seq + 1),
+  bot: false,
+  text,
+  createdAt: Math.floor(Date.now() / 1000),
+})
+
 export const WebChatInput = ChatPage
 export type WebChatInput = typeof WebChatInput.Type
 
@@ -180,7 +188,15 @@ export const WebChatMachine = Machine.make({
               update: 'root',
               data: ({ root, event }) => ({
                 target: { text: event.text, files: event.files },
-                update: { ...root, sendError: null },
+                update:
+                  event.files.length > 0
+                    ? { ...root, sendError: null }
+                    : {
+                        ...root,
+                        messages: [...root.messages, pendingMessage(root.sentSeq, event.text)],
+                        sentSeq: root.sentSeq + 1,
+                        sendError: null,
+                      },
               }),
             },
           },
@@ -192,7 +208,7 @@ export const WebChatMachine = Machine.make({
             onDone: {
               target: 'Send.Idle',
               update: 'root',
-              data: ({ root, output }) => ({
+              data: ({ root, state, output }) => ({
                 target: undefined,
                 update: {
                   ...root,
@@ -200,7 +216,7 @@ export const WebChatMachine = Machine.make({
                   hasMore: output.hasMore,
                   working: output.working,
                   typingUntil: output.typingUntil,
-                  sentSeq: root.sentSeq + 1,
+                  sentSeq: state.files.length > 0 ? root.sentSeq + 1 : root.sentSeq,
                   sendError: null,
                 },
               }),
@@ -210,7 +226,11 @@ export const WebChatMachine = Machine.make({
               update: 'root',
               data: ({ root, error }) => ({
                 target: undefined,
-                update: { ...root, sendError: error.message },
+                update: {
+                  ...root,
+                  messages: root.messages.filter(message => message.id >= 0),
+                  sendError: error.message,
+                },
               }),
             },
           },

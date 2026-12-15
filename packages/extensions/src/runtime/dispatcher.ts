@@ -14,6 +14,7 @@ import { appKv } from '@blob-1/storage/appKv'
 import { event } from '@blob-1/storage/events'
 import { secret } from '@blob-1/secrets'
 import { decide } from '@blob-1/llm/decision'
+import { instructions } from '@blob-1/storage'
 import { slots } from '@blob-1/llm/models'
 import { generate } from '@blob-1/llm'
 import { Prompt } from 'effect/ai'
@@ -154,6 +155,7 @@ const configure = Effect.fn('Extension.configure')(function* (
   method: string,
 ) {
   if (method.startsWith('messenger.')) return yield* peer.messenger(p)
+  if (method === 'instructions.get') return { text: (yield* instructions).text }
   if (method === 'home.register' || method === 'home.unregister') {
     peer.home = method === 'home.register'
     yield* changed('extensions')

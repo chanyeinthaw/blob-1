@@ -1,6 +1,14 @@
 import type { Panel } from '@blob-1/contracts'
 import { Plus } from 'lucide-react'
-import { lazy, memo, Suspense, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useState } from 'react'
+import { backupsPageAtom } from '~/features/backups/backupsState'
+import { skillsPageAtom } from '~/features/bots/skillsState'
+import { extensionsPageAtom } from '~/features/extensions/extensionsState'
+import { generalPageAtom } from '~/features/general/generalState'
+import { mcpPageAtom } from '~/features/mcp/mcpState'
+import { schedulesPageAtom } from '~/features/schedules/schedulesState'
+import { secretsPageAtom } from '~/features/secrets/secretsState'
+import { registry } from '~/lib/registry'
 import { ToolbarTarget, ToolbarButton } from '~/components/layout/PanelToolbar'
 import { TabStrip } from './TabStrip'
 import { cn } from '~/lib/utils'
@@ -8,19 +16,43 @@ import { surfaceInfo, useWorkspace } from './workspaceState'
 import { Launchpad } from './Launcher'
 import { ModelsPage } from '~/features/models/ModelsPage'
 import { MiniApp } from './MiniApp'
-export const Generated = lazy(() => import('./Generated').then(m => ({ default: m.Generated })))
-const TaskManager = lazy(() =>
-  import('../extensions/ExtensionsPage').then(m => ({ default: m.ExtensionsPage })),
-)
+const load = {
+  Generated: () => import('./Generated'),
+  TaskManager: () => import('../extensions/ExtensionsPage'),
+  General: () => import('../general/GeneralPage'),
+  Schedules: () => import('../schedules/SchedulesPage'),
+  Skills: () => import('../bots/BotSkillsPage'),
+  Secrets: () => import('../secrets/SecretsPage'),
+  MCP: () => import('../mcp/McpPage'),
+  Backups: () => import('../backups/BackupsPage'),
+}
+export const Generated = lazy(() => load.Generated().then(m => ({ default: m.Generated })))
+const TaskManager = lazy(() => load.TaskManager().then(m => ({ default: m.ExtensionsPage })))
 const pages = {
-  General: lazy(() => import('../general/GeneralPage').then(m => ({ default: m.GeneralPage }))),
-  Schedules: lazy(() =>
-    import('../schedules/SchedulesPage').then(m => ({ default: m.SchedulesPage })),
-  ),
-  Skills: lazy(() => import('../bots/BotSkillsPage').then(m => ({ default: m.SkillsPage }))),
-  Secrets: lazy(() => import('../secrets/SecretsPage').then(m => ({ default: m.SecretsPage }))),
-  MCP: lazy(() => import('../mcp/McpPage').then(m => ({ default: m.McpPage }))),
-  Backups: lazy(() => import('../backups/BackupsPage').then(m => ({ default: m.BackupsPage }))),
+  General: lazy(() => load.General().then(m => ({ default: m.GeneralPage }))),
+  Schedules: lazy(() => load.Schedules().then(m => ({ default: m.SchedulesPage }))),
+  Skills: lazy(() => load.Skills().then(m => ({ default: m.SkillsPage }))),
+  Secrets: lazy(() => load.Secrets().then(m => ({ default: m.SecretsPage }))),
+  MCP: lazy(() => load.MCP().then(m => ({ default: m.McpPage }))),
+  Backups: lazy(() => load.Backups().then(m => ({ default: m.BackupsPage }))),
+}
+
+/** Fetches every page's code and cached data once the browser is idle, so opening a tab never waits. */
+export function usePreloadPages() {
+  useEffect(() => {
+    const preload = () => {
+      for (const page of Object.values(load)) void page()
+      registry.get(generalPageAtom)
+      registry.get(schedulesPageAtom)
+      registry.get(skillsPageAtom)
+      registry.get(secretsPageAtom)
+      registry.get(mcpPageAtom)
+      registry.get(backupsPageAtom)
+      registry.get(extensionsPageAtom)
+    }
+    const handle = requestIdleCallback(preload, { timeout: 3000 })
+    return () => cancelIdleCallback(handle)
+  }, [])
 }
 interface ContentProps {
   readonly data: Panel

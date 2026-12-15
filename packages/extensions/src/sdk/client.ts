@@ -25,6 +25,7 @@ import {
   MessengerToggleResult,
   RegisterCountResult,
   SecretGetResult,
+  InstructionsResult,
   SecretsState,
   extensionError,
   type DecisionRequest,
@@ -45,6 +46,7 @@ const decodeAppKvGet = Schema.decodeUnknownEffect(AppKvGetResult)
 const decodeAppKvDelete = Schema.decodeUnknownEffect(AppKvDeleteResult)
 const decodeSecretsState = Schema.decodeUnknownEffect(SecretsState)
 const decodeSecretGet = Schema.decodeUnknownEffect(SecretGetResult)
+const decodeInstructions = Schema.decodeUnknownEffect(InstructionsResult)
 const decodeEventEmit = Schema.decodeUnknownEffect(EventEmitResult)
 const decodeInboxPush = Schema.decodeUnknownEffect(InboxPushResult)
 const decodeHttpEnable = Schema.decodeUnknownEffect(HttpEnableResult)
@@ -192,6 +194,10 @@ export const extensionClient = (state: SessionState) => {
           Effect.map(r => r.deleted),
         ),
     },
+    instructions: request('instructions.get', {}).pipe(
+      decodeWith(decodeInstructions),
+      Effect.map(r => r.text),
+    ),
     secrets: {
       declare: (secrets: readonly string[]) =>
         request('secrets.declare', { secrets: [...secrets] }).pipe(

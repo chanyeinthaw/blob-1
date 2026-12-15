@@ -52,6 +52,7 @@ export const ChatMessage = Schema.Struct({
   images,
   ui: Schema.optional(ChatSurface),
   text: Schema.String,
+  group: Schema.optional(Schema.NullOr(Schema.String)),
   createdAt: Schema.Finite,
 })
 export type ChatMessage = typeof ChatMessage.Type

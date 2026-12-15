@@ -478,6 +478,16 @@ Toggles whether `/e/<extension_id>` and `/e/<extension_id>/<path>` proxy inbound
 
 Result: `{ "http_enabled": true }`.
 
+### Agent Instructions (`instructions.get`)
+
+Returns the agent's current instructions, as set on the General page, so an extension can give its own model calls the owner's preferences. Read them before each call; the owner can change them at any time.
+
+```json
+{ "type": "instructions.get", "id": "10" }
+```
+
+Result: `{ "text": "..." }`. The SDK exposes this as `ext.instructions`.
+
 ### LLM & Decision Calls (`llm.decide`, `llm.generate`)
 
 Both use core's configured models and encrypted provider keys; token usage is recorded automatically in core's usage metrics.

@@ -18,6 +18,7 @@ import { Vault } from '@blob-1/secrets/vault'
 import { decodeMessage } from './rpc.ts'
 import { json, text } from '@blob-1/shared/encoding'
 import { secretPage } from '@blob-1/secrets'
+import * as NodeZlib from 'node:zlib'
 
 const setupBody = Request.schemaBodyJson(
   Schema.Struct({ password: Schema.String, appKey: Schema.String }),
@@ -33,13 +34,37 @@ const contentTypes = new Map([
   ['.woff2', 'font/woff2'],
   ['.ico', 'image/x-icon'],
 ])
+const compressible = new Set(['.html', '.js', '.css', '.svg'])
+const compressed = new Map<string, Uint8Array>()
+const compress = (key: string, content: Uint8Array, encoding: 'br' | 'gzip') => {
+  const cached = compressed.get(key)
+  if (cached) return cached
+  const body = encoding === 'br' ? NodeZlib.brotliCompressSync(content) : NodeZlib.gzipSync(content)
+  compressed.set(key, body)
+  return body
+}
+const acceptedEncoding = (accept: string) =>
+  /\bbr\b/.test(accept) ? 'br' : /\bgzip\b/.test(accept) ? 'gzip' : null
 const staticFile = Effect.fn('assets')(function* (url: string) {
   const path = yield* Path.Path
+  const accept = (yield* Request.HttpServerRequest).headers['accept-encoding'] ?? ''
   const name = path.extname(url) ? url.slice(1) : 'index.html'
   const content = yield* dashboardFile(name)
   if (!content) return Response.empty({ status: 404 })
-  return Response.uint8Array(content, {
-    contentType: contentTypes.get(path.extname(name)) ?? 'application/octet-stream',
+  const extension = path.extname(name)
+  const encoding = compressible.has(extension) ? acceptedEncoding(accept) : null
+  const caching = {
+    'cache-control': name.startsWith('assets/')
+      ? 'public, max-age=31536000, immutable'
+      : 'no-cache',
+    vary: 'accept-encoding',
+  }
+  const body = encoding
+    ? yield* Effect.sync(() => compress(name + ':' + encoding, content, encoding))
+    : content
+  return Response.uint8Array(body, {
+    contentType: contentTypes.get(extension) ?? 'application/octet-stream',
+    headers: encoding ? { ...caching, 'content-encoding': encoding } : caching,
   })
 })
 const auth = Effect.fn('auth')(function* (route: string, session: string) {

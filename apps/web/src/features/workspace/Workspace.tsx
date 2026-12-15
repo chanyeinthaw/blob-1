@@ -13,7 +13,7 @@ import { WebChatPage } from '~/features/webchat/WebChatPage'
 import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
 import { WorkspaceContext, workspaceAtom, applyAtom } from './workspaceState'
-import { Panels } from './Panels'
+import { Panels, usePreloadPages } from './Panels'
 
 interface WorkspaceProps {
   readonly initial?: BuiltinSurface | undefined
@@ -56,6 +56,7 @@ interface DesktopProps extends WorkspaceProps {
   readonly needsSetup: boolean
 }
 function Desktop({ initial, needsSetup }: DesktopProps) {
+  usePreloadPages()
   const [setup, setSetup] = useState(needsSetup)
   if (setup)
     return (

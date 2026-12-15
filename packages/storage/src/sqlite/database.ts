@@ -55,6 +55,11 @@ const upgrade = Effect.fn('Database.upgrade')(function* (tables: Set<string>) {
   if (!columns.has('origin'))
     yield* sql`alter table extensions add column origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('builtin', 'agent'))`
   if (!columns.has('builtin_hash')) yield* sql`alter table extensions add column builtin_hash TEXT`
+  const messageColumns = new Set(
+    (yield* sql<{ name: string }>`pragma table_info(web_messages)`).map(c => c.name),
+  )
+  if (!messageColumns.has('group_key'))
+    yield* sql`alter table web_messages add column group_key TEXT`
 })
 export const init = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
