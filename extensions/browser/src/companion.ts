@@ -35,9 +35,11 @@ const openSocket = Effect.gen(function* () {
   const executable = yield* Config.String('BLOB_EXECUTABLE')
   const bin =
     (yield* Config.String('BLOB_1_BROWSER').pipe(Config.withDefault(''))) ||
-    path.join(path.dirname(executable), 'blob-1-browser')
+    path.join(path.dirname(executable), 'browser', 'blob-1-browser')
   if (!(yield* fs.exists(bin)))
-    return yield* extensionError('Install blob-1-browser beside Blob-1 or set BLOB_1_BROWSER.')
+    return yield* extensionError(
+      'Install the browser companion into browser/ beside Blob-1 or set BLOB_1_BROWSER.',
+    )
   const temp = yield* fs.makeTempDirectoryScoped()
   const socket = path.join(temp, 'cef.sock')
   const profiles = path.join(data, 'profiles')

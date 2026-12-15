@@ -17,6 +17,7 @@ const stage = Effect.fn('Update.stage')(function* (
   dir: string,
   requested: string,
   channel: string,
+  browser: boolean,
 ) {
   const fs = yield* FileSystem.FileSystem
   const scratch = yield* fs.makeTempDirectoryScoped({ directory: dir })
@@ -33,6 +34,7 @@ const stage = Effect.fn('Update.stage')(function* (
       BLOB_1_INSTALL_BIN_DIR: scratch + '/bin',
       BLOB_1_VERSION: requested,
       BLOB_1_CHANNEL: channel,
+      BLOB_1_INSTALL_BROWSER: browser ? '1' : undefined,
       TERM: 'dumb',
     },
   })
@@ -95,6 +97,7 @@ export const update = Effect.fn('Update.apply')(function* (
     dir,
     Option.getOrElse(options.version, () => ''),
     options.channel,
+    yield* fs.exists(dir + '/versions/' + current.activeVersion + '/browser'),
   )
   if (target === current.activeVersion) return yield* Console.log('Already on ' + target)
   if (!options.allowDowngrade && downgrade(current.activeVersion, target))

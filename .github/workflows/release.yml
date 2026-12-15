@@ -117,6 +117,21 @@ jobs:
           test "$(BUN_BE_BUN=1 apps/server/dist/blob-1 --version)" = "$(bun --version)"
           tar -czf "blob-1-${BLOB_1_VERSION}-${{ matrix.platform }}.tar.gz" -C apps/server/dist blob-1
 
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.platform == 'linux-x64'
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.platform == 'linux-x64'
+        with:
+          workspaces: companions/browser
+      - name: Build browser companion
+        if: matrix.platform == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build
+          export CEF_PATH="${RUNNER_TEMP}/cef"
+          (cd companions/browser && crates/browser/scripts/dist.sh --release "${RUNNER_TEMP}/browser-dist")
+          tar -C "${RUNNER_TEMP}/browser-dist" -czf "blob-1-browser-${BLOB_1_VERSION}-${{ matrix.platform }}.tar.gz" .
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.platform }}
