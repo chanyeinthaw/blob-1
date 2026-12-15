@@ -15,7 +15,7 @@ import {
 
 const recentChannelTtlMs = 30 * 60 * 1000
 const recentThreadTtlMs = 2 * 60 * 60 * 1000
-const recentMaxMessages = 20
+const recentMaxMessages = 50
 const recentMaxChannels = 128
 const directoryTtlMs = 10 * 60 * 1000
 
@@ -93,6 +93,7 @@ export const makeDiscordCache = () => {
   const channels = new Map<string, CachedChannel>()
   const guilds = new Map<string, string>()
   const recent = new Map<string, RecentEntry>()
+  const participation = new Map<string, { ownerId: string; at: string; since: number }>()
   const seenUsers = new Map<string, { readonly name: string; readonly username: string }>()
   let directoryCache: { readonly at: number; readonly data: DirectorySnapshot } | null = null
 
@@ -149,19 +150,44 @@ export const makeDiscordCache = () => {
 
   const recordGatewayMessage = Effect.fn('DiscordCache.recordGatewayMessage')(function* (
     msg: DiscordMessage,
-    isBot: boolean,
+    ownerId: string | null,
   ) {
     rememberUser(msg.author.id, displayName(msg.author), msg.author.username)
     const now = yield* Clock.currentTimeMillis
-    const entry = recent.get(msg.channel_id)
-    if (!entry) return
-    if (now >= entry.expiresAt) {
-      recent.delete(msg.channel_id)
-      return
+    const id = msg.channel_id
+    const entry = recent.get(id)
+    if (!entry || now >= entry.expiresAt) {
+      seedRecent(now, id, [toMessengerMessage(msg)], false, channels.get(id)?.isThread ?? false)
+    } else {
+      if (entry.messages.some(m => m.message === msg.id)) return
+      entry.expiresAt = now + entry.ttlMs
+      insertOrdered(entry, toMessengerMessage(msg))
     }
-    if (isBot) entry.expiresAt = now + entry.ttlMs
-    insertOrdered(entry, toMessengerMessage(msg))
+    const activity = participation.get(id)
+    if (ownerId === msg.author.id) {
+      participation.delete(id)
+      if (participation.size >= recentMaxChannels) {
+        const oldest = participation.keys().next().value
+        if (oldest) participation.delete(oldest)
+      }
+      participation.set(id, { ownerId, at: msg.timestamp, since: 0 })
+    } else if (activity) activity.since++
   })
+
+  const inboxContext = (
+    channelId: string,
+    ownerId: string | null,
+    batchIds: Set<string>,
+    now: number,
+  ) => {
+    const entry = recent.get(channelId)
+    const history =
+      entry && now < entry.expiresAt
+        ? entry.messages.filter(m => !batchIds.has(m.message)).slice(-25)
+        : []
+    const activity = participation.get(channelId)
+    return { history, activity: activity?.ownerId === ownerId ? activity : undefined }
+  }
 
   const seedRecent = (
     now: number,
@@ -211,6 +237,7 @@ export const makeDiscordCache = () => {
 
   const clearRecent = () => {
     recent.clear()
+    participation.clear()
   }
 
   const clearDirectory = () => {
@@ -319,6 +346,7 @@ export const makeDiscordCache = () => {
     rememberThread,
     getChannel,
     recordGatewayMessage,
+    inboxContext,
     invalidateRecent,
     clearRecent,
     clearDirectory,

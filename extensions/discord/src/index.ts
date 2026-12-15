@@ -15,6 +15,7 @@ import {
   isConversationMessage,
   toAttachments,
   toPerson,
+  toMessengerMessage,
   type DiscordMessage,
 } from './types.ts'
 
@@ -118,18 +119,13 @@ const isAddressedToBot = (msg: DiscordMessage, botId: string) =>
   (msg.mentions?.some(u => u.id === botId) ?? false) ||
   msg.referenced_message?.author.id === botId
 
-const enqueueObservation = (
-  inboxQueue: InboxQueue,
-  msg: DiscordMessage,
-  where: string,
-  author: string,
-) =>
+const enqueueObservation = (inboxQueue: InboxQueue, msg: DiscordMessage, where: string) =>
   msg.guild_id
     ? inboxQueue.enqueue({
         channelId: msg.channel_id,
         guildId: msg.guild_id,
         where,
-        message: { id: msg.id, author, bot: false, text: msg.content },
+        message: toMessengerMessage(msg),
       })
     : Effect.void
 
@@ -143,18 +139,18 @@ const handleInboundMessage = (
   inboxQueue: InboxQueue,
 ) =>
   Effect.fn('Discord.onMessage')(function* (msg: DiscordMessage, botId: string, botName: string) {
+    const config = yield* Ref.get(configStore.ref)
     if (isConversationMessage(msg.type)) {
-      yield* cache.recordGatewayMessage(msg, msg.author.id === botId)
+      yield* cache.recordGatewayMessage(msg, config.ownerUserId)
     }
     if (isIgnorableMessage(msg, botId)) return
     const attachments = toAttachments(msg.attachments)
     if (!msg.content.trim() && !attachments.length) return
 
-    const config = yield* Ref.get(configStore.ref)
     const info = yield* resolveChannelInfo(api, cache, msg)
     const authorName = displayName(msg.author)
     if (!isAllowedUser(config, msg.author.id)) {
-      yield* enqueueObservation(inboxQueue, msg, info.where, authorName)
+      yield* enqueueObservation(inboxQueue, msg, info.where)
       return
     }
 
@@ -175,7 +171,7 @@ const handleInboundMessage = (
         text: msg.content,
       })
       if (!replyNow) {
-        yield* enqueueObservation(inboxQueue, msg, info.where, authorName)
+        yield* enqueueObservation(inboxQueue, msg, info.where)
         return
       }
     }
