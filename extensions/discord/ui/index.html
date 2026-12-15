@@ -338,7 +338,7 @@
         const p = map.get(id)
         if (!p) return { title: id, sub: '' }
         const sub = p.name === p.username ? id : '@' + p.username + ' · ' + id
-        return { title: p.name, sub }
+        return { title: p.name + (p.bot ? ' · Bot' : ''), sub }
       }
 
       const homeInput = $('home-input')
@@ -534,7 +534,7 @@
           for (const p of humans) {
             const opt = document.createElement('option')
             opt.value = p.id
-            opt.textContent = p.name + ' (@' + p.username + ')'
+            opt.textContent = p.name + ' (@' + p.username + ')' + (p.bot ? ' · Bot' : '')
             ownerPicker.append(opt)
           }
         } else {
@@ -563,7 +563,7 @@
           list.append(li)
         }
 
-        const addable = humans.filter(p => !ids.includes(p.id) && p.id !== s.ownerUserId)
+        const addable = (s.people || []).filter(p => !ids.includes(p.id) && p.id !== s.ownerUserId)
         const allowPickerWrap = $('allow-picker-wrap')
         const allowPicker = $('allow-picker')
         if (addable.length) {
@@ -572,7 +572,7 @@
           for (const p of addable) {
             const opt = document.createElement('option')
             opt.value = p.id
-            opt.textContent = p.name + ' (@' + p.username + ')'
+            opt.textContent = p.name + ' (@' + p.username + ')' + (p.bot ? ' · Bot' : '')
             allowPicker.append(opt)
           }
         } else {

@@ -136,12 +136,12 @@ export const chat = Effect.fn('Chat.open')(function* () {
     }
   })
   const admit = Effect.fn('Chat.admit')(function* (input: Input) {
-    const { first, date } = yield* memory.append(input.kind, input.text, input.meta)
+    const { first, date, meta } = yield* memory.append(input.kind, input.text, input.meta)
     if (input.eventId) yield* consumeEvent(input.eventId)
     const rendered = renderInput(
       first,
       input.text,
-      input.meta,
+      meta ?? input.meta,
       input.kind === 'user' ? localDate(date, yield* timezone) : undefined,
     )
     const images = input.meta.type === 'message' ? input.meta.images : undefined

@@ -85,8 +85,8 @@ const reply = Effect.fn('ExtensionSdk.reply')(function* <R>(
 const formatHttpReply = Effect.fn('ExtensionSdk.formatHttpReply')(function* (out: HttpReply) {
   const payload =
     out.body instanceof Uint8Array
-      ? { status: out.status, headers: out.headers, body_base64: Base64.encode(out.body) }
-      : { status: out.status, headers: out.headers, body: out.body ?? '' }
+      ? { status: out.status, headers: out.headers ?? {}, body_base64: Base64.encode(out.body) }
+      : { status: out.status, headers: out.headers ?? {}, body: out.body ?? '' }
   return yield* encodeHttpResult(payload).pipe(Effect.mapError(e => extensionError(e.message)))
 })
 

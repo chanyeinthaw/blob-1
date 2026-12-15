@@ -333,3 +333,8 @@ CREATE TABLE IF NOT EXISTS attention_summary (
     through_id INTEGER NOT NULL,
     text TEXT NOT NULL
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS messenger_cursors (
+    destination INTEGER PRIMARY KEY REFERENCES destinations(id) ON DELETE CASCADE,
+    message TEXT NOT NULL
+) STRICT;

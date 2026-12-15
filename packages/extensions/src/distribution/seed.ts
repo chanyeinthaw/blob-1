@@ -47,7 +47,7 @@ const syncBuiltin = Effect.fn('Builtins.syncOne')(function* (
   const source = path.join(builtinsDir, 'extensions', entry.id, 'bundle')
   const [existing] = yield* db.byId(entry.id)
   if (!existing) {
-    yield* replaceDirectory(source, target, entry.bundleFiles)
+    yield* replaceDirectory(source, target, entry.bundleFiles, { name: '.hash', value: entry.hash })
     yield* db.insertBuiltin({
       id: entry.id,
       name: entry.name,
@@ -58,9 +58,13 @@ const syncBuiltin = Effect.fn('Builtins.syncOne')(function* (
     return
   }
   if (existing.origin !== 'builtin') return
-  const manifestExists = yield* fs.exists(path.join(target, 'manifest.json'))
+  const marker = path.join(target, '.hash')
+  const manifestExists =
+    (yield* fs.exists(path.join(target, 'manifest.json'))) &&
+    (yield* fs.exists(marker)) &&
+    (yield* fs.readFileString(marker)) === entry.hash
   if (existing.builtin_hash === entry.hash && manifestExists) return
-  yield* replaceDirectory(source, target, entry.bundleFiles)
+  yield* replaceDirectory(source, target, entry.bundleFiles, { name: '.hash', value: entry.hash })
   yield* db.updateBuiltin({
     id: entry.id,
     name: entry.name,

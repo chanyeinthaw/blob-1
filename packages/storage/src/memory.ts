@@ -29,6 +29,8 @@ export interface MemoryStorage {
   readonly message: (id: number) => Read<MemoryRow | undefined>
   readonly load: (name: 'chat' | 'seen') => Read<View>
   readonly persist: (name: 'chat' | 'seen', old: View, next: View) => Read<void>
+  readonly cursor: (destination: number) => Read<string | undefined>
+  readonly advanceCursor: (destination: number, message: string) => Read<void>
   readonly insertNode: (part: Part, text: string, size: number) => Read<void>
   readonly insertMessage: (row: MemoryRow) => Read<void>
 }

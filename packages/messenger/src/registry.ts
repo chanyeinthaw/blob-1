@@ -43,6 +43,14 @@ export const makeRegistry = Effect.fn('MessengerRegistry.make')(function* (
   const disconnect = (id: string) => {
     if (id !== 'web') peers.delete(id)
   }
+  const resolve = Effect.fn('MessengerRegistry.resolve')(function* (
+    id: string,
+    p: Schema.JsonObject,
+  ) {
+    const target = yield* resolveTarget(p)
+    if (target.messenger !== id) return yield* problem('Token belongs to another messenger')
+    return { place: target.place, message: target.original?.message ?? null }
+  })
   const handle = Effect.fn('MessengerRegistry.handle')(function* (
     id: string,
     request: Transport,
@@ -58,7 +66,9 @@ export const makeRegistry = Effect.fn('MessengerRegistry.make')(function* (
       disconnect(id)
       return { registered: false, messenger: id }
     }
-    if (p.type !== 'messenger.receive' || !peers.has(id))
+    if (!peers.has(id)) return yield* problem('Register a messenger first')
+    if (p.type === 'messenger.resolve') return yield* resolve(id, p)
+    if (p.type !== 'messenger.receive')
       return yield* problem('Expected messenger.register followed by messenger.receive')
     return yield* receiveMessage(id, inbox, p)
   })

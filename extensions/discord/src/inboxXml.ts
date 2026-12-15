@@ -42,7 +42,7 @@ export const inboxXml = (
     .filter(Boolean)
     .join('\n')
   const message = (m: Message) =>
-    `<message id="${escape(m.message)}" timestamp="${escape(m.date)}" author="${escape(m.author.name)}" author_id="${escape(m.author.id)}"${ownerId === m.author.id ? ' owner="true"' : ''}>${escape(m.text)}</message>`
+    `<message id="${escape(m.message)}" timestamp="${escape(m.date)}" author="${escape(m.author.name)}" author_id="${escape(m.author.id)}"${m.author.bot ? ' bot="true"' : ''}${ownerId === m.author.id ? ' owner="true"' : ''}>${escape(m.text)}</message>`
   const raw = `<messages>\n${messages.map(message).join('\n')}\n</messages>`
   const render = (prior: readonly Message[], body: string) =>
     [header, '<context>', ...prior.map(message), '</context>', body, '</discord_inbox>'].join('\n')

@@ -27,11 +27,22 @@ export const DiscordMessageReference = Schema.Struct({
   guild_id: Schema.optional(Schema.String),
 })
 
+const embed = Schema.Struct({
+  title: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  url: Schema.optional(Schema.String),
+  fields: Schema.optional(
+    Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String })),
+  ),
+})
+
 export const DiscordReferencedMessage = Schema.Struct({
   id: Schema.String,
   channel_id: Schema.String,
   author: DiscordUser,
   content: Schema.String,
+  embeds: Schema.optional(Schema.Array(embed)),
+  webhook_id: Schema.optional(Schema.String),
   timestamp: Schema.String,
   attachments: Schema.optional(Schema.Array(DiscordAttachment)),
 })
@@ -43,6 +54,8 @@ export const DiscordMessage = Schema.Struct({
   type: Schema.optional(Schema.Number),
   author: DiscordUser,
   content: Schema.String,
+  embeds: Schema.optional(Schema.Array(embed)),
+  webhook_id: Schema.optional(Schema.String),
   timestamp: Schema.String,
   mentions: Schema.optional(Schema.Array(DiscordUser)),
   attachments: Schema.optional(Schema.Array(DiscordAttachment)),
@@ -102,10 +115,25 @@ export const toAttachments = (
     url: file.url,
   }))
 
+export const messageText = (msg: typeof DiscordReferencedMessage.Type) => {
+  if (!msg.author.bot && !msg.webhook_id) return msg.content
+  const details =
+    msg.embeds?.flatMap(e => [
+      e.title,
+      e.description,
+      e.url,
+      ...(e.fields ?? []).map(f => f.name + ': ' + f.value),
+    ]) ?? []
+  return [msg.content, ...details].filter(Boolean).join('\n')
+}
+
+export const messageAuthor = (msg: typeof DiscordReferencedMessage.Type) =>
+  toPerson(msg.webhook_id ? { ...msg.author, bot: true } : msg.author)
+
 export const toMessengerMessage = (msg: DiscordMessage): typeof MessengerMessage.Type => ({
   message: msg.id,
-  author: toPerson(msg.author),
-  text: msg.content,
+  author: messageAuthor(msg),
+  text: messageText(msg),
   date: msg.timestamp,
   attachments: toAttachments(msg.attachments),
 })

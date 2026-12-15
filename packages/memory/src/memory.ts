@@ -159,12 +159,21 @@ export const openMemory = Effect.gen(function* () {
     yield* pump(true)
   }, lock.withPermits(1))
   yield* Stream.fromQueue(done).pipe(Stream.runForEach(complete), Effect.forkScoped)
+  const admitHistory = Effect.fn('Memory.admitHistory')(function* (meta?: Meta) {
+    if (meta?.type !== 'message' || !meta.ordered || !meta.message) return meta
+    const last = yield* storage.cursor(meta.to)
+    const newer = (id: string) =>
+      !last || id.length > last.length || (id.length === last.length && id > last)
+    if (newer(meta.message)) yield* storage.advanceCursor(meta.to, meta.message)
+    return { ...meta, missed: (meta.missed ?? []).filter(m => newer(m.message)).slice(-10) }
+  })
   const append = Effect.fn('Memory.append')(function* (kind: Kind, value: string, meta?: Meta) {
     const parts = pages(value)
     const first = count
     const date = DateTime.formatIso(yield* DateTime.now).replace(/\.\d+Z$/, 'Z')
     const views = yield* storage.transaction(
       Effect.gen(function* () {
+        meta = yield* admitHistory(meta)
         for (const [index, page] of parts.entries()) {
           const encoded = index === 0 && meta ? yield* json(meta) : null
           yield* storage.insertMessage({
@@ -187,7 +196,7 @@ export const openMemory = Effect.gen(function* () {
     failed.clear()
     for (const { part } of parked) if (part.l > 0) queue(part)
     yield* pump(false)
-    return { first, date }
+    return { first, date, meta }
   }, lock.withPermits(1))
   const settle = Effect.gen(function* () {
     const before = count

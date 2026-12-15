@@ -131,6 +131,13 @@ export interface DiscordApi {
     messageId: string,
     name: string,
   ) => Effect.Effect<boolean, DiscordApiError>
+  readonly react: (
+    channel: string,
+    message: string,
+    emoji: string,
+    remove: boolean,
+  ) => Effect.Effect<void, DiscordApiError>
+  readonly deleteMessage: (channel: string, message: string) => Effect.Effect<void, DiscordApiError>
   readonly renameChannel: (channelId: string, name: string) => Effect.Effect<void, DiscordApiError>
   readonly triggerTyping: (channelId: string) => Effect.Effect<void, DiscordApiError>
   readonly openDm: (recipient: string) => Effect.Effect<DiscordChannel, DiscordApiError>
@@ -338,6 +345,23 @@ export const makeDiscordApi = Effect.gen(function* () {
     getToken: Ref.get(tokenRef),
     createMessage,
     createThreadFromMessage,
+    react: (channel, message, emoji, remove) =>
+      execute(
+        (remove ? HttpClientRequest.delete : HttpClientRequest.put)(
+          apiBase +
+            '/channels/' +
+            channel +
+            '/messages/' +
+            message +
+            '/reactions/' +
+            encodeURIComponent(emoji) +
+            '/@me',
+        ),
+      ).pipe(Effect.asVoid),
+    deleteMessage: (channel, message) =>
+      execute(
+        HttpClientRequest.delete(apiBase + '/channels/' + channel + '/messages/' + message),
+      ).pipe(Effect.asVoid),
     renameChannel,
     triggerTyping,
     openDm,

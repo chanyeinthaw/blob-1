@@ -33,6 +33,16 @@ export const memoryStore = Effect.gen(function* () {
     nodes: sql<Part & { text: string }>`select l,i,text from memory_nodes`,
     message: (id: number) =>
       sql<MemoryRow>`select * from memory_messages where i=${id}`.pipe(Effect.map(rows => rows[0])),
+    cursor: (destination: number) =>
+      sql<{
+        message: string
+      }>`select message from messenger_cursors where destination=${destination}`.pipe(
+        Effect.map(rows => rows[0]?.message),
+      ),
+    advanceCursor: (destination: number, message: string) =>
+      sql`insert or replace into messenger_cursors values(${destination},${message})`.pipe(
+        Effect.asVoid,
+      ),
     insertNode: (p: Part, text: string, size: number) =>
       sql`insert into memory_nodes values(${p.l},${p.i},${text},${size})`.pipe(Effect.asVoid),
     insertMessage: (m: MemoryRow) =>

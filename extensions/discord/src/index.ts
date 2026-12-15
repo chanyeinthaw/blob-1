@@ -1,11 +1,12 @@
 import { Effect, Fiber, Ref, Schema, Stream } from 'effect'
 import { FetchHttpClient } from 'effect/http'
 import { Extension, fn, messenger, serve } from '@blob-1/extensions/sdk'
-import type { MessengerMessage } from '@blob-1/extensions/protocol'
+import type { MessengerMessage, MessengerInbound } from '@blob-1/extensions/protocol'
 import { makeDiscordApi, type DiscordApi } from './api.ts'
 import { makeDiscordCache, type DiscordCache } from './cache.ts'
 import { DiscordConfig, isAllowedUser, makeConfigStore, type ConfigStore } from './config.ts'
 import { shouldAutoReply, shouldReplyInline } from './decisions.ts'
+import { discordActions } from './actions.ts'
 import { makeDelivery } from './delivery.ts'
 import { isHomeChannel, makeHome } from './home.ts'
 import { runGateway } from './gateway.ts'
@@ -15,7 +16,8 @@ import {
   displayName,
   isConversationMessage,
   toAttachments,
-  toPerson,
+  messageText,
+  messageAuthor,
   toMessengerMessage,
   type DiscordMessage,
 } from './types.ts'
@@ -53,8 +55,8 @@ const resolveQuote = Effect.fn('Discord.resolveQuote')(function* (
   if (msg.referenced_message) {
     return {
       message: msg.referenced_message.id,
-      author: toPerson(msg.referenced_message.author),
-      text: msg.referenced_message.content,
+      author: messageAuthor(msg.referenced_message),
+      text: messageText(msg.referenced_message),
       attachments: toAttachments(msg.referenced_message.attachments),
     }
   }
@@ -66,8 +68,8 @@ const resolveQuote = Effect.fn('Discord.resolveQuote')(function* (
   if (!fetched) return null
   return {
     message: fetched.id,
-    author: toPerson(fetched.author),
-    text: fetched.content,
+    author: messageAuthor(fetched),
+    text: messageText(fetched),
     attachments: toAttachments(fetched.attachments),
   }
 })
@@ -128,8 +130,19 @@ const enqueueObservation = (inboxQueue: InboxQueue, msg: DiscordMessage, where: 
     : Effect.void
 
 const isIgnorableMessage = (msg: DiscordMessage, botId: string) =>
-  msg.author.bot === true || msg.author.id === botId || !isConversationMessage(msg.type)
+  msg.author.id === botId || !isConversationMessage(msg.type)
 
+const deliverInbound = Effect.fn('Discord.deliverInbound')(function* (
+  inbound: typeof MessengerInbound.Type,
+  history: readonly (typeof MessengerMessage.Type)[] | null,
+  config: DiscordConfig,
+  botId: string,
+) {
+  const missed = history?.filter(m => m.author.id !== botId && isAllowedUser(config, m.author.id))
+  yield* (yield* Extension).messenger
+    .receive(missed ? { ...inbound, ordered: true, missed } : inbound)
+    .pipe(Effect.catch(Effect.logWarning))
+})
 const handleInboundMessage = (
   configStore: ConfigStore,
   api: DiscordApi,
@@ -143,10 +156,11 @@ const handleInboundMessage = (
     }
     if (isIgnorableMessage(msg, botId)) return
     const attachments = toAttachments(msg.attachments)
-    if (!msg.content.trim() && !attachments.length) return
+    const text = messageText(msg)
+    if (!text.trim() && !attachments.length) return
 
     const info = yield* resolveChannelInfo(api, cache, msg)
-    const authorName = displayName(msg.author)
+    const authorName = displayName(msg.author) + (messageAuthor(msg).bot ? ' (bot)' : '')
     if (!isAllowedUser(config, msg.author.id)) {
       yield* enqueueObservation(inboxQueue, msg, info.where)
       return
@@ -154,11 +168,10 @@ const handleInboundMessage = (
 
     const dm = !msg.guild_id
     const addressed = isAddressedToBot(msg, botId)
-    const recent = dm
-      ? emptyHistory
-      : yield* cache
-          .fetchHistory(api, msg.channel_id, msg.id, 10, info.isThread)
-          .pipe(Effect.orElseSucceed(() => emptyHistory))
+    const history = yield* cache
+      .fetchHistory(api, msg.channel_id, msg.id, 10, info.isThread)
+      .pipe(Effect.orElseSucceed(() => null))
+    const recent = history ?? emptyHistory
 
     if (!addressed) {
       const replyNow = yield* shouldAutoReply({
@@ -166,7 +179,7 @@ const handleInboundMessage = (
         where: info.where,
         history: recent,
         authorName,
-        text: msg.content,
+        text,
       })
       if (!replyNow) {
         yield* enqueueObservation(inboxQueue, msg, info.where)
@@ -181,23 +194,22 @@ const handleInboundMessage = (
             where: info.where,
             history: recent.slice(-5),
             authorName,
-            text: msg.content,
+            text,
           })
 
     const quote = yield* resolveQuote(api, msg)
-    yield* (yield* Extension).messenger
-      .receive({
-        place: info.place,
-        message: msg.id,
-        text: msg.content,
-        author: toPerson(msg.author),
-        where: info.where,
-        inline,
-        unaddressed: !addressed,
-        quote,
-        attachments,
-      })
-      .pipe(Effect.ignore)
+    const inbound = {
+      place: info.place,
+      message: msg.id,
+      text,
+      author: messageAuthor(msg),
+      where: info.where,
+      inline,
+      unaddressed: !addressed,
+      quote,
+      attachments,
+    }
+    yield* deliverInbound(inbound, history, config, botId)
   })
 
 const program = Effect.gen(function* () {
@@ -334,6 +346,7 @@ const program = Effect.gen(function* () {
 
   yield* serve({
     secrets: [tokenSecretName],
+    tools: discordActions(api, configStore),
     functions: [getStatus, setOwner, setHome, setAllowlist],
     home: { register: false, onMessage: home.onMessage },
     messenger: messenger({

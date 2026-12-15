@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Webhooks</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: var(--background);
+      color: var(--foreground);
+      font: 14px/1.5 var(--app-sans);
+      max-width: 768px;
+      margin: 0;
+      padding: 20px;
+    }
+    h1 {
+      font-size: 18px;
+      margin: 0;
+      letter-spacing: -0.025em;
+    }
+    header,
+    form,
+    article,
+    div {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    header,
+    article {
+      justify-content: space-between;
+    }
+    form {
+      margin: 16px 0;
+    }
+    input,
+    button {
+      color: inherit;
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      height: 32px;
+      font: 13px var(--app-sans);
+      padding: 0 10px;
+    }
+    input {
+      min-width: 0;
+      flex: 1;
+    }
+    button {
+      cursor: pointer;
+      font-weight: 500;
+    }
+    button:hover {
+      background: var(--muted);
+    }
+    form button {
+      background: var(--primary);
+      color: var(--primary-foreground);
+    }
+    form button:hover {
+      background: var(--foreground);
+    }
+    article {
+      border-top: 1px solid var(--border);
+      padding: 12px 0;
+      flex-wrap: wrap;
+    }
+    div {
+      flex-wrap: wrap;
+    }
+    span,
+    small {
+      color: var(--muted-foreground);
+      font-size: 12px;
+    }
+    strong {
+      font-weight: 500;
+      overflow-wrap: anywhere;
+    }
+    [role='alert'],
+    .danger {
+      color: var(--destructive);
+    }
+  </style>
+  <header>
+    <h1>Webhooks</h1>
+    <button id="refresh">Refresh</button>
+  </header>
+  <form>
+    <input
+      name="name"
+      aria-label="Webhook name"
+      placeholder="Webhook name"
+      required
+      maxlength="100"
+    /><button>Create</button>
+  </form>
+  <p role="alert"></p>
+  <main></main>
+  <script>
+    const main = document.querySelector('main')
+    const error = document.querySelector('[role=alert]')
+    const invoke = args => window.blob1.functions.call('webhooks', 'manage', args)
+    function button(label, handler) {
+      const b = document.createElement('button')
+      b.textContent = label
+      b.onclick = handler
+      return b
+    }
+    function row(hook) {
+      const el = document.createElement('article')
+      const title = document.createElement('strong')
+      title.textContent = hook.name
+      const actions = document.createElement('div')
+      const url = document.createElement('input')
+      url.readOnly = true
+      url.value = hook.url
+      url.setAttribute('aria-label', 'Webhook URL')
+      url.hidden = true
+      url.onclick = () => url.select()
+      const show = button('Show URL', () => {
+        url.hidden = !url.hidden
+        show.textContent = url.hidden ? 'Show URL' : 'Hide URL'
+        if (!url.hidden) {
+          url.focus()
+          url.select()
+        }
+      })
+      const remove = button('Remove', () => {
+        if (remove.textContent === 'Confirm') run({ action: 'remove', id: hook.id })
+        else remove.textContent = 'Confirm'
+      })
+      remove.className = 'danger'
+      remove.onblur = () => {
+        remove.textContent = 'Remove'
+      }
+      const status = document.createElement('span')
+      status.textContent = hook.expires
+        ? 'Expires ' + new Date(hook.expires).toLocaleString()
+        : hook.enabled
+          ? 'Enabled'
+          : 'Disabled'
+      actions.append(
+        status,
+        show,
+        button(hook.enabled ? 'Disable' : 'Enable', () =>
+          run({ action: hook.enabled ? 'disable' : 'enable', id: hook.id }),
+        ),
+        remove,
+      )
+      el.append(title, actions, url)
+      return el
+    }
+    async function run(change) {
+      try {
+        error.textContent = ''
+        if (change) await invoke(change)
+        const hooks = await invoke({ action: 'list' })
+        main.replaceChildren(...hooks.map(row))
+        if (!hooks.length) main.textContent = 'No webhooks'
+        if (change?.action === 'create') document.querySelector('form').reset()
+      } catch (e) {
+        error.textContent = e.message
+      }
+    }
+    document.querySelector('form').onsubmit = e => {
+      e.preventDefault()
+      run({ action: 'create', name: e.target.elements.name.value })
+    }
+    document.querySelector('#refresh').onclick = () => run()
+    run()
+  </script>
+</html>

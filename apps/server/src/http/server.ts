@@ -7,7 +7,7 @@ import type { RequestType } from '@blob-1/contracts'
 import { snapshot } from '@blob-1/backup/snapshot'
 import { runtime } from '../runtime.ts'
 import { beginLogin, finishLogin } from '@blob-1/mcp/oauth'
-import { Effect, Scope, Path, Schema, Stream } from 'effect'
+import { Config, FileSystem, Effect, Scope, Path, Schema, Stream } from 'effect'
 import {
   HttpServerRequest as Request,
   HttpServerResponse as Response,
@@ -185,6 +185,8 @@ const http = Effect.gen(function* () {
   )
   yield* HttpServer.serveEffect(handle)
   yield* HttpServer.logAddress
+  const readyFile = yield* Config.String('BLOB_1_READY_FILE').pipe(Config.withDefault(''))
+  if (readyFile) yield* (yield* FileSystem.FileSystem).writeFileString(readyFile, 'ready\n')
   return yield* Effect.never
 })
 

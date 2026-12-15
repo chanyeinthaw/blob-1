@@ -9,7 +9,7 @@ import type {
 } from '@blob-1/extensions/protocol'
 import type { DiscordApi } from './api.ts'
 import type { DiscordCache } from './cache.ts'
-import { parseDiscordUrl, toMessengerMessage, type DiscordMessage } from './types.ts'
+import { messageText, parseDiscordUrl, toMessengerMessage, type DiscordMessage } from './types.ts'
 
 const emptyMessages: readonly DiscordMessage[] = []
 
@@ -67,7 +67,7 @@ export const makeLookups = (api: DiscordApi, cache: DiscordCache) => {
         .pipe(Effect.orElseSucceed(() => emptyMessages))
       if (!raw.length) break
       for (const msg of raw) {
-        if (msg.content.toLowerCase().includes(query)) {
+        if (messageText(msg).toLowerCase().includes(query)) {
           matches.push(toMessengerMessage(msg))
           if (matches.length >= limit) break
         }
@@ -94,7 +94,7 @@ export const makeLookups = (api: DiscordApi, cache: DiscordCache) => {
         .getMessages(ch.id, { limit: 50 })
         .pipe(Effect.orElseSucceed(() => emptyMessages))
       for (const msg of raw) {
-        if (msg.content.toLowerCase().includes(q)) {
+        if (messageText(msg).toLowerCase().includes(q)) {
           matches.push(toMessengerMessage(msg))
           if (matches.length >= req.limit) break
         }

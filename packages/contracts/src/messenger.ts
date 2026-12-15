@@ -25,6 +25,7 @@ export const messageFields = {
   unaddressed: Schema.optionalKey(Schema.Boolean),
   quote: Schema.optionalKey(Schema.NullOr(MessengerQuote)),
   attachments: Schema.optionalKey(Schema.Array(MessengerAttachment)),
+  ordered: Schema.optionalKey(Schema.Boolean),
   missed: Schema.optionalKey(Schema.Array(MessengerMessage)),
 }
 

@@ -30,6 +30,8 @@ import { serve } from './http/server.ts'
 import { upload } from '@blob-1/backup'
 import { restore } from '@blob-1/backup/restore'
 import { saveSnapshot } from '@blob-1/backup/snapshot'
+import { launcher } from './runtime/launcher.ts'
+import { update } from './runtime/update.ts'
 import { manageService, lock } from './service.ts'
 
 const directoryOptions = {
@@ -170,9 +172,22 @@ const service = Command.make('service').pipe(
     Command.make('uninstall', {}, () => manageService('uninstall')),
   ]),
 )
+const supervise = Command.make('launcher', serverOptions, options =>
+  directories.pipe(Effect.flatMap(dirs => launcher({ ...dirs, ...options }))),
+)
+const upgrade = Command.make(
+  'update',
+  {
+    version: Argument.String('version').pipe(Argument.optional),
+    channel: Flag.Literals('channel', ['latest', 'stable']).pipe(Flag.withDefault('latest')),
+    allowDowngrade: Flag.Boolean('allow-downgrade').pipe(Flag.withDefault(false)),
+    noRestart: Flag.Boolean('no-restart').pipe(Flag.withDefault(false)),
+  },
+  options => directories.pipe(Effect.flatMap(dirs => update(dirs.dataDir, options))),
+)
 const platform = Layer.mergeAll(BunServices.layer, BunCrypto.layer, BunHttpClient.layer)
 root.pipe(
-  Command.withSubcommands([server, backup, recover, rekey, service]),
+  Command.withSubcommands([server, supervise, upgrade, backup, recover, rekey, service]),
   Command.run({ version }),
   Effect.provide(platform),
   BunRuntime.runMain,

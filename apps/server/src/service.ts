@@ -12,8 +12,8 @@ const run = Effect.fn('Service.run')(function* (bin: string, args: string[]) {
   if ((yield* child.exitCode) !== 0) return yield* problem(bin + ' failed: ' + output)
   return output
 }, Effect.scoped)
-export const lock = Effect.fn('Service.lock')(function* (dir: string) {
-  const path = dir + '/agent.db.lock'
+export const lock = Effect.fn('Service.lock')(function* (dir: string, filename = 'agent.db.lock') {
+  const path = dir + '/' + filename
   const darwin = (yield* run('uname', [])) === 'Darwin'
   const flags = darwin ? ['-k', '-t', '0'] : ['-n']
   const proc = yield* ChildProcess.make(
@@ -25,7 +25,7 @@ export const lock = Effect.fn('Service.lock')(function* (dir: string) {
   if (Option.getOrNull(line) !== 'ready')
     return yield* problem('Cannot lock agent.db. Stop the other instance first.')
 })
-interface ServiceOptions {
+export interface ServiceOptions {
   dataDir: string
   workspace: string
   skillsDir: string
@@ -41,7 +41,7 @@ const args = (options: ServiceOptions) => [
   options.workspace,
   '--skills-dir',
   options.skillsDir,
-  'serve',
+  'launcher',
   '--web',
   options.web,
   ...(options.publicUrl ? ['--public-url', options.publicUrl] : []),

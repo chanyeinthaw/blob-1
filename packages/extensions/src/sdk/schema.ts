@@ -14,6 +14,8 @@ export const formatCause = <E>(cause: Cause.Cause<E>) =>
   Cause.prettyErrors(cause)[0]?.message ?? Cause.pretty(cause)
 
 export const Welcome = Schema.Struct({
+  public_url: Schema.optional(Schema.NullOr(Schema.String)),
+  workspace: Schema.optional(Schema.NullOr(Schema.String)),
   extension_id: Schema.NonEmptyString,
   name: Schema.String,
   kind: ExtensionKind,

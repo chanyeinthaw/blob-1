@@ -131,9 +131,13 @@ Sent once immediately after WebSocket authentication succeeds.
   "name": "my-extension",
   "kind": "local",
   "http_enabled": false,
+  "public_url": "https://example.org",
+  "workspace": null,
   "allowed_secrets": ["MY_API_KEY"]
 }
 ```
+
+`public_url` is the configured public base URL or null. Thread extensions also receive the absolute workspace path in `workspace`. Other transports receive null.
 
 Extensions should re-send `tools.register`, `functions.register` and `secrets.declare` on every `welcome` (including reconnects).
 
@@ -218,7 +222,7 @@ Reply with a `response` frame (`30s` timeout):
 
 - Provide either `body` (UTF-8 string) or `body_base64` (base64 bytes); `body_base64` takes precedence when both are present.
 - Hop-by-hop headers (`connection`, `transfer-encoding`, `keep-alive`, `content-length`) are stripped by core.
-- Both request and response bodies are capped at `1 MiB` (`1048576` bytes).
+- Requests and WebSocket extension responses are capped at 1 MiB. Thread extension responses can be up to 25 MiB.
 
 ### Messenger routing
 
@@ -253,6 +257,10 @@ The `@blob-1/extensions/protocol` export includes the TypeScript messenger contr
 | `messenger.channels` | Optional `server` and `query` | Visible channels and threads |
 
 A message contains string `message`, `date` and `text`, an `author` person and optional `attachments` as in inbound messages. Limits default to 20 and range from 1 to 50. For search and participants, null `place` means the whole messenger.
+
+Registered messengers can use `messenger.resolve` with either `reply: "m12"` or `to: "d4"` to recover their own native `{place, message}`. The message ID is null for a destination. The SDK exposes `messenger.resolve(token)`.
+
+For decimal message IDs that increase over time, include `ordered: true` and up to ten previous authorized messages in `missed`, oldest first, on `messenger.receive`. Core records the highest ID per destination alongside the memory append and filters previously seen history. Omit `ordered` on a failed history fetch so the next request can retry.
 
 Core resolves a d-token to the native place. When the task asks for the parent channel, core clears the thread ID. To handle links, declare exact URL origins in the registration, for example `{"type":"messenger.register","id":"r1","origins":["https://discord.com","discord://-"]}`. For a URL lookup the extension receives the original URL as a string in `place` or `link`. Core rejects unknown and ambiguous origins.
 
@@ -503,7 +511,7 @@ Both use core's configured models and encrypted provider keys; token usage is re
 | `tool.call` timeout | `300s` default; model can override per call via `timeout` (up to `86400s`); sends `tool.cancel` on timeout or stop |
 | `function.call` timeout | `300s` default, positive up to `86400s`, sends `function.cancel` on timeout or interruption |
 | `http.request` proxy timeout | `30s` |
-| HTTP request / response body cap | `1 MiB` (`1048576` bytes) |
+| HTTP request / response body cap | 1 MiB, except 25 MiB for thread responses |
 | Local and thread stdout/stderr log buffer | Last `200` lines |
 | Local and thread crash restart backoff | `1s` doubling up to `30s` |
 

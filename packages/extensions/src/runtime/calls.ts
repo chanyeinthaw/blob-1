@@ -132,7 +132,8 @@ export const proxy = Effect.fn('Extension.proxy')(function* (peers: Map<string, 
     result.body_base64 !== undefined
       ? yield* Effect.fromResult(Base64.decode(result.body_base64))
       : bytes(result.body ?? '')
-  if (body.length > 1048576) return yield* problem('Extension response too large', 502)
+  const limit = (yield* db.byId(id))[0]?.kind === 'thread' ? 25 * 1048576 : 1048576
+  if (body.length > limit) return yield* problem('Extension response too large', 502)
   return HttpServerResponse.uint8Array(body, {
     status: result.status,
     headers: headers(result.headers ?? {}),

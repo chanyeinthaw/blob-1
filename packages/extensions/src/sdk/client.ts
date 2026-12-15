@@ -3,6 +3,7 @@ import {
   type FunctionDescriptor,
   type GenerationRequest,
   type MessengerInbound,
+  MessengerPlace,
   type ToolDescriptor,
 } from '../protocol/index.ts'
 import {
@@ -32,6 +33,9 @@ import {
   type Welcome,
 } from './schema.ts'
 
+const decodeTarget = Schema.decodeUnknownEffect(
+  Schema.Struct({ place: MessengerPlace, message: Schema.NullOr(Schema.String) }),
+)
 const decodeKvGet = Schema.decodeUnknownEffect(KvGetResult)
 const decodeKvDelete = Schema.decodeUnknownEffect(KvDeleteResult)
 const decodeKvList = Schema.decodeUnknownEffect(KvListResult)
@@ -252,6 +256,10 @@ export const extensionClient = (state: SessionState) => {
           decodeWith(decodeMessengerToggle),
         ),
       unregister: () => request('messenger.unregister').pipe(decodeWith(decodeMessengerToggle)),
+      resolve: (token: string) =>
+        request('messenger.resolve', token.startsWith('m') ? { reply: token } : { to: token }).pipe(
+          decodeWith(decodeTarget),
+        ),
       receive: (message: typeof MessengerInbound.Type) =>
         request('messenger.receive', message).pipe(decodeWith(decodeMessengerReceive)),
     },

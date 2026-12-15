@@ -4,7 +4,7 @@ import { Deferred, Effect, Schema, Stream } from 'effect'
 import { ExtensionStore, type ExtensionRow } from '@blob-1/storage/extensions'
 import { HttpServerRequest, HttpServerResponse } from 'effect/http'
 import { Socket } from 'effect/socket'
-import { changed, now, problem, type Problem } from '@blob-1/shared'
+import { Settings, changed, now, problem, type Problem } from '@blob-1/shared'
 import { bytes, json, stringList, text } from '@blob-1/shared/encoding'
 import { sha } from '@blob-1/shared/crypto'
 import { functionRouter } from '../capabilities/functions.ts'
@@ -16,6 +16,7 @@ interface Connection extends Pick<Peer, 'send' | 'close'> {
 }
 
 export const connections = Effect.gen(function* () {
+  const settings = yield* Settings
   const db = yield* ExtensionStore
   const transport = yield* Effect.context<Effect.Services<ReturnType<typeof call>>>()
   const peers = new Map<string, Peer>()
@@ -64,6 +65,8 @@ export const connections = Effect.gen(function* () {
     yield* db.seen(yield* now, id)
     yield* peer.send({
       type: 'welcome',
+      public_url: settings.publicUrl,
+      workspace: extension.kind === 'thread' ? settings.workspace : null,
       extension_id: id,
       name: extension.name,
       kind: extension.kind,
