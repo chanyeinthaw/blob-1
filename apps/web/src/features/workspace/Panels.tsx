@@ -51,8 +51,12 @@ export function usePreloadPages() {
       registry.get(backupsPageAtom)
       registry.get(extensionsPageAtom)
     }
-    const handle = requestIdleCallback(preload, { timeout: 3000 })
-    return () => cancelIdleCallback(handle)
+    if ('requestIdleCallback' in window) {
+      const handle = window.requestIdleCallback(preload, { timeout: 3000 })
+      return () => window.cancelIdleCallback(handle)
+    }
+    const handle = setTimeout(preload, 200)
+    return () => clearTimeout(handle)
   }, [])
 }
 interface ContentProps {
