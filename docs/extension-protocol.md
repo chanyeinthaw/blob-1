@@ -24,6 +24,13 @@ Set `iconBackground` on a UI entry to a solid hex color (`#RGB` or `#RRGGBB`). T
 
 HTML entries can use local `script[src]`, `link[href]` and `img[src]` files under `ui/`. Core embeds these assets in the document. A standalone `.js` or `.mjs` entry loads as a module with a `<div id="root">`. Use a single browser bundle per script and embed nested assets such as CSS fonts and images as data URLs. The sandbox allows scripts, with an opaque origin and no direct network calls. The parent owns the authenticated connection and binds extension and Mini App identity to the frame’s MessageChannel.
 
+The host injects CSS variables into the frame’s `:root` in the `blob1` cascade layer before app styles. Unlayered app CSS can override them. The host supplies Latin variable fonts and leaves layout and element styles to the app. Use CSS fallbacks for standalone previews, such as `background: var(--background, white)`.
+
+- Typography and shape — `--app-sans`, `--app-mono`, `--radius`
+- Color pairs — `--background` and `--foreground`, plus `--card`, `--popover`, `--primary`, `--secondary`, `--muted` and `--accent` with their respective `-foreground` variants
+- Surfaces and states — `--shelf`, `--border`, `--input`, `--ring`, `--ok`, `--destructive`
+
+
 The SDK is available immediately as `window.blob1`. Calls return promises except for `onChange`.
 
 | Member | Behavior |
@@ -52,9 +59,11 @@ Use `<data-dir>/extensions/<id>/`. Agent shell commands receive the absolute par
 | `extension.mjs` | Runnable ES module with third-party dependencies bundled |
 | `source/` | Editable project including build configuration and lockfiles |
 
-Use `parentPort.on('message', handler)` and `parentPort.postMessage(frame)` from `node:worker_threads`. Pass JSON-compatible objects directly. Core sends `welcome` on this private channel. No handshake, token, or reconnect loop is needed. Thread lifecycle, logs, and restart backoff follow local extensions. Restart loads the current bundle from disk.
+Use `parentPort.on('message', handler)` and `parentPort.postMessage(frame)` from `node:worker_threads`, or import the Effect SDK from `@blob-1/extensions/sdk` by referencing `"@blob-1/extensions": "file:../../.sdk/extensions.tgz"` in `source/package.json` (core keeps `<data-dir>/extensions/.sdk/` synchronized on startup). Pass JSON-compatible objects directly. Core sends `welcome` on this private channel. No handshake, token, or reconnect loop is needed. Thread lifecycle, logs, and restart backoff follow local extensions. Restart loads the current bundle from disk.
 
-Backups capture regular files and directories under `extensions/`, including unregistered projects. They skip `node_modules`, `.git`, and symbolic links. Pause edits and finish builds before taking a backup that must capture a specific revision. Restore replaces this directory and the database after validation. A legacy database-only restore leaves existing extension files alone.
+Built-in extensions (`origin: "builtin"`) are embedded in the Blob-1 executable, seeded disabled by default, and refreshed automatically when their content hash changes on core upgrades while preserving configuration, secrets, KV, and enabled state. To customize a built-in extension, call `extension(action="clone", id="<builtin>", target="<new-id>")` to unpack standalone source into a new agent-owned extension.
+
+Backups capture regular files and directories under `extensions/` for agent-owned extensions, including unregistered projects. They skip `.sdk/`, built-in extension bundles (which core restores from the executable on startup), `node_modules`, `.git`, and symbolic links. Pause edits and finish builds before taking a backup that must capture a specific revision. Restore replaces this directory and the database after validation. A legacy database-only restore leaves existing extension files alone.
 
 ### WebSocket
 

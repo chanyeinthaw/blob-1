@@ -5,6 +5,9 @@ import { OkReply } from './shared.ts'
 export const ExtensionKind = Schema.Literals(['local', 'remote', 'thread', 'ui'])
 export type ExtensionKind = typeof ExtensionKind.Type
 
+export const ExtensionOrigin = Schema.Literals(['builtin', 'agent'])
+export type ExtensionOrigin = typeof ExtensionOrigin.Type
+
 export const ExtensionState = Schema.Literals([
   'ready',
   'disabled',
@@ -20,6 +23,7 @@ export const ExtensionItem = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   kind: ExtensionKind,
+  origin: ExtensionOrigin,
   command: Schema.NullOr(Schema.String),
   args: Schema.Array(Schema.String),
   cwd: Schema.NullOr(Schema.String),
@@ -64,6 +68,12 @@ export const ExtensionTokenReply = Schema.Struct({
 })
 export type ExtensionTokenReply = typeof ExtensionTokenReply.Type
 
+export const ExtensionCloneReply = Schema.Struct({
+  id: Schema.String,
+  path: Schema.String,
+})
+export type ExtensionCloneReply = typeof ExtensionCloneReply.Type
+
 export const extensionRequests = {
   'extensions.list': {
     request: Schema.Struct({ icons: Schema.optional(Schema.Boolean) }),
@@ -102,5 +112,13 @@ export const extensionRequests = {
   'extensions.rotateToken': {
     request: Schema.Struct({ id: Schema.String }),
     reply: ExtensionTokenReply,
+  },
+  'extensions.clone': {
+    request: Schema.Struct({
+      id: Schema.String,
+      target: Schema.String,
+      name: Schema.optional(Schema.String),
+    }),
+    reply: ExtensionCloneReply,
   },
 } as const

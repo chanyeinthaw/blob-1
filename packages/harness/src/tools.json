@@ -144,14 +144,14 @@
   },
   "send": {
     "name": "send",
-    "description": "Send up to 300 characters. Supply exactly one of reply (m-token) or to (d-token or home). UI is web-only. Built-ins and Mini Apps open a tab. OpenUI defaults to inline, use display=\"tab\" to open it. Load workspace-ui for details.",
+    "description": "Send up to 300 characters and/or workspace files. Supply exactly one of reply (m-token) or to (d-token or home). Use thread: true to escalate an inline reply into a thread. Use mention for messenger user IDs. UI is web-only.",
     "input_schema": {
       "type": "object",
       "properties": {
         "text": {
           "type": "string",
           "maxLength": 300,
-          "description": "Message text (at most 300 characters)"
+          "description": "Message text (at most 300 characters; optional when files are attached)"
         },
         "reply": {
           "type": "string",
@@ -160,6 +160,25 @@
         "to": {
           "type": "string",
           "description": "A d-token or home. Use home for untargeted check-in and scheduled updates. Include text for registered home extensions."
+        },
+        "mention": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Messenger user IDs to mention"
+        },
+        "thread": {
+          "type": "boolean",
+          "description": "Move an inline reply into a thread started from the replied message"
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string"
+          },
+          "description": "Relative workspace file paths to attach (max 10 files, 10 MiB each, 25 MiB total)"
         },
         "ui": {
           "type": "object",
@@ -742,7 +761,7 @@
   },
   "extension": {
     "name": "extension",
-    "description": "Manage extensions and Mini Apps. Use functions to discover, call with id/name/arguments, open to launch an app, reload after UI updates. Load extension-dev to develop.",
+    "description": "Manage extensions and Mini Apps. Use functions to discover, call with id/name/arguments, open to launch an app, reload after UI updates, and clone with id/target to customize a built-in extension. Load extension-dev to develop.",
     "input_schema": {
       "type": "object",
       "required": ["action"],
@@ -761,6 +780,7 @@
             "set_http",
             "rotate_token",
             "remove",
+            "clone",
             "functions",
             "call",
             "open",
@@ -769,6 +789,10 @@
         },
         "id": {
           "type": "string"
+        },
+        "target": {
+          "type": "string",
+          "description": "Target ID when cloning a built-in extension"
         },
         "name": {
           "type": "string"

@@ -11,8 +11,9 @@ import { chat } from '@blob-1/harness'
 import { Actions, problem } from '@blob-1/shared'
 import { Memory, openMemory } from '@blob-1/memory'
 import { Extensions, extensions } from '@blob-1/extensions'
+import { cloneExtension, seedBuiltins } from '@blob-1/extensions/distribution'
 import { Mcp, mcp } from '@blob-1/mcp'
-import { coreFile } from './assets.ts'
+import { builtinsPath, coreFile } from './assets.ts'
 import { backups } from '@blob-1/backup'
 import { Effect, Schema } from 'effect'
 import { json } from '@blob-1/shared/encoding'
@@ -23,11 +24,13 @@ import { modelOperations } from '@blob-1/llm/models'
 import { secretOperations } from '@blob-1/secrets'
 
 export const runtime = Effect.gen(function* () {
+  const builtins = yield* builtinsPath
   yield* seed({
     workspace: yield* coreFile('workspace'),
     skill: yield* coreFile('skill'),
     protocol: yield* coreFile('protocol'),
   })
+  yield* seedBuiltins(builtins)
   const extension = yield* extensions
   const servers = yield* mcp
   const memory = yield* openMemory
@@ -52,6 +55,7 @@ export const runtime = Effect.gen(function* () {
     rpc('extensions.setSecrets', extension.operations.setSecrets),
     rpc('extensions.setHttp', extension.operations.setHttp),
     rpc('extensions.rotateToken', extension.operations.rotateToken),
+    rpc('extensions.clone', p => cloneExtension(builtins, p)),
     rpc('general.get', settings.generalGet),
     rpc('general.setInstructions', settings.generalSetInstructions),
     rpc('general.resetInstructions', settings.generalResetInstructions),

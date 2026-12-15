@@ -123,6 +123,9 @@ export const extensions = Effect.gen(function* () {
     logs: (p: RequestPayload<'extensions.logs'>) =>
       Effect.succeed({ lines: (logs.get(p.id) ?? []).slice(-(p.lines ?? 80)) }),
     remove: Effect.fn('Extensions.remove')(function* (p: RequestPayload<'extensions.remove'>) {
+      const row = yield* readExtension(p.id)
+      if (row.origin === 'builtin')
+        return yield* problem('Built-in extensions cannot be removed; disable or clone instead')
       yield* FiberMap.remove(processes, p.id)
       yield* close(p.id)
       logs.delete(p.id)

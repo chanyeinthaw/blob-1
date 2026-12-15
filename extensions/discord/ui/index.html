@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Discord</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 16px clamp(16px, 4vw, 24px) 40px;
+        background: var(--background, white);
+        color: var(--foreground, #09090b);
+        font: 14px/1.45 var(--app-sans, system-ui);
+        font-feature-settings: 'cv11', 'ss01';
+        overflow-wrap: anywhere;
+      }
+      main {
+        max-width: 720px;
+      }
+      header,
+      .item,
+      .row,
+      .status {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      header,
+      .item {
+        justify-content: space-between;
+      }
+      header {
+        padding-bottom: 16px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 600;
+        letter-spacing: -0.025em;
+      }
+      h2 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 500;
+      }
+      .status,
+      .mono,
+      .empty,
+      .ghost,
+      h2 {
+        color: var(--muted-foreground, #5f5f68);
+      }
+      .status {
+        margin-top: 4px;
+        font-size: 12px;
+        gap: 6px;
+      }
+      .dot {
+        flex: none;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: currentColor;
+      }
+      .dot.online {
+        color: var(--ok, #16a34a);
+      }
+      .dot.connecting {
+        color: #d97706;
+      }
+      .dot.error,
+      .banner {
+        color: var(--destructive, #b91c1c);
+      }
+      section {
+        display: grid;
+        gap: 8px;
+        border-top: 1px solid var(--border, #e4e4e7);
+        padding: 16px 0;
+      }
+      @media (min-width: 520px) {
+        section {
+          grid-template-columns: 104px minmax(0, 1fr);
+          column-gap: 16px;
+        }
+        section > :not(h2) {
+          grid-column: 2;
+        }
+        h2 {
+          padding-top: 6px;
+        }
+      }
+      input,
+      select,
+      button {
+        height: 32px;
+        padding: 0 10px;
+        border-radius: calc(var(--radius, 12px) - 4px);
+        border: 1px solid var(--input, #e4e4e7);
+        background: var(--background, white);
+        color: inherit;
+        font: inherit;
+        font-size: 13px;
+      }
+      input,
+      select {
+        min-width: 0;
+        flex: 1;
+      }
+      :focus-visible {
+        outline: 2px solid var(--ring, #71717a);
+        outline-offset: 2px;
+      }
+      button {
+        flex: none;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .row button {
+        min-width: 60px;
+      }
+      button:hover:enabled {
+        background: var(--muted, #f4f4f5);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      button.primary {
+        background: var(--primary, #18181b);
+        color: var(--primary-foreground, #fafafa);
+        border-color: transparent;
+      }
+      button.primary:hover:enabled {
+        background: color-mix(in srgb, var(--primary, #18181b) 90%, white);
+      }
+      button.ghost {
+        background: transparent;
+        border-color: transparent;
+        height: 28px;
+      }
+      button.ghost:hover:enabled {
+        color: var(--destructive, #b91c1c);
+      }
+      .list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      .list:empty {
+        display: none;
+      }
+      .item {
+        padding: 6px 0;
+      }
+      .item + .item {
+        border-top: 1px solid var(--border, #e4e4e7);
+      }
+      .item:hover {
+        background: color-mix(in srgb, var(--border, #e4e4e7) 40%, transparent);
+      }
+      .mono,
+      input {
+        font-family: var(--app-mono, monospace);
+        font-size: 12px;
+      }
+      input::placeholder {
+        font: 13px var(--app-sans, system-ui);
+      }
+      .empty {
+        padding: 6px 0;
+      }
+      .banner {
+        margin-bottom: 12px;
+        font-size: 13px;
+      }
+      .banner:empty {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>Discord</h1>
+          <div class="status" role="status">
+            <span id="dot" class="dot"></span>
+            <span id="status-text">Loading…</span>
+          </div>
+        </div>
+        <button id="refresh" type="button">Refresh</button>
+      </header>
+
+      <div id="banner" class="banner" role="alert"></div>
+
+      <section>
+        <h2>Your account</h2>
+        <div id="owner-view"></div>
+        <form id="owner-form" class="row">
+          <input
+            id="owner-input"
+            aria-label="Your Discord user ID"
+            inputmode="numeric"
+            pattern="[0-9]{15,22}"
+            required
+            type="text"
+            placeholder="Discord user ID"
+            autocomplete="off"
+          />
+          <button class="primary" type="submit">Save</button>
+        </form>
+        <div id="owner-picker-wrap" class="row" style="display: none">
+          <select id="owner-picker" aria-label="Your Discord user ID from members"></select>
+          <button id="owner-pick-btn" type="button">Use</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Allowed users</h2>
+        <ul id="allowlist" class="list"></ul>
+        <div id="allowlist-empty" class="empty">No additional users</div>
+        <form id="allow-form" class="row">
+          <input
+            id="allow-input"
+            aria-label="Allowed Discord user ID"
+            inputmode="numeric"
+            pattern="[0-9]{15,22}"
+            required
+            type="text"
+            placeholder="Add Discord user ID"
+            autocomplete="off"
+          />
+          <button class="primary" type="submit">Add</button>
+        </form>
+        <div id="allow-picker-wrap" class="row" style="display: none">
+          <select id="allow-picker" aria-label="Allowed Discord user ID from members"></select>
+          <button id="allow-pick-btn" type="button">Add</button>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const state = { status: null, busy: false }
+      const $ = id => document.getElementById(id)
+
+      function showError(msg) {
+        const el = $('banner')
+        el.textContent = msg || ''
+      }
+
+      function personMap() {
+        const map = new Map()
+        for (const p of state.status?.people ?? []) map.set(p.id, p)
+        return map
+      }
+
+      function formatPerson(id, map) {
+        const p = map.get(id)
+        if (!p) return { title: id, sub: '' }
+        const sub = p.name === p.username ? id : '@' + p.username + ' · ' + id
+        return { title: p.name, sub }
+      }
+
+      function render() {
+        const s = state.status
+        if (!s) return
+        const dot = $('dot')
+        dot.className = 'dot ' + s.connection
+        if (s.connection === 'online') {
+          const guildCount = s.guilds.length
+          $('status-text').textContent =
+            'Online · ' +
+            (s.botName || 'Bot') +
+            ' (' +
+            guildCount +
+            ' server' +
+            (guildCount === 1 ? '' : 's') +
+            ')'
+        } else if (s.connection === 'connecting') {
+          $('status-text').textContent = 'Connecting…'
+        } else if (s.connection === 'error') {
+          $('status-text').textContent = s.error || 'Connection error'
+        } else if (!s.tokenReady) {
+          const reason = s.unauthorizedSecrets.length
+            ? 'Authorize DISCORD_BOT_TOKEN in Extensions'
+            : 'Add DISCORD_BOT_TOKEN in Secrets'
+          $('status-text').textContent = reason
+        } else {
+          $('status-text').textContent = 'Offline'
+        }
+
+        const map = personMap()
+        const humans = (s.people || []).filter(p => !p.bot)
+
+        const ownerView = $('owner-view')
+        ownerView.innerHTML = ''
+        if (s.ownerUserId) {
+          const info = formatPerson(s.ownerUserId, map)
+          const item = document.createElement('div')
+          item.className = 'item'
+          const left = document.createElement('div')
+          left.innerHTML = '<div></div><div class="mono"></div>'
+          left.children[0].textContent = info.title
+          left.children[1].textContent = info.sub
+          const clear = document.createElement('button')
+          clear.type = 'button'
+          clear.className = 'ghost'
+          clear.textContent = 'Clear'
+          clear.disabled = state.busy
+          clear.onclick = () => saveOwner(null)
+          item.append(left, clear)
+          ownerView.append(item)
+        } else {
+          const empty = document.createElement('div')
+          empty.className = 'empty'
+          empty.textContent = 'Not set'
+          ownerView.append(empty)
+        }
+
+        const ownerPickerWrap = $('owner-picker-wrap')
+        const ownerPicker = $('owner-picker')
+        if (humans.length) {
+          ownerPickerWrap.style.display = 'flex'
+          ownerPicker.innerHTML = ''
+          for (const p of humans) {
+            const opt = document.createElement('option')
+            opt.value = p.id
+            opt.textContent = p.name + ' (@' + p.username + ')'
+            ownerPicker.append(opt)
+          }
+        } else {
+          ownerPickerWrap.style.display = 'none'
+        }
+
+        const list = $('allowlist')
+        list.innerHTML = ''
+        const ids = s.allowedUserIds || []
+        $('allowlist-empty').style.display = ids.length ? 'none' : 'block'
+        for (const id of ids) {
+          const info = formatPerson(id, map)
+          const li = document.createElement('li')
+          li.className = 'item'
+          const left = document.createElement('div')
+          left.innerHTML = '<div></div><div class="mono"></div>'
+          left.children[0].textContent = info.title
+          left.children[1].textContent = info.sub
+          const rm = document.createElement('button')
+          rm.type = 'button'
+          rm.className = 'ghost'
+          rm.textContent = 'Remove'
+          rm.disabled = state.busy
+          rm.onclick = () => saveAllowlist(ids.filter(x => x !== id))
+          li.append(left, rm)
+          list.append(li)
+        }
+
+        const addable = humans.filter(p => !ids.includes(p.id) && p.id !== s.ownerUserId)
+        const allowPickerWrap = $('allow-picker-wrap')
+        const allowPicker = $('allow-picker')
+        if (addable.length) {
+          allowPickerWrap.style.display = 'flex'
+          allowPicker.innerHTML = ''
+          for (const p of addable) {
+            const opt = document.createElement('option')
+            opt.value = p.id
+            opt.textContent = p.name + ' (@' + p.username + ')'
+            allowPicker.append(opt)
+          }
+        } else {
+          allowPickerWrap.style.display = 'none'
+        }
+      }
+
+      async function load(refresh = false) {
+        try {
+          showError('')
+          state.status = await window.blob1.functions.call('discord', 'get_status', { refresh })
+          render()
+        } catch (err) {
+          showError(err?.message || String(err))
+        }
+      }
+
+      async function saveOwner(ownerUserId) {
+        state.busy = true
+        render()
+        try {
+          showError('')
+          await window.blob1.functions.call('discord', 'set_owner', { ownerUserId })
+          $('owner-input').value = ''
+          await load(false)
+        } catch (err) {
+          showError(err?.message || String(err))
+        } finally {
+          state.busy = false
+          render()
+        }
+      }
+
+      async function saveAllowlist(allowedUserIds) {
+        state.busy = true
+        render()
+        try {
+          showError('')
+          await window.blob1.functions.call('discord', 'set_allowlist', { allowedUserIds })
+          $('allow-input').value = ''
+          await load(false)
+        } catch (err) {
+          showError(err?.message || String(err))
+        } finally {
+          state.busy = false
+          render()
+        }
+      }
+
+      $('refresh').onclick = () => load(true)
+      $('owner-form').onsubmit = e => {
+        e.preventDefault()
+        const id = $('owner-input').value.trim()
+        if (id) saveOwner(id)
+      }
+      $('owner-pick-btn').onclick = () => {
+        const id = $('owner-picker').value
+        if (id) saveOwner(id)
+      }
+      $('allow-form').onsubmit = e => {
+        e.preventDefault()
+        const id = $('allow-input').value.trim()
+        if (!id) return
+        const current = state.status?.allowedUserIds || []
+        saveAllowlist([...current, id])
+      }
+      $('allow-pick-btn').onclick = () => {
+        const id = $('allow-picker').value
+        if (!id) return
+        const current = state.status?.allowedUserIds || []
+        saveAllowlist([...current, id])
+      }
+
+      window.blob1.onChange(() => load(false))
+      load(false)
+    </script>
+  </body>
+</html>

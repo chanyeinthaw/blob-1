@@ -64,6 +64,8 @@ const repository = Effect.gen(function* () {
     fail: (message: string) => sql`update backup_config set last_error=${message}`,
     disable: () => sql`update backup_config set enabled=0`,
     snapshot: (file: string) => sql`vacuum into ${file}`,
+    builtinExtensionIds: () =>
+      sql<{ id: string }>`select id from extensions where origin='builtin'`,
   }
 })
 export class BackupStore extends Context.Service<BackupStore, Effect.Success<typeof repository>>()(

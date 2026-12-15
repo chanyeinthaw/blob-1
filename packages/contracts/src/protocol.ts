@@ -58,12 +58,14 @@ export {
 export { SecretItem, SecretsPayload, SecretRequestLink } from './secrets.ts'
 export {
   ExtensionKind,
+  ExtensionOrigin,
   ExtensionState,
   ExtensionItem,
   ExtensionsPayload,
   ExtensionRegisterReply,
   ExtensionLogsReply,
   ExtensionTokenReply,
+  ExtensionCloneReply,
 } from './extensions.ts'
 export { McpServerStatus, McpListPayload } from './mcp.ts'
 export {

@@ -51,11 +51,23 @@ export const MessengerChannel = Schema.Struct({
 export const MessengerRegistration = Schema.Struct({
   origins: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
 })
+export const MessengerOutboundFile = Schema.Struct({
+  name: Schema.NonEmptyString,
+  data_base64: Schema.String,
+})
 export const MessengerSend = Schema.Struct({
   place: MessengerPlace,
   text: Schema.String,
   reply: Schema.NullOr(Schema.String),
   inline: Schema.Boolean,
+  mention: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+  thread: Schema.optionalKey(Schema.Boolean),
+  first: Schema.optionalKey(Schema.Boolean),
+  author: Schema.optionalKey(Schema.String),
+  files: Schema.optionalKey(Schema.Array(MessengerOutboundFile)),
+})
+export const MessengerTyping = Schema.Struct({
+  place: MessengerPlace,
 })
 const filter = Schema.optionalKey(Schema.String)
 const conversation = Schema.Union([MessengerPlace, Schema.NonEmptyString])
@@ -90,6 +102,7 @@ export const messengerLookups = {
 export type LookupMethod = keyof typeof messengerLookups
 export type Messenger = {
   send: (request: typeof MessengerSend.Type) => Promise<void>
+  typing?: (request: typeof MessengerTyping.Type) => Promise<void>
 } & {
   [K in LookupMethod]: (
     request: (typeof messengerLookups)[K]['request']['Type'],

@@ -278,6 +278,8 @@ CREATE TABLE IF NOT EXISTS extensions (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('local', 'remote', 'thread', 'ui')),
+    origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('builtin', 'agent')),
+    builtin_hash TEXT,
     command TEXT,
     args TEXT NOT NULL DEFAULT '[]',
     cwd TEXT,

@@ -18,6 +18,7 @@ export const checksum = Effect.fn('Backup.checksum')(function* (file: string) {
 const folderFiles = Effect.fn('Backup.folderFiles')(function* (
   directory: string,
   folderName: string,
+  skipTopLevel: ReadonlySet<string> = new Set(),
 ) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -33,6 +34,7 @@ const folderFiles = Effect.fn('Backup.folderFiles')(function* (
       ]
       for (const name of yield* fs.readDirectory(path.join(directory, folder))) {
         if (name === 'node_modules' || name === '.git') continue
+        if (folder === folderName && skipTopLevel.has(name)) continue
         const relative = folder + '/' + name
         const file = path.join(directory, relative)
         const info = yield* fs.lstat(file)
@@ -65,11 +67,15 @@ export const snapshot = (directory: string) =>
         app_version: version,
         databases: [{ path: 'agent.db', sha256: yield* checksum(file), size }],
       })
+      const skipExtensions = new Set([
+        '.sdk',
+        ...(yield* db.builtinExtensionIds()).map(row => row.id),
+      ])
       const entries = Stream.make(
         Tar.file('manifest.json', metadata, { mode: 0o600 }),
         Tar.fileStream('agent.db', size, fs.stream(file), { mode: 0o600 }),
       ).pipe(
-        Stream.concat(yield* folderFiles(directory, 'extensions')),
+        Stream.concat(yield* folderFiles(directory, 'extensions', skipExtensions)),
         Stream.concat(yield* folderFiles(directory, 'docs/images')),
       )
       const encrypt = yield* seal(Redacted.value(pass))

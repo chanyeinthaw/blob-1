@@ -3,7 +3,7 @@ import { Memory } from '@blob-1/memory'
 import { maxChatImages } from '@blob-1/contracts'
 import { loadImages, acceptsImages } from '@blob-1/messenger/images'
 import { workspaceTool, messageSummary } from '@blob-1/workspace'
-import { DateTime, Effect, Predicate, Queue, Schedule, Schema, Stream } from 'effect'
+import { DateTime, Effect, Fiber, Predicate, Queue, Schedule, Schema, Stream } from 'effect'
 import { pendingEvents, consumeEvent, type EventRow } from '@blob-1/storage/events'
 import { Prompt } from 'effect/ai'
 import { Changes, changed, now, problem } from '@blob-1/shared'
@@ -118,7 +118,8 @@ const controls = Effect.fn('Chat.controls')(function* () {
   return { execute, active: task.active }
 })
 export const chat = Effect.fn('Chat.open')(function* () {
-  const { inbox } = yield* MessengerRegistry
+  const registry = yield* MessengerRegistry
+  const { inbox } = registry
   const { execute, active } = yield* controls()
   const memory = yield* Memory
   let busy = false
@@ -195,10 +196,21 @@ export const chat = Effect.fn('Chat.open')(function* () {
   const process = Effect.fn('Chat.process')(function* (input: Input) {
     busy = true
     yield* changed('chat')
+    const typingFiber =
+      input.meta.type === 'message' && input.meta.messenger !== 'web'
+        ? yield* registry
+            .typing(input.meta.to)
+            .pipe(
+              Effect.repeat({ schedule: Schedule.spaced('8 seconds'), times: 75 }),
+              Effect.forkDetach,
+            )
+        : undefined
     yield* turn(input).pipe(
       Effect.catch(e => webMessage('Error: ' + e.message).pipe(Effect.asVoid)),
       Effect.ensuring(
         Effect.gen(function* () {
+          if (typingFiber) yield* Fiber.interrupt(typingFiber)
+          yield* registry.endTurn
           busy = false
           yield* changed('chat')
         }),

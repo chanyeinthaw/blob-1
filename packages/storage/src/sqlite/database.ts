@@ -49,6 +49,12 @@ const upgrade = Effect.fn('Database.upgrade')(function* (tables: Set<string>) {
  union select decision_provider,decision_model from bot_models
  ) refs join models m on m.provider=refs.provider and m.id=refs.model`
   }
+  const columns = new Set(
+    (yield* sql<{ name: string }>`pragma table_info(extensions)`).map(c => c.name),
+  )
+  if (!columns.has('origin'))
+    yield* sql`alter table extensions add column origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('builtin', 'agent'))`
+  if (!columns.has('builtin_hash')) yield* sql`alter table extensions add column builtin_hash TEXT`
 })
 export const init = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
@@ -76,7 +82,7 @@ export const init = Effect.gen(function* () {
         .filter(Boolean))
         yield* sql.unsafe(statement)
       if (rebuild) {
-        yield* sql`insert into extensions select id,name,kind,command,args,cwd,token_hash,enabled,auto_restart,http_enabled,allowed_secrets,last_seen,created_at from previous_extensions`
+        yield* sql`insert into extensions(id,name,kind,command,args,cwd,token_hash,enabled,auto_restart,http_enabled,allowed_secrets,last_seen,created_at) select id,name,kind,command,args,cwd,token_hash,enabled,auto_restart,http_enabled,allowed_secrets,last_seen,created_at from previous_extensions`
         yield* sql`insert into extension_kv select extension_id,key,value,updated_at from previous_extension_kv`
         yield* sql`drop table previous_extension_kv`
         yield* sql`drop table previous_extensions`

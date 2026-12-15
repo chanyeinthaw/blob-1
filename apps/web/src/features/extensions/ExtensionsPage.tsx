@@ -460,26 +460,37 @@ function ExtensionRow(props: ExtensionRowProps) {
           </Tooltip>
         )}
 
-        <ConfirmDialog
-          tooltip="Remove extension"
-          trigger={
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={`Remove ${extension.id}`}
-              disabled={props.disabled}
-              className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-            >
-              <Trash2 />
-            </Button>
-          }
-          title={`Remove ${extension.id}?`}
-          detail="Removes the registration and private KV store. Files and shared App KV stay on disk."
-          confirmLabel="Remove"
-          onConfirm={props.onRemove}
-        />
+        <RemoveControl extension={extension} disabled={props.disabled} onRemove={props.onRemove} />
       </div>
     </li>
+  )
+}
+
+interface RemoveControlProps extends Pick<
+  ExtensionRowProps,
+  'extension' | 'disabled' | 'onRemove'
+> {}
+function RemoveControl({ extension, disabled, onRemove }: RemoveControlProps) {
+  if (extension.origin === 'builtin') return null
+  return (
+    <ConfirmDialog
+      tooltip="Remove extension"
+      trigger={
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={`Remove ${extension.id}`}
+          disabled={disabled}
+          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+        >
+          <Trash2 />
+        </Button>
+      }
+      title={`Remove ${extension.id}?`}
+      detail="Removes the registration and private KV store. Files and shared App KV stay on disk."
+      confirmLabel="Remove"
+      onConfirm={onRemove}
+    />
   )
 }
 

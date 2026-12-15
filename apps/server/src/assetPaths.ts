@@ -4,3 +4,4 @@ export const coreFiles = {
   protocol: '../../docs/extension-protocol.md',
 }
 export const dashboardDir = '../web/dist'
+export const builtinsDir = 'builtins'

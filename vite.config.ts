@@ -4,6 +4,7 @@ const ignorePatterns = [
   'target/**',
   'node_modules/**',
   '**/dist/**',
+  'apps/server/builtins/**',
   'pnpm-lock.yaml',
   '*.tsbuildinfo',
   '**/routeTree.gen.ts',

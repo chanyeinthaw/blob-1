@@ -1,7 +1,9 @@
 import { defineConfig } from 'vite-plus'
-import { coreFiles, dashboardDir } from './src/assetPaths.ts'
+import { builtinsDir, coreFiles, dashboardDir } from './src/assetPaths.ts'
 
-const assets = [coreFiles.protocol, 'skills', dashboardDir].map(file => '--asset ' + file)
+const assets = [coreFiles.protocol, 'skills', dashboardDir, builtinsDir].map(
+  file => '--asset ' + file,
+)
 
 export default defineConfig({
   run: {
@@ -12,7 +14,7 @@ export default defineConfig({
           '--no-compile-autoload-dotenv --no-compile-autoload-bunfig',
           ...assets,
         ].join(' '),
-        dependsOn: ['@blob-1/web#build'],
+        dependsOn: ['@blob-1/web#build', '@blob-1/extensions#build'],
         cache: false,
       },
     },

@@ -87,6 +87,7 @@ export const view = Effect.fn('Extension.view')(function* (
     id: row.id,
     name: row.name,
     kind: row.kind,
+    origin: row.origin,
     command: row.command,
     cwd: row.cwd,
     enabled: !!row.enabled,

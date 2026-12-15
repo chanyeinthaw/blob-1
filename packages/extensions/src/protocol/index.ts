@@ -1,6 +1,8 @@
-import { MiniAppPage } from '@blob-1/contracts'
+import { ExtensionKind, MiniAppPage } from '@blob-1/contracts'
 import { Schema } from 'effect'
 export {
+  ExtensionKind,
+  MiniAppPage,
   type Messenger,
   MessengerPlace,
   MessengerMessage,
@@ -8,7 +10,9 @@ export {
   MessengerChannel,
   MessengerAttachment,
   MessengerInbound,
+  MessengerOutboundFile,
   MessengerSend,
+  MessengerTyping,
   MessengerRegistration,
   messengerLookups,
 } from '@blob-1/contracts'
@@ -52,6 +56,7 @@ export const ExtensionManifest = Schema.Struct({
   id: Schema.NonEmptyString,
   version: Schema.NonEmptyString,
   protocol: Schema.Literal(1),
+  kind: Schema.optional(ExtensionKind),
   name: Schema.optional(Schema.NonEmptyString),
   ui: Schema.optional(MiniAppPage),
 })

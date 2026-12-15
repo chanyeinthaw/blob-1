@@ -4,9 +4,12 @@
   "type": "module",
   "exports": {
     ".": "./src/runtime/extensions.ts",
-    "./protocol": "./src/protocol/index.ts"
+    "./distribution": "./src/distribution/index.ts",
+    "./protocol": "./src/protocol/index.ts",
+    "./sdk": "./src/sdk/index.ts"
   },
   "scripts": {
+    "build": "bun scripts/package-builtins.ts",
     "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "dependencies": {

@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["bun"],
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "..",
+    "outDir": "../../apps/server/builtins/sdk/types",
+    "rewriteRelativeImportExtensions": true,
+    "plugins": []
+  },
+  "include": ["src/sdk/**/*.ts", "src/protocol/**/*.ts", "../contracts/src/**/*.ts"]
+}

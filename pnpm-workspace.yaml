@@ -3,6 +3,7 @@ disallowWorkspaceCycles: true
 packages:
   - apps/*
   - packages/*
+  - extensions/*
 
 catalog:
   '@effect/platform-bun': 4.1.0

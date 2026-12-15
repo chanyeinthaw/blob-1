@@ -1,0 +1,340 @@
+import { Effect, Fiber, Ref, Schema, Stream } from 'effect'
+import { FetchHttpClient } from 'effect/http'
+import { Extension, fn, messenger, serve } from '@blob-1/extensions/sdk'
+import type { MessengerMessage } from '@blob-1/extensions/protocol'
+import { makeDiscordApi, type DiscordApi } from './api.ts'
+import { makeDiscordCache, type DiscordCache } from './cache.ts'
+import { isAllowedUser, makeConfigStore, type ConfigStore } from './config.ts'
+import { shouldAutoReply, shouldReplyInline } from './decisions.ts'
+import { makeDelivery } from './delivery.ts'
+import { runGateway } from './gateway.ts'
+import { makeInboxQueue, type InboxQueue } from './inbox.ts'
+import { makeLookups } from './lookups.ts'
+import {
+  displayName,
+  isConversationMessage,
+  toAttachments,
+  toPerson,
+  type DiscordMessage,
+} from './types.ts'
+
+const tokenSecretName = 'DISCORD_BOT_TOKEN'
+const emptyHistory: readonly (typeof MessengerMessage.Type)[] = []
+
+const StatusPerson = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  username: Schema.String,
+  bot: Schema.Boolean,
+})
+
+const StatusOutput = Schema.Struct({
+  connection: Schema.Literals(['off', 'connecting', 'online', 'error']),
+  botId: Schema.NullOr(Schema.String),
+  botName: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  tokenReady: Schema.Boolean,
+  missingSecrets: Schema.Array(Schema.String),
+  unauthorizedSecrets: Schema.Array(Schema.String),
+  ownerUserId: Schema.NullOr(Schema.String),
+  allowedUserIds: Schema.Array(Schema.String),
+  guilds: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  people: Schema.Array(StatusPerson),
+})
+
+const ConfigOutput = Schema.Struct({
+  ownerUserId: Schema.NullOr(Schema.String),
+  allowedUserIds: Schema.Array(Schema.String),
+})
+
+const resolveQuote = Effect.fn('Discord.resolveQuote')(function* (
+  api: DiscordApi,
+  msg: DiscordMessage,
+) {
+  if (msg.referenced_message) {
+    return {
+      message: msg.referenced_message.id,
+      author: toPerson(msg.referenced_message.author),
+      text: msg.referenced_message.content,
+      attachments: toAttachments(msg.referenced_message.attachments),
+    }
+  }
+  const ref = msg.message_reference
+  if (!ref?.channel_id || !ref.message_id) return null
+  const fetched = yield* api
+    .getMessage(ref.channel_id, ref.message_id)
+    .pipe(Effect.orElseSucceed(() => null))
+  if (!fetched) return null
+  return {
+    message: fetched.id,
+    author: toPerson(fetched.author),
+    text: fetched.content,
+    attachments: toAttachments(fetched.attachments),
+  }
+})
+
+const loadCachedChannel = Effect.fn('Discord.loadCachedChannel')(function* (
+  api: DiscordApi,
+  cache: DiscordCache,
+  channelId: string,
+  guildId: string | undefined,
+) {
+  const existing = cache.getChannel(channelId)
+  if (existing) return existing
+  const fetched = yield* api.getChannel(channelId).pipe(Effect.orElseSucceed(() => null))
+  if (fetched) {
+    cache.rememberChannel(fetched, guildId)
+    return cache.getChannel(channelId) ?? null
+  }
+  return null
+})
+
+const resolveChannelInfo = Effect.fn('Discord.resolveChannelInfo')(function* (
+  api: DiscordApi,
+  cache: DiscordCache,
+  msg: DiscordMessage,
+) {
+  if (!msg.guild_id) {
+    return {
+      place: { channel: msg.channel_id, thread: null, dm: true },
+      where: 'DM with ' + displayName(msg.author),
+      isThread: false,
+    }
+  }
+  const cached = yield* loadCachedChannel(api, cache, msg.channel_id, msg.guild_id)
+  const isThread = Boolean(cached?.isThread || cached?.parentId)
+  const parentId = isThread && cached?.parentId ? cached.parentId : msg.channel_id
+  const guildLabel = cache.guildName(msg.guild_id)
+  const channelLabel = '#' + (cached?.name ?? msg.channel_id)
+  return {
+    place: { channel: parentId, thread: isThread ? msg.channel_id : null, dm: false },
+    where: guildLabel ? `${channelLabel} in ${guildLabel}` : channelLabel,
+    isThread,
+  }
+})
+
+const isAddressedToBot = (msg: DiscordMessage, botId: string) =>
+  !msg.guild_id ||
+  (msg.mentions?.some(u => u.id === botId) ?? false) ||
+  msg.referenced_message?.author.id === botId
+
+const enqueueObservation = (
+  inboxQueue: InboxQueue,
+  msg: DiscordMessage,
+  where: string,
+  author: string,
+) =>
+  msg.guild_id
+    ? inboxQueue.enqueue({
+        channelId: msg.channel_id,
+        guildId: msg.guild_id,
+        where,
+        message: { id: msg.id, author, bot: false, text: msg.content },
+      })
+    : Effect.void
+
+const isIgnorableMessage = (msg: DiscordMessage, botId: string) =>
+  msg.author.bot === true || msg.author.id === botId || !isConversationMessage(msg.type)
+
+const handleInboundMessage = (
+  configStore: ConfigStore,
+  api: DiscordApi,
+  cache: DiscordCache,
+  inboxQueue: InboxQueue,
+) =>
+  Effect.fn('Discord.onMessage')(function* (msg: DiscordMessage, botId: string, botName: string) {
+    if (isConversationMessage(msg.type)) {
+      yield* cache.recordGatewayMessage(msg, msg.author.id === botId)
+    }
+    if (isIgnorableMessage(msg, botId)) return
+    const attachments = toAttachments(msg.attachments)
+    if (!msg.content.trim() && !attachments.length) return
+
+    const config = yield* Ref.get(configStore.ref)
+    const info = yield* resolveChannelInfo(api, cache, msg)
+    const authorName = displayName(msg.author)
+    if (!isAllowedUser(config, msg.author.id)) {
+      yield* enqueueObservation(inboxQueue, msg, info.where, authorName)
+      return
+    }
+
+    const dm = !msg.guild_id
+    const addressed = isAddressedToBot(msg, botId)
+    const recent = dm
+      ? emptyHistory
+      : yield* cache
+          .fetchHistory(api, msg.channel_id, msg.id, 10, info.isThread)
+          .pipe(Effect.orElseSucceed(() => emptyHistory))
+
+    if (!addressed) {
+      const replyNow = yield* shouldAutoReply({
+        botName,
+        where: info.where,
+        history: recent,
+        authorName,
+        text: msg.content,
+      })
+      if (!replyNow) {
+        yield* enqueueObservation(inboxQueue, msg, info.where, authorName)
+        return
+      }
+    }
+
+    const inline =
+      dm || info.isThread
+        ? true
+        : yield* shouldReplyInline({
+            where: info.where,
+            history: recent.slice(-5),
+            authorName,
+            text: msg.content,
+          })
+
+    const quote = yield* resolveQuote(api, msg)
+    yield* (yield* Extension).messenger
+      .receive({
+        place: info.place,
+        message: msg.id,
+        text: msg.content,
+        author: toPerson(msg.author),
+        where: info.where,
+        inline,
+        unaddressed: !addressed,
+        quote,
+        attachments,
+      })
+      .pipe(Effect.ignore)
+  })
+
+const program = Effect.gen(function* () {
+  const configStore = yield* makeConfigStore
+  const api = yield* makeDiscordApi
+  const cache = makeDiscordCache()
+  const inboxQueue = makeInboxQueue(configStore, cache)
+  const lookups = makeLookups(api, cache)
+  const delivery = makeDelivery(api, cache)
+  const onMessage = handleInboundMessage(configStore, api, cache, inboxQueue)
+
+  const getStatusHandler = Effect.fn('Discord.getStatus')(function* (input: {
+    readonly refresh?: boolean | undefined
+  }) {
+    const ext = yield* Extension
+    const conn = yield* Ref.get(configStore.connection)
+    const cfg = yield* Ref.get(configStore.ref)
+    const secrets = yield* ext.secrets.state
+    const dir =
+      conn.status === 'online'
+        ? yield* cache.directory(api, input.refresh === true).pipe(Effect.orElseSucceed(() => null))
+        : null
+    return {
+      connection: conn.status,
+      botId: conn.status === 'online' ? conn.botId : null,
+      botName: conn.status === 'online' ? conn.botName : null,
+      error: conn.status === 'error' ? conn.message : null,
+      tokenReady:
+        !secrets.missing.includes(tokenSecretName) &&
+        !secrets.unauthorized.includes(tokenSecretName),
+      missingSecrets: [...secrets.missing],
+      unauthorizedSecrets: [...secrets.unauthorized],
+      ownerUserId: cfg.ownerUserId,
+      allowedUserIds: [...cfg.allowedUserIds],
+      guilds: dir ? [...dir.guilds] : [],
+      people: dir
+        ? dir.people.map(p => ({
+            id: p.id,
+            name: p.name,
+            username: p.username,
+            bot: p.bot,
+          }))
+        : [],
+    }
+  })
+
+  const getStatus = fn({
+    name: 'get_status',
+    description:
+      'Return Discord connection state, owner/allowlist config, and known server members.',
+    kind: 'query',
+    input: Schema.Struct({ refresh: Schema.optional(Schema.Boolean) }),
+    output: StatusOutput,
+    handler: getStatusHandler,
+  })
+
+  const setOwner = fn({
+    name: 'set_owner',
+    description: 'Set or clear the Discord user ID representing the owner.',
+    kind: 'mutation',
+    input: Schema.Struct({ ownerUserId: Schema.NullOr(Schema.String) }),
+    output: ConfigOutput,
+    handler: ({ ownerUserId }) => configStore.setOwner(ownerUserId),
+  })
+
+  const setAllowlist = fn({
+    name: 'set_allowlist',
+    description: 'Set the global Discord user ID allowlist.',
+    kind: 'mutation',
+    input: Schema.Struct({ allowedUserIds: Schema.Array(Schema.String) }),
+    output: ConfigOutput,
+    handler: ({ allowedUserIds }) => configStore.setAllowlist(allowedUserIds),
+  })
+
+  const gatewaySupervisor = Effect.gen(function* () {
+    const ext = yield* Extension
+    yield* configStore.load
+    yield* inboxQueue.run.pipe(Effect.forkScoped)
+
+    let currentToken: string | null = null
+    let gatewayFiber: Fiber.Fiber<void, never> | null = null
+
+    const syncToken = Effect.gen(function* () {
+      const secrets = yield* ext.secrets.state
+      const ready =
+        !secrets.missing.includes(tokenSecretName) &&
+        !secrets.unauthorized.includes(tokenSecretName)
+      const nextToken = ready
+        ? yield* ext.secrets.get(tokenSecretName).pipe(
+            Effect.map(v => v.trim() || null),
+            Effect.orElseSucceed(() => null),
+          )
+        : null
+      if (nextToken === currentToken && (nextToken === null || gatewayFiber !== null)) return
+      currentToken = nextToken
+      if (gatewayFiber) {
+        yield* Fiber.interrupt(gatewayFiber)
+        gatewayFiber = null
+      }
+      if (!nextToken) {
+        yield* api.setToken(null)
+        yield* Ref.set(configStore.connection, { status: 'off' })
+        return
+      }
+      gatewayFiber = yield* runGateway(nextToken, configStore, api, cache, {
+        onMessage,
+      }).pipe(Effect.forkScoped)
+    })
+
+    yield* syncToken
+    yield* ext.secrets.updates.pipe(
+      Stream.runForEach(() => syncToken),
+      Effect.forkScoped,
+    )
+  })
+
+  yield* serve({
+    secrets: [tokenSecretName],
+    functions: [getStatus, setOwner, setAllowlist],
+    messenger: messenger({
+      origins: ['https://discord.com', 'https://ptb.discord.com', 'https://canary.discord.com'],
+      send: delivery.send,
+      typing: delivery.typing,
+      message: lookups.message,
+      history: lookups.history,
+      search: lookups.search,
+      participants: lookups.participants,
+      channels: lookups.channels,
+    }),
+    run: gatewaySupervisor,
+  })
+}).pipe(Effect.provide(FetchHttpClient.layer))
+
+void Effect.runPromise(program)

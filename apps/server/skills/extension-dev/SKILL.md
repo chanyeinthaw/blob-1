@@ -17,13 +17,29 @@ Each extension can expose one sandboxed Mini App. Use `kind="ui"` for a UI with 
 4. Use the built-in `window.blob1` SDK. Read `references/protocol.md` for the method signatures. App KV uses the extension ID as its namespace. For network requests and privileged work call extension functions. Keep credentials out of all UI files and launch parameters.
 5. Register once with `extension(action="register",id="notes",kind="ui")`, substituting the backend kind for a combined extension. Check `extension(action="list")` for the registered app and errors. After rebuilding UI files use `extension(action="reload",id="notes")`. Use `extension(action="open",id="notes")` to open or reuse its tab. Pass optional JSON input in `params`.
 
+### Dashboard styling
+
+Mini Apps receive CSS variables and fonts automatically. For a dashboard look, use a flat page with 16–24px padding, 14px body text, 32px controls, and thin dividers. Use `font: 14px/1.45 var(--app-sans, system-ui)` on the body and `var(--app-mono, monospace)` for IDs. Set controls to inherit the font.
+
+Pair `--background` with `--foreground` and `--primary` with `--primary-foreground`. Use `--muted-foreground` for secondary text, `--border` for dividers, `--ring` for focus, and `calc(var(--radius, 12px) - 4px)` for controls. The full list is in `references/protocol.md`. Custom designs can override or ignore these defaults.
+
 ## Portable thread extensions
 
 1. Run `printf '%s\n' "$BLOB_EXTENSIONS_DIR"` in bash to find the absolute extension directory. Create `<id>/source/` there. Keep editable source, dependency manifests, lockfiles, and build instructions together in `source/`.
 2. Write `<id>/manifest.json` with the matching ID, a version string, and protocol version 1. For example, `{"id":"calendar","version":"1.0.0","protocol":1}`. A display name is optional.
 3. Build one self-contained ES module at `<id>/extension.mjs`. Bundle third-party dependencies for Bun. Keep runtime built-ins external.
-4. Use `parentPort` from `node:worker_threads`. Send and receive plain JSON-compatible objects. Wait for `welcome` before registering tools or functions. Threads run trusted code with host filesystem access.
+4. For Effect extensions, add `"@blob-1/extensions": "file:../../.sdk/extensions.tgz"` in `<id>/source/package.json` and import `serve`, `tool`, `fn`, `http`, `messenger`, and `Extension` from `@blob-1/extensions/sdk` (the SDK handles thread and WebSocket transports, `welcome` registration, Schema JSON generation, and `tool.cancel`/`function.cancel` fiber interruption). Plain JavaScript extensions can also use `parentPort` from `node:worker_threads` directly. Threads run trusted code with host filesystem access.
 5. Call `extension(action="register", id="calendar", kind="thread")`. After edits, rebuild and call `extension(action="restart", id="calendar")`.
+
+### Built-in extensions
+
+Extensions with `origin: "builtin"` are shipped with Blob-1 and updated automatically on core upgrades. Do not edit built-in directories in place. To customize one, clone it into a new agent-owned extension:
+
+```text
+extension(action="clone", id="discord", target="discord-custom")
+```
+
+This unpacks standalone editable source in `$BLOB_EXTENSIONS_DIR/<target>/source/` (pre-wired to `file:../../.sdk/extensions.tgz`), registers `<target>` as a disabled agent extension, and leaves the built-in intact. Disable the built-in if only the clone should run, grant any required secrets to `<target>`, rebuild, and start it.
 
 ### Using the bundled Bun CLI
 

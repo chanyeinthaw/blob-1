@@ -1,10 +1,12 @@
 import { Context, Effect, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
-import type { ExtensionKind } from '@blob-1/contracts'
+import type { ExtensionKind, ExtensionOrigin } from '@blob-1/contracts'
 export interface ExtensionRow {
   id: string
   name: string
   kind: ExtensionKind
+  origin: ExtensionOrigin
+  builtin_hash: string | null
   command: string | null
   args: string
   cwd: string | null
@@ -82,6 +84,7 @@ const repository = Effect.gen(function* () {
       autoRestart,
       http,
       secrets,
+      enabled,
       now,
     }: {
       id: string
@@ -94,9 +97,36 @@ const repository = Effect.gen(function* () {
       autoRestart: number
       http: number
       secrets: string
+      enabled?: number
       now: number
     }) =>
-      sql`insert into extensions(id,name,kind,command,args,cwd,token_hash,auto_restart,http_enabled,allowed_secrets,created_at) values(${id},${name},${kind},${command},${args},${cwd},${token},${autoRestart},${http},${secrets},${now})`,
+      sql`insert into extensions(id,name,kind,origin,command,args,cwd,token_hash,enabled,auto_restart,http_enabled,allowed_secrets,created_at) values(${id},${name},${kind},'agent',${command},${args},${cwd},${token},${enabled ?? 1},${autoRestart},${http},${secrets},${now})`,
+    insertBuiltin: ({
+      id,
+      name,
+      kind,
+      hash,
+      now,
+    }: {
+      id: string
+      name: string
+      kind: ExtensionKind
+      hash: string
+      now: number
+    }) =>
+      sql`insert into extensions(id,name,kind,origin,builtin_hash,enabled,auto_restart,http_enabled,allowed_secrets,created_at) values(${id},${name},${kind},'builtin',${hash},0,1,0,'[]',${now})`,
+    updateBuiltin: ({
+      id,
+      name,
+      kind,
+      hash,
+    }: {
+      id: string
+      name: string
+      kind: ExtensionKind
+      hash: string
+    }) =>
+      sql`update extensions set name=${name},kind=${kind},builtin_hash=${hash} where id=${id} and origin='builtin'`,
     seen: (now: number, id: string) => sql`update extensions set last_seen=${now} where id=${id}`,
     byToken: (hash: Uint8Array) =>
       sql<ExtensionRow>`select * from extensions where enabled=1 and kind in ('local','remote') and token_hash=${hash}`,

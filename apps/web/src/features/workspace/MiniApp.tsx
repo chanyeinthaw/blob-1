@@ -1,6 +1,9 @@
 import { request } from '@blob-1/client/api'
 import { MiniAppCall, type MiniAppSurface } from '@blob-1/contracts'
 import { useAtomSubscribe, useAtomSuspense, useAtomRefresh, useAtomValue } from '@effect/atom-react'
+import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?inline'
+import mono from '@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?inline'
+import theme from '~/theme.css?raw'
 import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -23,9 +26,14 @@ const decode = Schema.decodeUnknownEffect(
 )
 const policy =
   "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'"
+const frameStyles = `<style>
+@font-face { font-family: 'Inter Variable'; font-weight: 100 900; src: url("${inter}") }
+@font-face { font-family: 'JetBrains Mono Variable'; font-weight: 100 800; src: url("${mono}") }
+@layer blob1 { ${theme} }
+</style>`
 function documentSource(html: string, ui: MiniAppSurface) {
   const params = JSON.stringify(ui.params ?? {}).replaceAll('<', '\\u003c')
-  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><script>window.blob1Params=${params};
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">${frameStyles}<script>window.blob1Params=${params};
 ${sdk}</script>${html}`
 }
 interface MiniAppProps {
