@@ -70,6 +70,7 @@ export const shouldRespond = Effect.fn('Discord.shouldRespond')(function* (input
     })
     .pipe(
       Effect.map(res => res.choice === 'RESPOND'),
+      Effect.tapError(error => Effect.logWarning('Discord.shouldRespond failed', error)),
       Effect.orElseSucceed(() => false),
     )
 })
@@ -103,6 +104,7 @@ export const shouldReplyInline = Effect.fn('Discord.shouldReplyInline')(function
     })
     .pipe(
       Effect.map(res => res.choice === 'INLINE'),
+      Effect.tapError(error => Effect.logWarning('Discord.shouldReplyInline failed', error)),
       Effect.orElseSucceed(() => true),
     )
 })
@@ -127,6 +129,7 @@ export const triageInboxBatch = Effect.fn('Discord.triageInbox')(function* (stat
     })
     .pipe(
       Effect.map(res => res.choice === 'WAKE'),
+      Effect.tapError(error => Effect.logWarning('Discord.triageInbox failed', error)),
       Effect.orElseSucceed(() => false),
     )
 })
