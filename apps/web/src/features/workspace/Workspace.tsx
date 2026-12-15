@@ -171,6 +171,13 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
   const tabs = useAtomValue(hasPanelsAtom)
   const screen = useAtomValue(mobileScreenAtom)
   const opened = useRef<BuiltinSurface | undefined>(undefined)
+  const host = tabs && screen === 'tabs'
+  useEffect(() => {
+    const mobile = window.matchMedia('(max-width: 1023px)').matches
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', host && mobile ? '#09090b' : '#fafafa')
+  }, [host])
   useEffect(() => {
     if (initial && initial !== opened.current) {
       opened.current = initial
@@ -180,7 +187,7 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
   return (
     <main
       className={cn(
-        'workspace-shell relative grid size-full min-w-0 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]',
+        'workspace-shell relative grid size-full min-w-0 pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] lg:pt-[env(safe-area-inset-top)] lg:pb-[env(safe-area-inset-bottom)]',
         tabs && 'with-tabs',
       )}
     >
@@ -189,8 +196,8 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
         key="chat"
         aria-label="Chat"
         className={cn(
-          'flex min-h-0 min-w-0 flex-col',
-          tabs && screen === 'tabs' && 'max-lg:hidden',
+          'flex min-h-0 min-w-0 flex-col max-lg:pt-[env(safe-area-inset-top)] max-lg:pb-[env(safe-area-inset-bottom)]',
+          host && 'max-lg:hidden',
         )}
       >
         {!tabs && (
@@ -219,12 +226,11 @@ function AppsButton() {
       type="button"
       aria-label={count ? `Apps, ${count} open` : 'Apps'}
       onClick={() => open({ component: 'Launchpad' })}
-      className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-3 z-10 flex h-11 items-center gap-2 rounded-full bg-zinc-950 pr-4 pl-3.5 text-sm font-medium text-white shadow-lg active:scale-95 lg:hidden"
+      className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-3 z-10 grid size-11 place-items-center rounded-full bg-zinc-950 text-white shadow-lg active:scale-95 lg:hidden"
     >
-      <LayoutGrid className="size-[18px]" />
-      Apps
+      <LayoutGrid className="size-5" />
       {count > 0 && (
-        <span className="grid min-w-5 place-items-center rounded-full bg-white px-1.5 text-xs font-semibold text-zinc-950">
+        <span className="absolute -top-1 -right-1 grid h-5 min-w-5 place-items-center rounded-full bg-white px-1 text-xs font-semibold text-zinc-950 ring-2 ring-zinc-950">
           {count}
         </span>
       )}
