@@ -173,6 +173,7 @@ function LiveWorkspace({ initial }: WorkspaceProps) {
   const opened = useRef<BuiltinSurface | undefined>(undefined)
   const host = tabs && screen === 'tabs'
   useEffect(() => {
+    document.documentElement.toggleAttribute('data-app-host', host)
     const mobile = window.matchMedia('(max-width: 1023px)').matches
     document
       .querySelector('meta[name="theme-color"]')

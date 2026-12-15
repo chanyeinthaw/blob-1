@@ -141,6 +141,13 @@
 .workspace-shell {
   background-color: white;
 }
+@media (max-width: 1023px) {
+  html[data-app-host],
+  html[data-app-host] body,
+  html[data-app-host] .workspace-shell {
+    background-color: #09090b;
+  }
+}
 .auth-page {
   background-color: #f5f6f9;
   background-image: radial-gradient(#c6c9d3 1px, transparent 1px);
