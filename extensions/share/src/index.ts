@@ -3,9 +3,9 @@ import { Effect, FileSystem, Layer, Path, Schema } from 'effect'
 import { Base64 } from 'effect/encoding'
 import { BunServices } from '@effect/platform-bun'
 import { Extension, extensionError, http, serve, tool } from '@blob-1/extensions/sdk'
+import { publication, publicationReply } from './response.ts'
 
 const limit = 25 * 1024 * 1024
-const publication = Schema.Struct({ name: Schema.String, data: Schema.String })
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(publication))
 const input = Schema.Struct({
   id: Schema.optional(Schema.String),
@@ -53,38 +53,27 @@ const publish = Effect.fn('Share.publish')(function* (p: typeof input.Type) {
   yield* kv.set(key(id), { name, data: Base64.encode(data) })
   return { id, url: welcome.public_url + '/e/' + welcome.extension_id + '/' + id }
 })
-const download = http(req =>
+const show = http(req =>
   Effect.gen(function* () {
     if (req.method !== 'GET' && req.method !== 'HEAD') return { status: 405 }
     const id = req.path.slice(1)
     const raw = valid(id) ? yield* (yield* Extension).kv.get(key(id)) : null
     if (!raw) return { status: 404 }
     const { name, data } = yield* decode(raw)
-    const text = /\.(txt|md|csv|json|log)$/i.test(name)
-    return {
-      status: 200,
-      headers: {
-        'content-type': text ? 'text/plain; charset=utf-8' : 'application/octet-stream',
-        'content-disposition': (text ? 'inline' : 'attachment') + '; filename="' + name + '"',
-        'content-security-policy': "default-src 'none'; sandbox",
-        'x-content-type-options': 'nosniff',
-        'cache-control': 'no-store',
-        'referrer-policy': 'no-referrer',
-      },
-      body: req.method === 'HEAD' ? '' : yield* Effect.fromResult(Base64.decode(data)),
-    }
+    const bytes = yield* Effect.fromResult(Base64.decode(data))
+    return publicationReply(name, bytes, req.method === 'HEAD')
   }),
 )
 void Effect.runPromise(
   serve({
     httpEnabled: true,
-    http: download,
+    http: show,
     tools: [
       tool({
         name: 'publish',
         scope: 'task',
         description:
-          'Publish a workspace file or supplied content (25 MiB max) at a public URL. Pass id or the URL to replace it, or remove=true to revoke it. Never publish secrets.',
+          'Publish a workspace file or supplied content (25 MiB max) at a public URL. Browser-viewable files open inline; other files download normally. Pass id or the URL to replace it, or remove=true to revoke it. Never publish secrets.',
         input,
         handler: publish,
       }),
