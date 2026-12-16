@@ -103,12 +103,17 @@ export const shouldReplyInline = Effect.fn('Discord.shouldReplyInline')(function
     .decide({
       state,
       instructions:
-        'Decide whether to reply inline in this Discord channel or open a dedicated Discord thread from the message. Choose INLINE for quick questions, short casual exchanges, or single-turn replies. Choose THREAD for multi-step work, coding, debugging, research, or anything likely to take several back-and-forth messages.',
+        'Decide whether to reply inline in this shared Discord channel or open a thread from the message. Choose INLINE for quick things that fit in one or two messages. Choose THREAD for anything that needs more attention and would distract or disrupt others in the channel, including any request to do work. Judge by the work the request implies, not by how short the message is.',
       criteria: [
-        { label: 'INLINE', description: 'Short or casual reply directly in the channel.' },
+        {
+          label: 'INLINE',
+          description:
+            'Only needs a quick answer, status check, lookup, reminder, translation, acknowledgement or casual chat.',
+        },
         {
           label: 'THREAD',
-          description: 'Substantive task or multi-turn discussion best kept in a thread.',
+          description:
+            'Asks to do work such as changing code, config or content, pushing or opening a PR, fixing, debugging, investigating, researching, drafting, or explaining at length.',
         },
       ],
     })
