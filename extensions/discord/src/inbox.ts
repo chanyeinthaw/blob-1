@@ -8,6 +8,7 @@ import { summarizeInbox, triageInboxBatch } from './decisions.ts'
 
 const quietWindowMs = 2 * 60 * 1000
 const maxWaitMs = 5 * 60 * 1000
+const pingQuietMs = 15 * 1000
 const maxBatchMessages = 25
 const maxInboxBatches = 128
 
@@ -19,6 +20,7 @@ interface ChannelBuffer {
   readonly where: string
   readonly firstAt: number
   lastAt: number
+  pinged: boolean
   readonly messages: BufferedInboxMessage[]
 }
 
@@ -54,6 +56,11 @@ const storeObservation = Effect.fn('Discord.storeObservation')(function* (
     .pipe(Effect.catch(error => Effect.logWarning('Discord inbox storage failed', error)))
 })
 
+const pingsOwner = (message: BufferedInboxMessage, owner: string | null) =>
+  owner !== null &&
+  message.author.id !== owner &&
+  (message.text.includes(`<@${owner}>`) || message.text.includes(`<@!${owner}>`))
+
 export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): InboxQueue => {
   const buffers = new Map<string, ChannelBuffer>()
   const flushing = new Set<string>()
@@ -65,6 +72,7 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
     message,
   }) {
     const now = yield* Clock.currentTimeMillis
+    const pinged = pingsOwner(message, (yield* Ref.get(configStore.ref)).ownerUserId)
     const existing = buffers.get(channelId)
     if (
       existing
@@ -75,6 +83,7 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
     }
     if (existing) {
       existing.lastAt = now
+      existing.pinged ||= pinged
       existing.messages.push(message)
       return
     }
@@ -84,6 +93,7 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
       where,
       firstAt: now,
       lastAt: now,
+      pinged,
       messages: [message],
     })
   })
@@ -92,7 +102,13 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
     const ext = yield* Extension
     const config = yield* Ref.get(configStore.ref)
     const xml = inboxXml(cache, batch, config.ownerUserId, yield* Clock.currentTimeMillis)
-    const shouldWake = yield* triageInboxBatch(xml.decision)
+    const shouldWake = batch.pinged || (yield* triageInboxBatch(xml.decision))
+    yield* Effect.logInfo('Discord inbox decision', {
+      channel: batch.where,
+      messages: batch.messages.length,
+      decision: shouldWake ? 'WAKE' : 'STORE',
+      reason: batch.pinged ? 'owner pinged' : 'model',
+    })
     if (!shouldWake) {
       for (const msg of batch.messages) {
         yield* storeObservation(batch.channelId, batch.where, msg)
@@ -113,7 +129,7 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
     const ready: ChannelBuffer[] = []
     for (const [channelId, buf] of buffers) {
       if (flushing.has(channelId)) continue
-      const quietElapsed = now - buf.lastAt >= quietWindowMs
+      const quietElapsed = now - buf.lastAt >= (buf.pinged ? pingQuietMs : quietWindowMs)
       const maxWaitElapsed = now - buf.firstAt >= maxWaitMs
       const countReached = buf.messages.length >= maxBatchMessages
       if (quietElapsed || maxWaitElapsed || countReached) {

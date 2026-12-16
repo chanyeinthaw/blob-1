@@ -7,6 +7,15 @@ const withInstructions = Effect.fn('Discord.withInstructions')(function* (state:
   return text.trim() ? `Assistant instructions:\n${text.trim()}\n\n${state}` : state
 })
 
+const logDecision =
+  (name: string) =>
+  (res: {
+    readonly choice: string
+    readonly probability: number | null
+    readonly source: string
+  }) =>
+    Effect.logInfo(name, { choice: res.choice, probability: res.probability, source: res.source })
+
 const formatHistory = (history: readonly (typeof MessengerMessage.Type)[]) =>
   history.map(m => `[${m.author.name}${m.author.bot ? ' (bot)' : ''}]: ${m.text}`).join('\n')
 
@@ -69,6 +78,7 @@ export const shouldRespond = Effect.fn('Discord.shouldRespond')(function* (input
       ],
     })
     .pipe(
+      Effect.tap(logDecision('Discord.shouldRespond')),
       Effect.map(res => res.choice === 'RESPOND'),
       Effect.tapError(error => Effect.logWarning('Discord.shouldRespond failed', error)),
       Effect.orElseSucceed(() => false),
@@ -103,6 +113,7 @@ export const shouldReplyInline = Effect.fn('Discord.shouldReplyInline')(function
       ],
     })
     .pipe(
+      Effect.tap(logDecision('Discord.shouldReplyInline')),
       Effect.map(res => res.choice === 'INLINE'),
       Effect.tapError(error => Effect.logWarning('Discord.shouldReplyInline failed', error)),
       Effect.orElseSucceed(() => true),
@@ -128,6 +139,7 @@ export const triageInboxBatch = Effect.fn('Discord.triageInbox')(function* (stat
       ],
     })
     .pipe(
+      Effect.tap(logDecision('Discord.triageInbox')),
       Effect.map(res => res.choice === 'WAKE'),
       Effect.tapError(error => Effect.logWarning('Discord.triageInbox failed', error)),
       Effect.orElseSucceed(() => false),
