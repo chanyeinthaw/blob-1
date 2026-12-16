@@ -66,7 +66,7 @@ Choose any language or runtime that supports WebSocket and JSON. Keep source und
 
 ## Protocol and operations
 
-- On `welcome`, send `tools.register`, `functions.register` and `secrets.declare` as needed. Register the action name alone. Core exposes `ext_<id>_<action>` with ID hyphens converted to underscores.
+- On `welcome`, send `tools.register`, `prompts.register`, `functions.register` and `secrets.declare` as needed. Use `prompts.register` for guidance the agent needs on every turn; keep it short because it is sent with every request. Register the action name alone. Core exposes `ext_<id>_<action>` with ID hyphens converted to underscores.
 - Use `event.emit` for immediate events and `inbox.push` for passive observations to review during check-ins. If check-ins or inbox processing are disabled, core discards passive observations and returns `queued: false`.
 - For two-way messaging, call `messenger.register` after each welcome. Submit admitted messages with `messenger.receive` and answer `messenger.send` requests after delivery. Handle `messenger.message`, `messenger.history`, `messenger.search`, `messenger.participants` and `messenger.channels` for task lookups. See the protocol for native IDs, URL origins and result shapes.
 - To forward home updates, call `home.register` after each welcome once a destination is configured. Forward `home.message` text to that destination. Call `home.unregister` to stop.

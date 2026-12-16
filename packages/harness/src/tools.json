@@ -591,31 +591,32 @@
       "properties": {}
     }
   },
-  "attention": {
-    "name": "attention",
-    "description": "Set or clear the owner's interruption instruction. Defer a concise update for later without scheduling a notification. List originals by ids or page through 20 at a time using after. Dismiss specific ids after delivery. Clear leaves deferred items intact.",
+  "pin": {
+    "name": "pin",
+    "description": "Pin, list or remove temporary owner instructions. Pins appear in <pinned> on every turn until removed or until their expiry passes. Only add or remove pins when the owner asks.",
     "input_schema": {
       "type": "object",
       "properties": {
-        "action": { "type": "string", "enum": ["set", "clear", "defer", "list", "dismiss"] },
-        "instruction": {
+        "action": {
           "type": "string",
-          "description": "Owner's interruption preferences for set"
-        },
-        "until": {
-          "type": "string",
-          "description": "Optional ISO timestamp with offset. Omit for indefinite."
+          "enum": ["add", "list", "remove"]
         },
         "text": {
           "type": "string",
-          "description": "Update for defer, up to 900 XML-escaped bytes including reference"
+          "description": "Instruction to pin for add, such as interruption preferences"
         },
-        "reference": {
+        "until": {
           "type": "string",
-          "description": "Optional source, such as a zoom ID or message URL"
+          "description": "Optional ISO timestamp with offset. Omit for no expiry."
         },
-        "ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 20 },
-        "after": { "type": "integer", "minimum": 0 }
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Pin IDs to remove"
+        }
       },
       "required": ["action"]
     }

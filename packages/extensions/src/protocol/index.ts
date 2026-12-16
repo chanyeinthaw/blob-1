@@ -22,6 +22,10 @@ export const ToolDescriptor = Schema.Struct({
   input_schema: Schema.JsonObject,
   scope: Schema.optional(Schema.Literals(['chat', 'task', 'both'])),
 })
+export const PromptDescriptor = Schema.Struct({
+  text: Schema.NonEmptyString.check(Schema.isMaxLength(8000)),
+  scope: Schema.optional(Schema.Literals(['chat', 'task', 'both'])),
+})
 export const FunctionDescriptor = Schema.Struct({
   name: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]+$/)),
   description: Schema.String,

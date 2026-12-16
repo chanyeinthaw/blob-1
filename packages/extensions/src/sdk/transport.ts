@@ -62,7 +62,14 @@ export const openWebSocketChannel = Effect.fn('ExtensionSdk.openWebSocketChannel
   )
   const socket = yield* Socket.makeWebSocket(url, {
     headers: { Authorization: 'Bearer ' + Redacted.value(token) },
-  }).pipe(Effect.provide(Socket.layerWebSocketConstructorGlobal))
+  }).pipe(
+    Effect.provideService(
+      Socket.WebSocketConstructor,
+      (target, options) =>
+        // SAFETY: Bun and Node accept client options with handshake headers; the DOM typings only list protocols.
+        new WebSocket(target, options as string[] | undefined),
+    ),
+  )
   const pull = yield* Socket.readerBytes(socket)
   const writer = yield* socket.writer
   return {

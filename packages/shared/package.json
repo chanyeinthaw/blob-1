@@ -8,6 +8,7 @@
     "./arguments": "./src/arguments.ts",
     "./crypto": "./src/crypto.ts",
     "./encoding": "./src/encoding.ts",
+    "./logfile": "./src/logfile.ts",
     "./version": "./src/version.ts"
   },
   "scripts": {

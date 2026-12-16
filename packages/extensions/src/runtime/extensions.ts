@@ -9,13 +9,12 @@ import { openThread } from '../transports/thread.ts'
 import { readExtension, mint, register, view } from './store.ts'
 import { Changes, Settings, changed, problem, ok } from '@blob-1/shared'
 import { json, stringList } from '@blob-1/shared/encoding'
-import { dynamic, notifyHome, proxy } from './calls.ts'
+import { dynamic, notifyHome, prompts, proxy } from './calls.ts'
 import { availability } from './dispatcher.ts'
 
 export const extensions = Effect.gen(function* () {
   const processes = yield* FiberMap.make<string>()
-  const { registry, peers, close, session, connect, functions } = yield* connections
-  const logs = new Map<string, string[]>()
+  const { registry, peers, close, session, connect, functions, logs } = yield* connections
   const db = yield* ExtensionStore
   const settings = yield* Settings
   const path = yield* Path.Path
@@ -28,7 +27,8 @@ export const extensions = Effect.gen(function* () {
     if (row.kind === 'ui') return ok
     const args = yield* stringList(row.args)
     const cwd = path.resolve(settings.workspace, row.cwd ?? '.')
-    const log = (line: string) => logs.set(id, [...(logs.get(id) ?? []), line].slice(-200))
+    yield* logs.open(id)
+    const log = (line: string) => logs.write(id, line)
     const run = Effect.scoped(
       Effect.gen(function* () {
         if (row.kind === 'thread')
@@ -121,14 +121,14 @@ export const extensions = Effect.gen(function* () {
     restart: (p: RequestPayload<'extensions.restart'>) =>
       stop(p.id).pipe(Effect.andThen(start(p.id))),
     logs: (p: RequestPayload<'extensions.logs'>) =>
-      Effect.succeed({ lines: (logs.get(p.id) ?? []).slice(-(p.lines ?? 80)) }),
+      Effect.succeed({ lines: logs.tail(p.id, p.lines ?? 80) }),
     remove: Effect.fn('Extensions.remove')(function* (p: RequestPayload<'extensions.remove'>) {
       const row = yield* readExtension(p.id)
       if (row.origin === 'builtin')
         return yield* problem('Built-in extensions cannot be removed; disable or clone instead')
       yield* FiberMap.remove(processes, p.id)
       yield* close(p.id)
-      logs.delete(p.id)
+      logs.clear(p.id)
       yield* db.remove(p.id)
       yield* closeAppPanels(p.id)
       return ok
@@ -156,6 +156,7 @@ export const extensions = Effect.gen(function* () {
     notifyHome: (message: number, text: string) => notifyHome(peers, message, text),
     proxy: (url: URL) => proxy(peers, url),
     dynamic: (scope: 'chat' | 'task', task?: string) => dynamic(peers, scope, task),
+    prompts: (scope: 'chat' | 'task') => prompts(peers, scope),
     endTask: (task: string) =>
       Effect.forEach(
         [...peers.values()].filter(peer => peer.tools.some(t => t.scope !== 'chat')),
@@ -171,6 +172,6 @@ export class Extensions extends Context.Service<
   Extensions,
   Pick<
     Effect.Success<typeof extensions>,
-    'functions' | 'list' | 'notifyHome' | 'dynamic' | 'endTask'
+    'functions' | 'list' | 'notifyHome' | 'dynamic' | 'prompts' | 'endTask'
   >
 >()('@blob-1/extensions/runtime/extensions') {}

@@ -34,7 +34,7 @@ const chat = [
   catalog.jobs,
   catalog.stop_job,
   catalog.share_stored,
-  catalog.attention,
+  catalog.pin,
   catalog.checkin,
   catalog.settings,
   catalog.status,
@@ -62,8 +62,10 @@ const task = [
 export const context = Effect.fn('context')(function* (kind: 'chat' | 'task', taskId?: string) {
   const specs: Spec[] = [...common, ...(kind === 'chat' ? chat : task)]
   const entries = yield* skills
+  const extensions = yield* Extensions
   const shared = {
     workspace: (yield* Settings).workspace,
+    extensionPrompts: extensions.prompts(kind),
     taskSkills: entries.filter(item => item.mode === 'both' || item.mode === 'task'),
     servers: (yield* (yield* Mcp).list).servers
       .filter(s => s.status === 'connected')
@@ -76,7 +78,7 @@ export const context = Effect.fn('context')(function* (kind: 'chat' | 'task', ta
     kind === 'chat'
       ? systemPrompt({ ...shared, kind, chatSkills, instructions: (yield* instructions).text })
       : systemPrompt({ ...shared, kind })
-  const dynamic = (yield* Extensions).dynamic(kind, taskId)
+  const dynamic = extensions.dynamic(kind, taskId)
   return {
     system,
     specs: [...specs, ...dynamic.map(d => d.spec)],

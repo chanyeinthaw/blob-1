@@ -4,6 +4,7 @@ import {
   type GenerationRequest,
   type MessengerInbound,
   MessengerPlace,
+  type PromptDescriptor,
   type ToolDescriptor,
 } from '../protocol/index.ts'
 import {
@@ -137,6 +138,17 @@ export const extensionClient = (state: SessionState) => {
         request('tools.register', { tools: tools.map(encodeTool) }).pipe(
           decodeWith(decodeRegisterCount),
         ),
+    },
+    prompts: {
+      register: (prompts: readonly (typeof PromptDescriptor.Type)[]) =>
+        request('prompts.register', {
+          prompts: prompts.map(p =>
+            compactObject([
+              ['text', p.text],
+              ['scope', p.scope],
+            ]),
+          ),
+        }).pipe(decodeWith(decodeRegisterCount)),
     },
     functions: {
       register: (functions: readonly (typeof FunctionDescriptor.Type)[]) =>

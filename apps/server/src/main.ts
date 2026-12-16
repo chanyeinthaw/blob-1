@@ -33,6 +33,7 @@ import { saveSnapshot } from '@blob-1/backup/snapshot'
 import { launcher } from './runtime/launcher.ts'
 import { update } from './runtime/update.ts'
 import { manageService, lock } from './service.ts'
+import { loggingLayer } from './logging.ts'
 
 const directoryOptions = {
   dataDir: Flag.String('data-dir').pipe(Flag.withDefault('')),
@@ -92,7 +93,9 @@ const server = Command.make(
     ).pipe(Layer.provideMerge(config))
     return yield* serve.pipe(
       Effect.scoped,
-      Effect.provide(LanguageLive.pipe(Layer.provideMerge(live))),
+      Effect.provide(
+        LanguageLive.pipe(Layer.provideMerge(live), Layer.provideMerge(loggingLayer(dirs.dataDir))),
+      ),
     )
   }, Effect.scoped),
 )

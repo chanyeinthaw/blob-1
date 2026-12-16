@@ -34,6 +34,12 @@ const upgrade = Effect.fn('Database.upgrade')(function* (tables: Set<string>) {
     yield* sql`insert or ignore into instructions(id,text) select id,text from identity`
     yield* sql`drop table identity`
   }
+  if (tables.has('attention')) {
+    yield* sql`insert into pinned(text,until) select instruction,until from attention`
+    yield* sql`drop table attention`
+    yield* sql`drop table deferred_items`
+    yield* sql`drop table attention_summary`
+  }
   if (tables.has('home')) {
     yield* sql`insert or ignore into homes(messenger,target) select messenger,target from home where id=1`
     yield* sql`delete from home`

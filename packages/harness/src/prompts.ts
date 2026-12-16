@@ -8,8 +8,14 @@ interface Skill {
   readonly location: string
 }
 
+interface ExtensionPrompt {
+  readonly extension: string
+  readonly text: string
+}
+
 interface PromptContext {
   readonly workspace: string
+  readonly extensionPrompts: readonly ExtensionPrompt[]
   readonly servers: readonly string[]
   readonly taskSkills: readonly Skill[]
 }
@@ -48,7 +54,15 @@ export function systemPrompt(input: PromptInput) {
     }),
   )
   const template = input.kind === 'chat' ? chat : task
-  return template
+  const extensions = input.extensionPrompts.map(
+    p =>
+      '<extension_instructions extension="' +
+      escape(p.extension) +
+      '">\n' +
+      p.text +
+      '\n</extension_instructions>',
+  )
+  const base = template
     .trimEnd()
     .split('\n\n')
     .flatMap(paragraph => {
@@ -61,5 +75,5 @@ export function systemPrompt(input: PromptInput) {
       })
       return omit ? [] : [rendered]
     })
-    .join('\n\n')
+  return [...base, ...extensions].join('\n\n')
 }

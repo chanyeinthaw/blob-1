@@ -9,6 +9,7 @@ import { bytes, json, stringList, text } from '@blob-1/shared/encoding'
 import { sha } from '@blob-1/shared/crypto'
 import { functionRouter } from '../capabilities/functions.ts'
 import { receive, type Peer } from '../runtime/dispatcher.ts'
+import { extensionLogs } from '../runtime/logs.ts'
 
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.JsonObject))
 interface Connection extends Pick<Peer, 'send' | 'close'> {
@@ -20,6 +21,7 @@ export const connections = Effect.gen(function* () {
   const db = yield* ExtensionStore
   const transport = yield* Effect.context<Effect.Services<ReturnType<typeof call>>>()
   const peers = new Map<string, Peer>()
+  const logs = yield* extensionLogs
   const functions = functionRouter(peers)
   const registry = yield* makeRegistry((message, body) => notifyHome(peers, message, body))
   const close = Effect.fn('Extension.close')(function* (id: string) {
@@ -38,6 +40,7 @@ export const connections = Effect.gen(function* () {
     channel: Connection,
   ) {
     const id = extension.id
+    yield* logs.open(id)
     yield* close(id)
     const peer: Peer = {
       id,
@@ -45,6 +48,7 @@ export const connections = Effect.gen(function* () {
       close: channel.close,
       pending: new Map(),
       tools: [],
+      prompts: [],
       functions: [],
       declared: [],
       messenger: p =>
@@ -59,6 +63,7 @@ export const connections = Effect.gen(function* () {
         ),
       home: false,
       eventTimes: [],
+      log: line => logs.write(id, line),
     }
     peers.set(id, peer)
     yield* Effect.addFinalizer(() => (peers.get(id) === peer ? close(id) : Effect.void))
@@ -112,5 +117,5 @@ export const connections = Effect.gen(function* () {
     })
     return HttpServerResponse.empty()
   }).pipe(Effect.scoped)
-  return { registry, peers, session, close, connect, functions }
+  return { registry, peers, session, close, connect, functions, logs }
 })

@@ -139,7 +139,7 @@ Sent once immediately after WebSocket authentication succeeds.
 
 `public_url` is the configured public base URL or null. Thread extensions also receive the absolute workspace path in `workspace`. Other transports receive null.
 
-Extensions should re-send `tools.register`, `functions.register` and `secrets.declare` on every `welcome` (including reconnects).
+Extensions should re-send `tools.register`, `prompts.register`, `functions.register` and `secrets.declare` on every `welcome` (including reconnects).
 
 ### `function.call` and `function.cancel`
 
@@ -344,6 +344,38 @@ Replaces the extension's live tool catalog for the current connection.
 - Core exposes each tool to the model as `ext_<extension_id>_<name>` (hyphens in `extension_id` become underscores) and sends the original `name` in `tool.call`.
 - Result: `{ "registered": 1 }`.
 
+### `prompts.register`
+
+Replaces the extension's system prompt sections for the current connection. Core appends each section to the chat or task agent's system prompt while the extension stays connected.
+
+```json
+{
+  "type": "prompts.register",
+  "id": "2",
+  "prompts": [
+    { "text": "Format replies for Discord with short paragraphs.", "scope": "chat" }
+  ]
+}
+```
+
+- `text`: 1 to 8000 characters.
+- `scope`: `"chat"`, `"task"`, or `"both"` (default `"both"`).
+- Core wraps each section in `<extension_instructions extension="<extension_id>">` and orders sections by extension ID. Changes apply from the next model request.
+- Send an empty `prompts` array to remove all sections.
+- Result: `{ "registered": 1 }`.
+
+### `log`
+
+Sends one log line to core without a response. Omit `id`.
+
+```json
+{ "type": "log", "line": "{\"message\":\"Gateway connected\",\"level\":\"INFO\",\"timestamp\":\"2026-12-16T10:00:00.000Z\"}" }
+```
+
+- Core appends `line` to `<data-dir>/logs/extensions/<extension_id>.ndjson`. JSON lines are written as-is. Other text is wrapped as `{ "timestamp", "message" }`.
+- Core also writes stdout and stderr from thread and local extensions to the same file.
+- The SDK sends every `Effect.log*` call this way. Extensions that core starts log only to core. Remote extensions also keep their console output.
+
 ### `functions.register`, `functions.list` and `functions.call`
 
 Register a complete catalog on each connection. Names must be unique within the extension and use letters, digits, hyphens or underscores. Use `query` for repeatable reads that a UI can run automatically. Use `mutation` for changes triggered by a user action, agent, extension or core.
@@ -533,12 +565,14 @@ Both use core's configured models and encrypted provider keys; token usage is re
 
 | Limit | Value |
 |---|---|
+| `prompts.register` section length | `8000` characters |
 | `event.emit` rate limit | `30` per `60s` per extension connection |
 | `tool.call` timeout | `300s` default; model can override per call via `timeout` (up to `86400s`); sends `tool.cancel` on timeout or stop |
 | `function.call` timeout | `300s` default, positive up to `86400s`, sends `function.cancel` on timeout or interruption |
 | `http.request` proxy timeout | `30s` |
 | HTTP request / response body cap | 1 MiB, except 25 MiB for thread responses |
 | Local and thread stdout/stderr log buffer | Last `200` lines |
+| Log files (`logs/server.ndjson`, `logs/server.trace.ndjson`, `logs/extensions/<id>.ndjson`) | Rotate at 10 MB, keep 10 files |
 | Local and thread crash restart backoff | `1s` doubling up to `30s` |
 
 - Core omits `BLOB_1_APP_KEY` from thread and local process environments.

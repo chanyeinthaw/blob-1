@@ -5,6 +5,7 @@ import {
   Exit,
   Fiber,
   FiberMap,
+  Logger,
   Predicate,
   PubSub,
   Ref,
@@ -13,7 +14,13 @@ import {
   Stream,
 } from 'effect'
 import { Base64 } from 'effect/encoding'
-import { MessengerSend, MessengerTyping, messengerLookups } from '../protocol/index.ts'
+import { sessionLoggers } from './logs.ts'
+import {
+  MessengerSend,
+  MessengerTyping,
+  messengerLookups,
+  type PromptDescriptor,
+} from '../protocol/index.ts'
 import { Extension, extensionClient, type ExtensionClient, type SessionState } from './client.ts'
 import type {
   CompiledFunction,
@@ -41,6 +48,7 @@ import { isThreadEnvironment, openChannel } from './transport.ts'
 export interface ExtensionDefinition<R = never> {
   readonly registerTools?: boolean
   readonly tools?: readonly CompiledTool<R>[]
+  readonly prompts?: readonly (typeof PromptDescriptor.Type)[]
   readonly functions?: readonly CompiledFunction<R>[]
   readonly secrets?: readonly string[]
   readonly http?: HttpHandler<R>
@@ -193,6 +201,7 @@ const registerToolsAndFunctions = Effect.fn('ExtensionSdk.registerCatalog')(func
     const descriptors = yield* Effect.forEach(definition.tools, t => t.descriptor)
     yield* client.tools.register(descriptors)
   }
+  if (definition.prompts?.length) yield* client.prompts.register(definition.prompts)
   if (definition.functions?.length) {
     const descriptors = yield* Effect.forEach(definition.functions, f => f.descriptor)
     yield* client.functions.register(descriptors)
@@ -310,6 +319,7 @@ const runSession = Effect.fn('ExtensionSdk.session')(function* <R>(
   definition: ExtensionDefinition<R>,
 ) {
   const channel = yield* openChannel()
+  const loggers = yield* sessionLoggers(channel)
   const pending = new Map<string, Deferred.Deferred<Schema.Json, ExtensionError>>()
   const inFlight = yield* FiberMap.make<string>()
   const secretsState = yield* Ref.make<SecretsState>({
@@ -362,14 +372,19 @@ const runSession = Effect.fn('ExtensionSdk.session')(function* <R>(
           : extensionError('Channel closed before welcome'),
       ).pipe(Effect.ignore),
     ),
+    Effect.provideService(Logger.CurrentLoggers, loggers),
     Effect.forkScoped,
   )
   const client = yield* Deferred.await(welcomed)
-  yield* registerCapabilities(definition).pipe(Effect.provideService(Extension, client))
+  yield* registerCapabilities(definition).pipe(
+    Effect.provideService(Extension, client),
+    Effect.provideService(Logger.CurrentLoggers, loggers),
+  )
   if (definition.run)
     yield* definition.run.pipe(
       Effect.provideService(Extension, client),
       Effect.catch(Effect.logError),
+      Effect.provideService(Logger.CurrentLoggers, loggers),
       Effect.forkScoped,
     )
   yield* Fiber.join(reader)

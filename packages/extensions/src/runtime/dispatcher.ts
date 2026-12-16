@@ -1,4 +1,8 @@
-import { GenerationRequest, ToolDescriptor as descriptor } from '../protocol/index.ts'
+import {
+  GenerationRequest,
+  PromptDescriptor,
+  ToolDescriptor as descriptor,
+} from '../protocol/index.ts'
 import type { MessengerHandler } from '@blob-1/messenger/registry'
 import { DateTime, Exit, Deferred, Effect, Predicate, Schema } from 'effect'
 import { ExtensionStore } from '@blob-1/storage/extensions'
@@ -20,6 +24,7 @@ import { generate } from '@blob-1/llm'
 import { Prompt } from 'effect/ai'
 
 const tools = Schema.decodeUnknownEffect(Schema.Array(descriptor))
+const prompts = Schema.decodeUnknownEffect(Schema.Array(PromptDescriptor))
 const strings = Schema.decodeUnknownEffect(Schema.Array(Schema.String))
 const getString = Schema.decodeUnknownEffect(Schema.NonEmptyString)
 const bool = Schema.decodeUnknownEffect(Schema.Boolean)
@@ -30,11 +35,13 @@ export interface Peer {
   close: Effect.Effect<void>
   pending: Map<string, Deferred.Deferred<Schema.Json, Problem>>
   tools: readonly (typeof descriptor.Type)[]
+  prompts: readonly (typeof PromptDescriptor.Type)[]
   functions: readonly RegisteredFunction[]
   declared: readonly string[]
   messenger: MessengerHandler
   home: boolean
   eventTimes: number[]
+  log: (line: string) => void
 }
 export const availability = Effect.fn('availability')(function* (
   peer: Peer,
@@ -166,6 +173,10 @@ const configure = Effect.fn('Extension.configure')(function* (
     yield* changed('extensions')
     return { registered: peer.tools.length }
   }
+  if (method === 'prompts.register') {
+    peer.prompts = yield* prompts(p.prompts)
+    return { registered: peer.prompts.length }
+  }
   if (method === 'http.enable') {
     const db = yield* ExtensionStore
     const id = peer.id
@@ -195,6 +206,10 @@ export const receive = Effect.fn('Extension.receive')(function* (
   p: Schema.JsonObject,
   functions: FunctionRouter,
 ) {
+  if (p.type === 'log') {
+    peer.log(yield* getString(p.line))
+    return
+  }
   if (p.type === 'response') {
     const waiting = peer.pending.get(yield* getString(p.id))
     if (waiting)

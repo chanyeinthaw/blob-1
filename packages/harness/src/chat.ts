@@ -10,7 +10,7 @@ import { Changes, changed, now, problem } from '@blob-1/shared'
 import { json } from '@blob-1/shared/encoding'
 import { str, params, num } from '@blob-1/shared/arguments'
 import { secretForm, webMessage } from '@blob-1/messenger/web'
-import { attention, attentionContext } from './attention.ts'
+import { pin, pinnedContext } from './pinned.ts'
 import { context } from './context.ts'
 import { tasks, jobs } from './tasks.ts'
 import { automation, scheduler } from '@blob-1/automation'
@@ -89,7 +89,7 @@ const controls = Effect.fn('Chat.controls')(function* () {
     stop_job: (p: Schema.JsonObject) => job.stop(str(p, 'id')),
     send: (p: Schema.JsonObject) => registry.send(p),
     workspace: workspaceTool,
-    attention,
+    pin,
     models: () => models.pipe(Effect.flatMap(json)),
     skill: (p: Schema.JsonObject) => readChatSkill(str(p, 'name'), num(p, 'offset', 1)),
   }
@@ -159,7 +159,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
     replies: ReturnType<typeof toolReplies>,
     web: boolean,
   ) {
-    if (call.name !== 'attention')
+    if (call.name !== 'pin')
       yield* memory.append(
         'tool',
         call.name + ' ' + (yield* json(messageSummary(call.name, call.params))),
@@ -176,7 +176,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
       content,
       Predicate.isString(result) ? undefined : result.images,
     )
-    if (call.name !== 'attention') yield* memory.append('echo', content)
+    if (call.name !== 'pin') yield* memory.append('echo', content)
     return reply
   })
   const turn = Effect.fn('Chat.turn')(function* (input: Input) {
@@ -186,7 +186,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
     const web = input.meta.type === 'message' && input.meta.messenger === 'web'
     let prompt = Prompt.make([{ role: 'user', content: message }])
     while (true) {
-      const current = yield* attentionContext
+      const current = yield* pinnedContext
       const prefix = Prompt.make([
         { role: 'system', content: ctx.system },
         { role: 'user', content: current ? view + '\n' + current : view },

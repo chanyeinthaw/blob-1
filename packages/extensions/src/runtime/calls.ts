@@ -56,6 +56,15 @@ export const call = Effect.fn('Extension.call')(function* (
     Effect.ensuring(Effect.sync(() => peer.pending.delete(id))),
   )
 })
+export function prompts(peers: ReadonlyMap<string, Peer>, scope: 'chat' | 'task') {
+  return [...peers.values()]
+    .toSorted((a, b) => a.id.localeCompare(b.id))
+    .flatMap(peer =>
+      peer.prompts
+        .filter(p => !p.scope || p.scope === 'both' || p.scope === scope)
+        .map(p => ({ extension: peer.id, text: p.text })),
+    )
+}
 export function dynamic(peers: Map<string, Peer>, scope: 'chat' | 'task', task?: string) {
   return Array.from(peers.values()).flatMap(peer =>
     peer.tools
