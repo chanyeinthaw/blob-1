@@ -395,7 +395,7 @@ const program = Effect.gen(function* () {
     secrets: [tokenSecretName],
     prompts: [
       {
-        text: 'Discord is monitored for you: important activity wakes you as a `discord_inbox` event, and the rest appears in the check-in inbox. You don't need watches, schedules or tasks just to monitor Discord channels.',
+        text: "Discord is monitored for you: important activity wakes you as a `discord_inbox` event, and the rest appears in the check-in inbox. You don't need watches, schedules or tasks just to monitor Discord channels.",
         scope: 'chat',
       },
     ],
