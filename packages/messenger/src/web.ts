@@ -67,17 +67,18 @@ const homeText = (p: Schema.JsonObject, text: string) =>
     ? text.replace(/\[share:[\w-]+\]/g, '[private]')
     : undefined
 
+const mentionList = Schema.is(Schema.Array(Schema.String))
 const hasFiles = (files: Schema.Json | undefined) => Array.isArray(files) && files.length > 0
 export const sendMessage = Effect.fn('WebChat.send')(function* (
   p: Schema.JsonObject,
-  notifyHome: (message: number, text: string) => Effect.Effect<void>,
+  notifyHome: (message: number, text: string, mention: readonly string[]) => Effect.Effect<void>,
 ) {
   const text = str(p, 'text')
   if (hasFiles(p.files)) return yield* problem('Web chat cannot send files')
   const ui = p.ui === undefined ? undefined : yield* prepareSurface(p.ui)
   const id = yield* webMessage(text, { ui, group: p.group === undefined ? null : str(p, 'group') })
   const notification = homeText(p, text)
-  if (notification) yield* notifyHome(id, notification)
+  if (notification) yield* notifyHome(id, notification, mentionList(p.mention) ? p.mention : [])
   const tab = ui ? yield* ui.open(id) : null
   return 'Sent m' + id + (tab ? ' and opened tab ' + tab : '')
 })

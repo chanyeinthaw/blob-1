@@ -22,11 +22,16 @@ const imageReply = Schema.is(
 )
 const object = Schema.is(Schema.JsonObject)
 const httpResult = Schema.decodeUnknownEffect(HttpResult)
-export const notifyHome = (peers: ReadonlyMap<string, Peer>, message: number, text: string) =>
+export const notifyHome = (
+  peers: ReadonlyMap<string, Peer>,
+  message: number,
+  text: string,
+  mention: readonly string[],
+) =>
   Effect.forEach(
     [...peers.values()].filter(peer => peer.home),
     peer =>
-      peer.send({ type: 'home.message', message_id: message, text }).pipe(
+      peer.send({ type: 'home.message', message_id: message, text, mention: [...mention] }).pipe(
         Effect.timeout('2 seconds'),
         Effect.catch(() =>
           Effect.logWarning('Home notification failed for ' + peer.id + ' (m' + message + ')'),

@@ -294,8 +294,10 @@ Web chat always receives home updates. A connected extension can also forward th
 Core sends each registered connection a notification without a request ID. No response is required.
 
 ```json
-{"type":"home.message","message_id":42,"text":"Your build finished."}
+{"type":"home.message","message_id":42,"text":"Your build finished.","mention":["435482941515104257"]}
 ```
+
+`mention` lists the user IDs the agent passed to `send`. It's empty when the agent mentioned no one. Extensions should notify those users in their own service, for example Discord's `<@id>`.
 
 Only explicit `send(to="home")` messages with text and no reply token are forwarded. The numeric ID identifies the saved web message. UI data stays in web chat and secret share placeholders become `[private]`. Delivery is best effort with no offline replay. The extension owns channel selection and delivery to its external service.
 

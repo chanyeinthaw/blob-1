@@ -411,7 +411,15 @@ const program = Effect.gen(function* () {
     secrets: [tokenSecretName],
     prompts: [
       {
-        text: "Discord is monitored for you: important activity wakes you as a `discord_inbox` event, and the rest appears in the check-in inbox. You don't need watches, schedules or tasks just to monitor Discord channels.",
+        text: [
+          "Discord is monitored for you: important activity wakes you as a `discord_inbox` event, and the rest appears in the check-in inbox. You don't need watches, schedules or tasks just to monitor Discord channels.",
+          '',
+          'Before telling the owner about Discord activity:',
+          '- Skip it if they already know: they posted after it (`messages_since="0"`) or were recently active in that conversation (`last_active`).',
+          "- Report only what's new since they last saw it, and only once.",
+          '- Report requests, questions, decisions, deadlines and incidents that involve them. Skip chatter, messages between other people and routine bot notices.',
+          "- Say who, what and what's needed, with the message link, and mention the owner using the ID in `<owner>`.",
+        ].join('\n'),
         scope: 'chat',
       },
     ],

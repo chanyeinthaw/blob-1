@@ -153,7 +153,8 @@ export const extensions = Effect.gen(function* () {
     functions,
     connect,
     registry,
-    notifyHome: (message: number, text: string) => notifyHome(peers, message, text),
+    notifyHome: (message: number, text: string, mention: readonly string[]) =>
+      notifyHome(peers, message, text, mention),
     proxy: (url: URL) => proxy(peers, url),
     dynamic: (scope: 'chat' | 'task', task?: string) => dynamic(peers, scope, task),
     prompts: (scope: 'chat' | 'task') => prompts(peers, scope),

@@ -27,7 +27,10 @@ export const makeHome = (config: ConfigStore, api: DiscordApi) => {
     return saved
   })
 
-  const onMessage = Effect.fn('Discord.forwardHome')(function* ({ text }: HomeMessage) {
+  const onMessage = Effect.fn('Discord.forwardHome')(function* ({
+    text,
+    mention = [],
+  }: HomeMessage) {
     const { home, ownerUserId } = yield* Ref.get(config.ref)
     if (!home) return
     let channelId = home
@@ -38,8 +41,9 @@ export const makeHome = (config: ConfigStore, api: DiscordApi) => {
         .pipe(Effect.mapError(e => extensionError(e.message)))
       channelId = dm.id
     }
+    const prefix = mention.map(id => `<@${id}> `).join('')
     yield* api
-      .createMessage({ channelId, content: text })
+      .createMessage({ channelId, content: prefix + text, mentionUserIds: mention })
       .pipe(Effect.mapError(e => extensionError(e.message)))
   })
 

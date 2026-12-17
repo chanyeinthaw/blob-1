@@ -34,6 +34,7 @@ export type SecretsState = typeof SecretsState.Type
 export const HomeMessage = Schema.Struct({
   message_id: Schema.Int,
   text: Schema.String,
+  mention: Schema.optional(Schema.Array(Schema.String)),
 })
 export type HomeMessage = typeof HomeMessage.Type
 
