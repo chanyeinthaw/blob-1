@@ -34,6 +34,7 @@ const metadata = Schema.Union([
     source: Schema.String,
     name: Schema.String,
     for: optionalReply,
+    home: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal('scheduled'),
@@ -144,7 +145,7 @@ export function renderInput(id: number, body: string, m?: Meta, time?: string) {
     case 'report':
       return `<report${attr('task', m.task)}${attr('status', m.status)}${reply}>\n${input}\n</report>`
     case 'event':
-      return `<event${attr('source', m.source)}${attr(m.source === 'job' ? 'id' : 'name', m.name)}${reply}${t}>\n${input}\n</event>`
+      return `<event${attr('source', m.source)}${attr(m.source === 'job' ? 'id' : 'name', m.name)}${reply}${home}${t}>\n${input}\n</event>`
     case 'reminder':
       return `<reminder${attr('task', m.task)}${attr('running', m.running)}${attr('last_activity', m.last_activity)}${reply}>\n${input}\n</reminder>`
     case 'scheduled':

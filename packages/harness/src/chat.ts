@@ -48,7 +48,13 @@ const eventMeta = Effect.fn('Chat.eventMeta')(function* (e: EventRow) {
       last_activity: e.payload,
       for: e.for_token,
     } as const
-  return { type: 'event', source: e.source, name: e.name, for: e.for_token } as const
+  return {
+    type: 'event',
+    source: e.source,
+    name: e.name,
+    for: e.for_token,
+    home: !e.for_token,
+  } as const
 })
 const readChatSkill = Effect.fn('Chat.readSkill')(function* (name: string, offset: number) {
   const skill = yield* readSkill(name)
