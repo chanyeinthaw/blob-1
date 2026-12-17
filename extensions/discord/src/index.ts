@@ -393,6 +393,12 @@ const program = Effect.gen(function* () {
 
   yield* serve({
     secrets: [tokenSecretName],
+    prompts: [
+      {
+        text: 'Discord is monitored for you: important activity wakes you as a `discord_inbox` event, and the rest appears in the check-in inbox. Never create watches, schedules or tasks to monitor Discord channels.',
+        scope: 'chat',
+      },
+    ],
     tools: discordActions(api, configStore),
     functions: [getStatus, setOwner, setHome, setAllowlist],
     home: { register: false, onMessage: home.onMessage },
