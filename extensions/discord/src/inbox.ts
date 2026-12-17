@@ -48,6 +48,7 @@ const storeObservation = Effect.fn('Discord.storeObservation')(function* (
   const ext = yield* Extension
   yield* ext.inbox
     .push({
+      message: msg.message,
       channel,
       channelName,
       author: msg.author.name,

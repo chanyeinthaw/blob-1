@@ -27,6 +27,7 @@ import {
   RegisterCountResult,
   SecretGetResult,
   InstructionsResult,
+  ConversationResult,
   SecretsState,
   extensionError,
   type DecisionRequest,
@@ -48,6 +49,7 @@ const decodeAppKvDelete = Schema.decodeUnknownEffect(AppKvDeleteResult)
 const decodeSecretsState = Schema.decodeUnknownEffect(SecretsState)
 const decodeSecretGet = Schema.decodeUnknownEffect(SecretGetResult)
 const decodeInstructions = Schema.decodeUnknownEffect(InstructionsResult)
+const decodeConversation = Schema.decodeUnknownEffect(ConversationResult)
 const decodeEventEmit = Schema.decodeUnknownEffect(EventEmitResult)
 const decodeInboxPush = Schema.decodeUnknownEffect(InboxPushResult)
 const decodeHttpEnable = Schema.decodeUnknownEffect(HttpEnableResult)
@@ -88,6 +90,7 @@ export interface EmitEventInput {
 
 export interface InboxPushInput {
   readonly text: string
+  readonly message?: string
   readonly channel?: string
   readonly channelName?: string
   readonly author?: string
@@ -210,6 +213,10 @@ export const extensionClient = (state: SessionState) => {
       decodeWith(decodeInstructions),
       Effect.map(r => r.text),
     ),
+    conversation: request('chat.recent', {}).pipe(
+      decodeWith(decodeConversation),
+      Effect.map(r => r.messages),
+    ),
     secrets: {
       declare: (secrets: readonly string[]) =>
         request('secrets.declare', { secrets: [...secrets] }).pipe(
@@ -241,6 +248,7 @@ export const extensionClient = (state: SessionState) => {
           'inbox.push',
           compactObject([
             ['text', input.text],
+            ['message', input.message],
             ['channel', input.channel],
             ['channel_name', input.channelName],
             ['author', input.author],

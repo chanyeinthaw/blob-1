@@ -205,6 +205,7 @@ const replyInline = (cache: DiscordCache, arrival: Arrival, text: string) =>
       })
 
 const incoming = (item: Arrival) => ({
+  authorId: item.msg.author.id,
   authorName: item.authorName,
   text: item.text,
   attachments: item.attachments.map(a => a.name),
@@ -218,7 +219,7 @@ const decideBurst = (api: DiscordApi, cache: DiscordCache, inboxQueue: InboxQueu
       botId: first.botId,
       botName: first.botName,
       where: first.info.where,
-      isThread: first.info.isThread,
+      ownerId: first.config.ownerUserId,
       named: mentionNames(cache, false, { id: first.botId, name: first.botName }),
       history: recentOf(first),
       messages: [incoming(first), ...rest.map(incoming)],

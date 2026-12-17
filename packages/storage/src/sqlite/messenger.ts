@@ -11,6 +11,8 @@ const repository = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return {
     transaction: sql.withTransaction,
+    forgetInbox: (messenger: string, messages: readonly string[]) =>
+      sql`delete from inbox_pending where messenger=${messenger} and message_id in ${sql.in(messages)}`,
     acceptsImages: (provider: string, model: string) =>
       sql`select 1 from model_images where provider=${provider} and model=${model}`,
     destination: ({

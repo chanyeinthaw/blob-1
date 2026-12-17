@@ -455,6 +455,7 @@ Appends a passive message to core's durable inbox without waking the agent immed
 
 - `text` (required).
 - `channel` (optional, default `"default"`), `channel_name` (optional, defaults to `channel`), `author` (optional, defaults to `extension_id`), `bot` (optional boolean, default `false`).
+- `message` (optional): the messenger's message ID. When the same message later reaches the agent through `messenger.receive`, directly or in `missed`, core drops it from the pending inbox so the agent sees it once.
 - Returns `{ "queued": true }` when stored. If check-ins or inbox processing are disabled, core discards the message and returns `{ "queued": false }`. Disabling either clears pending messages. Outside scheduled hours, messages still queue for the next check-in.
 
 ### Durable Key/Value Storage (`kv.*`)
@@ -519,6 +520,16 @@ Returns the agent's current instructions, as set on the General page, so an exte
 ```
 
 Result: `{ "text": "..." }`. The SDK exposes this as `ext.instructions`.
+
+### Recent Conversation (`chat.recent`)
+
+Returns the last 20 messages between the owner and the agent across every messenger, including web chat, so an extension's decisions can follow a conversation that moved between channels.
+
+```json
+{ "type": "chat.recent", "id": "11" }
+```
+
+Result: `{ "messages": [{ "where": "web chat", "author": "Chan", "text": "..." }] }`, oldest first. `author` is `null` for the agent's own messages. Each text is clipped to 200 characters. The SDK exposes this as `ext.conversation`.
 
 ### LLM & Decision Calls (`llm.decide`, `llm.generate`)
 

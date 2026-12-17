@@ -23,16 +23,43 @@ const formatHistory = (
   history.map(m => `[${m.author.name}${m.author.bot ? ' (bot)' : ''}]: ${named(m.text)}`).join('\n')
 
 interface Incoming {
+  readonly authorId: string
   readonly authorName: string
   readonly text: string
   readonly attachments: readonly string[]
 }
 
+interface Speaker {
+  readonly id: string
+  readonly name: string
+  readonly bot?: boolean | undefined
+}
+
+const participantsLine = (speakers: readonly Speaker[], botId: string, ownerId: string | null) => {
+  const seen = new Map<string, string>()
+  for (const s of speakers) {
+    const role =
+      s.id === botId ? ' (assistant)' : s.id === ownerId ? ' (owner)' : s.bot ? ' (bot)' : ''
+    seen.set(s.id, s.name + role)
+  }
+  return `Active participants: ${[...seen.values()].join(', ')}`
+}
+
+const conversationLines = Effect.fn('Discord.conversationLines')(function* (
+  target: string,
+  named: (text: string) => string,
+) {
+  const recent = yield* (yield* Extension).conversation.pipe(Effect.orElseSucceed(() => []))
+  if (!recent.length) return ''
+  const lines = recent.map(m => `[${m.where}] ${m.author ?? target}: ${named(m.text)}`)
+  return `Recent conversation with the owner across channels (oldest first):\n${lines.join('\n')}`
+})
+
 export const shouldRespond = Effect.fn('Discord.shouldRespond')(function* (input: {
   readonly botId: string
   readonly botName: string
   readonly where: string
-  readonly isThread: boolean
+  readonly ownerId: string | null
   readonly named: (text: string) => string
   readonly history: readonly (typeof MessengerMessage.Type)[]
   readonly messages: readonly [Incoming, ...Incoming[]]
@@ -53,18 +80,24 @@ export const shouldRespond = Effect.fn('Discord.shouldRespond')(function* (input
         ? `[assistant] ${m.author.name}: ${named(m.text)}`
         : `${m.author.bot ? '[bot] ' : ''}${m.author.name}: ${named(m.text)}`,
     )
+  const speakers = [
+    ...input.history.slice(-10).map(m => m.author),
+    ...input.messages.map(m => ({ id: m.authorId, name: m.authorName })),
+  ]
   const state = [
     `Assistant name: ${target}`,
     `Where: ${input.where}`,
+    participantsLine(speakers, input.botId, input.ownerId),
+    yield* conversationLines(target, named),
     recent.length ? `Recent messages:\n${recent.join('\n')}` : '',
     incoming,
   ]
     .filter(Boolean)
     .join('\n\n')
-  const participating = input.isThread && input.history.some(m => m.author.id === input.botId)
+  const participating = input.history.slice(-10).some(m => m.author.id === input.botId)
   const instructions = participating
-    ? `Decide whether ${target}, already participating in this chat thread, should handle the latest incoming messages. Lean toward RESPOND: choose RESPOND if any incoming message is a follow-up, question, feedback, correction, instruction or request that could be meant for ${target}, including ones that need action rather than a written reply. Choose IGNORE only when every incoming message shows people clearly talking among themselves or explicitly addressing another person or bot by name.`
-    : `Decide whether ${target} in this group chat channel should answer the latest incoming messages. Respond if any incoming message is clearly addressed to ${target}, asks ${target} a direct question or request, or continues a conversation with ${target}. Never chime in uninvited. Choose IGNORE when every incoming message is people talking to each other, addressing another person or another bot by name, talking about ${target} in third person, or the message is unclear.`
+    ? `Decide whether ${target}, already participating in this conversation, should handle the latest incoming messages. Lean toward RESPOND: choose RESPOND if any incoming message is a follow-up, question, feedback, correction, instruction or request that could be meant for ${target}, including ones that need action rather than a written reply. Choose IGNORE only when every incoming message shows people clearly talking among themselves or explicitly addressing another person or bot by name.`
+    : `Decide whether ${target} should respond to the latest incoming messages in this group chat channel. Choose RESPOND if any incoming message is addressed to ${target} by name or mention, asks ${target} a question or request, gives ${target} an instruction or update, or continues something the owner was recently discussing with ${target} in the recent conversation. Don't chime in uninvited. Choose IGNORE when every incoming message is people talking to each other, addressing another person or another bot, or talking about ${target} in the third person.`
   return yield* ext.llm
     .decide({
       state: yield* withInstructions(state),
@@ -74,13 +107,13 @@ export const shouldRespond = Effect.fn('Discord.shouldRespond')(function* (input
           label: 'RESPOND',
           description: participating
             ? `A follow-up, question, feedback, correction, instruction or request that ${target} should read or act on, even if it needs no written reply.`
-            : `Clearly addressed to ${target}, a direct question or request to ${target}, or continuing an active conversation with ${target}.`,
+            : `Addressed to ${target}, a question, request, instruction or update for ${target}, or a continuation of the owner's recent conversation with ${target}.`,
         },
         {
           label: 'IGNORE',
           description: participating
             ? 'People clearly talking to each other or explicitly addressing someone else by name.'
-            : `People talking to each other, addressing someone else by name, talking about ${target} in third person, or chatter not directed at ${target}.`,
+            : `People talking to each other, addressing another person or bot, or talking about ${target} in the third person.`,
         },
       ],
     })

@@ -38,6 +38,8 @@ export const receiveMessage = Effect.fn('Messenger.receive')(function* (
   if (!text.trim() && !fields.attachments?.length)
     return yield* problem('Supply text or attachments')
   const to = yield* destination(id, fields.place)
+  const delivered = [fields.message, ...(fields.missed ?? []).map(m => m.message)]
+  yield* (yield* MessengerStore).forgetInbox('extension:' + id, delivered)
   yield* Queue.offer(inbox, {
     kind: 'user',
     text,

@@ -19,7 +19,8 @@
     "./messenger": "./src/sqlite/messenger.ts",
     "./secrets": "./src/sqlite/secrets.ts",
     "./skills": "./src/sqlite/skills.ts",
-    "./workspace": "./src/sqlite/workspace.ts"
+    "./workspace": "./src/sqlite/workspace.ts",
+    "./conversation": "./src/conversation.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit"

@@ -19,6 +19,7 @@ import { event } from '@blob-1/storage/events'
 import { secret } from '@blob-1/secrets'
 import { decide } from '@blob-1/llm/decision'
 import { instructions } from '@blob-1/storage'
+import { recentConversation } from '@blob-1/storage/conversation'
 import { slots } from '@blob-1/llm/models'
 import { generate } from '@blob-1/llm'
 import { Prompt } from 'effect/ai'
@@ -95,7 +96,7 @@ const activity = Effect.fn('Extension.activity')(function* (peer: Peer, p: Schem
       messenger: 'extension:' + id,
       channel,
       location,
-      token: yield* token,
+      token: p.message === undefined ? yield* token : yield* getString(p.message),
       author,
       date: DateTime.formatIso(yield* DateTime.now),
       text,
@@ -163,6 +164,7 @@ const configure = Effect.fn('Extension.configure')(function* (
 ) {
   if (method.startsWith('messenger.')) return yield* peer.messenger(p)
   if (method === 'instructions.get') return { text: (yield* instructions).text }
+  if (method === 'chat.recent') return { messages: yield* recentConversation(20) }
   if (method === 'home.register' || method === 'home.unregister') {
     peer.home = method === 'home.register'
     yield* changed('extensions')
