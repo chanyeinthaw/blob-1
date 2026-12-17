@@ -4,6 +4,7 @@ import type { MessengerSend, MessengerTyping } from '@blob-1/extensions/protocol
 import type { DiscordApi, DiscordApiError } from './api.ts'
 import type { DiscordCache } from './cache.ts'
 import { generateThreadTitle } from './decisions.ts'
+import { mentionNames } from './mentions.ts'
 import type { DiscordMessage } from './types.ts'
 
 const initialThreadName = (text: string) => {
@@ -42,7 +43,7 @@ export const makeDelivery = (api: DiscordApi, cache: DiscordCache) => {
           Effect.orElseSucceed(() => ''),
         ))
       if (!promptText.trim()) return
-      const title = yield* generateThreadTitle(promptText)
+      const title = yield* generateThreadTitle(mentionNames(cache, false)(promptText))
       if (title) yield* api.renameChannel(threadId, title).pipe(Effect.ignore)
     }).pipe(Effect.forkDetach, Effect.asVoid)
 

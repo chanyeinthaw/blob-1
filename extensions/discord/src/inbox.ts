@@ -5,6 +5,7 @@ import type { ConfigStore } from './config.ts'
 import type { MessengerMessage } from '@blob-1/extensions/protocol'
 import { inboxXml } from './inboxXml.ts'
 import { summarizeInbox, triageInboxBatch } from './decisions.ts'
+import { mentionNames } from './mentions.ts'
 
 const quietWindowMs = 2 * 60 * 1000
 const maxWaitMs = 5 * 60 * 1000
@@ -64,6 +65,9 @@ const pingsOwner = (message: BufferedInboxMessage, owner: string | null) =>
 export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): InboxQueue => {
   const buffers = new Map<string, ChannelBuffer>()
   const flushing = new Set<string>()
+  const tag = mentionNames(cache, true)
+  const store = (channel: string, where: string, msg: BufferedInboxMessage) =>
+    storeObservation(channel, where, { ...msg, text: tag(msg.text) })
 
   const enqueue: InboxQueue['enqueue'] = Effect.fn('Discord.enqueueInbox')(function* ({
     channelId,
@@ -79,7 +83,7 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
         ? existing.messages.length >= maxBatchMessages
         : buffers.size + flushing.size >= maxInboxBatches
     ) {
-      return yield* storeObservation(channelId, where, message)
+      return yield* store(channelId, where, message)
     }
     if (existing) {
       existing.lastAt = now
@@ -111,7 +115,7 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
     })
     if (!shouldWake) {
       for (const msg of batch.messages) {
-        yield* storeObservation(batch.channelId, batch.where, msg)
+        yield* store(batch.channelId, batch.where, msg)
       }
       return
     }
@@ -152,5 +156,5 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
 
   const run = tick.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(5))), Effect.asVoid)
 
-  return { enqueue, store: storeObservation, run }
+  return { enqueue, store, run }
 }

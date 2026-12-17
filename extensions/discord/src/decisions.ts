@@ -16,8 +16,11 @@ const logDecision =
   }) =>
     Effect.logInfo(name, { choice: res.choice, probability: res.probability, source: res.source })
 
-const formatHistory = (history: readonly (typeof MessengerMessage.Type)[]) =>
-  history.map(m => `[${m.author.name}${m.author.bot ? ' (bot)' : ''}]: ${m.text}`).join('\n')
+const formatHistory = (
+  history: readonly (typeof MessengerMessage.Type)[],
+  named: (text: string) => string,
+) =>
+  history.map(m => `[${m.author.name}${m.author.bot ? ' (bot)' : ''}]: ${named(m.text)}`).join('\n')
 
 interface Incoming {
   readonly authorName: string
@@ -30,13 +33,15 @@ export const shouldRespond = Effect.fn('Discord.shouldRespond')(function* (input
   readonly botName: string
   readonly where: string
   readonly isThread: boolean
+  readonly named: (text: string) => string
   readonly history: readonly (typeof MessengerMessage.Type)[]
   readonly messages: readonly [Incoming, ...Incoming[]]
 }) {
   const ext = yield* Extension
   const target = input.botName || 'the assistant'
+  const { named } = input
   const line = (m: Incoming) =>
-    `${m.authorName}: ${m.text}${m.attachments.length ? ` [attachments: ${m.attachments.join(', ')}]` : ''}`
+    `${m.authorName}: ${named(m.text)}${m.attachments.length ? ` [attachments: ${m.attachments.join(', ')}]` : ''}`
   const incoming =
     input.messages.length === 1
       ? `Latest message (${line(input.messages[0])})`
@@ -45,8 +50,8 @@ export const shouldRespond = Effect.fn('Discord.shouldRespond')(function* (input
     .slice(-10)
     .map(m =>
       m.author.id === input.botId
-        ? `[assistant] ${m.author.name}: ${m.text}`
-        : `${m.author.bot ? '[bot] ' : ''}${m.author.name}: ${m.text}`,
+        ? `[assistant] ${m.author.name}: ${named(m.text)}`
+        : `${m.author.bot ? '[bot] ' : ''}${m.author.name}: ${named(m.text)}`,
     )
   const state = [
     `Assistant name: ${target}`,
@@ -58,7 +63,7 @@ export const shouldRespond = Effect.fn('Discord.shouldRespond')(function* (input
     .join('\n\n')
   const participating = input.isThread && input.history.some(m => m.author.id === input.botId)
   const instructions = participating
-    ? `Decide whether ${target}, already participating in this chat thread, should answer the latest incoming messages. In a thread where ${target} is participating, lean toward RESPOND: respond if any incoming message is a follow-up, question, feedback or request that could be meant for ${target}. Choose IGNORE only when every incoming message shows people clearly talking among themselves, explicitly addressing another person or another bot by name, or no reply from ${target} is needed.`
+    ? `Decide whether ${target}, already participating in this chat thread, should handle the latest incoming messages. Lean toward RESPOND: choose RESPOND if any incoming message is a follow-up, question, feedback, correction, instruction or request that could be meant for ${target}, including ones that need action rather than a written reply. Choose IGNORE only when every incoming message shows people clearly talking among themselves or explicitly addressing another person or bot by name.`
     : `Decide whether ${target} in this group chat channel should answer the latest incoming messages. Respond if any incoming message is clearly addressed to ${target}, asks ${target} a direct question or request, or continues a conversation with ${target}. Never chime in uninvited. Choose IGNORE when every incoming message is people talking to each other, addressing another person or another bot by name, talking about ${target} in third person, or the message is unclear.`
   return yield* ext.llm
     .decide({
@@ -68,12 +73,14 @@ export const shouldRespond = Effect.fn('Discord.shouldRespond')(function* (input
         {
           label: 'RESPOND',
           description: participating
-            ? `A follow-up, question, feedback or request plausibly meant for ${target} in this thread.`
+            ? `A follow-up, question, feedback, correction, instruction or request that ${target} should read or act on, even if it needs no written reply.`
             : `Clearly addressed to ${target}, a direct question or request to ${target}, or continuing an active conversation with ${target}.`,
         },
         {
           label: 'IGNORE',
-          description: `People talking to each other, addressing someone else by name, talking about ${target} in third person, or chatter not directed at ${target}.`,
+          description: participating
+            ? 'People clearly talking to each other or explicitly addressing someone else by name.'
+            : `People talking to each other, addressing someone else by name, talking about ${target} in third person, or chatter not directed at ${target}.`,
         },
       ],
     })
@@ -90,14 +97,15 @@ export const shouldReplyInline = Effect.fn('Discord.shouldReplyInline')(function
   readonly history: readonly (typeof MessengerMessage.Type)[]
   readonly authorName: string
   readonly text: string
+  readonly named: (text: string) => string
 }) {
   const ext = yield* Extension
   const state = [
     `Channel: ${input.where}`,
     input.history.length
-      ? `Recent messages:\n${formatHistory(input.history)}`
+      ? `Recent messages:\n${formatHistory(input.history, input.named)}`
       : 'Recent messages: (none)',
-    `Message from ${input.authorName}: ${input.text}`,
+    `Message from ${input.authorName}: ${input.named(input.text)}`,
   ].join('\n\n')
   return yield* ext.llm
     .decide({

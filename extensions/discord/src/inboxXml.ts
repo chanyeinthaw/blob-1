@@ -1,5 +1,6 @@
 import type { MessengerMessage } from '@blob-1/extensions/protocol'
 import type { DiscordCache } from './cache.ts'
+import { mentionNames } from './mentions.ts'
 
 type Message = typeof MessengerMessage.Type
 const escape = Bun.escapeHTML
@@ -18,6 +19,7 @@ export const inboxXml = (
   now: number,
 ) => {
   const { channelId, guildId, messages } = batch
+  const tag = mentionNames(cache, true)
   const { history, activity } = cache.inboxContext(
     channelId,
     ownerId,
@@ -42,11 +44,11 @@ export const inboxXml = (
     .filter(Boolean)
     .join('\n')
   const message = (m: Message) =>
-    `<message id="${escape(m.message)}" timestamp="${escape(m.date)}" author="${escape(m.author.name)}" author_id="${escape(m.author.id)}"${m.author.bot ? ' bot="true"' : ''}${ownerId === m.author.id ? ' owner="true"' : ''}>${escape(m.text)}</message>`
+    `<message id="${escape(m.message)}" timestamp="${escape(m.date)}" author="${escape(m.author.name)}" author_id="${escape(m.author.id)}"${m.author.bot ? ' bot="true"' : ''}${ownerId === m.author.id ? ' owner="true"' : ''}>${escape(tag(m.text))}</message>`
   const raw = `<messages>\n${messages.map(message).join('\n')}\n</messages>`
   const render = (prior: readonly Message[], body: string) =>
     [header, '<context>', ...prior.map(message), '</context>', body, '</discord_inbox>'].join('\n')
-  const transcript = messages.map(m => `[${m.message}] ${m.author.name}: ${m.text}`).join('\n')
+  const transcript = messages.map(m => `[${m.message}] ${m.author.name}: ${tag(m.text)}`).join('\n')
   return {
     decision: render(history, raw),
     summaryInput:

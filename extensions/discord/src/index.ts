@@ -13,6 +13,7 @@ import { isHomeChannel, makeHome } from './home.ts'
 import { runGateway } from './gateway.ts'
 import { makeInboxQueue, type InboxQueue } from './inbox.ts'
 import { makeLookups } from './lookups.ts'
+import { mentionNames } from './mentions.ts'
 import {
   displayName,
   isConversationMessage,
@@ -133,13 +134,23 @@ const enqueueObservation = (inboxQueue: InboxQueue, msg: DiscordMessage, where: 
 const isIgnorableMessage = (msg: DiscordMessage, botId: string) =>
   msg.author.id === botId || !isConversationMessage(msg.type)
 
+const retext = <A extends { readonly text: string }>(item: A, tag: (text: string) => string) => ({
+  ...item,
+  text: tag(item.text),
+})
 const deliverInbound = Effect.fn('Discord.deliverInbound')(function* (
-  inbound: typeof MessengerInbound.Type,
+  raw: typeof MessengerInbound.Type,
   history: readonly (typeof MessengerMessage.Type)[] | null,
   config: DiscordConfig,
   botId: string,
+  tag: (text: string) => string,
 ) {
-  const missed = history?.filter(m => m.author.id !== botId && isAllowedUser(config, m.author.id))
+  const inbound = raw.quote
+    ? { ...retext(raw, tag), quote: retext(raw.quote, tag) }
+    : retext(raw, tag)
+  const missed = history
+    ?.filter(m => m.author.id !== botId && isAllowedUser(config, m.author.id))
+    .map(m => retext(m, tag))
   yield* (yield* Extension).messenger
     .receive(missed ? { ...inbound, ordered: true, missed } : inbound)
     .pipe(Effect.catch(Effect.logWarning))
@@ -161,6 +172,7 @@ const byMessageId = (a: Arrival, b: Arrival) =>
 
 const deliver = Effect.fn('Discord.deliver')(function* (
   api: DiscordApi,
+  cache: DiscordCache,
   arrival: Arrival,
   addressed: boolean,
   inline: boolean,
@@ -177,10 +189,11 @@ const deliver = Effect.fn('Discord.deliver')(function* (
     quote: yield* resolveQuote(api, msg),
     attachments: arrival.attachments,
   }
-  yield* deliverInbound(inbound, arrival.history, arrival.config, arrival.botId)
+  const tag = mentionNames(cache, true, { id: arrival.botId, name: arrival.botName })
+  yield* deliverInbound(inbound, arrival.history, arrival.config, arrival.botId, tag)
 })
 
-const replyInline = (arrival: Arrival, text: string) =>
+const replyInline = (cache: DiscordCache, arrival: Arrival, text: string) =>
   !arrival.msg.guild_id || arrival.info.isThread
     ? Effect.succeed(true)
     : shouldReplyInline({
@@ -188,6 +201,7 @@ const replyInline = (arrival: Arrival, text: string) =>
         history: recentOf(arrival).slice(-5),
         authorName: arrival.authorName,
         text,
+        named: mentionNames(cache, false, { id: arrival.botId, name: arrival.botName }),
       })
 
 const incoming = (item: Arrival) => ({
@@ -196,7 +210,7 @@ const incoming = (item: Arrival) => ({
   attachments: item.attachments.map(a => a.name),
 })
 
-const decideBurst = (api: DiscordApi, inboxQueue: InboxQueue) =>
+const decideBurst = (api: DiscordApi, cache: DiscordCache, inboxQueue: InboxQueue) =>
   Effect.fn('Discord.decideBurst')(function* (items: readonly Arrival[]) {
     const [first, ...rest] = items
     if (!first) return
@@ -205,6 +219,7 @@ const decideBurst = (api: DiscordApi, inboxQueue: InboxQueue) =>
       botName: first.botName,
       where: first.info.where,
       isThread: first.info.isThread,
+      named: mentionNames(cache, false, { id: first.botId, name: first.botName }),
       history: recentOf(first),
       messages: [incoming(first), ...rest.map(incoming)],
     })
@@ -213,8 +228,8 @@ const decideBurst = (api: DiscordApi, inboxQueue: InboxQueue) =>
         yield* inboxQueue.store(item.msg.channel_id, item.info.where, toMessengerMessage(item.msg))
       return
     }
-    const inline = yield* replyInline(first, items.map(item => item.text).join('\n'))
-    for (const item of items) yield* deliver(api, item, false, inline)
+    const inline = yield* replyInline(cache, first, items.map(item => item.text).join('\n'))
+    for (const item of items) yield* deliver(api, cache, item, false, inline)
   })
 
 const handleInboundMessage = (
@@ -255,7 +270,7 @@ const handleInboundMessage = (
     }
     if (!isAddressedToBot(msg, botId)) return yield* bursts.add(msg.channel_id, arrival)
     yield* bursts.settle(msg.channel_id)
-    yield* deliver(api, arrival, true, yield* replyInline(arrival, text))
+    yield* deliver(api, cache, arrival, true, yield* replyInline(cache, arrival, text))
   })
 
 const program = Effect.gen(function* () {
@@ -266,7 +281,7 @@ const program = Effect.gen(function* () {
   const lookups = makeLookups(api, cache)
   const home = makeHome(configStore, api)
   const delivery = makeDelivery(api, cache)
-  const bursts = makeBursts(byMessageId, decideBurst(api, inboxQueue))
+  const bursts = makeBursts(byMessageId, decideBurst(api, cache, inboxQueue))
   const onMessage = handleInboundMessage(configStore, api, cache, inboxQueue, bursts)
 
   const getStatusHandler = Effect.fn('Discord.getStatus')(function* (input: {
