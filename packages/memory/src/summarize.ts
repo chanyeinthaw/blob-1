@@ -1,6 +1,7 @@
-import { Effect, Result } from 'effect'
+import { Duration, Effect, Result, Schedule } from 'effect'
 import { Prompt } from 'effect/ai'
 import { generate } from '@blob-1/llm'
+import { slots } from '@blob-1/llm/models'
 import { COMPACTION_PROMPT } from './prompts.ts'
 import { children, end, flat, ref, start, type Part } from './tree.ts'
 import { clipBytes, escape } from '@blob-1/shared/encoding'
@@ -21,6 +22,43 @@ const memoryPrompt = (p: Part, source: string, view: string) => {
 }
 const terminal = (message: string) =>
   overflow(message) || /refus|content policy|ContentPolicyError/i.test(message)
+const patience = Schedule.exponential('2 seconds').pipe(
+  Schedule.modifyDelay(({ duration }) =>
+    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+  ),
+  Schedule.upTo({ duration: '2 minutes' }),
+)
+const firstAnswer = Effect.fn('summarizeNode.first')(function* (p: Part, request: Prompt.Prompt) {
+  const compaction = generate('compaction', request)
+  if (p.l > 0) return yield* compaction
+  const { main } = yield* slots
+  const patient = compaction.pipe(
+    Effect.retry({ schedule: patience, while: e => !terminal(e.message) }),
+  )
+  if (!main) return yield* patient
+  return yield* patient.pipe(
+    Effect.catchIf(
+      error => !terminal(error.message),
+      error =>
+        Effect.logWarning('Compaction model unavailable, summarizing with the main model', {
+          node: ref(p),
+          error: error.message,
+        }).pipe(Effect.andThen(generate('compaction', request, [], main))),
+    ),
+  )
+})
+const giveUp = Effect.fn('summarizeNode.giveUp')(function* (
+  p: Part,
+  error: Effect.Error<ReturnType<typeof firstAnswer>>,
+  answered: boolean,
+) {
+  if (answered || terminal(error.message)) return
+  if (p.l > 0) return yield* error
+  yield* Effect.logWarning('Summary unavailable, clipping the message', {
+    node: ref(p),
+    error: error.message,
+  })
+})
 export const summarizeNode = Effect.fn('summarizeNode')(function* (
   p: Part,
   source: string,
@@ -34,10 +72,12 @@ export const summarizeNode = Effect.fn('summarizeNode')(function* (
       { role: 'system', content: COMPACTION_PROMPT },
       { role: 'user', content: prompt },
     ])
-    const result = yield* Effect.result(generate('compaction', request))
+    const result = yield* Effect.result(
+      attempt === 0 ? firstAnswer(p, request) : generate('compaction', request),
+    )
     if (Result.isFailure(result)) {
-      if (shortest || terminal(result.failure.message)) break
-      return yield* result.failure
+      yield* giveUp(p, result.failure, shortest !== undefined)
+      break
     }
     const answer = result.success.output.text.trim()
     if (!answer) break
