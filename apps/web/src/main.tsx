@@ -10,7 +10,8 @@ import { routeTree } from './routeTree.gen'
 import './styles.css'
 
 const router = createRouter({ routeTree, defaultPreload: 'intent' })
-void router.loadRouteChunk(router.routesById['/'])?.catch(() => undefined)
+void router.loadRouteChunk(router.routesById['/_app'])?.catch(() => undefined)
+void router.loadRouteChunk(router.routesById['/_app/'])?.catch(() => undefined)
 
 declare module '@tanstack/react-router' {
   interface Register {

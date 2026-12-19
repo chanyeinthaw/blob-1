@@ -2,17 +2,23 @@ import type { ProviderFormProps } from '~/features/providers/ProvidersPage'
 import type { ModelInfo, ModelsPayload, ProviderApi, Reasoning } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
 import { MachineState } from '@typeonce/effect-machine-react'
-import { ChevronDown, Plus, Search, X } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { ChevronDown, Plus, X } from 'lucide-react'
+import { useCallback, useContext, useEffect, useState } from 'react'
 
 import {
+  columnClassName,
   EmptyLine,
   Page,
   PageError,
   panelClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
-import { PanelNavigation } from '~/components/layout/PanelToolbar'
+import {
+  PanelNavigation,
+  PanelToolbar,
+  ToolbarFilter,
+  ToolbarTarget,
+} from '~/components/layout/PanelToolbar'
 import { Picker } from '~/components/Picker'
 import { Button } from '~/components/ui/button'
 import {
@@ -58,7 +64,7 @@ const ALL = '\0all'
 const NONE_MODEL = '\0none'
 
 const toggleItemClassName =
-  'h-full rounded-full px-3 text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm'
+  'h-full rounded-[6px] px-2.5 text-[12px] font-medium text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-[var(--shadow-card)]'
 
 function isReasoning(value: string): value is Reasoning {
   return (
@@ -100,8 +106,10 @@ function parseContextLimit(input: string): number | null | undefined {
   return Number.isSafeInteger(total) && total > 0 ? total : undefined
 }
 
+type ModelsTab = 'models' | 'providers' | 'roles'
+
 export interface ModelsPageProps {
-  readonly initialTab?: 'models' | 'providers' | 'roles' | undefined
+  readonly initialTab?: ModelsTab | undefined
   readonly enabled?: boolean | undefined
   readonly onFinish?: (() => void) | undefined
 }
@@ -159,11 +167,102 @@ function SetupFooter({ tab, disabled, onFinish, onSelect }: SetupFooterProps) {
     </footer>
   )
 }
+interface ModelsToolbarProps {
+  readonly tab: ModelsTab
+  readonly providerIds: ReadonlyArray<string>
+  readonly search: string
+  readonly providerFilter: string
+  readonly enabledFilter: boolean | undefined
+  readonly onSelectTab: (tab: ModelsTab) => void
+  readonly onAddProvider: () => void
+  readonly onSearchChange: (value: string) => void
+  readonly onProviderFilterChange: (value: string) => void
+  readonly onClearEnabled: () => void
+}
+
+function ModelsToolbar(props: ModelsToolbarProps) {
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-2">
+      <ToggleGroup
+        aria-label="Model settings"
+        spacing={1}
+        value={[props.tab]}
+        onValueChange={values => {
+          const next = values[0]
+          if (next === 'models' || next === 'providers' || next === 'roles') props.onSelectTab(next)
+        }}
+        className="h-7 rounded-[8px] bg-secondary p-0.5"
+      >
+        <ToggleGroupItem value="providers" className={toggleItemClassName}>
+          Providers
+        </ToggleGroupItem>
+        <ToggleGroupItem value="models" className={toggleItemClassName}>
+          Models
+        </ToggleGroupItem>
+        <ToggleGroupItem value="roles" className={toggleItemClassName}>
+          Roles
+        </ToggleGroupItem>
+      </ToggleGroup>
+      {props.tab === 'providers' && (
+        <Button type="button" size="sm" className="ml-auto" onClick={props.onAddProvider}>
+          <Plus /> Add provider
+        </Button>
+      )}
+      {props.tab === 'models' && (
+        <div className="ml-auto flex min-w-0 items-center gap-1.5">
+          {props.enabledFilter !== undefined && (
+            <Button type="button" variant="secondary" size="sm" onClick={props.onClearEnabled}>
+              {props.enabledFilter ? 'Enabled' : 'Disabled'}
+              <X />
+            </Button>
+          )}
+          <ToolbarFilter
+            label="Filter models"
+            value={props.search}
+            onChange={props.onSearchChange}
+            active={props.providerFilter !== ''}
+          >
+            {props.providerIds.length > 1 ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button type="button" variant="outline" size="sm">
+                      {props.providerFilter || 'All providers'}
+                      <ChevronDown data-icon="inline-end" className="text-muted-foreground" />
+                    </Button>
+                  }
+                />
+                <DropdownMenuContent align="end">
+                  <DropdownMenuRadioGroup
+                    value={props.providerFilter || ALL}
+                    onValueChange={v => props.onProviderFilterChange(v === ALL ? '' : v)}
+                  >
+                    <DropdownMenuRadioItem value={ALL}>All providers</DropdownMenuRadioItem>
+                    {props.providerIds.map(id => (
+                      <DropdownMenuRadioItem key={id} value={id}>
+                        {id}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+          </ToolbarFilter>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function ModelsContent(props: ModelsPageProps) {
+  const toolbarTarget = useContext(ToolbarTarget)
   const machine = ModelsOwner.useMachine()
   const send = useAtomSet(machine.send)
   const refresh = useCallback(() => send(ModelsEvents.Refresh()), [send])
   const [selected, setTab] = useState(props.initialTab)
+  const [search, setSearch] = useState('')
+  const [providerFilter, setProviderFilter] = useState('')
+  const [enabledFilter, setEnabledFilter] = useState(props.enabled)
   const setup = !!props.onFinish
   const submit: ProviderFormProps['onSubmit'] = draft =>
     send(ModelsEvents.SubmitAddProvider({ draft }))
@@ -195,44 +294,39 @@ function ModelsContent(props: ModelsPageProps) {
               <ProviderForm saving={addSaving} error={addError} onSubmit={submit} />
             </div>
           )
+        const navControls = (
+          <ModelsToolbar
+            tab={tab}
+            providerIds={value.models.providers.map(p => p.id)}
+            search={search}
+            providerFilter={providerFilter}
+            enabledFilter={enabledFilter}
+            onSelectTab={setTab}
+            onAddProvider={() => send(ModelsEvents.OpenAddProvider())}
+            onSearchChange={setSearch}
+            onProviderFilterChange={setProviderFilter}
+            onClearEnabled={() => setEnabledFilter(undefined)}
+          />
+        )
         return (
           <div className={cn(panelClassName, 'flex-col overflow-hidden')}>
-            <PanelNavigation>
-              <ToggleGroup
-                aria-label="Model settings"
-                spacing={1}
-                value={[tab]}
-                onValueChange={values => {
-                  const next = values[0]
-                  if (next === 'models' || next === 'providers' || next === 'roles') setTab(next)
-                }}
-                className="h-9 rounded-full bg-secondary p-[3px] @xl/bar:h-8"
-              >
-                <ToggleGroupItem value="providers" className={toggleItemClassName}>
-                  Providers
-                </ToggleGroupItem>
-                <ToggleGroupItem value="models" className={toggleItemClassName}>
-                  Models
-                </ToggleGroupItem>
-                <ToggleGroupItem value="roles" className={toggleItemClassName}>
-                  Roles
-                </ToggleGroupItem>
-              </ToggleGroup>
-              {tab === 'providers' && (
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => send(ModelsEvents.OpenAddProvider())}
-                >
-                  <Plus /> Add provider
-                </Button>
+            {toolbarTarget ? (
+              <PanelToolbar>{navControls}</PanelToolbar>
+            ) : (
+              <PanelNavigation>{navControls}</PanelNavigation>
+            )}
+            <div
+              className={cn(
+                'scrollbar-gutter-both min-h-0 flex-1 overflow-auto',
+                tab === 'roles' ? 'px-5 py-5 md:px-8 md:py-6' : 'px-4 pt-2 pb-10 md:px-6',
               )}
-            </PanelNavigation>
-            <div className="min-h-0 flex-1 overflow-auto px-5 py-5">
+            >
               {tab === 'models' && (
                 <ModelCatalogSection
                   data={value.models}
-                  enabled={props.enabled}
+                  search={search}
+                  providerFilter={providerFilter}
+                  enabled={enabledFilter}
                   onToggleEnabled={(provider, model, enabled) =>
                     send(ModelsEvents.SetEnabled({ provider, model, enabled }))
                   }
@@ -256,7 +350,7 @@ function ModelsContent(props: ModelsPageProps) {
                 />
               )}
               {tab === 'roles' && (
-                <div className="w-full">
+                <div className={cn('mx-auto w-full', columnClassName.form)}>
                   <ModelRolesPanel
                     data={value.models}
                     onSetMain={(provider, model, reasoning) =>
@@ -546,6 +640,8 @@ function ModelRolesPanel(props: ModelRolesPanelProps) {
 }
 
 interface ModelCatalogSectionProps {
+  readonly search: string
+  readonly providerFilter: string
   readonly enabled?: boolean | undefined
   readonly data: ModelsPayload
   readonly onToggleEnabled: (provider: string, model: string, enabled: boolean) => void
@@ -554,10 +650,10 @@ interface ModelCatalogSectionProps {
 }
 
 function ModelCatalogSection(props: ModelCatalogSectionProps) {
-  const [search, setSearch] = useState('')
-  const [enabled, setEnabled] = useState(props.enabled)
-  const [providerFilter, setProviderFilter] = useState('')
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
+  const { search, providerFilter, enabled } = props
+  const filterKey = `${search}\0${providerFilter}\0${String(enabled)}`
+  const [pagination, setPagination] = useState({ key: filterKey, count: PAGE_SIZE })
+  const visibleCount = pagination.key === filterKey ? pagination.count : PAGE_SIZE
 
   const allEntries: ReadonlyArray<CatalogEntry> = props.data.providers.flatMap(provider =>
     provider.models.map(info => ({ provider: provider.id, api: provider.api, info })),
@@ -574,67 +670,7 @@ function ModelCatalogSection(props: ModelCatalogSectionProps) {
   const shown = matched.slice(0, visibleCount)
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        {enabled !== undefined && (
-          <Button variant="secondary" size="sm" onClick={() => setEnabled(undefined)}>
-            {enabled ? 'Enabled' : 'Disabled'}
-            <X />
-          </Button>
-        )}
-        <div className="relative min-w-0 flex-1 sm:max-w-xs">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            aria-label="Filter models"
-            placeholder="Filter models"
-            value={search}
-            onChange={e => {
-              setSearch(e.target.value)
-              setVisibleCount(PAGE_SIZE)
-            }}
-            className="h-8 pr-7 pl-8 text-xs"
-          />
-          {search ? (
-            <button
-              type="button"
-              aria-label="Clear filter"
-              onClick={() => setSearch('')}
-              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            >
-              <X className="size-3.5" />
-            </button>
-          ) : null}
-        </div>
-        {providerIds.length > 1 ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button type="button" variant="outline" size="sm">
-                  {providerFilter || 'All providers'}
-                  <ChevronDown data-icon="inline-end" className="text-muted-foreground" />
-                </Button>
-              }
-            />
-            <DropdownMenuContent align="end">
-              <DropdownMenuRadioGroup
-                value={providerFilter || ALL}
-                onValueChange={v => {
-                  setProviderFilter(v === ALL ? '' : v)
-                  setVisibleCount(PAGE_SIZE)
-                }}
-              >
-                <DropdownMenuRadioItem value={ALL}>All providers</DropdownMenuRadioItem>
-                {providerIds.map(id => (
-                  <DropdownMenuRadioItem key={id} value={id}>
-                    {id}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
-      </div>
-
+    <div>
       {allEntries.length === 0 ? (
         <EmptyLine>Add a provider and refresh models first.</EmptyLine>
       ) : matched.length === 0 ? (
@@ -643,7 +679,7 @@ function ModelCatalogSection(props: ModelCatalogSectionProps) {
         <div className="@container">
           <div
             className={cn(
-              'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground @xl:grid',
+              'hidden h-9 items-center gap-x-3 border-b border-border text-[12px] font-medium text-muted-foreground @xl:grid',
               gridClassName(showProvider),
             )}
           >
@@ -658,7 +694,7 @@ function ModelCatalogSection(props: ModelCatalogSectionProps) {
               <li
                 key={`${entry.provider}/${entry.info.id}`}
                 className={cn(
-                  'grid grid-cols-[1fr_auto_auto] items-center gap-x-3 gap-y-2 px-2 py-3 @xl:min-h-11 @xl:py-2',
+                  '-mx-2 grid grid-cols-[1fr_auto_auto] items-center gap-x-3 gap-y-2 rounded-[6px] px-2 py-2.5 @xl:min-h-11 @xl:py-1.5',
                   gridClassName(showProvider),
                   tableRowHoverClassName,
                 )}
@@ -706,7 +742,7 @@ function ModelCatalogSection(props: ModelCatalogSectionProps) {
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setVisibleCount(c => c + PAGE_SIZE)}
+                onClick={() => setPagination({ key: filterKey, count: visibleCount + PAGE_SIZE })}
               >
                 Show more ({matched.length - shown.length} remaining)
               </Button>

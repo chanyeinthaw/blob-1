@@ -1,9 +1,7 @@
 import { Effect, FileSystem, Path } from 'effect'
 import { Base64 } from 'effect/encoding'
-import type { MiniAppSurface } from '@blob-1/contracts'
 import { problem } from '@blob-1/shared'
 import { safePath } from '@blob-1/shared/archive'
-import { WorkspaceStore } from '@blob-1/storage/workspace'
 import { MiniAppHost, type MiniAppBundle } from './miniAppHost.ts'
 const uiFile = Effect.fn('MiniApps.file')(function* (dir: string, name: string) {
   if (!safePath(name) || !name.startsWith('ui/') || name.includes('\\'))
@@ -38,14 +36,6 @@ export const appEntry = Effect.fn('MiniApps.entry')(function* (id: string) {
   const { ui, dir, name } = yield* (yield* MiniAppHost).load(id)
   if (!ui) return yield* problem('Mini App unavailable: ' + id)
   return { item: ui, dir, name }
-})
-export const resolveMiniApp = Effect.fn('MiniApps.resolve')(function* (ui: MiniAppSurface) {
-  const { item, name } = yield* appEntry(ui.id)
-  return { ...ui, title: item.title ?? name }
-})
-export const chatWindow = Effect.fn('MiniApps.chatWindow')(function* (id: string) {
-  const [window] = yield* (yield* WorkspaceStore).chatWindow(id)
-  return window
 })
 function rewrite(html: string, resolve: (url: string) => string) {
   const rewriter = new HTMLRewriter()

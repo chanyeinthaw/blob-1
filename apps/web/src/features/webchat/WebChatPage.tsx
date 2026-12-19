@@ -1,25 +1,9 @@
-import { ImagePicker, ChatGallery, useChatImages, type ChatImages } from './ChatImages'
-import { BlobTile } from '~/components/BlobMark'
-import { Generated } from '~/features/workspace/Panels'
-import {
-  surfaceInfo,
-  draftAtom,
-  isMessageOpenAtom,
-  useWorkspace,
-} from '~/features/workspace/workspaceState'
-import type { ChatMessage, ChatSurface, Surface } from '@blob-1/contracts'
+import type { ChatMessage, ChatQuote, ChatSurface } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
+import { Link } from '@tanstack/react-router'
 import { MachineState } from '@typeonce/effect-machine-react'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, CornerUpLeft } from 'lucide-react'
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpRight,
-  ChevronDown,
-  ChevronRight,
-  Maximize2,
-} from 'lucide-react'
-import {
-  Suspense,
   type FormEvent,
   type KeyboardEvent,
   useCallback,
@@ -31,14 +15,18 @@ import {
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
-import { EmptyLine, PageError } from '~/components/layout/Page'
+import { BlobTile } from '~/components/BlobMark'
+import { EmptyLine, PageError, focusRingClassName } from '~/components/layout/Page'
 import { Button } from '~/components/ui/button'
+import { OpenUICard } from '~/features/workspace/OpenUICard'
 import { MachineAtoms } from '~/lib/runtime'
 import { createPersistentMachineContext } from '~/lib/shellMachines'
 import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
 
+import { ChatGallery, ImagePicker, useChatImages, type ChatImages } from './ChatImages'
 import { SecretRequestForm } from './SecretRequestForm'
+import { draftAtom } from './surfaceState'
 import { pickThinkingVerb } from './thinkingVerbs'
 import { WebChatEvents, type WebChatInput, WebChatMachine } from './webchatMachine'
 import { webchatPageAtom } from './webchatState'
@@ -83,7 +71,7 @@ function WebChatContent() {
   useChangeRefresh('chat', refresh)
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="linear-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden md:my-2 md:mr-2">
       <MachineState machine={machine} path="">
         {({ value, states }) => (
           <Conversation
@@ -124,7 +112,7 @@ function Conversation(props: ConversationProps) {
   const [scrolledUp, setScrolledUp] = useState(false)
   const images = useChatImages()
   const typing = useTyping(props.typingUntil)
-  const { open } = useWorkspace()
+
   useLayoutEffect(() => {
     const element = scrollRef.current
     if (element === null) return
@@ -188,25 +176,11 @@ function Conversation(props: ConversationProps) {
         className="mx-auto mt-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-6 pb-4"
       >
         {props.messages.length === 0 && !typing && (
-          <li className="flex flex-col items-center gap-4 pb-3">
-            <BlobTile className="size-12 rounded-[17px] shadow-lg" />
-            <h1 className="text-2xl font-semibold tracking-tight">What’s on your mind?</h1>
-            <div className="flex flex-wrap justify-center gap-2">
-              {(['ModelCatalog', 'Schedules', 'Extensions'] as const).map(component => {
-                const { Icon, label } = surfaceInfo({ component })
-                return (
-                  <Button
-                    key={component}
-                    variant="ghost"
-                    className="float-bar"
-                    onClick={() => open({ component })}
-                  >
-                    <Icon />
-                    {label}
-                  </Button>
-                )
-              })}
-            </div>
+          <li className="flex flex-col items-center gap-3 pb-4">
+            <BlobTile className="size-9 rounded-[10px] shadow-[var(--shadow-card)]" />
+            <h1 className="text-[20px] font-medium tracking-[-0.015em] text-foreground">
+              What’s on your mind?
+            </h1>
           </li>
         )}
         {groupMessages(props.messages).map((group, index, groups) => (
@@ -226,7 +200,7 @@ function Conversation(props: ConversationProps) {
               size="icon"
               aria-label="Scroll to the newest message"
               onClick={scrollToEnd}
-              className="pointer-events-auto size-9 rounded-full bg-background shadow-sm md:size-9"
+              className="pointer-events-auto size-8 rounded-full bg-card shadow-[var(--shadow-popover)] md:size-8"
             >
               <ArrowDown />
             </Button>
@@ -311,6 +285,44 @@ function Bubble(props: BubbleProps) {
   )
 }
 
+interface QuoteHeaderProps {
+  readonly quote: ChatQuote
+  readonly alignEnd: boolean
+}
+
+function QuoteHeader({ quote, alignEnd }: QuoteHeaderProps) {
+  const preview = quote.title?.trim() || quote.text.replace(/\s+/g, ' ').trim() || 'Notification'
+  const inner = (
+    <>
+      <CornerUpLeft className="size-3 shrink-0" aria-hidden="true" />
+      <span className="shrink-0 font-medium text-foreground/80">
+        {quote.home ? 'Inbox' : quote.bot ? 'Blob-1' : 'You'}
+      </span>
+      <span className="min-w-0 truncate">{preview}</span>
+    </>
+  )
+  const className = cn(
+    'flex max-w-full items-center gap-1.5 rounded-lg px-2 py-0.5 text-xs text-muted-foreground',
+    alignEnd ? 'self-end' : 'self-start',
+  )
+  if (quote.home) {
+    return (
+      <Link
+        to="/inbox/$id"
+        params={{ id: String(quote.id) }}
+        className={cn(
+          className,
+          'transition-colors hover:bg-accent hover:text-foreground',
+          focusRingClassName,
+        )}
+      >
+        {inner}
+      </Link>
+    )
+  }
+  return <div className={className}>{inner}</div>
+}
+
 interface MessageBubbleProps {
   readonly message: ChatMessage
 }
@@ -322,14 +334,15 @@ function MessageBubble({ message }: MessageBubbleProps) {
     <div
       className={cn('flex max-w-full flex-col gap-1', message.bot ? 'items-start' : 'items-end')}
     >
+      {message.quote ? <QuoteHeader quote={message.quote} alignEnd={!message.bot} /> : null}
       {images.length > 0 && <ChatGallery items={images} />}
       {hasContent && (
         <div
           className={cn(
-            'max-w-full rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words [overflow-wrap:anywhere]',
+            'max-w-full rounded-[10px] px-3.5 py-2.5 text-[14px] leading-[1.55] break-words [overflow-wrap:anywhere]',
             message.bot
-              ? 'float-bar text-foreground'
-              : 'bg-primary whitespace-pre-wrap text-primary-foreground shadow-sm',
+              ? 'border border-border bg-card text-foreground shadow-[var(--shadow-card)]'
+              : 'bg-primary whitespace-pre-wrap text-primary-foreground',
           )}
         >
           <BubbleContent message={message} />
@@ -342,6 +355,7 @@ function MessageBubble({ message }: MessageBubbleProps) {
 interface BubbleContentProps {
   readonly message: ChatMessage
 }
+
 function BubbleContent({ message }: BubbleContentProps) {
   return (
     <div>
@@ -363,54 +377,21 @@ interface BubbleSurfaceProps {
   readonly id: number
   readonly ui: ChatSurface
 }
+
 function BubbleSurface({ id, ui }: BubbleSurfaceProps) {
   return ui.component === 'SecretRequest' ? (
     <SecretRequestForm ui={ui} />
   ) : (
-    <SurfaceMessage id={id} ui={ui} />
+    <OpenUICard id={id} ui={ui} />
   )
 }
 
-const markdownComponents: Components = {
+export const markdownComponents: Components = {
   a: ({ node: _, children, ...props }) => (
     <a {...props} target="_blank" rel="noreferrer">
       {children}
     </a>
   ),
-}
-
-interface SurfaceMessageProps {
-  readonly id: number
-  readonly ui: Surface
-}
-function SurfaceMessage({ id, ui }: SurfaceMessageProps) {
-  const { open } = useWorkspace()
-  const { Icon, label } = surfaceInfo(ui)
-  const displayed = useAtomValue(isMessageOpenAtom(id))
-  const inline = ui.component === 'OpenUI' && (!ui.display || ui.display === 'inline') && !displayed
-  return (
-    <div className="mt-2 first:mt-0">
-      <button
-        type="button"
-        onClick={() => open(ui, id)}
-        aria-label={'Open ' + label}
-        className={cn(
-          'flex w-full items-center gap-2 rounded-lg py-1 text-left font-semibold hover:text-indigo-600',
-        )}
-      >
-        <Icon className="size-4 shrink-0" />
-        <span className="flex-1">{label}</span>
-        {inline ? <Maximize2 className="size-3.5" /> : <ArrowUpRight className="size-4" />}
-      </button>
-      {inline && (
-        <div className="mt-3 min-w-[min(240px,50vw)] overflow-x-auto pb-1">
-          <Suspense fallback="Loading…">
-            <Generated id={id} />
-          </Suspense>
-        </div>
-      )}
-    </div>
-  )
 }
 
 interface ComposerProps {
@@ -441,7 +422,6 @@ function ThinkingVerb() {
 function Composer(props: ComposerProps) {
   const text = useAtomValue(draftAtom)
   const setText = useAtomSet(draftAtom)
-  const { open } = useWorkspace()
   const { images } = props
   const canSend = (text.trim() !== '' || images.files.length > 0) && !props.sending
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -498,7 +478,7 @@ function Composer(props: ComposerProps) {
   }
 
   return (
-    <div className="px-4 pt-1 pb-1.5">
+    <div className="px-4 pt-1 pb-2.5">
       <div className="mx-auto w-full max-w-2xl">
         {images.files.length > 0 && <ChatGallery items={images.files} remove={images.remove} />}
         <div className="mb-1 flex min-h-4 items-center justify-between gap-3 px-2 text-xs leading-4">
@@ -514,24 +494,24 @@ function Composer(props: ComposerProps) {
             ) : null}
           </div>
           {props.workingTasks > 0 ? (
-            <button
-              type="button"
-              onClick={() => open({ component: 'Extensions' })}
+            <Link
+              to="/settings/extensions"
               className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
             >
               {props.workingTasks === 1
                 ? 'Working on 1 task'
                 : `Working on ${props.workingTasks} tasks`}
-            </button>
+            </Link>
           ) : null}
         </div>
         <form
           onSubmit={submit}
-          className="flex items-end gap-1.5 rounded-[26px] border border-border bg-background/95 p-1.5 shadow-sm backdrop-blur-md lg:gap-1 lg:rounded-[20px] lg:p-1"
+          className="flex items-end gap-1.5 rounded-[10px] border border-border bg-card p-1.5 shadow-[var(--shadow-card)] transition-colors focus-within:border-ring/70 lg:gap-1"
         >
           <ImagePicker add={images.add} />
           <textarea
             ref={inputRef}
+            data-composer="chat"
             aria-label="Message"
             placeholder="Message Blob-1…"
             rows={1}
@@ -541,14 +521,14 @@ function Composer(props: ComposerProps) {
               props.onEdit()
             }}
             onKeyDown={onKeyDown}
-            className="block h-10 max-h-48 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2.5 text-base leading-5 outline-none placeholder:text-muted-foreground lg:h-[30px] lg:py-[5px] lg:text-sm"
+            className="block h-9 max-h-48 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2 text-base leading-5 outline-none placeholder:text-[#87888a] lg:h-7 lg:py-[4px] lg:text-[13px]"
           />
           <Button
             type="submit"
             size="icon"
             aria-label="Send"
             disabled={!canSend}
-            className="size-10 shrink-0 rounded-full lg:size-[30px]"
+            className="size-9 shrink-0 rounded-full lg:size-7"
           >
             <ArrowUp />
           </Button>

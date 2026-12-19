@@ -1,14 +1,17 @@
-import { builtins } from '@blob-1/contracts'
 import { useAtomRefresh, useAtomSet, useAtomValue } from '@effect/atom-react'
 import { createLibrary, defineComponent } from '@openuidev/react-lang'
-import { ArrowUpRight } from 'lucide-react'
-import { fields } from './Fields'
-import { SurfaceData } from './SurfaceData'
+import { createContext, useContext } from 'react'
 import { z } from 'zod'
+
 import { PageError } from '~/components/layout/Page'
 import { Button } from '~/components/ui/button'
+import { draftAtom, generatedAtom } from '~/features/webchat/surfaceState'
 import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
-import { generatedAtom, draftAtom, useWorkspace } from './workspaceState'
+import { fields } from './Fields'
+import { SurfaceData } from './SurfaceData'
+
+/** Allows OpenUI Reply buttons to target either Chat's composer or an Inbox follow-up composer. */
+export const ReplyTargetContext = createContext<((text: string) => void) | null>(null)
 
 const text = defineComponent({
   name: 'Text',
@@ -94,33 +97,24 @@ const table = defineComponent({
     )
   },
 })
-const open = defineComponent({
-  name: 'Open',
-  description: 'Open a built-in panel',
-  props: z.object({ label: z.string(), component: z.enum(builtins) }),
-  component: function Open({ props }) {
-    const workspace = useWorkspace()
-    return (
-      <Button variant="outline" onClick={() => workspace.open({ component: props.component })}>
-        {props.label}
-        <ArrowUpRight />
-      </Button>
-    )
-  },
-})
 const reply = defineComponent({
   name: 'Reply',
-  description: 'Suggest a chat reply',
+  description: 'Suggest a reply',
   props: z.object({ text: z.string() }),
   component: function Reply({ props }) {
     const suggest = useAtomSet(draftAtom)
+    const target = useContext(ReplyTargetContext)
     return (
       <Button
         variant="outline"
         className="h-auto max-w-full py-2 whitespace-normal text-left md:h-auto"
         onClick={() => {
+          if (target) {
+            target(props.text)
+            return
+          }
           suggest(old => (old ? old + ' ' + props.text : props.text))
-          document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()
+          document.querySelector<HTMLTextAreaElement>('textarea[data-composer="chat"]')?.focus()
         }}
       >
         {props.text}
@@ -174,11 +168,13 @@ const stack = defineComponent({
 })
 export const library = createLibrary({
   root: 'Stack',
-  components: [stack, flex, text, metric, bars, table, open, reply, ...fields],
+  components: [stack, flex, text, metric, bars, table, reply, ...fields],
 })
+
 interface GeneratedProps {
   readonly id: number
 }
+
 export function Generated({ id }: GeneratedProps) {
   const atom = generatedAtom(id)
   const result = useAtomValue(atom)

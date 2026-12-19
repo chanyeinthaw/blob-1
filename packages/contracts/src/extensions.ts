@@ -42,7 +42,6 @@ export const ExtensionItem = Schema.Struct({
   tools: Schema.Array(Schema.String),
   app: Schema.optional(MiniApp),
   appError: Schema.optional(Schema.String),
-  chatWindow: Schema.optional(Schema.Struct({ message: Schema.Int, title: Schema.NonEmptyString })),
 })
 export type ExtensionItem = typeof ExtensionItem.Type
 

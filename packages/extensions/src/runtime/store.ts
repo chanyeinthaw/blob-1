@@ -1,4 +1,4 @@
-import { miniApp, chatWindow } from '@blob-1/workspace/miniApps'
+import { miniApp } from '@blob-1/workspace/miniApps'
 import { readManifest } from './manifest.ts'
 import { threadBundle } from '../transports/thread.ts'
 import { Effect } from 'effect'
@@ -77,13 +77,11 @@ export const view = Effect.fn('Extension.view')(function* (
       onFailure: e => ({ appError: e.message }),
     }),
   )
-  const saved = icons && 'app' in ui && !ui.app ? yield* chatWindow(row.id) : undefined
   const state = peer
     ? yield* availability(peer, allowedSecrets)
     : { ready: true, missing: [], unauthorized: [] }
   return {
     ...ui,
-    chatWindow: saved,
     id: row.id,
     name: row.name,
     kind: row.kind,

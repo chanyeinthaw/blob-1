@@ -1,36 +1,12 @@
 import { Schema } from 'effect'
-import { MiniAppSurface } from './miniApps.ts'
-import { OkReply } from './shared.ts'
+import { EmptyPayload, OkReply } from './shared.ts'
 
-export const builtins = [
-  'Launchpad',
-  'Providers',
-  'ModelCatalog',
-  'ModelRoles',
-  'General',
-  'Schedules',
-  'Skills',
-  'Secrets',
-  'Extensions',
-  'MCP',
-  'Backups',
-] as const
-export const BuiltinSurface = Schema.Literals(builtins)
-export type BuiltinSurface = typeof BuiltinSurface.Type
-export const Surface = Schema.Union([
-  MiniAppSurface,
-  Schema.Struct({
-    component: BuiltinSurface,
-    enabled: Schema.optional(Schema.Boolean),
-    extension: Schema.optional(Schema.String),
-  }),
-  Schema.Struct({
-    component: Schema.Literal('OpenUI'),
-    title: Schema.NonEmptyString.check(Schema.isMaxLength(100)),
-    storage: Schema.optional(Schema.NonEmptyString),
-    display: Schema.optional(Schema.Literals(['inline', 'tab', 'window'])),
-  }),
-])
+export const OpenUISurface = Schema.Struct({
+  component: Schema.Literal('OpenUI'),
+  title: Schema.NonEmptyString.check(Schema.isMaxLength(100)),
+  storage: Schema.optional(Schema.NonEmptyString),
+})
+export const Surface = OpenUISurface
 export type Surface = typeof Surface.Type
 export const SecretRequestSurface = Schema.Struct({
   component: Schema.Literal('SecretRequest'),
@@ -46,6 +22,29 @@ export const ChatImage = Schema.String.check(
 )
 export const maxChatImages = 20
 const images = Schema.optional(Schema.Array(ChatImage).check(Schema.isMaxLength(maxChatImages)))
+
+export const WebAttachmentId = Schema.String.check(
+  Schema.isPattern(/^[a-f0-9]{32}\.(?:jpeg|png|webp|gif|bin)$/),
+)
+export const WebAttachment = Schema.Struct({
+  id: WebAttachmentId,
+  name: Schema.NonEmptyString,
+  size: Schema.Finite,
+  mime: Schema.String,
+})
+export type WebAttachment = typeof WebAttachment.Type
+const files = Schema.optional(Schema.Array(WebAttachment))
+
+export const ChatQuote = Schema.Struct({
+  id: Schema.Int,
+  bot: Schema.Boolean,
+  home: Schema.Boolean,
+  title: Schema.optional(Schema.NullOr(Schema.String)),
+  text: Schema.String,
+  createdAt: Schema.Finite,
+})
+export type ChatQuote = typeof ChatQuote.Type
+
 export const ChatMessage = Schema.Struct({
   id: Schema.Finite,
   bot: Schema.Boolean,
@@ -53,6 +52,7 @@ export const ChatMessage = Schema.Struct({
   ui: Schema.optional(ChatSurface),
   text: Schema.String,
   group: Schema.optional(Schema.NullOr(Schema.String)),
+  quote: Schema.optional(Schema.NullOr(ChatQuote)),
   createdAt: Schema.Finite,
 })
 export type ChatMessage = typeof ChatMessage.Type
@@ -65,6 +65,28 @@ export const ChatPage = Schema.Struct({
   typingUntil: Schema.NullOr(Schema.Finite),
 })
 export type ChatPage = typeof ChatPage.Type
+
+export const InboxItem = Schema.Struct({
+  id: Schema.Finite,
+  bot: Schema.Boolean,
+  title: Schema.optional(Schema.NullOr(Schema.String)),
+  images,
+  files,
+  ui: Schema.optional(ChatSurface),
+  text: Schema.String,
+  group: Schema.optional(Schema.NullOr(Schema.String)),
+  createdAt: Schema.Finite,
+  readAt: Schema.NullOr(Schema.Finite),
+  replyCount: Schema.Finite,
+})
+export type InboxItem = typeof InboxItem.Type
+
+export const InboxPage = Schema.Struct({
+  items: Schema.Array(InboxItem),
+  hasMore: Schema.Boolean,
+  unreadCount: Schema.Finite,
+})
+export type InboxPage = typeof InboxPage.Type
 
 export const chatRequests = {
   'chat.history': {
@@ -87,7 +109,30 @@ export const chatRequests = {
     reply: Schema.Json,
   },
   'chat.send': {
-    request: Schema.Struct({ text: Schema.String, images }),
+    request: Schema.Struct({
+      text: Schema.String,
+      images,
+      quoteId: Schema.optional(Schema.Int),
+    }),
+    reply: OkReply,
+  },
+  'inbox.list': {
+    request: Schema.Struct({
+      before: Schema.optional(Schema.Finite),
+      limit: Schema.optional(Schema.Finite),
+    }),
+    reply: InboxPage,
+  },
+  'inbox.get': {
+    request: Schema.Struct({ id: Schema.Int }),
+    reply: Schema.Struct({ item: Schema.NullOr(InboxItem) }),
+  },
+  'inbox.read': {
+    request: Schema.Struct({ id: Schema.Int }),
+    reply: OkReply,
+  },
+  'inbox.readAll': {
+    request: EmptyPayload,
     reply: OkReply,
   },
 } as const

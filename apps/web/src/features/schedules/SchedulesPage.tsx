@@ -70,7 +70,7 @@ const SchedulesOwner = createPersistentMachineContext(
 )
 
 const toggleItemClassName =
-  'h-full rounded-full px-3 text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm'
+  'h-full rounded-[6px] px-2.5 text-[12px] font-medium text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-[var(--shadow-card)]'
 
 type CalendarView = 'week' | 'month'
 
@@ -450,7 +450,9 @@ function CalendarToolbar(props: CalendarToolbarProps) {
           <ChevronRight />
         </Button>
       </div>
-      <h1 className="mr-auto truncate px-1 text-sm font-semibold tracking-tight">{props.title}</h1>
+      <h1 className="mr-auto truncate px-1 text-[13px] font-medium text-foreground">
+        {props.title}
+      </h1>
       <TimezoneCombobox timezone={props.timezone} onSelect={props.onChangeTimezone} />
       <ToggleGroup
         aria-label="Calendar view"
@@ -462,7 +464,7 @@ function CalendarToolbar(props: CalendarToolbarProps) {
             props.onChangeView(next)
           }
         }}
-        className="h-9 rounded-full bg-muted p-[3px] md:h-8"
+        className="h-7 rounded-[8px] bg-secondary p-0.5"
       >
         <ToggleGroupItem value="week" className={toggleItemClassName}>
           Week

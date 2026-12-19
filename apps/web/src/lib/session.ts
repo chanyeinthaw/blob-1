@@ -3,9 +3,10 @@ import type { AuthState } from '@blob-1/contracts'
 import { redirect } from '@tanstack/react-router'
 import { Effect } from 'effect'
 
+import { extensionsPageAtom } from '~/features/extensions/extensionsState'
+import { inboxPageAtom } from '~/features/inbox/inboxState'
 import { modelsPageAtom } from '~/features/models/modelsState'
 import { webchatPageAtom } from '~/features/webchat/webchatState'
-import { workspaceAtom } from '~/features/workspace/workspaceState'
 import { registry } from './registry'
 import { sessionLayer } from './runtime'
 
@@ -43,7 +44,8 @@ void authState()
 const prefetch = () => {
   registry.get(modelsPageAtom)
   registry.get(webchatPageAtom)
-  registry.get(workspaceAtom)
+  registry.get(inboxPageAtom)
+  registry.get(extensionsPageAtom)
 }
 
 export async function requireSession() {

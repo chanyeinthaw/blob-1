@@ -51,12 +51,12 @@ export function SecretsPage() {
   const retry = useAtomRefresh(secretsPageAtom)
   return matchCached(result, {
     onInitial: () => (
-      <Page title="Secrets" width="wide">
+      <Page title="Secrets" width="full">
         <EmptyLine>Loading…</EmptyLine>
       </Page>
     ),
     onFailure: failure => (
-      <Page title="Secrets" width="wide">
+      <Page title="Secrets" width="full">
         <PageError cause={failure.cause} onRetry={retry} />
       </Page>
     ),
@@ -81,15 +81,13 @@ function SecretsContent() {
   return (
     <Page
       title="Secrets"
-      width="wide"
+      width="full"
       actions={
         <>
           <ToolbarButton label="Refresh secrets" icon={RefreshCw} onClick={refresh} />
-          <ToolbarButton
-            label="Add secret"
-            icon={Plus}
-            onClick={() => send(SecretsEvents.OpenAdd())}
-          />
+          <Button type="button" size="sm" onClick={() => send(SecretsEvents.OpenAdd())}>
+            <Plus /> Add secret
+          </Button>
         </>
       }
     >
@@ -104,7 +102,7 @@ function SecretsContent() {
           return (
             <>
               {value.linkUrl ? (
-                <div className="mb-6 flex items-center gap-2 rounded-2xl border border-border bg-card px-4 py-3 text-xs shadow-xs">
+                <div className="mb-5 flex items-center gap-2 rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-xs shadow-[var(--shadow-card)]">
                   <span className="font-medium text-muted-foreground">One-time link</span>
                   <code className="flex-1 truncate font-mono text-foreground">{value.linkUrl}</code>
                   <Button
@@ -138,7 +136,7 @@ function SecretsContent() {
                   <div
                     className={cn(
                       gridClassName,
-                      'h-10 border-b border-border px-2 text-sm font-medium text-muted-foreground',
+                      'h-9 border-b border-border text-[12px] font-medium text-muted-foreground',
                     )}
                   >
                     <span>Name</span>
@@ -149,7 +147,11 @@ function SecretsContent() {
                     {value.secrets.map(secret => (
                       <li
                         key={secret.name}
-                        className={cn(gridClassName, 'min-h-12 px-2 py-2', tableRowHoverClassName)}
+                        className={cn(
+                          gridClassName,
+                          '-mx-2 min-h-11 rounded-[6px] px-2 py-1.5',
+                          tableRowHoverClassName,
+                        )}
                       >
                         <span className="truncate font-mono text-sm font-medium text-foreground">
                           {secret.name}

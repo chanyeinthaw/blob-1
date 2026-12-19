@@ -4,13 +4,7 @@ import { type ReactNode, useEffect, useRef } from 'react'
 
 import { cn } from '~/lib/utils'
 
-import {
-  type ColumnWidth,
-  columnClassName,
-  focusRingClassName,
-  panelClassName,
-  scrollClassName,
-} from './Page'
+import { type ColumnWidth, columnClassName, focusRingClassName, scrollClassName } from './Page'
 
 interface SplitPageProps {
   readonly title: string
@@ -18,6 +12,7 @@ interface SplitPageProps {
   readonly titleLeading?: ReactNode
   readonly titleExtra?: ReactNode
   readonly items: ReactNode
+  readonly footer?: ReactNode
   /** On mobile the list and the detail are separate screens; this picks the list. */
   readonly isListView: boolean
   readonly children: ReactNode
@@ -36,24 +31,31 @@ export function SplitPage(props: SplitPageProps) {
   }, [props.isListView])
 
   return (
-    <div data-list-view={props.isListView} className={cn(panelClassName, 'group/split flex-row')}>
+    <div
+      data-list-view={props.isListView}
+      className="group/split flex min-h-0 min-w-0 flex-1 flex-row bg-background md:bg-shelf"
+    >
       <aside
         ref={asideRef}
         className={cn(
-          'min-w-0 flex-col md:flex md:w-56 md:flex-none md:border-r md:bg-shelf',
+          'min-h-0 min-w-0 flex-col md:flex md:w-[236px] md:flex-none md:border-l md:border-border md:bg-shelf',
           props.isListView ? 'flex flex-1' : 'hidden',
         )}
       >
-        <div className="flex shrink-0 items-center gap-2 px-5 pt-5 pb-4 md:min-h-16 md:px-5 md:py-4">
+        <div className="flex shrink-0 items-center gap-2 px-4 pt-4 pb-2 md:h-12 md:pt-3.5 md:pb-2">
           {props.titleLeading}
-          <h1 className="mr-auto truncate text-2xl font-semibold tracking-tight md:text-lg">
+          <h1 className="mr-auto truncate text-lg font-medium tracking-[-0.01em] text-foreground md:text-[13px]">
             {props.title}
           </h1>
           {props.titleExtra}
         </div>
-        <nav aria-label={props.title} className="flex flex-col gap-1 px-2 pb-6 md:px-3">
+        <nav
+          aria-label={props.title}
+          className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 pt-1 pb-6 md:px-3"
+        >
           {props.items}
         </nav>
+        {props.footer ? <div className="shrink-0 px-2.5 pb-3 md:px-3">{props.footer}</div> : null}
       </aside>
       {props.children}
     </div>
@@ -67,7 +69,7 @@ interface SplitGroupLabelProps {
 /** Subtle section header inside a `SplitPage` sidebar. */
 export function SplitGroupLabel(props: SplitGroupLabelProps) {
   return (
-    <p className="mt-4 mb-1 px-3 text-[11px] font-medium tracking-wider text-muted-foreground/80 uppercase">
+    <p className="mt-4 mb-1 px-2.5 text-[12px] font-medium text-muted-foreground">
       {props.children}
     </p>
   )
@@ -157,15 +159,17 @@ export function SplitItem(props: SplitItemProps) {
       to={props.to}
       {...(props.params !== undefined ? { params: props.params } : {})}
       className={cn(
-        'flex h-12 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-colors hover:bg-border/50 md:h-9',
+        'flex h-10 items-center gap-2.5 rounded-[8px] px-2.5 text-[13px] font-medium transition-colors md:h-7',
         focusRingClassName,
-        props.isActive && 'md:bg-background md:shadow-xs md:ring-1 md:ring-border',
+        props.isActive
+          ? 'bg-nav-active text-foreground'
+          : 'text-muted-foreground hover:bg-accent hover:text-foreground',
       )}
     >
       {props.icon}
       <span className="min-w-0 flex-1 truncate">{props.label}</span>
       {props.trailing}
-      <ChevronRight className="size-4 shrink-0 text-muted-foreground md:hidden" />
+      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground md:hidden" />
     </Link>
   )
 }

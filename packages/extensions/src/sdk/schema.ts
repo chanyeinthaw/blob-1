@@ -1,5 +1,10 @@
 import { Cause, Effect, Schema } from 'effect'
-import { ExtensionKind, FunctionDescriptor, HttpResult } from '../protocol/index.ts'
+import {
+  ExtensionKind,
+  FunctionDescriptor,
+  HttpResult,
+  MessengerOutboundFile,
+} from '../protocol/index.ts'
 
 export class ExtensionError extends Schema.TaggedError<
   ExtensionError,
@@ -35,6 +40,7 @@ export const HomeMessage = Schema.Struct({
   message_id: Schema.Int,
   text: Schema.String,
   mention: Schema.optional(Schema.Array(Schema.String)),
+  files: Schema.optional(Schema.Array(MessengerOutboundFile)),
 })
 export type HomeMessage = typeof HomeMessage.Type
 

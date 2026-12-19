@@ -1,6 +1,5 @@
 import type { RequestPayload } from '@blob-1/contracts'
 import { Context, Duration, Effect, FiberMap, Path, Schedule, Stream } from 'effect'
-import { closeAppPanels } from '@blob-1/workspace'
 export { loadMiniApp } from './store.ts'
 import { ChildProcess } from 'effect/process'
 import { ExtensionStore } from '@blob-1/storage/extensions'
@@ -82,7 +81,6 @@ export const extensions = Effect.gen(function* () {
     if ((yield* readExtension(id)).kind === 'remote')
       return yield* problem('Remote extensions run on their own host')
     yield* db.disable(id)
-    yield* closeAppPanels(id)
     yield* FiberMap.remove(processes, id)
     yield* close(id)
     return ok
@@ -130,7 +128,6 @@ export const extensions = Effect.gen(function* () {
       yield* close(p.id)
       logs.clear(p.id)
       yield* db.remove(p.id)
-      yield* closeAppPanels(p.id)
       return ok
     }),
     setSecrets: Effect.fn('Extensions.setSecrets')(function* (

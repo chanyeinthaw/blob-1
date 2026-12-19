@@ -1,6 +1,7 @@
 import { MiniAppHost } from '@blob-1/workspace'
 import { loadMiniApp } from '@blob-1/extensions'
 import { problem, Changes, Settings, ok } from '@blob-1/shared'
+import { fileRoute } from '@blob-1/messenger/files'
 import { imageRoute } from '@blob-1/messenger/images'
 import { dashboardFile } from '../assets.ts'
 import type { RequestType } from '@blob-1/contracts'
@@ -148,6 +149,13 @@ const dashboard = Effect.gen(function* () {
   }, Effect.scoped)
   return { ws, extension: rt.extension, servers: rt.servers }
 })
+const mediaRoute = (path: string, url: URL) =>
+  path === '/api/images' || path.startsWith('/api/images/')
+    ? imageRoute(path)
+    : path.startsWith('/api/files/')
+      ? fileRoute(path, url)
+      : null
+
 const http = Effect.gen(function* () {
   const scope = yield* Scope.Scope
   const ready = yield* Effect.cached(dashboard.pipe(Effect.provideService(Scope.Scope, scope)))
@@ -156,7 +164,8 @@ const http = Effect.gen(function* () {
   const privateRoute = Effect.fn('privateRoute')(function* (url: URL, session: string) {
     const path = url.pathname
     if ((yield* vault.state(session)) !== 'authenticated') return Response.empty({ status: 401 })
-    if (path === '/api/images' || path.startsWith('/api/images/')) return yield* imageRoute(path)
+    const media = mediaRoute(path, url)
+    if (media) return yield* media
     if (path === '/api/backup/download') {
       const body = snapshot((yield* Settings).dataDir)
       const context = yield* Effect.context<Stream.Services<typeof body>>()

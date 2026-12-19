@@ -1,50 +1,17 @@
-import { Effect, FileSystem, Path, Schema } from 'effect'
-import { Base64 } from 'effect/encoding'
+import { Effect, type Schema } from 'effect'
 import type { MessengerPlace } from '@blob-1/contracts'
-import { Settings, problem } from '@blob-1/shared'
+import { problem } from '@blob-1/shared'
 import { expandShares } from '@blob-1/secrets'
 import { str } from '@blob-1/shared/arguments'
+import {
+  decodeOptionalStrings,
+  encodeOutboundFiles,
+  readOutboundFiles,
+  type EncodedOutboundFile,
+} from './files.ts'
 import { extensionLookup } from './lookup.ts'
 import type { Target } from './routing.ts'
 import type { Messenger, SendContext, Transport } from './registry.ts'
-
-const maxSendFiles = 10
-const maxFileBytes = 10 * 1024 * 1024
-const maxTotalBytes = 25 * 1024 * 1024
-const decodeStringArray = Schema.decodeUnknownEffect(Schema.Array(Schema.NonEmptyString))
-
-const readOutboundFiles = Effect.fn('Messenger.readFiles')(function* (paths: readonly string[]) {
-  if (!paths.length) return []
-  if (paths.length > maxSendFiles)
-    return yield* problem('At most ' + maxSendFiles + ' files can be attached per send')
-  const fs = yield* FileSystem.FileSystem
-  const path = yield* Path.Path
-  const workspace = yield* fs.realPath((yield* Settings).workspace)
-  const prefix = workspace.endsWith(path.sep) ? workspace : workspace + path.sep
-  const files: { name: string; data_base64: string }[] = []
-  let total = 0
-  for (const raw of paths) {
-    const candidate = path.resolve(workspace, raw)
-    const resolved = yield* fs
-      .realPath(candidate)
-      .pipe(Effect.mapError(() => problem('Cannot attach file: ' + raw)))
-    if (resolved !== workspace && !resolved.startsWith(prefix))
-      return yield* problem('File path must stay within workspace: ' + raw)
-    const info = yield* fs
-      .stat(resolved)
-      .pipe(Effect.mapError(() => problem('Cannot stat file: ' + raw)))
-    if (info.type !== 'File') return yield* problem('Attachment must be a regular file: ' + raw)
-    const size = Number(info.size)
-    if (size > maxFileBytes) return yield* problem('File exceeds 10 MiB limit: ' + raw)
-    total += size
-    if (total > maxTotalBytes) return yield* problem('Total attachments exceed 25 MiB limit')
-    const data = yield* fs
-      .readFile(resolved)
-      .pipe(Effect.mapError(() => problem('Cannot read file: ' + raw)))
-    files.push({ name: path.basename(resolved), data_base64: Base64.encode(data) })
-  }
-  return files
-})
 
 const validateOutbound = Effect.fn('Messenger.validateOutbound')(function* (
   target: Target,
@@ -61,21 +28,12 @@ const validateOutbound = Effect.fn('Messenger.validateOutbound')(function* (
     return yield* problem('Share secrets only in a DM or web chat')
 })
 
-const emptyStrings: readonly string[] = []
-
-const decodeOptionalStrings = (value: Schema.Json | undefined, label: string) =>
-  value === undefined
-    ? Effect.succeed(emptyStrings)
-    : decodeStringArray(value).pipe(
-        Effect.mapError(e => problem('Invalid ' + label + ': ' + e.message)),
-      )
-
 const buildSendFrame = (
   target: Target,
   text: string,
   context: SendContext,
   mention: readonly string[],
-  files: readonly { name: string; data_base64: string }[],
+  files: readonly EncodedOutboundFile[],
 ) => {
   const base = {
     type: 'messenger.send',
@@ -113,7 +71,7 @@ export const extensionMessenger = Effect.gen(function* () {
       const mention = yield* decodeOptionalStrings(p.mention, 'mention')
       const filePaths = yield* decodeOptionalStrings(p.files, 'files')
       yield* validateOutbound(target, p, text, filePaths)
-      const files = yield* readOutboundFiles(filePaths)
+      const files = encodeOutboundFiles(yield* readOutboundFiles(filePaths))
       const body = text ? yield* expandShares(text) : ''
       yield* request(buildSendFrame(target, body, context, mention, files))
       return 'Sent via ' + id

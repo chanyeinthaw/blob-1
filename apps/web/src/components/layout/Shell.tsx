@@ -53,9 +53,30 @@ export function SignOut() {
           variant="ghost"
           size="icon"
           aria-label="Sign out"
-          className="size-10 rounded-xl text-muted-foreground md:size-10"
+          className="size-8 rounded-[8px] text-muted-foreground hover:bg-accent hover:text-foreground md:size-8"
         >
-          <LogOut />
+          <LogOut className="size-3.5" strokeWidth={1.75} />
+        </Button>
+      }
+    />
+  )
+}
+
+export function SignOutRow() {
+  const signOut = useSignOut()
+  return (
+    <ConfirmDialog
+      title="Sign out?"
+      confirmLabel="Sign out"
+      confirmVariant="default"
+      onConfirm={signOut}
+      trigger={
+        <Button
+          variant="ghost"
+          className="h-10 w-full justify-start gap-2.5 rounded-[8px] px-2.5 text-[13px] font-medium text-muted-foreground md:hidden"
+        >
+          <LogOut className="size-3.5 shrink-0" strokeWidth={1.75} />
+          Sign out
         </Button>
       }
     />

@@ -12,7 +12,7 @@ export function BlobTile(props: BlobTileProps) {
   return (
     <span
       className={cn(
-        'grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground',
+        'grid size-6 shrink-0 place-items-center rounded-[6px] bg-primary text-primary-foreground',
         props.className,
       )}
     >

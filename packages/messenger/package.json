@@ -5,6 +5,7 @@
   "exports": {
     "./registry": "./src/registry.ts",
     ".": "./src/index.ts",
+    "./files": "./src/files.ts",
     "./images": "./src/images.ts",
     "./web": "./src/web.ts"
   },

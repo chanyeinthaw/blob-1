@@ -48,14 +48,16 @@ export function SignInScreen() {
 
   return (
     <div className="auth-page grid min-h-dvh place-items-center px-5 pt-[max(4rem,env(safe-area-inset-top))] pb-[max(4rem,env(safe-area-inset-bottom))]">
-      <div className="panel-card flex w-full max-w-[380px] flex-col gap-6 rounded-3xl bg-background p-7">
-        <div className="flex flex-col items-center gap-3">
-          <BlobTile className="size-9" />
-          <h1 className="text-xl font-semibold">{headingFor(authState)}</h1>
+      <div className="flex w-full max-w-[360px] flex-col gap-5 rounded-[12px] border border-border bg-card p-6 shadow-[var(--shadow-dialog)]">
+        <div className="flex flex-col items-center gap-2.5">
+          <BlobTile className="size-8 rounded-[8px]" />
+          <h1 className="text-[18px] font-medium tracking-[-0.01em] text-foreground">
+            {headingFor(authState)}
+          </h1>
         </div>
 
         {authState === 'loading' ? (
-          <p className="text-center text-sm text-muted-foreground">Checking server…</p>
+          <p className="text-center text-[13px] text-muted-foreground">Checking server…</p>
         ) : authState === 'unreachable' ? (
           <div className="flex flex-col gap-3">
             <FieldError>Cannot reach server.</FieldError>

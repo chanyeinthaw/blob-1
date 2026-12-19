@@ -23,7 +23,7 @@ const chat = [
   catalog.stop,
   catalog.tell,
   catalog.send,
-  catalog.workspace,
+  catalog.notify,
   catalog.schedule,
   catalog.unschedule,
   catalog.schedules,

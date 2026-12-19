@@ -153,7 +153,7 @@ function InstructionsSection(props: InstructionsSectionProps) {
         </div>
       }
     >
-      <div className="rounded-2xl border border-border bg-card shadow-xs">
+      <div className="rounded-[10px] border border-border bg-card shadow-[var(--shadow-card)]">
         <Textarea
           aria-label="Instructions"
           value={text}
@@ -183,8 +183,8 @@ function TimezoneSection(props: TimezoneSectionProps) {
 
   return (
     <Section title="Timezone">
-      <div className="flex flex-col gap-3 rounded-2xl border border-border bg-card px-4 py-3 shadow-xs sm:flex-row sm:items-center sm:justify-between">
-        <Label className="text-sm font-normal text-muted-foreground">IANA timezone</Label>
+      <div className="flex flex-col gap-3 rounded-[10px] border border-border bg-card px-4 py-3 shadow-[var(--shadow-card)] sm:flex-row sm:items-center sm:justify-between">
+        <Label className="text-[13px] font-normal text-muted-foreground">IANA timezone</Label>
         <Combobox
           value={props.timezone}
           onValueChange={next => {

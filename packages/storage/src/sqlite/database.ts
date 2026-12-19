@@ -28,6 +28,22 @@ const migrateExtensions = Effect.gen(function* () {
   yield* sql`update bot_skill_modes set name='extension-dev' where name='worker-dev'`
 })
 
+const upgradeWebMessages = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const columns = new Set(
+    (yield* sql<{ name: string }>`pragma table_info(web_messages)`).map(c => c.name),
+  )
+  if (!columns.has('group_key')) yield* sql`alter table web_messages add column group_key TEXT`
+  if (!columns.has('home'))
+    yield* sql`alter table web_messages add column home INTEGER NOT NULL DEFAULT 0 CHECK (home IN (0, 1))`
+  if (!columns.has('read_at')) yield* sql`alter table web_messages add column read_at INTEGER`
+  if (!columns.has('quote_id'))
+    yield* sql`alter table web_messages add column quote_id INTEGER REFERENCES web_messages(id) ON DELETE SET NULL`
+  if (!columns.has('title')) yield* sql`alter table web_messages add column title TEXT`
+  yield* sql`create index if not exists web_messages_home_id_idx on web_messages (home, id desc)`
+  yield* sql`create index if not exists web_messages_quote_id_idx on web_messages (quote_id)`
+})
+
 const upgrade = Effect.fn('Database.upgrade')(function* (tables: Set<string>) {
   const sql = yield* SqlClient.SqlClient
   if (tables.has('identity')) {
@@ -61,11 +77,7 @@ const upgrade = Effect.fn('Database.upgrade')(function* (tables: Set<string>) {
   if (!columns.has('origin'))
     yield* sql`alter table extensions add column origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('builtin', 'agent'))`
   if (!columns.has('builtin_hash')) yield* sql`alter table extensions add column builtin_hash TEXT`
-  const messageColumns = new Set(
-    (yield* sql<{ name: string }>`pragma table_info(web_messages)`).map(c => c.name),
-  )
-  if (!messageColumns.has('group_key'))
-    yield* sql`alter table web_messages add column group_key TEXT`
+  yield* upgradeWebMessages
 })
 export const init = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient

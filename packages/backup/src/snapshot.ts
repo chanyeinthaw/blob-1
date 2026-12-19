@@ -77,6 +77,7 @@ export const snapshot = (directory: string) =>
       ).pipe(
         Stream.concat(yield* folderFiles(directory, 'extensions', skipExtensions)),
         Stream.concat(yield* folderFiles(directory, 'docs/images')),
+        Stream.concat(yield* folderFiles(directory, 'docs/files')),
       )
       const encrypt = yield* seal(Redacted.value(pass))
       return entries.pipe(

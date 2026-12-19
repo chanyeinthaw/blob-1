@@ -15,7 +15,6 @@ import { link, secret, secretList, share } from '@blob-1/secrets'
 import { num, str } from '@blob-1/shared/arguments'
 import { read } from '@blob-1/memory/store'
 import { loadImages } from '@blob-1/messenger/images'
-import { sendMessage } from '@blob-1/messenger/web'
 import { context } from './context.ts'
 const extensionMethod = (action: string) =>
   action === 'rotate_token' ? 'rotateToken' : action === 'set_http' ? 'setHttp' : action
@@ -23,8 +22,6 @@ const extension = Effect.fn('Tools.extension')(function* (p: Schema.JsonObject) 
   const extensions = yield* Extensions
   const action = str(p, 'action')
   const id = str(p, 'id')
-  if (action === 'open')
-    return yield* sendMessage({ ui: { ...p, component: 'MiniApp' } }, extensions.notifyHome)
   if (action === 'functions') return yield* json(extensions.functions.list(id))
   if (action === 'call')
     return yield* json(

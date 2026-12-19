@@ -82,7 +82,7 @@ export function ImagePicker({ add }: PickerProps) {
         variant="ghost"
         size="icon"
         aria-label="Attach images"
-        className="size-10 shrink-0 rounded-full text-muted-foreground lg:size-[30px]"
+        className="size-9 shrink-0 rounded-[7px] text-muted-foreground lg:size-7"
         onClick={() => input.current?.click()}
       >
         <ImagePlus />

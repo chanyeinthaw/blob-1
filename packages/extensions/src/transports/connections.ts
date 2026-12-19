@@ -23,8 +23,8 @@ export const connections = Effect.gen(function* () {
   const peers = new Map<string, Peer>()
   const logs = yield* extensionLogs
   const functions = functionRouter(peers)
-  const registry = yield* makeRegistry((message, body, mention) =>
-    notifyHome(peers, message, body, mention),
+  const registry = yield* makeRegistry((message, body, mention, files) =>
+    notifyHome(peers, message, body, mention, files),
   )
   const close = Effect.fn('Extension.close')(function* (id: string) {
     const peer = peers.get(id)

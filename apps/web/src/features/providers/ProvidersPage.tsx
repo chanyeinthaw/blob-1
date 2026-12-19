@@ -69,7 +69,7 @@ export function ProvidersTable(props: ProvidersTableProps) {
     <div className="@container">
       <div
         className={cn(
-          'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground @2xl:grid',
+          'hidden h-9 items-center gap-x-3 border-b border-border text-[12px] font-medium text-muted-foreground @2xl:grid',
           gridClassName,
         )}
       >
@@ -85,7 +85,7 @@ export function ProvidersTable(props: ProvidersTableProps) {
           <li
             key={provider.id}
             className={cn(
-              'grid grid-cols-1 items-center gap-x-3 gap-y-2 px-2 py-2.5 @2xl:min-h-12 @2xl:py-2',
+              '-mx-2 grid grid-cols-1 items-center gap-x-3 gap-y-2 rounded-[6px] px-2 py-2 @2xl:min-h-11 @2xl:py-1.5',
               gridClassName,
               tableRowHoverClassName,
             )}

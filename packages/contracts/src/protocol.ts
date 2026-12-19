@@ -1,5 +1,3 @@
-import { workspaceRequests } from './workspace.ts'
-export * from './workspace.ts'
 export * from './messenger.ts'
 import { Schema } from 'effect'
 import { miniAppRequests } from './miniApps.ts'
@@ -21,12 +19,16 @@ export { MiniAppPage, MiniApp, MiniAppSurface, MiniAppCall } from './miniApps.ts
 export {
   maxChatImages,
   ChatImage,
+  WebAttachmentId,
+  WebAttachment,
+  ChatQuote,
   ChatMessage,
   ChatPage,
+  InboxItem,
+  InboxPage,
+  OpenUISurface,
   Surface,
   ChatSurface,
-  builtins,
-  BuiltinSurface,
 } from './chat.ts'
 export {
   UsageKind,
@@ -90,7 +92,6 @@ export {
 export { AuthState, RekeyReply } from './security.ts'
 
 export const requests = {
-  ...workspaceRequests,
   ...chatRequests,
   ...miniAppRequests,
   ...generalRequests,

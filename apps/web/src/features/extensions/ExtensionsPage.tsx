@@ -62,7 +62,7 @@ const ExtensionsOwner = createPersistentMachineContext(
 const gridClassName = '@2xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_118px_48px_156px]'
 
 const toggleItemClassName =
-  'h-full rounded-full px-3 text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm'
+  'h-full rounded-[6px] px-2.5 text-[12px] font-medium text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-[var(--shadow-card)]'
 
 function extensionDotClass(state: ExtensionItem['state']): string {
   if (state === 'ready' || state === 'online') return 'bg-ok'
@@ -153,7 +153,7 @@ function ExtensionsContent({ filter }: ManagerProps) {
               onAdd={() => send(ExtensionsEvents.OpenAdd())}
             />
             {value.mintedToken ? (
-              <div className="mb-6 flex items-center gap-2 rounded-2xl border border-border bg-card px-4 py-3 text-xs shadow-xs">
+              <div className="mb-5 flex items-center gap-2 rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-xs shadow-[var(--shadow-card)]">
                 <span className="font-medium text-muted-foreground">
                   Token · {value.mintedToken.id}
                 </span>
@@ -192,7 +192,7 @@ function ExtensionsContent({ filter }: ManagerProps) {
               <div className="@container">
                 <div
                   className={cn(
-                    'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground @2xl:grid',
+                    'hidden h-9 items-center gap-x-3 border-b border-border px-2 text-[12px] font-medium text-muted-foreground @2xl:grid',
                     gridClassName,
                   )}
                 >

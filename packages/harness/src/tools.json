@@ -144,7 +144,7 @@
   },
   "send": {
     "name": "send",
-    "description": "Send up to 300 characters and/or workspace files. Supply exactly one of reply (m-token) or to (d-token or home). Use thread: true to escalate an inline reply into a thread. Use mention for messenger user IDs. UI is web-only.",
+    "description": "Send a short chat message (up to 300 characters) and/or workspace files. Supply exactly one of reply (m-token) or to (d-token). Use notify for Inbox notifications. Use thread: true to escalate an inline reply into a thread. Use mention for messenger user IDs. UI is web-only.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -159,7 +159,7 @@
         },
         "to": {
           "type": "string",
-          "description": "A d-token or home. Use home for untargeted check-in and scheduled updates. Include text for registered home extensions."
+          "description": "A d-token destination"
         },
         "mention": {
           "type": "array",
@@ -187,36 +187,14 @@
         },
         "ui": {
           "type": "object",
-          "required": ["component"],
+          "required": ["component", "title", "content"],
           "properties": {
             "component": {
               "type": "string",
-              "enum": [
-                "Providers",
-                "ModelCatalog",
-                "ModelRoles",
-                "General",
-                "Schedules",
-                "Skills",
-                "Secrets",
-                "Extensions",
-                "MCP",
-                "Backups",
-                "OpenUI",
-                "MiniApp",
-                "Launchpad"
-              ]
-            },
-            "enabled": {
-              "type": "boolean",
-              "description": "Filter ModelCatalog"
+              "enum": ["OpenUI"]
             },
             "title": {
               "type": "string"
-            },
-            "display": {
-              "type": "string",
-              "enum": ["inline", "tab"]
             },
             "content": {
               "type": "string",
@@ -225,54 +203,64 @@
             "storage": {
               "type": "string",
               "description": "Shared App KV namespace for this OpenUI"
-            },
-            "id": {
-              "type": "string",
-              "description": "Mini App extension ID"
-            },
-            "params": {
-              "type": "object",
-              "additionalProperties": true
             }
           }
         }
       }
     }
   },
-  "workspace": {
-    "name": "workspace",
-    "description": "Inspect and organize live tabs. Open a built-in, the Apps tab (Launchpad), Mini App or an earlier UI message. Reorder by tab IDs, update OpenUI content, focus or close a tab. Closing the last tab restores full-screen chat.",
+  "notify": {
+    "name": "notify",
+    "description": "Send a notification to the owner's Inbox and registered home extensions. No 300-character limit (supports full Markdown up to 20,000 characters, workspace file attachments, and/or an OpenUI card). Use for untargeted check-ins, scheduled updates, digests, and background alerts.",
     "input_schema": {
       "type": "object",
-      "required": ["action"],
+      "required": ["title"],
       "properties": {
-        "action": {
+        "title": {
           "type": "string",
-          "enum": ["inspect", "open", "update", "focus", "reorder", "close"]
+          "maxLength": 120,
+          "description": "Short notification title shown in Inbox"
         },
-        "id": {
+        "text": {
           "type": "string",
-          "description": "Tab ID from inspect"
+          "maxLength": 20000,
+          "description": "Notification body in Markdown (up to 20,000 characters; include text for registered home extensions)"
         },
-        "message": {
-          "type": "integer",
-          "description": "Message number from send"
-        },
-        "ui": {
-          "type": "object",
-          "description": "Built-in or MiniApp descriptor as in send",
-          "additionalProperties": true
-        },
-        "content": {
-          "type": "string",
-          "description": "Replacement OpenUI Lang for update"
-        },
-        "order": {
+        "mention": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Tab IDs in order. Omitted tabs follow."
+          "description": "Messenger user IDs to mention in registered home extensions"
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string"
+          },
+          "description": "Relative workspace file paths to attach (max 10 files, 10 MiB each, 25 MiB total)"
+        },
+        "ui": {
+          "type": "object",
+          "required": ["component", "title", "content"],
+          "properties": {
+            "component": {
+              "type": "string",
+              "enum": ["OpenUI"]
+            },
+            "title": {
+              "type": "string"
+            },
+            "content": {
+              "type": "string",
+              "description": "OpenUI Lang"
+            },
+            "storage": {
+              "type": "string",
+              "description": "Shared App KV namespace for this OpenUI"
+            }
+          }
         }
       }
     }
@@ -796,7 +784,7 @@
   },
   "extension": {
     "name": "extension",
-    "description": "Manage extensions and Mini Apps. Use functions to discover, call with id/name/arguments, open to launch an app, reload after UI updates, and clone with id/target to customize a built-in extension. Load extension-dev to develop.",
+    "description": "Manage extensions and Mini Apps. Use functions to discover, call with id/name/arguments, reload after UI updates, and clone with id/target to customize a built-in extension. Load extension-dev to develop.",
     "input_schema": {
       "type": "object",
       "required": ["action"],
@@ -818,7 +806,6 @@
             "clone",
             "functions",
             "call",
-            "open",
             "reload"
           ]
         },
@@ -879,10 +866,6 @@
         "timeout": {
           "type": "number",
           "description": "Function timeout in seconds"
-        },
-        "params": {
-          "type": "object",
-          "additionalProperties": true
         }
       }
     }

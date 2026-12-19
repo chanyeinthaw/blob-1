@@ -46,7 +46,7 @@ function SkillsHeader() {
     <div
       className={cn(
         gridClassName,
-        'h-10 border-b border-border px-2 text-sm font-medium text-muted-foreground',
+        'h-9 border-b border-border text-[12px] font-medium text-muted-foreground',
       )}
     >
       <span>Skill</span>
@@ -71,7 +71,13 @@ function SkillRow(props: SkillRowProps) {
   const managed = skill.source === 'managed'
 
   return (
-    <li className={cn(gridClassName, 'min-h-12 px-2 py-2', tableRowHoverClassName)}>
+    <li
+      className={cn(
+        gridClassName,
+        '-mx-2 min-h-11 rounded-[6px] px-2 py-1.5',
+        tableRowHoverClassName,
+      )}
+    >
       <div className="flex min-w-0 items-center gap-2.5">
         <Tooltip>
           <TooltipTrigger
@@ -155,12 +161,12 @@ export function SkillsPage() {
   const retry = useAtomRefresh(skillsPageAtom)
   return matchCached(result, {
     onInitial: () => (
-      <Page title="Skills" width="wide">
+      <Page title="Skills" width="full">
         <EmptyLine>Loading…</EmptyLine>
       </Page>
     ),
     onFailure: failure => (
-      <Page title="Skills" width="wide">
+      <Page title="Skills" width="full">
         <PageError cause={failure.cause} onRetry={retry} />
       </Page>
     ),
@@ -186,7 +192,7 @@ function SkillsContent() {
   return (
     <Page
       title="Skills"
-      width="wide"
+      width="full"
       actions={
         <>
           <ToolbarFilter label="Search skills" value={search} onChange={setSearch} />

@@ -24,14 +24,14 @@ export function ExtensionsToolbar(props: ExtensionsToolbarProps) {
       >
         <fieldset
           aria-label="Extension status"
-          className="flex shrink-0 gap-0.5 rounded-lg bg-secondary p-0.5"
+          className="flex h-7 shrink-0 items-center gap-0.5 rounded-[8px] bg-secondary p-0.5"
         >
           {[false, true].map(running => (
             <Button
               key={String(running)}
               size="xs"
               variant="ghost"
-              className="h-8 flex-1 gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground tabular-nums aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs"
+              className="h-full flex-1 gap-1.5 rounded-[6px] px-2.5 text-[12px] font-medium text-muted-foreground tabular-nums aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-[var(--shadow-card)]"
               aria-pressed={props.running === running}
               onClick={() => props.onRunningChange(running)}
             >
@@ -42,7 +42,9 @@ export function ExtensionsToolbar(props: ExtensionsToolbarProps) {
         </fieldset>
       </ToolbarFilter>
       <ToolbarButton label="Refresh extensions" icon={RefreshCw} onClick={props.onRefresh} />
-      <ToolbarButton label="Add extension" icon={Plus} onClick={props.onAdd} />
+      <Button type="button" size="sm" onClick={props.onAdd}>
+        <Plus /> Add extension
+      </Button>
     </PanelToolbar>
   )
 }

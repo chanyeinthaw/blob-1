@@ -1,25 +1,34 @@
 :root {
-  --app-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --app-sans:
+    'Inter Variable', 'SF Pro Display', -apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui,
+    sans-serif;
   --app-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
-  --radius: 0.75rem;
-  --background: #ffffff;
-  --foreground: #09090b;
-  --card: #ffffff;
-  --card-foreground: #09090b;
-  --popover: #ffffff;
-  --popover-foreground: #09090b;
-  --primary: #18181b;
-  --primary-foreground: #fafafa;
-  --secondary: #efeff2;
-  --secondary-foreground: #18181b;
-  --muted: #f4f4f5;
-  --muted-foreground: #5f5f68;
-  --accent: #f4f4f5;
-  --accent-foreground: #18181b;
-  --destructive: #b91c1c;
-  --border: #e4e4e7;
-  --input: #e4e4e7;
-  --ring: #71717a;
-  --shelf: #fafafa;
-  --ok: #16a34a;
+  --radius: 0.5rem;
+  --background: #f9f9fa;
+  --foreground: #1b1b1b;
+  --card: #fefeff;
+  --card-foreground: #1b1b1b;
+  --popover: #fefeff;
+  --popover-foreground: #1b1b1b;
+  --primary: #5e6ad2;
+  --primary-hover: #4f5ec4;
+  --primary-foreground: #fefeff;
+  --secondary: #eeeeef;
+  --secondary-foreground: #2f2f31;
+  --muted: #f0f0f1;
+  --muted-foreground: #5b5c5e;
+  --accent: #e9e9ea;
+  --accent-foreground: #1b1b1b;
+  --nav-active: #e2e2e4;
+  --destructive: #c31930;
+  --border: #e5e5e7;
+  --input: #dcdcdf;
+  --ring: #6d78d5;
+  --shelf: #efeff0;
+  --ok: #26a544;
+  --shadow-card: 0px 3px 6px -2px rgba(0, 0, 0, 0.02), 0px 1px 1px rgba(0, 0, 0, 0.04);
+  --shadow-popover:
+    0 6px 18px rgba(0, 0, 0, 0.04), 0 3px 9px rgba(0, 0, 0, 0.05), 0 1px 1px rgba(0, 0, 0, 0.04);
+  --shadow-dialog:
+    0 9px 48px rgba(0, 0, 0, 0.08), 0 6px 24px rgba(0, 0, 0, 0.1), 0 1px 1px rgba(0, 0, 0, 0.04);
 }

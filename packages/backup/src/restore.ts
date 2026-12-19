@@ -22,9 +22,13 @@ const fileAllowed = (name: string) =>
   name === 'manifest.json' ||
   name === 'agent.db' ||
   name.startsWith('extensions/') ||
-  name.startsWith('docs/images/')
+  name.startsWith('docs/images/') ||
+  name.startsWith('docs/files/')
 const directoryAllowed = (relative: string) =>
-  relative === 'extensions' || relative.startsWith('extensions/') || relative === 'docs/images'
+  relative === 'extensions' ||
+  relative.startsWith('extensions/') ||
+  relative === 'docs/images' ||
+  relative === 'docs/files'
 const extract = Effect.fn('Backup.extract')(function* (
   directory: string,
   file: string,
@@ -99,7 +103,9 @@ const replace = Effect.fn('Backup.replace')(function* (
     )
   })
   const images = yield* fs.exists(path.join(temp, 'docs/images'))
-  yield* swap('extensions', images ? swap('docs/images', install) : install)
+  const files = yield* fs.exists(path.join(temp, 'docs/files'))
+  const withFiles = files ? swap('docs/files', install) : install
+  yield* swap('extensions', images ? swap('docs/images', withFiles) : withFiles)
 }, Effect.uninterruptible)
 export const restore = Effect.fn('Backup.restore')(function* (
   directory: string,

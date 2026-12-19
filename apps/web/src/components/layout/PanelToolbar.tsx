@@ -19,7 +19,7 @@ export function PanelToolbar({ children }: PanelToolbarProps) {
 
 export function PanelNavigation({ children }: PanelToolbarProps) {
   return (
-    <header className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2">
+    <header className="@container/bar flex min-h-[44px] shrink-0 flex-wrap items-center gap-2 border-b border-border/80 px-4 py-1.5 md:px-6">
       {children}
     </header>
   )
@@ -57,7 +57,7 @@ interface ToolbarFilterProps {
 export function ToolbarFilter({ label, value, onChange, active, children }: ToolbarFilterProps) {
   const filters = (
     <>
-      <div className="relative min-w-0 @xl/bar:w-42">
+      <div className="relative min-w-0 @md/bar:w-48">
         <Search
           aria-hidden="true"
           className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -68,7 +68,7 @@ export function ToolbarFilter({ label, value, onChange, active, children }: Tool
           placeholder={label}
           value={value}
           onChange={event => onChange(event.target.value)}
-          className="rounded-lg bg-background pl-8 select-text md:h-7 md:text-[13px]"
+          className="rounded-[7px] bg-card pl-8 select-text md:h-7 md:text-[13px]"
         />
       </div>
       {children}
@@ -76,7 +76,7 @@ export function ToolbarFilter({ label, value, onChange, active, children }: Tool
   )
   return (
     <>
-      <div className="mr-1 hidden min-w-0 items-center gap-2 @xl/bar:flex">{filters}</div>
+      <div className="hidden min-w-0 items-center gap-1.5 @md/bar:flex">{filters}</div>
       <Popover.Root>
         <Popover.Trigger
           render={
@@ -84,7 +84,7 @@ export function ToolbarFilter({ label, value, onChange, active, children }: Tool
               variant={active || value.trim() ? 'outline' : 'ghost'}
               size="icon-sm"
               aria-label={label}
-              className="@xl/bar:hidden"
+              className="@md/bar:hidden"
             >
               {children ? <ListFilter /> : <Search />}
             </Button>
@@ -94,7 +94,7 @@ export function ToolbarFilter({ label, value, onChange, active, children }: Tool
           <Popover.Positioner align="end" sideOffset={6} className="z-50">
             <Popover.Popup
               aria-label={label}
-              className="grid w-64 max-w-(--available-width) gap-2 rounded-xl bg-popover p-3 shadow-lg ring-1 ring-foreground/10 outline-none"
+              className="grid w-64 max-w-(--available-width) gap-2 rounded-[10px] border border-border bg-popover p-2.5 shadow-[var(--shadow-popover)] outline-none"
             >
               {filters}
             </Popover.Popup>

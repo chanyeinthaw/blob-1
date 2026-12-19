@@ -1,0 +1,257 @@
+import { useAtomRefresh, useAtomValue } from '@effect/atom-react'
+import { Link, useRouterState, type LinkProps } from '@tanstack/react-router'
+import { AsyncResult } from 'effect/reactivity'
+import { Inbox, MessageSquare, Settings, type LucideIcon } from 'lucide-react'
+import { type ReactNode, useState } from 'react'
+
+import { BlobTile } from '~/components/BlobMark'
+import { PageError, focusRingClassName } from '~/components/layout/Page'
+import { SignOut } from '~/components/layout/Shell'
+import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
+import { inboxPageAtom } from '~/features/inbox/inboxState'
+import { ModelsPage } from '~/features/models/ModelsPage'
+import { modelsPageAtom } from '~/features/models/modelsState'
+import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
+import { cn } from '~/lib/utils'
+
+interface AppLayoutProps {
+  readonly children: ReactNode
+}
+
+/** Root authenticated layout with first-run model setup, desktop left icon rail, and mobile bottom nav. */
+export function AppLayout(props: AppLayoutProps) {
+  const result = useAtomValue(modelsPageAtom)
+  const retry = useAtomRefresh(modelsPageAtom)
+  useChangeRefresh('models', retry)
+  return matchCached(result, {
+    onInitial: () => <div className="m-auto text-muted-foreground">Connecting…</div>,
+    onFailure: f => (
+      <div className="m-auto">
+        <PageError cause={f.cause} onRetry={retry} />
+      </div>
+    ),
+    onSuccess: ({ models }) => <ReadyApp needsSetup={!models.main}>{props.children}</ReadyApp>,
+  })
+}
+
+interface SetupProps {
+  readonly onFinish: () => void
+}
+
+function Setup({ onFinish }: SetupProps) {
+  return (
+    <div className="pointer-events-none absolute inset-0 grid place-items-center px-3 py-6">
+      <div className="pointer-events-auto flex max-h-[calc(100dvh-48px)] w-full max-w-[680px] flex-col gap-3">
+        <div className="flex shrink-0 items-center gap-2">
+          <BlobTile className="size-8 rounded-full" />
+          <div className="float-bar rounded-2xl rounded-bl-sm px-4 py-3">
+            Which models should I use?
+          </div>
+        </div>
+        <div className="panel-card flex min-h-0 flex-col overflow-hidden rounded-[24px] bg-background">
+          <ModelsPage onFinish={onFinish} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+interface ReadyAppProps {
+  readonly needsSetup: boolean
+  readonly children: ReactNode
+}
+
+function ReadyApp({ needsSetup, children }: ReadyAppProps) {
+  const [setup, setSetup] = useState(needsSetup)
+  const inboxResult = useAtomValue(inboxPageAtom)
+  const refreshInbox = useAtomRefresh(inboxPageAtom)
+  useChangeRefresh('inbox', refreshInbox)
+  const unreadCount = AsyncResult.isSuccess(inboxResult) ? inboxResult.value.unreadCount : 0
+
+  if (setup) {
+    return (
+      <main className="relative size-full bg-shelf">
+        <div className="absolute top-3 right-3">
+          <SignOut />
+        </div>
+        <Setup onFinish={() => setSetup(false)} />
+      </main>
+    )
+  }
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background md:flex-row md:bg-shelf">
+      <IconRail unreadCount={unreadCount} />
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</main>
+      <BottomNav unreadCount={unreadCount} />
+    </div>
+  )
+}
+
+interface NavItem {
+  readonly to: NonNullable<LinkProps['to']>
+  readonly label: string
+  readonly icon: LucideIcon
+  readonly match: (pathname: string) => boolean
+  readonly badge?: number
+}
+
+function useNavItems(unreadCount: number): ReadonlyArray<NavItem> {
+  return [
+    {
+      to: '/',
+      label: 'Chat',
+      icon: MessageSquare,
+      match: pathname => pathname === '/',
+    },
+    {
+      to: '/inbox',
+      label: 'Inbox',
+      icon: Inbox,
+      match: pathname => pathname === '/inbox' || pathname.startsWith('/inbox/'),
+      badge: unreadCount,
+    },
+    {
+      to: '/settings',
+      label: 'Settings',
+      icon: Settings,
+      match: pathname => pathname === '/settings' || pathname.startsWith('/settings/'),
+    },
+  ]
+}
+
+interface NavProps {
+  readonly unreadCount: number
+}
+
+function IconRail({ unreadCount }: NavProps) {
+  const pathname = useRouterState({ select: state => state.location.pathname })
+  const items = useNavItems(unreadCount)
+  const primary = items.filter(item => item.to !== '/settings')
+  const settings = items.find(item => item.to === '/settings')
+
+  return (
+    <nav
+      aria-label="Primary"
+      className="hidden w-12 shrink-0 flex-col items-center bg-shelf pt-3.5 pb-2.5 md:flex"
+    >
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Link
+              to="/"
+              aria-label="Blob-1"
+              className={cn(
+                'grid size-8 place-items-center rounded-[8px] transition-colors hover:bg-accent',
+                focusRingClassName,
+              )}
+            >
+              <BlobTile />
+            </Link>
+          }
+        />
+        <TooltipContent side="right" sideOffset={8}>
+          Blob-1
+        </TooltipContent>
+      </Tooltip>
+
+      <div className="mt-3 flex flex-col items-center gap-1.5">
+        {primary.map(item => (
+          <RailItem key={item.to} item={item} active={item.match(pathname)} />
+        ))}
+      </div>
+
+      <div className="mt-auto flex flex-col items-center gap-1.5">
+        {settings && <RailItem item={settings} active={settings.match(pathname)} />}
+        <SignOut />
+      </div>
+    </nav>
+  )
+}
+
+interface RailItemProps {
+  readonly item: NavItem
+  readonly active: boolean
+}
+
+function RailItem({ item, active }: RailItemProps) {
+  const Icon = item.icon
+  const unread = item.badge ?? 0
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Link
+            to={item.to}
+            aria-label={unread > 0 ? `${item.label} (${unread})` : item.label}
+            aria-current={active ? 'page' : undefined}
+            className={cn(
+              'relative grid size-8 place-items-center rounded-[8px] transition-colors',
+              focusRingClassName,
+              active
+                ? 'bg-nav-active text-foreground'
+                : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+            )}
+          >
+            <Icon className="size-3.5" strokeWidth={active ? 2 : 1.75} />
+            {unread > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute top-0.5 right-0.5 flex min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-[14px] text-primary-foreground tabular-nums"
+              >
+                {unread > 99 ? '99+' : unread}
+              </span>
+            )}
+          </Link>
+        }
+      />
+      <TooltipContent side="right" sideOffset={8}>
+        {unread > 0 ? `${item.label} · ${unread}` : item.label}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+function BottomNav({ unreadCount }: NavProps) {
+  const pathname = useRouterState({ select: state => state.location.pathname })
+  const items = useNavItems(unreadCount)
+
+  return (
+    <nav
+      aria-label="Primary"
+      className="flex shrink-0 items-center justify-around border-t bg-card px-2 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] md:hidden"
+    >
+      {items.map(item => {
+        const Icon = item.icon
+        const active = item.match(pathname)
+        const unread = item.badge ?? 0
+        return (
+          <Link
+            key={item.to}
+            to={item.to}
+            aria-current={active ? 'page' : undefined}
+            className={cn(
+              'relative flex min-w-16 flex-col items-center gap-0.5 rounded-[8px] px-3 py-1.5 text-[11px] font-medium transition-colors',
+              focusRingClassName,
+              active ? 'text-foreground' : 'text-muted-foreground',
+            )}
+          >
+            <span className="relative">
+              <Icon className="size-4" strokeWidth={active ? 2 : 1.75} />
+              {unread > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-1 -right-2 flex min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-[14px] text-primary-foreground tabular-nums"
+                >
+                  {unread > 99 ? '99+' : unread}
+                </span>
+              )}
+            </span>
+            <span>{item.label}</span>
+          </Link>
+        )
+      })}
+    </nav>
+  )
+}

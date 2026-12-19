@@ -2,7 +2,7 @@ import { MessengerRegistry, type Input } from '@blob-1/messenger'
 import { Memory } from '@blob-1/memory'
 import { maxChatImages } from '@blob-1/contracts'
 import { loadImages, acceptsImages } from '@blob-1/messenger/images'
-import { workspaceTool, messageSummary } from '@blob-1/workspace'
+import { messageSummary } from '@blob-1/workspace'
 import { DateTime, Effect, Fiber, Predicate, Queue, Schedule, Schema, Stream } from 'effect'
 import { pendingEvents, consumeEvent, type EventRow } from '@blob-1/storage/events'
 import { Prompt } from 'effect/ai'
@@ -94,7 +94,7 @@ const controls = Effect.fn('Chat.controls')(function* () {
     jobs: () => json([...job.running]),
     stop_job: (p: Schema.JsonObject) => job.stop(str(p, 'id')),
     send: (p: Schema.JsonObject) => registry.send(p),
-    workspace: workspaceTool,
+    notify: (p: Schema.JsonObject) => registry.notify(p),
     pin,
     models: () => models.pipe(Effect.flatMap(json)),
     skill: (p: Schema.JsonObject) => readChatSkill(str(p, 'name'), num(p, 'offset', 1)),

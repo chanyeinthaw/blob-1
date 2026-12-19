@@ -27,18 +27,27 @@ export const notifyHome = (
   message: number,
   text: string,
   mention: readonly string[],
-) =>
-  Effect.forEach(
+  files: readonly { readonly name: string; readonly data_base64: string }[] = [],
+) => {
+  const base = {
+    type: 'home.message',
+    message_id: message,
+    text,
+    mention: [...mention],
+  }
+  const frame = files.length ? { ...base, files: files.map(file => ({ ...file })) } : base
+  return Effect.forEach(
     [...peers.values()].filter(peer => peer.home),
     peer =>
-      peer.send({ type: 'home.message', message_id: message, text, mention: [...mention] }).pipe(
-        Effect.timeout('2 seconds'),
+      peer.send(frame).pipe(
+        Effect.timeout(files.length ? '10 seconds' : '2 seconds'),
         Effect.catch(() =>
           Effect.logWarning('Home notification failed for ' + peer.id + ' (m' + message + ')'),
         ),
       ),
     { concurrency: 'unbounded', discard: true },
   )
+}
 
 export const call = Effect.fn('Extension.call')(function* (
   peer: Peer,

@@ -7,7 +7,7 @@ import { messengerLookup } from './lookup.ts'
 import { webMessenger } from './webMessenger.ts'
 import { extensionMessenger } from './extensionMessenger.ts'
 import { resolveTarget, receiveMessage, type Target, type Input } from './routing.ts'
-import { sendMessage } from './web.ts'
+import { notifyMessage } from './web.ts'
 
 export type Transport = (frame: Schema.JsonObject) => Effect.Effect<Schema.Json, Problem>
 export interface SendContext {
@@ -32,10 +32,10 @@ export interface Messenger {
 }
 const registration = Schema.decodeUnknownEffect(MessengerRegistration)
 export const makeRegistry = Effect.fn('MessengerRegistry.make')(function* (
-  notifyHome: Parameters<typeof sendMessage>[1],
+  notifyHome: Parameters<typeof notifyMessage>[1],
 ) {
   const inbox = yield* Queue.unbounded<Input>()
-  const web = yield* webMessenger(notifyHome)
+  const web = yield* webMessenger()
   const connect = yield* extensionMessenger
   const peers = new Map<string, Messenger>([['web', web]])
   const answered = new Set<string>()
@@ -86,9 +86,10 @@ export const makeRegistry = Effect.fn('MessengerRegistry.make')(function* (
     return { replyKey, first, thread }
   }
   const send = Effect.fn('MessengerRegistry.send')(function* (p: Schema.JsonObject) {
+    if (p.to === 'home' && p.reply === undefined)
+      return yield* problem('Use notify to send Inbox notifications')
     if (Array.from(str(p, 'text')).length > 300)
       return yield* problem('Text exceeds 300 characters. Shorten the reply.')
-    if (p.to === 'home' && p.reply === undefined) return yield* sendMessage(p, notifyHome)
     const target = yield* resolveTarget(p)
     const messenger = peers.get(target.messenger)
     if (!messenger) return yield* problem('Messenger unavailable: ' + target.messenger)
@@ -99,6 +100,9 @@ export const makeRegistry = Effect.fn('MessengerRegistry.make')(function* (
       if (thread) moved.add(replyKey)
     }
     return out
+  })
+  const notify = Effect.fn('MessengerRegistry.notify')(function* (p: Schema.JsonObject) {
+    return yield* notifyMessage(p, notifyHome)
   })
   const typing = Effect.fn('MessengerRegistry.typing')(function* (to: number) {
     const db = yield* MessengerStore
@@ -114,11 +118,15 @@ export const makeRegistry = Effect.fn('MessengerRegistry.make')(function* (
     answered.clear()
   })
   const lookup = messengerLookup(peers)
-  const bind = Effect.provideService(MessengerStore, yield* MessengerStore)
+  const services = yield* Effect.context<
+    Effect.Services<ReturnType<typeof notifyMessage>> | MessengerStore
+  >()
+  const bind = Effect.provideContext(services)
   return {
     inbox,
     disconnect,
     send: (p: Schema.JsonObject) => bind(send(p)),
+    notify: (p: Schema.JsonObject) => bind(notify(p)),
     typing: (to: number) => bind(typing(to)),
     endTurn,
     lookup: (...args: Parameters<typeof lookup>) => bind(lookup(...args)),

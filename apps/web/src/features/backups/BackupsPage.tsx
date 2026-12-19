@@ -98,7 +98,7 @@ function BackupsContent() {
         {({ value, states }) => (
           <div className="flex flex-col gap-8">
             <Section title="Local Snapshot">
-              <div className="rounded-2xl border border-border bg-card px-4 py-3 shadow-xs">
+              <div className="rounded-[10px] border border-border bg-card px-4 py-3 shadow-[var(--shadow-card)]">
                 <Button
                   type="button"
                   variant="outline"
@@ -113,7 +113,7 @@ function BackupsContent() {
             </Section>
 
             <Section title="S3 Scheduled Backups">
-              <div className="rounded-2xl border border-border bg-card px-4 py-3 shadow-xs">
+              <div className="rounded-[10px] border border-border bg-card px-4 py-3 shadow-[var(--shadow-card)]">
                 <S3BackupForm
                   key={`${value.s3SaveSeq}:${JSON.stringify(value.data.config)}`}
                   data={value.data}
@@ -483,7 +483,7 @@ function RekeySection(props: RekeySectionProps) {
   return (
     <Section title="Rotate Encryption Key">
       <form
-        className="flex flex-col gap-1 rounded-2xl border border-border bg-card px-4 py-3 shadow-xs"
+        className="flex flex-col gap-1 rounded-[10px] border border-border bg-card px-4 py-3 shadow-[var(--shadow-card)]"
         onSubmit={handleRekey}
       >
         <FieldRow id="rekey-current" label="Current key">
@@ -539,7 +539,7 @@ function PasswordSection(props: PasswordSectionProps) {
   return (
     <Section title="Dashboard Password">
       <form
-        className="flex flex-col gap-1 rounded-2xl border border-border bg-card px-4 py-3 shadow-xs"
+        className="flex flex-col gap-1 rounded-[10px] border border-border bg-card px-4 py-3 shadow-[var(--shadow-card)]"
         onSubmit={handlePasswordChange}
       >
         <FieldRow id="pw-current" label="Current password">

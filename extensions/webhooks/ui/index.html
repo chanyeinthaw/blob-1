@@ -1,167 +1,271 @@
 <!doctype html>
 <html lang="en">
-  <meta charset="utf-8" />
-  <title>Webhooks</title>
-  <style>
-    .list > li {
-      flex-wrap: wrap;
-    }
-    .hook {
-      flex: 1;
-      min-width: 160px;
-    }
-    .hook strong {
-      display: block;
-      font-weight: 500;
-    }
-    .hook .muted {
-      font-size: 12px;
-    }
-    .url {
-      flex-basis: 100%;
-    }
-    .actions {
-      display: flex;
-      gap: 4px;
-    }
-    #create {
-      margin-bottom: 16px;
-    }
-  </style>
-  <div class="toolbar">
-    <button id="refresh" class="ghost icon sm" aria-label="Refresh webhooks">
-      <svg
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      >
-        <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-        <path d="M21 3v5h-5" />
-        <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-        <path d="M8 16H3v5" />
-      </svg>
-    </button>
-  </div>
-  <div class="page">
-    <form id="create" class="row">
-      <input
-        name="name"
-        aria-label="Webhook name"
-        placeholder="Webhook name"
-        required
-        maxlength="100"
-      />
-      <button class="primary">Create</button>
-    </form>
-    <p id="error" class="error" role="alert"></p>
-    <ul id="hooks" class="list"></ul>
-    <p id="empty" class="empty" hidden>No webhooks</p>
-  </div>
-  <script>
-    const $ = id => document.getElementById(id)
-    const invoke = args => window.blob1.functions.call('webhooks', 'manage', args)
-    const svg = paths =>
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
-      paths +
-      '</svg>'
-    const icons = {
-      link: svg(
-        '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
-      ),
-      trash: svg(
-        '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
-      ),
-    }
-    function button(label, className, handler, icon) {
-      const b = document.createElement('button')
-      b.type = 'button'
-      b.className = className
-      if (icon) {
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Webhooks</title>
+    <style>
+      .hooks-grid {
+        grid-template-columns: minmax(0, 1fr) 160px 48px 96px;
+        gap: 0 12px;
+      }
+      @media (max-width: 639px) {
+        .table-head.hooks-grid {
+          display: none;
+        }
+        .table-list > li.hooks-grid {
+          grid-template-columns: minmax(0, 1fr) auto auto;
+          gap: 6px 10px;
+        }
+        .hook-status {
+          grid-column: 1 / -1;
+        }
+      }
+      .hook-name {
+        overflow: hidden;
+        color: var(--foreground);
+        font-size: 13px;
+        font-weight: 500;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .hook-status {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        color: var(--muted-foreground);
+        font-size: 12px;
+      }
+      .hook-status span:last-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .hook-toggle {
+        display: flex;
+        justify-content: flex-end;
+      }
+      .hook-actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 2px;
+      }
+      .hook-url-wrap {
+        grid-column: 1 / -1;
+        margin-top: 6px;
+      }
+      .hook-url {
+        height: 28px;
+        background: var(--background);
+        font-size: 12px;
+      }
+      #error {
+        margin-bottom: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="toolbar">
+      <h1 class="toolbar-title">Webhooks</h1>
+      <button id="refresh" class="ghost icon sm" type="button" aria-label="Refresh webhooks">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+          <path d="M21 3v5h-5" />
+          <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+          <path d="M8 16H3v5" />
+        </svg>
+      </button>
+      <button id="open-create" class="primary" type="button">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M5 12h14" />
+          <path d="M12 5v14" />
+        </svg>
+        Add webhook
+      </button>
+    </header>
+
+    <main class="page full">
+      <p id="error" class="error" role="alert"></p>
+      <div id="table-wrap" hidden>
+        <div class="table-head hooks-grid">
+          <span>Webhook</span>
+          <span>Status</span>
+          <span style="text-align: right">On</span>
+          <span></span>
+        </div>
+        <ul id="hooks" class="table-list"></ul>
+      </div>
+      <p id="empty" class="empty" hidden>No webhooks yet.</p>
+    </main>
+
+    <dialog id="create-dialog" aria-labelledby="create-title">
+      <h2 id="create-title" class="dialog-title">Add webhook</h2>
+      <form id="create">
+        <input
+          id="create-name"
+          name="name"
+          aria-label="Webhook name"
+          placeholder="github-deploys"
+          required
+          maxlength="100"
+        />
+        <div class="dialog-footer">
+          <button id="cancel-create" class="ghost" type="button">Cancel</button>
+          <button class="primary" type="submit">Create</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script>
+      const $ = id => document.getElementById(id)
+      const invoke = args => window.blob1.functions.call('webhooks', 'manage', args)
+      const svg = paths =>
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' +
+        paths +
+        '</svg>'
+      const icons = {
+        copy: svg(
+          '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+        ),
+        check: svg('<path d="M20 6 9 17l-5-5"/>'),
+        link: svg(
+          '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+        ),
+        trash: svg(
+          '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+        ),
+      }
+      function iconButton(label, icon, handler, extraClass = '') {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.className = ('ghost icon sm ' + extraClass).trim()
         b.innerHTML = icons[icon]
         b.setAttribute('aria-label', label)
-      } else b.textContent = label
-      b.onclick = handler
-      return b
-    }
-    function row(hook) {
-      const li = document.createElement('li')
-      const info = document.createElement('div')
-      info.className = 'hook'
-      const name = document.createElement('strong')
-      name.textContent = hook.name
-      const status = document.createElement('span')
-      status.className = 'muted'
-      status.textContent = hook.expires
-        ? 'Expires ' + new Date(hook.expires).toLocaleString()
-        : hook.enabled
-          ? 'Enabled'
-          : 'Disabled'
-      info.append(name, status)
+        b.onclick = handler
+        return b
+      }
+      function row(hook) {
+        const li = document.createElement('li')
+        li.className = 'hooks-grid'
 
-      const url = document.createElement('input')
-      url.className = 'url mono'
-      url.readOnly = true
-      url.value = hook.url
-      url.hidden = true
-      url.setAttribute('aria-label', hook.name + ' URL')
-      url.onclick = () => url.select()
+        const name = document.createElement('span')
+        name.className = 'hook-name'
+        name.textContent = hook.name
 
-      const show = button(
-        'Show URL',
-        'ghost icon sm',
-        () => {
-          url.hidden = !url.hidden
-          show.setAttribute('aria-pressed', String(!url.hidden))
-          if (!url.hidden) url.select()
-        },
-        'link',
-      )
-      show.setAttribute('aria-pressed', 'false')
-      const toggle = button(hook.enabled ? 'Disable' : 'Enable', 'sm', () =>
-        run({ action: hook.enabled ? 'disable' : 'enable', id: hook.id }),
-      )
-      const remove = button(
-        'Remove ' + hook.name,
-        'ghost icon sm',
-        () => {
+        const status = document.createElement('div')
+        status.className = 'hook-status'
+        const dot = document.createElement('span')
+        dot.className = 'dot ' + (hook.enabled ? 'ok' : '')
+        const statusLabel = document.createElement('span')
+        statusLabel.textContent = hook.expires
+          ? 'Expires ' + new Date(hook.expires).toLocaleDateString()
+          : hook.enabled
+            ? 'Enabled'
+            : 'Disabled'
+        status.append(dot, statusLabel)
+
+        const toggleWrap = document.createElement('div')
+        toggleWrap.className = 'hook-toggle'
+        const toggle = document.createElement('button')
+        toggle.type = 'button'
+        toggle.className = 'switch'
+        toggle.setAttribute('role', 'switch')
+        toggle.setAttribute('aria-checked', String(hook.enabled))
+        toggle.setAttribute('aria-label', (hook.enabled ? 'Disable ' : 'Enable ') + hook.name)
+        toggle.onclick = () => run({ action: hook.enabled ? 'disable' : 'enable', id: hook.id })
+        toggleWrap.append(toggle)
+
+        const urlWrap = document.createElement('div')
+        urlWrap.className = 'hook-url-wrap'
+        urlWrap.hidden = true
+        const url = document.createElement('input')
+        url.className = 'hook-url mono'
+        url.readOnly = true
+        url.value = hook.url
+        url.setAttribute('aria-label', hook.name + ' URL')
+        url.onclick = () => url.select()
+        urlWrap.append(url)
+
+        const copy = iconButton('Copy URL', 'copy', () => {
+          navigator.clipboard?.writeText(hook.url).catch(() => {})
+          copy.innerHTML = icons.check
+          setTimeout(() => {
+            copy.innerHTML = icons.copy
+          }, 1200)
+        })
+        const show = iconButton('Show URL', 'link', () => {
+          urlWrap.hidden = !urlWrap.hidden
+          show.setAttribute('aria-pressed', String(!urlWrap.hidden))
+          if (!urlWrap.hidden) url.select()
+        })
+        show.setAttribute('aria-pressed', 'false')
+
+        const remove = iconButton('Remove ' + hook.name, 'trash', () => {
           if (remove.classList.contains('destructive')) run({ action: 'remove', id: hook.id })
           else {
             remove.className = 'destructive sm'
             remove.textContent = 'Confirm'
           }
-        },
-        'trash',
-      )
-      remove.onblur = () => {
-        remove.className = 'ghost icon sm'
-        remove.innerHTML = icons.trash
+        })
+        remove.onblur = () => {
+          remove.className = 'ghost icon sm'
+          remove.innerHTML = icons.trash
+        }
+
+        const actions = document.createElement('div')
+        actions.className = 'hook-actions'
+        actions.append(copy, show, remove)
+
+        li.append(name, status, toggleWrap, actions, urlWrap)
+        return li
       }
-      const actions = document.createElement('div')
-      actions.className = 'actions'
-      actions.append(show, toggle, remove)
-      li.append(info, actions, url)
-      return li
-    }
-    async function run(change) {
-      try {
-        $('error').textContent = ''
-        if (change) await invoke(change)
-        const hooks = await invoke({ action: 'list' })
-        $('hooks').replaceChildren(...hooks.map(row))
-        $('empty').hidden = hooks.length > 0
-        if (change?.action === 'create') $('create').reset()
-      } catch (e) {
-        $('error').textContent = e.message
+      async function run(change) {
+        try {
+          $('error').textContent = ''
+          if (change) await invoke(change)
+          const hooks = await invoke({ action: 'list' })
+          $('hooks').replaceChildren(...hooks.map(row))
+          $('table-wrap').hidden = hooks.length === 0
+          $('empty').hidden = hooks.length > 0
+          if (change?.action === 'create') {
+            $('create').reset()
+            $('create-dialog').close()
+          }
+        } catch (e) {
+          $('error').textContent = e.message
+        }
       }
-    }
-    $('create').onsubmit = e => {
-      e.preventDefault()
-      run({ action: 'create', name: e.target.elements.name.value })
-    }
-    $('refresh').onclick = () => run()
-    run()
-  </script>
+      $('open-create').onclick = () => {
+        $('create').reset()
+        $('create-dialog').showModal()
+        $('create-name').focus()
+      }
+      $('cancel-create').onclick = () => $('create-dialog').close()
+      $('create-dialog').onclick = e => {
+        if (e.target === $('create-dialog')) $('create-dialog').close()
+      }
+      $('create').onsubmit = e => {
+        e.preventDefault()
+        run({ action: 'create', name: e.target.elements.name.value })
+      }
+      $('refresh').onclick = () => run()
+      run()
+    </script>
+  </body>
 </html>

@@ -1,17 +1,17 @@
 import { request } from '@blob-1/client/api'
-import { MiniAppCall, type MiniAppSurface } from '@blob-1/contracts'
-import { useAtomSubscribe, useAtomSuspense, useAtomRefresh, useAtomValue } from '@effect/atom-react'
+import { MiniAppCall } from '@blob-1/contracts'
+import { useAtomRefresh, useAtomSubscribe, useAtomSuspense, useAtomValue } from '@effect/atom-react'
 import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?inline'
 import mono from '@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?inline'
-import theme from '~/theme.css?raw'
-import kit from './miniAppKit.css?raw'
 import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
 import { useEffect, useMemo, useRef, useState } from 'react'
+
 import { PageError } from '~/components/layout/Page'
 import { AppRuntime, changeCountAtom } from '~/lib/runtime'
 import { matchCached } from '~/lib/useBackgroundRefresh'
-import { useWorkspace } from './workspaceState'
+import theme from '~/theme.css?raw'
+import kit from './miniAppKit.css?raw'
 import sdk from './miniAppSdk.js?raw'
 
 const isObject = Schema.is(Schema.JsonObject)
@@ -33,22 +33,30 @@ const frameStyles = `<style>
 @layer blob1 { ${theme}
 ${kit} }
 </style>`
-function documentSource(html: string, ui: MiniAppSurface) {
-  const params = JSON.stringify(ui.params ?? {}).replaceAll('<', '\\u003c')
-  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">${frameStyles}<script>window.blob1Params=${params};
+
+function documentSource(html: string) {
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">${frameStyles}<script>window.blob1Params={};
 ${sdk}</script>${html}`
 }
+
 interface MiniAppProps {
-  readonly ui: MiniAppSurface
-  readonly panelId: string
+  readonly id: string
+  readonly title: string
+  readonly onTitle?: ((title: string) => void) | undefined
 }
+
 interface FrameProps extends MiniAppProps {
   readonly html: string
 }
-function AppFrame({ ui, panelId, html }: FrameProps) {
+
+function AppFrame({ id, title, onTitle, html }: FrameProps) {
   const runtime = useAtomSuspense(AppRuntime)
-  const { apply } = useWorkspace()
   const port = useRef<MessagePort | null>(null)
+  const onTitleRef = useRef(onTitle)
+  useEffect(() => {
+    onTitleRef.current = onTitle
+  }, [onTitle])
+
   useEffect(
     () => () => {
       port.current?.close()
@@ -56,14 +64,15 @@ function AppFrame({ ui, panelId, html }: FrameProps) {
     },
     [],
   )
-  useAtomSubscribe(changeCountAtom('app-kv:' + ui.id), count => {
+  useAtomSubscribe(changeCountAtom('app-kv:' + id), count => {
     if (AsyncResult.isSuccess(count) && count.value) port.current?.postMessage({ change: 'kv' })
   })
   useAtomSubscribe(changeCountAtom('functions'), count => {
     if (AsyncResult.isSuccess(count) && count.value)
       port.current?.postMessage({ change: 'functions' })
   })
-  const srcDoc = useMemo(() => documentSource(html, ui), [html, ui])
+  const srcDoc = useMemo(() => documentSource(html), [html])
+
   const connect = (frame: HTMLIFrameElement) => {
     if (!frame.contentWindow) return
     port.current?.close()
@@ -72,27 +81,24 @@ function AppFrame({ ui, panelId, html }: FrameProps) {
     port1.addEventListener('message', (event: MessageEvent<unknown>) => {
       const handle = Effect.gen(function* () {
         const message = yield* decode(event.data)
-        const { id, method, args } = message
+        const { id: callId, method, args } = message
         switch (method) {
           case 'window.title':
-            if (args.title) apply({ action: 'rename', id: panelId, title: args.title })
+            if (args.title) onTitleRef.current?.(args.title)
             break
           case 'window.minimize':
-            apply({ action: 'close', id: panelId })
-            break
           case 'window.close':
-            apply({ action: 'close', id: panelId })
             break
           default: {
             const result = yield* request('extensions.invoke', {
-              id: ui.id,
+              id,
               method,
               args,
             })
-            return { id, result }
+            return { id: callId, result }
           }
         }
-        return { id, result: null }
+        return { id: callId, result: null }
       })
       void Effect.runPromiseWith(runtime.value)(
         handle.pipe(
@@ -109,9 +115,10 @@ function AppFrame({ ui, panelId, html }: FrameProps) {
     port1.start()
     frame.contentWindow.postMessage('blob-1:connect', '*', [port2])
   }
+
   return (
     <iframe
-      title={ui.title ?? ui.id}
+      title={title}
       className="mini-app min-h-0 w-full flex-1 border-0"
       sandbox="allow-scripts allow-forms"
       referrerPolicy="no-referrer"
@@ -120,20 +127,30 @@ function AppFrame({ ui, panelId, html }: FrameProps) {
     />
   )
 }
+
+/** Sandboxed iframe host for an extension Settings UI. */
 export function MiniApp(props: MiniAppProps) {
   const [revision, reload] = useState(0)
-  useAtomSubscribe(changeCountAtom('mini-app:' + props.ui.id), count => {
+  useAtomSubscribe(changeCountAtom('mini-app:' + props.id), count => {
     if (AsyncResult.isSuccess(count) && count.value) reload(n => n + 1)
   })
-  return <Page key={revision} {...props} />
+  return <MiniAppPage key={revision} {...props} />
 }
-function Page({ ui, panelId }: MiniAppProps) {
-  const page = useMemo(() => AppRuntime.atom(request('extensions.page', { id: ui.id })), [ui.id])
+
+function MiniAppPage(props: MiniAppProps) {
+  const page = useMemo(
+    () => AppRuntime.atom(request('extensions.page', { id: props.id })),
+    [props.id],
+  )
   const result = useAtomValue(page)
   const refresh = useAtomRefresh(page)
   return matchCached(result, {
     onInitial: () => <p className="p-5 text-muted-foreground">Loading…</p>,
-    onFailure: f => <PageError cause={f.cause} onRetry={refresh} />,
-    onSuccess: ({ html }) => <AppFrame ui={ui} panelId={panelId} html={html} />,
+    onFailure: f => (
+      <div className="p-5">
+        <PageError cause={f.cause} onRetry={refresh} />
+      </div>
+    ),
+    onSuccess: ({ html }) => <AppFrame {...props} html={html} />,
   })
 }

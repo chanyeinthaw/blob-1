@@ -20,6 +20,7 @@
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -27,16 +28,17 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-nav-active: var(--nav-active);
   --color-destructive: var(--destructive);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-shelf: var(--shelf);
   --color-ok: var(--ok);
-  --radius-sm: calc(var(--radius) - 6px);
-  --radius-md: calc(var(--radius) - 4px);
-  --radius-lg: calc(var(--radius) - 4px);
-  --radius-xl: var(--radius);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 2px);
   --radius-2xl: calc(var(--radius) + 4px);
 }
 
@@ -54,7 +56,7 @@
   }
 
   body {
-    @apply bg-shelf font-sans text-sm text-foreground antialiased;
+    @apply bg-shelf font-sans text-[13px] text-foreground antialiased;
     font-feature-settings: 'cv11', 'ss01';
     overscroll-behavior: none;
   }
@@ -68,7 +70,8 @@
   }
 
   ::selection {
-    @apply bg-primary/15 text-foreground;
+    background: color-mix(in srgb, var(--ring) 25%, transparent);
+    color: var(--foreground);
   }
 }
 
@@ -89,6 +92,11 @@
 
 /* Bot replies in the web chat are Markdown; keep them compact inside a bubble. */
 @layer components {
+  .chat-markdown {
+    color: #2f2f31;
+    font-weight: 450;
+    letter-spacing: -0.0067em;
+  }
   .chat-markdown > * + * {
     margin-top: 0.5rem;
   }
@@ -102,30 +110,35 @@
   }
   .chat-markdown :where(h1, h2, h3, h4) {
     font-weight: 600;
+    color: var(--color-foreground);
   }
   .chat-markdown :where(a) {
+    color: var(--color-primary);
     text-decoration: underline;
     text-underline-offset: 2px;
   }
   .chat-markdown :where(code) {
-    border-radius: 0.375rem;
-    background: var(--color-background);
+    border-radius: 0.35em;
+    border: 0.5px solid var(--color-border);
+    background: var(--color-muted);
     padding: 0.05rem 0.3rem;
     font-family: var(--font-mono);
     font-size: 0.85em;
   }
   .chat-markdown :where(pre) {
     overflow-x: auto;
-    border-radius: 0.75rem;
-    background: var(--color-background);
-    padding: 0.6rem 0.75rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--color-border);
+    background: var(--color-card);
+    padding: 0.65rem 0.85rem;
   }
   .chat-markdown :where(pre code) {
+    border: 0;
     background: none;
     padding: 0;
   }
   .chat-markdown :where(blockquote) {
-    border-left: 2px solid var(--color-border);
+    border-left: 2px solid var(--color-input);
     padding-left: 0.75rem;
     color: var(--color-muted-foreground);
   }
@@ -134,77 +147,41 @@
   }
   .chat-markdown :where(th, td) {
     border: 1px solid var(--color-border);
-    padding: 0.2rem 0.5rem;
+    padding: 0.25rem 0.5rem;
   }
 }
 
-.workspace-shell {
-  background-color: white;
-}
 @media (max-width: 1023px) {
   body {
-    background-color: white;
-  }
-  html[data-app-host],
-  html[data-app-host] body,
-  html[data-app-host] .workspace-shell {
-    background-color: #09090b;
+    background-color: var(--background);
   }
 }
 .auth-page {
-  background-color: #f5f6f9;
-  background-image: radial-gradient(#c6c9d3 1px, transparent 1px);
-  background-size: 24px 24px;
+  background-color: var(--shelf);
 }
-.panel-card,
-.float-bar {
-  box-shadow:
-    0 0 0 1px #14152b12,
-    0 2px 5px #1d214010,
-    0 10px 35px #1d21400c;
+.panel-card {
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
 }
 .float-bar {
-  background: #fff;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+}
+.linear-canvas {
+  background: var(--background);
+}
+@media (min-width: 768px) {
+  .linear-canvas {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow-card);
+  }
 }
 [data-openui-devtools-auto-mount] {
   display: none;
 }
 [data-openui-devtools-root] {
   display: none;
-}
-.workspace-shell {
-  grid-template-rows: minmax(0, 1fr);
-  grid-template-columns: minmax(0, 1fr);
-}
-.workspace-shell.with-tabs {
-  grid-template-columns: clamp(400px, 28%, 520px) minmax(0, 1fr);
-}
-@media (max-width: 1023px) {
-  .workspace-shell.with-tabs {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr);
-  }
-}
-
-.active-workspace-tab::before,
-.active-workspace-tab::after {
-  content: '';
-  position: absolute;
-  pointer-events: none;
-  bottom: -1px;
-  width: 9px;
-  height: 9px;
-  background: radial-gradient(
-    circle at top left,
-    transparent 7.5px,
-    var(--border) 8px 8.5px,
-    white 9px
-  );
-}
-.active-workspace-tab::before {
-  left: -9px;
-}
-.active-workspace-tab::after {
-  right: -9px;
-  transform: scaleX(-1);
 }

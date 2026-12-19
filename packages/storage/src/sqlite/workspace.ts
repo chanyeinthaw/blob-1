@@ -11,21 +11,6 @@ const repository = Effect.gen(function* () {
         content: string
         descriptor: string
       }>`select case when ${include} then content else '' end as content,descriptor from web_surfaces where message_id=${id} and content is not null`,
-    workspace: () => sql<{ state: string }>`select state from live_workspace where id=1`,
-    descriptor: (message: number) =>
-      sql<{
-        descriptor: string
-      }>`select descriptor from web_surfaces where message_id=${message}`,
-    saveWorkspace: (state: string) =>
-      sql`insert or replace into live_workspace(id,state) values(1,${state})`,
-    updateSurface: (content: string, message: number) =>
-      sql`update web_surfaces set content=${content} where message_id=${message}`,
-    chatWindow: (id: string) => sql<{
-      message: number
-      title: string
-    }>`select message_id as message, json_extract(descriptor,'$.title') as title
-    from web_surfaces where content is not null and json_extract(descriptor,'$.component')='OpenUI'
-    and json_extract(descriptor,'$.storage')=${id} order by message_id desc limit 1`,
   }
 })
 export class WorkspaceStore extends Context.Service<

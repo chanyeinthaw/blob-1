@@ -1,10 +1,11 @@
+import { invokeSurface, miniAppOperations, surfaceContent } from '@blob-1/workspace'
 import {
-  invokeSurface,
-  miniAppOperations,
-  surfaceContent,
-  workspaceOperations,
-} from '@blob-1/workspace'
-import { webHistory } from '@blob-1/messenger/web'
+  markAllInboxRead,
+  markInboxRead,
+  webHistory,
+  webInbox,
+  webInboxItem,
+} from '@blob-1/messenger/web'
 import { receiveWebMessage, MessengerRegistry } from '@blob-1/messenger'
 import { rpc } from './http/rpc.ts'
 import { chat } from '@blob-1/harness'
@@ -112,8 +113,6 @@ export const runtime = Effect.gen(function* () {
     rpc('secrets.requestLink', secrets.secretsRequestLink),
     rpc('security.setPassword', secrets.securitySetPassword),
     rpc('security.rekey', secrets.securityRekey),
-    rpc('workspace.get', workspaceOperations.get),
-    rpc('workspace.apply', workspaceOperations.apply),
   ] as const
   const action = Effect.fn('action')(function* (name: string, args: Schema.JsonObject) {
     const match = actions.find(([key]) => key === name)
@@ -148,6 +147,10 @@ export const runtime = Effect.gen(function* () {
         }),
       ),
       rpc('chat.send', p => receiveWebMessage(extension.registry.inbox, p)),
+      rpc('inbox.list', p => webInbox(p.before, p.limit)),
+      rpc('inbox.get', p => webInboxItem(p.id)),
+      rpc('inbox.read', p => markInboxRead(p.id)),
+      rpc('inbox.readAll', () => markAllInboxRead()),
     ] as const,
   }
 })

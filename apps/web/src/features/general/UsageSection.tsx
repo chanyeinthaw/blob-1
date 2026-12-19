@@ -45,7 +45,9 @@ function Stat(props: StatProps) {
   return (
     <div className="min-w-0">
       <div className="text-xs text-muted-foreground">{props.label}</div>
-      <div className="mt-1 text-lg font-semibold tracking-tight tabular-nums">{props.value}</div>
+      <div className="mt-1 text-[18px] font-medium tracking-[-0.01em] tabular-nums">
+        {props.value}
+      </div>
     </div>
   )
 }
@@ -176,14 +178,14 @@ function UsageCardContent(props: UsageCardProps) {
 
 function UsageCard(props: UsageCardProps) {
   return (
-    <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
+    <div className="rounded-[10px] border border-border bg-card p-5 shadow-[var(--shadow-card)]">
       <UsageCardContent days={props.days} />
     </div>
   )
 }
 
 const toggleItemClassName =
-  'h-full rounded-full px-2.5 text-xs text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm'
+  'h-full rounded-[6px] px-2.5 text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-[var(--shadow-card)]'
 
 export function UsageSection() {
   const [days, setDays] = useState<RangeDays>(7)
@@ -200,7 +202,7 @@ export function UsageSection() {
             const next = Number(values[0])
             if (next === 1 || next === 7 || next === 30) setDays(next)
           }}
-          className="h-8 rounded-full bg-muted p-[3px]"
+          className="h-7 rounded-[8px] bg-secondary p-0.5"
         >
           {RANGES.map(range => (
             <ToggleGroupItem

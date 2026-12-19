@@ -51,15 +51,15 @@ function SheetContent({
         data-slot="sheet-content"
         data-side={side}
         className={cn(
-          'fixed z-50 flex flex-col gap-4 bg-popover text-sm text-popover-foreground shadow-lg outline-none duration-200 data-open:animate-in data-closed:animate-out',
+          'fixed z-50 flex flex-col gap-4 bg-popover text-[13px] text-popover-foreground shadow-[var(--shadow-dialog)] outline-none duration-200 data-open:animate-in data-closed:animate-out',
           side === 'right' &&
-            'inset-y-0 right-0 h-full w-3/4 border-l data-open:slide-in-from-right data-closed:slide-out-to-right sm:max-w-sm',
+            'inset-y-0 right-0 h-full w-3/4 border-l border-border data-open:slide-in-from-right data-closed:slide-out-to-right sm:max-w-sm',
           side === 'left' &&
-            'inset-y-0 left-0 h-full w-3/4 border-r data-open:slide-in-from-left data-closed:slide-out-to-left sm:max-w-sm',
+            'inset-y-0 left-0 h-full w-3/4 border-r border-border data-open:slide-in-from-left data-closed:slide-out-to-left sm:max-w-sm',
           side === 'top' &&
-            'inset-x-0 top-0 h-auto border-b data-open:slide-in-from-top data-closed:slide-out-to-top',
+            'inset-x-0 top-0 h-auto border-b border-border data-open:slide-in-from-top data-closed:slide-out-to-top',
           side === 'bottom' &&
-            'inset-x-0 bottom-0 h-auto border-t data-open:slide-in-from-bottom data-closed:slide-out-to-bottom',
+            'inset-x-0 bottom-0 h-auto border-t border-border data-open:slide-in-from-bottom data-closed:slide-out-to-bottom',
           className,
         )}
         {...props}
@@ -68,7 +68,13 @@ function SheetContent({
         {showCloseButton && (
           <SheetPrimitive.Close
             data-slot="sheet-close"
-            render={<Button variant="ghost" className="absolute top-3 right-3" size="icon-sm" />}
+            render={
+              <Button
+                variant="ghost"
+                className="absolute top-3 right-3 rounded-full"
+                size="icon-xs"
+              />
+            }
           >
             <XIcon />
             <span className="sr-only">Close</span>
@@ -103,7 +109,7 @@ function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
   return (
     <SheetPrimitive.Title
       data-slot="sheet-title"
-      className={cn('text-base font-medium text-foreground', className)}
+      className={cn('text-[15px] font-medium tracking-[-0.01em] text-foreground', className)}
       {...props}
     />
   )
@@ -113,7 +119,7 @@ function SheetDescription({ className, ...props }: SheetPrimitive.Description.Pr
   return (
     <SheetPrimitive.Description
       data-slot="sheet-description"
-      className={cn('text-sm text-muted-foreground', className)}
+      className={cn('text-[13px] text-muted-foreground', className)}
       {...props}
     />
   )

@@ -42,7 +42,7 @@ const McpOwner = createPersistentMachineContext('mcp', ({ input }: { readonly in
 const gridClassName = '@2xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_148px_48px_124px]'
 
 const toggleItemClassName =
-  'h-full rounded-full px-3 text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm'
+  'h-full rounded-[6px] px-2.5 text-[12px] font-medium text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-[var(--shadow-card)]'
 
 function mcpDotClass(status: string): string {
   if (status === 'connected') return 'bg-ok'
@@ -107,12 +107,12 @@ export function McpPage() {
   const retry = useAtomRefresh(mcpPageAtom)
   return matchCached(result, {
     onInitial: () => (
-      <Page title="MCP" width="wide">
+      <Page title="MCP" width="full">
         <EmptyLine>Loading…</EmptyLine>
       </Page>
     ),
     onFailure: failure => (
-      <Page title="MCP" width="wide">
+      <Page title="MCP" width="full">
         <PageError cause={failure.cause} onRetry={retry} />
       </Page>
     ),
@@ -137,7 +137,7 @@ function McpContent() {
   return (
     <Page
       title="MCP"
-      width="wide"
+      width="full"
       actions={
         <>
           <ToolbarButton
@@ -145,7 +145,9 @@ function McpContent() {
             icon={RefreshCw}
             onClick={() => send(McpEvents.Reconnect({}))}
           />
-          <ToolbarButton label="Add server" icon={Plus} onClick={() => send(McpEvents.OpenAdd())} />
+          <Button type="button" size="sm" onClick={() => send(McpEvents.OpenAdd())}>
+            <Plus /> Add server
+          </Button>
         </>
       }
     >
@@ -170,7 +172,7 @@ function McpContent() {
                 <div className="@container">
                   <div
                     className={cn(
-                      'hidden h-10 items-center gap-x-3 border-b border-border px-2 text-sm font-medium text-muted-foreground @2xl:grid',
+                      'hidden h-9 items-center gap-x-3 border-b border-border text-[12px] font-medium text-muted-foreground @2xl:grid',
                       gridClassName,
                     )}
                   >
@@ -227,7 +229,7 @@ function McpRow(props: McpRowProps) {
   return (
     <li
       className={cn(
-        'grid grid-cols-1 items-center gap-x-3 gap-y-2 px-2 py-2.5 @2xl:min-h-12 @2xl:py-2',
+        '-mx-2 grid grid-cols-1 items-center gap-x-3 gap-y-2 rounded-[6px] px-2 py-2 @2xl:min-h-11 @2xl:py-1.5',
         gridClassName,
         tableRowHoverClassName,
       )}
@@ -432,7 +434,7 @@ function AddMcpDialog(props: AddMcpDialogProps) {
                 const next = values[0]
                 if (next === 'http' || next === 'stdio') setTransport(next)
               }}
-              className="h-9 rounded-full bg-muted p-[3px] md:h-8"
+              className="h-7 rounded-[8px] bg-secondary p-0.5"
             >
               <ToggleGroupItem value="http" className={toggleItemClassName}>
                 HTTP

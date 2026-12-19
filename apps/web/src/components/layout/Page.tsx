@@ -12,19 +12,19 @@ export const focusRingClassName =
 export const panelClassName = 'flex min-w-0 min-h-0 flex-1 bg-background'
 
 export const scrollClassName =
-  'min-w-0 flex-1 px-5 pb-[max(2.5rem,env(safe-area-inset-bottom))] flex min-h-0 flex-col overflow-y-auto pt-4 md:pb-10 md:px-6'
+  'min-w-0 flex-1 px-5 pb-[max(2.5rem,env(safe-area-inset-bottom))] flex min-h-0 flex-col overflow-y-auto pt-5 md:pb-10 md:px-8'
 
 /** Content column widths: forms by default, `wide` for lists, `full` for dense lists. */
 export type ColumnWidth = 'form' | 'wide' | 'full'
 
 export const columnClassName = {
-  form: 'max-w-[720px]',
-  wide: 'max-w-[1120px]',
+  form: 'max-w-[640px]',
+  wide: 'max-w-[1040px]',
   full: 'max-w-none',
 } satisfies Record<ColumnWidth, string>
 
 /** Shared hover affordance for catalog-table rows, matching `SplitItem`'s hover. */
-export const tableRowHoverClassName = 'transition-colors hover:bg-border/40'
+export const tableRowHoverClassName = 'transition-colors hover:bg-muted/70'
 
 interface PageProps {
   readonly title: string
@@ -37,17 +37,27 @@ export function Page(props: PageProps) {
   const scope = useContext(ToolbarTarget)
   const columnWidth = columnClassName[props.width ?? 'form']
   return (
-    <div className={cn(panelClassName, 'flex-col')}>
+    <div className={cn(panelClassName, 'flex-col bg-transparent')}>
       {scope ? (
         <PanelToolbar>{props.actions}</PanelToolbar>
       ) : (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 pt-5 pb-4">
-          <h1 className="mr-auto text-lg font-semibold tracking-tight">{props.title}</h1>
+        <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 pt-5 pb-3 md:px-8">
+          <h1 className="mr-auto text-[24px] leading-8 font-medium tracking-[-0.01em] text-foreground">
+            {props.title}
+          </h1>
           {props.actions}
         </div>
       )}
-      <div className={cn(scrollClassName, props.actions && 'pt-2')}>
-        <div className={cn('flex w-full flex-col md:flex-1', columnWidth)}>{props.children}</div>
+      <div
+        className={cn(
+          scrollClassName,
+          props.actions && 'pt-3',
+          props.width === 'full' && 'px-4 pt-2 md:px-6',
+        )}
+      >
+        <div className={cn('mx-auto flex w-full flex-col md:flex-1', columnWidth)}>
+          {props.children}
+        </div>
       </div>
     </div>
   )
@@ -64,9 +74,9 @@ interface SectionProps {
 
 export function Section(props: SectionProps) {
   return (
-    <section className={cn('mt-8 first:mt-0', props.className)}>
+    <section className={cn('mt-7 first:mt-0', props.className)}>
       <div className="mb-2.5 flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+        <h2 className="flex items-center gap-1.5 text-[13px] font-medium text-secondary-foreground">
           {props.title}
           {props.titleExtra}
         </h2>
@@ -91,14 +101,14 @@ type FieldRowProps = (
 /** A label beside its control on desktop, above it on mobile. */
 export function FieldRow(props: FieldRowProps) {
   return (
-    <div className="grid gap-1.5 py-2 md:grid-cols-[104px_minmax(0,1fr)] md:items-start md:gap-4 md:py-1.5">
+    <div className="grid gap-1.5 py-2 md:grid-cols-[112px_minmax(0,1fr)] md:items-start md:gap-4 md:py-1.5">
       <div className="flex min-w-0 items-center gap-1.5 md:pt-1.5">
         {props.id !== undefined ? (
-          <label htmlFor={props.id} className="text-sm font-medium text-muted-foreground">
+          <label htmlFor={props.id} className="text-[13px] font-medium text-muted-foreground">
             {props.label}
           </label>
         ) : (
-          <span id={props.labelId} className="text-sm font-medium text-muted-foreground">
+          <span id={props.labelId} className="text-[13px] font-medium text-muted-foreground">
             {props.label}
           </span>
         )}
@@ -116,7 +126,7 @@ interface FieldErrorProps {
 
 export function FieldError(props: FieldErrorProps) {
   return (
-    <p id={props.id} role="alert" className="mt-1.5 px-3.5 text-xs text-destructive">
+    <p id={props.id} role="alert" className="mt-1.5 text-xs text-destructive">
       {props.children}
     </p>
   )
@@ -127,7 +137,7 @@ interface EmptyLineProps {
 }
 
 export function EmptyLine(props: EmptyLineProps) {
-  return <p className="py-2 text-sm text-muted-foreground">{props.children}</p>
+  return <p className="py-2 text-[13px] text-muted-foreground">{props.children}</p>
 }
 
 interface EmptyProps {
@@ -138,7 +148,7 @@ interface EmptyProps {
 export function Empty(props: EmptyProps) {
   return (
     <div className="flex flex-1 items-center justify-center py-12">
-      <p className="text-sm text-muted-foreground">{props.children}</p>
+      <p className="text-[13px] text-muted-foreground">{props.children}</p>
     </div>
   )
 }

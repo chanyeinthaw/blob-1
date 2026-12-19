@@ -9,24 +9,27 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
+import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
-import { Route as SettingsRouteImport } from './routes/settings'
-import { Route as SettingsIndexRouteImport } from './routes/settings.index'
-import { Route as SettingsBackupsRouteImport } from './routes/settings.backups'
-import { Route as SettingsChatRouteImport } from './routes/settings.chat'
-import { Route as SettingsExtensionsRouteImport } from './routes/settings.extensions'
-import { Route as SettingsGeneralRouteImport } from './routes/settings.general'
-import { Route as SettingsMcpRouteImport } from './routes/settings.mcp'
-import { Route as SettingsModelsRouteImport } from './routes/settings.models'
-import { Route as SettingsProvidersRouteImport } from './routes/settings.providers'
-import { Route as SettingsSchedulesRouteImport } from './routes/settings.schedules'
-import { Route as SettingsSecretsRouteImport } from './routes/settings.secrets'
-import { Route as SettingsSkillsRouteImport } from './routes/settings.skills'
+import { Route as AppIndexRouteImport } from './routes/_app.index'
+import { Route as AppInboxRouteImport } from './routes/_app.inbox'
+import { Route as AppSettingsRouteImport } from './routes/_app.settings'
+import { Route as AppInboxIndexRouteImport } from './routes/_app.inbox.index'
+import { Route as AppInboxIdRouteImport } from './routes/_app.inbox.$id'
+import { Route as AppSettingsIndexRouteImport } from './routes/_app.settings.index'
+import { Route as AppSettingsBackupsRouteImport } from './routes/_app.settings.backups'
+import { Route as AppSettingsExtensionsRouteImport } from './routes/_app.settings.extensions'
+import { Route as AppSettingsGeneralRouteImport } from './routes/_app.settings.general'
+import { Route as AppSettingsMcpRouteImport } from './routes/_app.settings.mcp'
+import { Route as AppSettingsModelsRouteImport } from './routes/_app.settings.models'
+import { Route as AppSettingsProvidersRouteImport } from './routes/_app.settings.providers'
+import { Route as AppSettingsSchedulesRouteImport } from './routes/_app.settings.schedules'
+import { Route as AppSettingsSecretsRouteImport } from './routes/_app.settings.secrets'
+import { Route as AppSettingsSkillsRouteImport } from './routes/_app.settings.skills'
+import { Route as AppSettingsExtIdRouteImport } from './routes/_app.settings.ext.$id'
 
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const AppRoute = AppRouteImport.update({
+  id: '/_app',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -34,123 +37,153 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
-const SettingsRoute = SettingsRouteImport.update({
-  id: '/settings',
-  path: '/settings',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SettingsIndexRoute = SettingsIndexRouteImport.update({
+const AppIndexRoute = AppIndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => SettingsRoute,
+  getParentRoute: () => AppRoute,
 } as any)
-const SettingsBackupsRoute = SettingsBackupsRouteImport.update({
+const AppInboxRoute = AppInboxRouteImport.update({
+  id: '/inbox',
+  path: '/inbox',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSettingsRoute = AppSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppInboxIndexRoute = AppInboxIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppInboxRoute,
+} as any)
+const AppInboxIdRoute = AppInboxIdRouteImport.update({
+  id: '/$id',
+  path: '/$id',
+  getParentRoute: () => AppInboxRoute,
+} as any)
+const AppSettingsIndexRoute = AppSettingsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppSettingsRoute,
+} as any)
+const AppSettingsBackupsRoute = AppSettingsBackupsRouteImport.update({
   id: '/backups',
   path: '/backups',
-  getParentRoute: () => SettingsRoute,
+  getParentRoute: () => AppSettingsRoute,
 } as any)
-const SettingsChatRoute = SettingsChatRouteImport.update({
-  id: '/chat',
-  path: '/chat',
-  getParentRoute: () => SettingsRoute,
-} as any)
-const SettingsExtensionsRoute = SettingsExtensionsRouteImport.update({
+const AppSettingsExtensionsRoute = AppSettingsExtensionsRouteImport.update({
   id: '/extensions',
   path: '/extensions',
-  getParentRoute: () => SettingsRoute,
+  getParentRoute: () => AppSettingsRoute,
 } as any)
-const SettingsGeneralRoute = SettingsGeneralRouteImport.update({
+const AppSettingsGeneralRoute = AppSettingsGeneralRouteImport.update({
   id: '/general',
   path: '/general',
-  getParentRoute: () => SettingsRoute,
+  getParentRoute: () => AppSettingsRoute,
 } as any)
-const SettingsMcpRoute = SettingsMcpRouteImport.update({
+const AppSettingsMcpRoute = AppSettingsMcpRouteImport.update({
   id: '/mcp',
   path: '/mcp',
-  getParentRoute: () => SettingsRoute,
+  getParentRoute: () => AppSettingsRoute,
 } as any)
-const SettingsModelsRoute = SettingsModelsRouteImport.update({
+const AppSettingsModelsRoute = AppSettingsModelsRouteImport.update({
   id: '/models',
   path: '/models',
-  getParentRoute: () => SettingsRoute,
+  getParentRoute: () => AppSettingsRoute,
 } as any)
-const SettingsProvidersRoute = SettingsProvidersRouteImport.update({
+const AppSettingsProvidersRoute = AppSettingsProvidersRouteImport.update({
   id: '/providers',
   path: '/providers',
-  getParentRoute: () => SettingsRoute,
+  getParentRoute: () => AppSettingsRoute,
 } as any)
-const SettingsSchedulesRoute = SettingsSchedulesRouteImport.update({
+const AppSettingsSchedulesRoute = AppSettingsSchedulesRouteImport.update({
   id: '/schedules',
   path: '/schedules',
-  getParentRoute: () => SettingsRoute,
+  getParentRoute: () => AppSettingsRoute,
 } as any)
-const SettingsSecretsRoute = SettingsSecretsRouteImport.update({
+const AppSettingsSecretsRoute = AppSettingsSecretsRouteImport.update({
   id: '/secrets',
   path: '/secrets',
-  getParentRoute: () => SettingsRoute,
+  getParentRoute: () => AppSettingsRoute,
 } as any)
-const SettingsSkillsRoute = SettingsSkillsRouteImport.update({
+const AppSettingsSkillsRoute = AppSettingsSkillsRouteImport.update({
   id: '/skills',
   path: '/skills',
-  getParentRoute: () => SettingsRoute,
+  getParentRoute: () => AppSettingsRoute,
+} as any)
+const AppSettingsExtIdRoute = AppSettingsExtIdRouteImport.update({
+  id: '/ext/$id',
+  path: '/ext/$id',
+  getParentRoute: () => AppSettingsRoute,
 } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
+  '/': typeof AppIndexRoute
   '/login': typeof LoginRoute
-  '/settings': typeof SettingsRouteWithChildren
-  '/settings/backups': typeof SettingsBackupsRoute
-  '/settings/chat': typeof SettingsChatRoute
-  '/settings/extensions': typeof SettingsExtensionsRoute
-  '/settings/general': typeof SettingsGeneralRoute
-  '/settings/mcp': typeof SettingsMcpRoute
-  '/settings/models': typeof SettingsModelsRoute
-  '/settings/providers': typeof SettingsProvidersRoute
-  '/settings/schedules': typeof SettingsSchedulesRoute
-  '/settings/secrets': typeof SettingsSecretsRoute
-  '/settings/skills': typeof SettingsSkillsRoute
-  '/settings/': typeof SettingsIndexRoute
+  '/inbox': typeof AppInboxRouteWithChildren
+  '/settings': typeof AppSettingsRouteWithChildren
+  '/inbox/$id': typeof AppInboxIdRoute
+  '/settings/backups': typeof AppSettingsBackupsRoute
+  '/settings/extensions': typeof AppSettingsExtensionsRoute
+  '/settings/general': typeof AppSettingsGeneralRoute
+  '/settings/mcp': typeof AppSettingsMcpRoute
+  '/settings/models': typeof AppSettingsModelsRoute
+  '/settings/providers': typeof AppSettingsProvidersRoute
+  '/settings/schedules': typeof AppSettingsSchedulesRoute
+  '/settings/secrets': typeof AppSettingsSecretsRoute
+  '/settings/skills': typeof AppSettingsSkillsRoute
+  '/inbox/': typeof AppInboxIndexRoute
+  '/settings/': typeof AppSettingsIndexRoute
+  '/settings/ext/$id': typeof AppSettingsExtIdRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
   '/login': typeof LoginRoute
-  '/settings/backups': typeof SettingsBackupsRoute
-  '/settings/chat': typeof SettingsChatRoute
-  '/settings/extensions': typeof SettingsExtensionsRoute
-  '/settings/general': typeof SettingsGeneralRoute
-  '/settings/mcp': typeof SettingsMcpRoute
-  '/settings/models': typeof SettingsModelsRoute
-  '/settings/providers': typeof SettingsProvidersRoute
-  '/settings/schedules': typeof SettingsSchedulesRoute
-  '/settings/secrets': typeof SettingsSecretsRoute
-  '/settings/skills': typeof SettingsSkillsRoute
-  '/settings': typeof SettingsIndexRoute
+  '/': typeof AppIndexRoute
+  '/inbox/$id': typeof AppInboxIdRoute
+  '/settings/backups': typeof AppSettingsBackupsRoute
+  '/settings/extensions': typeof AppSettingsExtensionsRoute
+  '/settings/general': typeof AppSettingsGeneralRoute
+  '/settings/mcp': typeof AppSettingsMcpRoute
+  '/settings/models': typeof AppSettingsModelsRoute
+  '/settings/providers': typeof AppSettingsProvidersRoute
+  '/settings/schedules': typeof AppSettingsSchedulesRoute
+  '/settings/secrets': typeof AppSettingsSecretsRoute
+  '/settings/skills': typeof AppSettingsSkillsRoute
+  '/inbox': typeof AppInboxIndexRoute
+  '/settings': typeof AppSettingsIndexRoute
+  '/settings/ext/$id': typeof AppSettingsExtIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
+  '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
-  '/settings': typeof SettingsRouteWithChildren
-  '/settings/backups': typeof SettingsBackupsRoute
-  '/settings/chat': typeof SettingsChatRoute
-  '/settings/extensions': typeof SettingsExtensionsRoute
-  '/settings/general': typeof SettingsGeneralRoute
-  '/settings/mcp': typeof SettingsMcpRoute
-  '/settings/models': typeof SettingsModelsRoute
-  '/settings/providers': typeof SettingsProvidersRoute
-  '/settings/schedules': typeof SettingsSchedulesRoute
-  '/settings/secrets': typeof SettingsSecretsRoute
-  '/settings/skills': typeof SettingsSkillsRoute
-  '/settings/': typeof SettingsIndexRoute
+  '/_app/inbox': typeof AppInboxRouteWithChildren
+  '/_app/settings': typeof AppSettingsRouteWithChildren
+  '/_app/': typeof AppIndexRoute
+  '/_app/inbox/$id': typeof AppInboxIdRoute
+  '/_app/settings/backups': typeof AppSettingsBackupsRoute
+  '/_app/settings/extensions': typeof AppSettingsExtensionsRoute
+  '/_app/settings/general': typeof AppSettingsGeneralRoute
+  '/_app/settings/mcp': typeof AppSettingsMcpRoute
+  '/_app/settings/models': typeof AppSettingsModelsRoute
+  '/_app/settings/providers': typeof AppSettingsProvidersRoute
+  '/_app/settings/schedules': typeof AppSettingsSchedulesRoute
+  '/_app/settings/secrets': typeof AppSettingsSecretsRoute
+  '/_app/settings/skills': typeof AppSettingsSkillsRoute
+  '/_app/inbox/': typeof AppInboxIndexRoute
+  '/_app/settings/': typeof AppSettingsIndexRoute
+  '/_app/settings/ext/$id': typeof AppSettingsExtIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/login'
+    | '/inbox'
     | '/settings'
+    | '/inbox/$id'
     | '/settings/backups'
-    | '/settings/chat'
     | '/settings/extensions'
     | '/settings/general'
     | '/settings/mcp'
@@ -159,13 +192,15 @@ export interface FileRouteTypes {
     | '/settings/schedules'
     | '/settings/secrets'
     | '/settings/skills'
+    | '/inbox/'
     | '/settings/'
+    | '/settings/ext/$id'
   fileRoutesByTo: FileRoutesByTo
   to:
-    | '/'
     | '/login'
+    | '/'
+    | '/inbox/$id'
     | '/settings/backups'
-    | '/settings/chat'
     | '/settings/extensions'
     | '/settings/general'
     | '/settings/mcp'
@@ -174,38 +209,43 @@ export interface FileRouteTypes {
     | '/settings/schedules'
     | '/settings/secrets'
     | '/settings/skills'
+    | '/inbox'
     | '/settings'
+    | '/settings/ext/$id'
   id:
     | '__root__'
-    | '/'
+    | '/_app'
     | '/login'
-    | '/settings'
-    | '/settings/backups'
-    | '/settings/chat'
-    | '/settings/extensions'
-    | '/settings/general'
-    | '/settings/mcp'
-    | '/settings/models'
-    | '/settings/providers'
-    | '/settings/schedules'
-    | '/settings/secrets'
-    | '/settings/skills'
-    | '/settings/'
+    | '/_app/inbox'
+    | '/_app/settings'
+    | '/_app/'
+    | '/_app/inbox/$id'
+    | '/_app/settings/backups'
+    | '/_app/settings/extensions'
+    | '/_app/settings/general'
+    | '/_app/settings/mcp'
+    | '/_app/settings/models'
+    | '/_app/settings/providers'
+    | '/_app/settings/schedules'
+    | '/_app/settings/secrets'
+    | '/_app/settings/skills'
+    | '/_app/inbox/'
+    | '/_app/settings/'
+    | '/_app/settings/ext/$id'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
+  AppRoute: typeof AppRouteWithChildren
   LoginRoute: typeof LoginRoute
-  SettingsRoute: typeof SettingsRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
-      path: '/'
+    '/_app': {
+      id: '/_app'
+      path: ''
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+      preLoaderRoute: typeof AppRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -215,129 +255,184 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/settings': {
-      id: '/settings'
+    '/_app/': {
+      id: '/_app/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/inbox': {
+      id: '/_app/inbox'
+      path: '/inbox'
+      fullPath: '/inbox'
+      preLoaderRoute: typeof AppInboxRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/settings': {
+      id: '/_app/settings'
       path: '/settings'
       fullPath: '/settings'
-      preLoaderRoute: typeof SettingsRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof AppSettingsRouteImport
+      parentRoute: typeof AppRoute
     }
-    '/settings/': {
-      id: '/settings/'
+    '/_app/inbox/': {
+      id: '/_app/inbox/'
+      path: '/'
+      fullPath: '/inbox/'
+      preLoaderRoute: typeof AppInboxIndexRouteImport
+      parentRoute: typeof AppInboxRoute
+    }
+    '/_app/inbox/$id': {
+      id: '/_app/inbox/$id'
+      path: '/$id'
+      fullPath: '/inbox/$id'
+      preLoaderRoute: typeof AppInboxIdRouteImport
+      parentRoute: typeof AppInboxRoute
+    }
+    '/_app/settings/': {
+      id: '/_app/settings/'
       path: '/'
       fullPath: '/settings/'
-      preLoaderRoute: typeof SettingsIndexRouteImport
-      parentRoute: typeof SettingsRoute
+      preLoaderRoute: typeof AppSettingsIndexRouteImport
+      parentRoute: typeof AppSettingsRoute
     }
-    '/settings/backups': {
-      id: '/settings/backups'
+    '/_app/settings/backups': {
+      id: '/_app/settings/backups'
       path: '/backups'
       fullPath: '/settings/backups'
-      preLoaderRoute: typeof SettingsBackupsRouteImport
-      parentRoute: typeof SettingsRoute
+      preLoaderRoute: typeof AppSettingsBackupsRouteImport
+      parentRoute: typeof AppSettingsRoute
     }
-    '/settings/chat': {
-      id: '/settings/chat'
-      path: '/chat'
-      fullPath: '/settings/chat'
-      preLoaderRoute: typeof SettingsChatRouteImport
-      parentRoute: typeof SettingsRoute
-    }
-    '/settings/extensions': {
-      id: '/settings/extensions'
+    '/_app/settings/extensions': {
+      id: '/_app/settings/extensions'
       path: '/extensions'
       fullPath: '/settings/extensions'
-      preLoaderRoute: typeof SettingsExtensionsRouteImport
-      parentRoute: typeof SettingsRoute
+      preLoaderRoute: typeof AppSettingsExtensionsRouteImport
+      parentRoute: typeof AppSettingsRoute
     }
-    '/settings/general': {
-      id: '/settings/general'
+    '/_app/settings/general': {
+      id: '/_app/settings/general'
       path: '/general'
       fullPath: '/settings/general'
-      preLoaderRoute: typeof SettingsGeneralRouteImport
-      parentRoute: typeof SettingsRoute
+      preLoaderRoute: typeof AppSettingsGeneralRouteImport
+      parentRoute: typeof AppSettingsRoute
     }
-    '/settings/mcp': {
-      id: '/settings/mcp'
+    '/_app/settings/mcp': {
+      id: '/_app/settings/mcp'
       path: '/mcp'
       fullPath: '/settings/mcp'
-      preLoaderRoute: typeof SettingsMcpRouteImport
-      parentRoute: typeof SettingsRoute
+      preLoaderRoute: typeof AppSettingsMcpRouteImport
+      parentRoute: typeof AppSettingsRoute
     }
-    '/settings/models': {
-      id: '/settings/models'
+    '/_app/settings/models': {
+      id: '/_app/settings/models'
       path: '/models'
       fullPath: '/settings/models'
-      preLoaderRoute: typeof SettingsModelsRouteImport
-      parentRoute: typeof SettingsRoute
+      preLoaderRoute: typeof AppSettingsModelsRouteImport
+      parentRoute: typeof AppSettingsRoute
     }
-    '/settings/providers': {
-      id: '/settings/providers'
+    '/_app/settings/providers': {
+      id: '/_app/settings/providers'
       path: '/providers'
       fullPath: '/settings/providers'
-      preLoaderRoute: typeof SettingsProvidersRouteImport
-      parentRoute: typeof SettingsRoute
+      preLoaderRoute: typeof AppSettingsProvidersRouteImport
+      parentRoute: typeof AppSettingsRoute
     }
-    '/settings/schedules': {
-      id: '/settings/schedules'
+    '/_app/settings/schedules': {
+      id: '/_app/settings/schedules'
       path: '/schedules'
       fullPath: '/settings/schedules'
-      preLoaderRoute: typeof SettingsSchedulesRouteImport
-      parentRoute: typeof SettingsRoute
+      preLoaderRoute: typeof AppSettingsSchedulesRouteImport
+      parentRoute: typeof AppSettingsRoute
     }
-    '/settings/secrets': {
-      id: '/settings/secrets'
+    '/_app/settings/secrets': {
+      id: '/_app/settings/secrets'
       path: '/secrets'
       fullPath: '/settings/secrets'
-      preLoaderRoute: typeof SettingsSecretsRouteImport
-      parentRoute: typeof SettingsRoute
+      preLoaderRoute: typeof AppSettingsSecretsRouteImport
+      parentRoute: typeof AppSettingsRoute
     }
-    '/settings/skills': {
-      id: '/settings/skills'
+    '/_app/settings/skills': {
+      id: '/_app/settings/skills'
       path: '/skills'
       fullPath: '/settings/skills'
-      preLoaderRoute: typeof SettingsSkillsRouteImport
-      parentRoute: typeof SettingsRoute
+      preLoaderRoute: typeof AppSettingsSkillsRouteImport
+      parentRoute: typeof AppSettingsRoute
+    }
+    '/_app/settings/ext/$id': {
+      id: '/_app/settings/ext/$id'
+      path: '/ext/$id'
+      fullPath: '/settings/ext/$id'
+      preLoaderRoute: typeof AppSettingsExtIdRouteImport
+      parentRoute: typeof AppSettingsRoute
     }
   }
 }
 
-interface SettingsRouteChildren {
-  SettingsBackupsRoute: typeof SettingsBackupsRoute
-  SettingsChatRoute: typeof SettingsChatRoute
-  SettingsExtensionsRoute: typeof SettingsExtensionsRoute
-  SettingsGeneralRoute: typeof SettingsGeneralRoute
-  SettingsMcpRoute: typeof SettingsMcpRoute
-  SettingsModelsRoute: typeof SettingsModelsRoute
-  SettingsProvidersRoute: typeof SettingsProvidersRoute
-  SettingsSchedulesRoute: typeof SettingsSchedulesRoute
-  SettingsSecretsRoute: typeof SettingsSecretsRoute
-  SettingsSkillsRoute: typeof SettingsSkillsRoute
-  SettingsIndexRoute: typeof SettingsIndexRoute
+interface AppInboxRouteChildren {
+  AppInboxIdRoute: typeof AppInboxIdRoute
+  AppInboxIndexRoute: typeof AppInboxIndexRoute
 }
 
-const SettingsRouteChildren: SettingsRouteChildren = {
-  SettingsBackupsRoute: SettingsBackupsRoute,
-  SettingsChatRoute: SettingsChatRoute,
-  SettingsExtensionsRoute: SettingsExtensionsRoute,
-  SettingsGeneralRoute: SettingsGeneralRoute,
-  SettingsMcpRoute: SettingsMcpRoute,
-  SettingsModelsRoute: SettingsModelsRoute,
-  SettingsProvidersRoute: SettingsProvidersRoute,
-  SettingsSchedulesRoute: SettingsSchedulesRoute,
-  SettingsSecretsRoute: SettingsSecretsRoute,
-  SettingsSkillsRoute: SettingsSkillsRoute,
-  SettingsIndexRoute: SettingsIndexRoute,
+const AppInboxRouteChildren: AppInboxRouteChildren = {
+  AppInboxIdRoute: AppInboxIdRoute,
+  AppInboxIndexRoute: AppInboxIndexRoute,
 }
 
-const SettingsRouteWithChildren = SettingsRoute._addFileChildren(
-  SettingsRouteChildren,
+const AppInboxRouteWithChildren = AppInboxRoute._addFileChildren(
+  AppInboxRouteChildren,
 )
 
+interface AppSettingsRouteChildren {
+  AppSettingsBackupsRoute: typeof AppSettingsBackupsRoute
+  AppSettingsExtensionsRoute: typeof AppSettingsExtensionsRoute
+  AppSettingsGeneralRoute: typeof AppSettingsGeneralRoute
+  AppSettingsMcpRoute: typeof AppSettingsMcpRoute
+  AppSettingsModelsRoute: typeof AppSettingsModelsRoute
+  AppSettingsProvidersRoute: typeof AppSettingsProvidersRoute
+  AppSettingsSchedulesRoute: typeof AppSettingsSchedulesRoute
+  AppSettingsSecretsRoute: typeof AppSettingsSecretsRoute
+  AppSettingsSkillsRoute: typeof AppSettingsSkillsRoute
+  AppSettingsIndexRoute: typeof AppSettingsIndexRoute
+  AppSettingsExtIdRoute: typeof AppSettingsExtIdRoute
+}
+
+const AppSettingsRouteChildren: AppSettingsRouteChildren = {
+  AppSettingsBackupsRoute: AppSettingsBackupsRoute,
+  AppSettingsExtensionsRoute: AppSettingsExtensionsRoute,
+  AppSettingsGeneralRoute: AppSettingsGeneralRoute,
+  AppSettingsMcpRoute: AppSettingsMcpRoute,
+  AppSettingsModelsRoute: AppSettingsModelsRoute,
+  AppSettingsProvidersRoute: AppSettingsProvidersRoute,
+  AppSettingsSchedulesRoute: AppSettingsSchedulesRoute,
+  AppSettingsSecretsRoute: AppSettingsSecretsRoute,
+  AppSettingsSkillsRoute: AppSettingsSkillsRoute,
+  AppSettingsIndexRoute: AppSettingsIndexRoute,
+  AppSettingsExtIdRoute: AppSettingsExtIdRoute,
+}
+
+const AppSettingsRouteWithChildren = AppSettingsRoute._addFileChildren(
+  AppSettingsRouteChildren,
+)
+
+interface AppRouteChildren {
+  AppInboxRoute: typeof AppInboxRouteWithChildren
+  AppSettingsRoute: typeof AppSettingsRouteWithChildren
+  AppIndexRoute: typeof AppIndexRoute
+}
+
+const AppRouteChildren: AppRouteChildren = {
+  AppInboxRoute: AppInboxRouteWithChildren,
+  AppSettingsRoute: AppSettingsRouteWithChildren,
+  AppIndexRoute: AppIndexRoute,
+}
+
+const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
+  AppRoute: AppRouteWithChildren,
   LoginRoute: LoginRoute,
-  SettingsRoute: SettingsRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

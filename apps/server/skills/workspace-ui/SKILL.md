@@ -1,37 +1,26 @@
 ---
 name: workspace-ui
-description: Manage tabs, launch Mini Apps and send OpenUI charts, tables and forms.
+description: Send interactive OpenUI cards, tables, charts, and forms bound to App KV or extension functions.
 ---
 
-# Chat and tabs
+# OpenUI cards
 
-Use text for a short answer, built-in controls for settings and OpenUI for charts, tables or forms. Keep credentials out of chat, generated UI and App KV.
+Use plain text for short answers and OpenUI for structured briefings, charts, tables or forms. Keep credentials out of chat, generated UI and App KV.
 
-Chat fills the screen when no tabs are open. Opening a tab moves chat to the left. You can manage tabs directly during requests and proactive check-ins.
-
-- Call `workspace(action="inspect")` for the ordered list in `panels` and the active tab ID.
-- Open the Apps tab with `workspace(action="open", ui={"component":"Launchpad"})` or reopen a message with `workspace(action="open", message=42)`.
-- Use `focus` or `close` with a tab `id`. Use `workspace(action="reorder", order=["ui-42","Schedules"])` to put those tabs first. Other tabs follow in their existing order.
-- Use `update` with an open OpenUI tab's `id` and full replacement `content`. The original message reopens the updated UI.
-
-Use `send` with the web message’s `reply` token or a web destination in `to`. Include text, ui or both. Built-ins and Mini Apps open automatically. For a larger visualization use `display: "tab"`. For example
+Use `send` with a web message's `reply` token or `to` (`d…`) for chat, or `notify` (with a `title`) for Inbox notifications. Include `text`, `ui`, or both. OpenUI renders inline in Chat or Inbox, and the owner can expand wide views into a modal. For example:
 
 ```json
-{"reply":"m42","text":"Sales fell 4% this week.","ui":{"component":"OpenUI","display":"tab","title":"Sales","content":"root = Stack([Metric(\"Weekly sales\", \"$960\")])"}}
+{"reply":"m42","text":"Sales fell 4% this week.","ui":{"component":"OpenUI","title":"Sales","content":"root = Stack([Metric(\"Weekly sales\", \"$960\")])"}}
 ```
 
-For a reusable tool or custom interaction, check `extension(action="list")` for an existing `app`. Pass `{"component":"MiniApp","id":"notes","params":{"note":3}}` as ui. Parameters are optional. Each extension has one Mini App and reopening it reuses its tab. Delegate development to a task with the extension-dev skill.
-
-For built-in settings pass `{"component":"ModelCatalog","enabled":true}` as `ui`. Omit enabled for all models. Other components are Providers, ModelRoles, General, Skills, Secrets, Schedules, Extensions (Task Manager), MCP, and Backups. Providers accepts API keys directly. ModelCatalog edits image support, enablement and context limits.
-
-For a one-off interactive view set `component: "OpenUI"`, a concise `title`, and `content` containing plain OpenUI Lang. Set `display: "tab"` for larger views. Otherwise the default is inline. Use one statement per line, starting with `root = Stack([...])`. Use only the components and data operations below. No scripts or external resources.
+Set `component: "OpenUI"`, a concise `title`, and `content` containing plain OpenUI Lang. Use one statement per line, starting with `root = Stack([...])`. Use only the components and data operations below. No scripts or external resources.
 
 ## Layout and display
 
 - `Stack([children])` lays out a column.
 - `Flex([children], "row", 12, true, "center", "space-between")` takes children, direction, pixel gap, wrap, align-items and justify-content. Only children are required. Direction is row or column, optionally suffixed with -reverse. Align accepts start, center, end, stretch or baseline. Justify accepts start, center, end, space-between, space-around or space-evenly. Flex containers can nest.
 - `Text("plain text")`, `Metric("label", "formatted value")`, `Bars(["label"], [3])` with nonnegative numbers, `Table(["heading"], [["cell"]])`.
-- `Open("Choose models", "ModelCatalog")` opens built-in controls. `Reply("suggested answer")` fills the composer for owner review.
+- `Reply("suggested answer")` fills the composer for owner review.
 
 ## Forms and state
 
@@ -43,7 +32,7 @@ Declare local state with `$name = ""`, `$count = 1` or `$active = false`. Pass t
 
 ## Live data
 
-Use the `kv` tool to inspect or initialize shared JSON. Choose a stable `ui.storage` namespace such as `weekly-goals` so later tabs and the agent can use the same data. Omission uses `surface:<message_id>`. Tabs can only access their own namespace. All extensions and the agent can access all namespaces. Write one key per independent record. Local fields are temporary until submitted.
+Use the `kv` tool to inspect or initialize shared JSON. Choose a stable `ui.storage` namespace such as `weekly-goals` so later cards and the agent can use the same data. Omission uses `surface:<message_id>`. Cards can only access their own namespace. All extensions and the agent can access all namespaces. Write one key per independent record. Local fields are temporary until submitted.
 
 Use literal operation names. Queries run automatically, with fallback data as the third argument. Mutations run on an explicit action and expose `.status`, `.data` and `.error`. A write refreshes matching reads. Keep reads safe to repeat.
 
