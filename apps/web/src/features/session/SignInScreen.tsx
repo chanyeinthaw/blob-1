@@ -47,11 +47,11 @@ export function SignInScreen() {
   }, [navigate])
 
   return (
-    <div className="auth-page grid min-h-dvh place-items-center px-5 pt-[max(4rem,env(safe-area-inset-top))] pb-[max(4rem,env(safe-area-inset-bottom))]">
-      <div className="flex w-full max-w-[360px] flex-col gap-5 rounded-[12px] border border-border bg-card p-6 shadow-[var(--shadow-dialog)]">
+    <div className="auth-page grid min-h-dvh place-items-center px-4 pt-[max(4rem,env(safe-area-inset-top))] pb-[max(4rem,env(safe-area-inset-bottom))]">
+      <div className="flex w-full max-w-[360px] flex-col gap-5 rounded-[14px] border border-border bg-card p-6 shadow-[var(--shadow-dialog)] md:rounded-[12px]">
         <div className="flex flex-col items-center gap-2.5">
-          <BlobTile className="size-8 rounded-[8px]" />
-          <h1 className="text-[18px] font-medium tracking-[-0.01em] text-foreground">
+          <BlobTile className="size-9 rounded-[9px] md:size-8 md:rounded-[8px]" />
+          <h1 className="text-[22px] font-semibold tracking-[-0.015em] text-foreground md:text-[18px] md:font-medium md:tracking-[-0.01em]">
             {headingFor(authState)}
           </h1>
         </div>

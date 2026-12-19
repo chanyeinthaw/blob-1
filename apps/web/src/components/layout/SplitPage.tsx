@@ -69,7 +69,7 @@ interface SplitGroupLabelProps {
 /** Subtle section header inside a `SplitPage` sidebar. */
 export function SplitGroupLabel(props: SplitGroupLabelProps) {
   return (
-    <p className="mt-4 mb-1 px-2.5 text-[12px] font-medium text-muted-foreground">
+    <p className="mt-5 mb-1.5 px-3 text-[13px] font-medium text-muted-foreground md:mt-4 md:mb-1 md:px-2.5 md:text-[12px]">
       {props.children}
     </p>
   )
@@ -151,6 +151,8 @@ interface SplitItemProps {
   readonly icon: ReactNode
   readonly isActive: boolean
   readonly trailing?: ReactNode
+  readonly onClick?: (() => void) | undefined
+  readonly hideChevron?: boolean | undefined
 }
 
 export function SplitItem(props: SplitItemProps) {
@@ -158,8 +160,9 @@ export function SplitItem(props: SplitItemProps) {
     <Link
       to={props.to}
       {...(props.params !== undefined ? { params: props.params } : {})}
+      onClick={props.onClick}
       className={cn(
-        'flex h-10 items-center gap-2.5 rounded-[8px] px-2.5 text-[13px] font-medium transition-colors md:h-7',
+        'flex min-h-[44px] items-center gap-3 rounded-[10px] px-3 py-2 text-[16px] font-medium transition-colors md:h-7 md:min-h-0 md:gap-2.5 md:rounded-[8px] md:px-2.5 md:py-0 md:text-[13px]',
         focusRingClassName,
         props.isActive
           ? 'bg-nav-active text-foreground'
@@ -169,7 +172,9 @@ export function SplitItem(props: SplitItemProps) {
       {props.icon}
       <span className="min-w-0 flex-1 truncate">{props.label}</span>
       {props.trailing}
-      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground md:hidden" />
+      {!props.hideChevron && (
+        <ChevronRight className="size-3.5 shrink-0 text-muted-foreground md:hidden" />
+      )}
     </Link>
   )
 }

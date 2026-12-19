@@ -8,6 +8,21 @@
 
 :root {
   color-scheme: light;
+  --mobile-nav-clearance: 0px;
+}
+
+@media (max-width: 767px) {
+  [data-mobile-nav='visible'] {
+    --mobile-nav-clearance: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+
+  [data-keyboard='open'] [data-mobile-nav='visible'] {
+    --mobile-nav-clearance: 0px;
+  }
+
+  [data-keyboard='open'] .mobile-bottom-nav {
+    display: none;
+  }
 }
 
 @theme inline {
@@ -56,7 +71,7 @@
   }
 
   body {
-    @apply bg-shelf font-sans text-[13px] text-foreground antialiased;
+    @apply bg-shelf font-sans text-[15px] text-foreground antialiased md:text-[13px];
     font-feature-settings: 'cv11', 'ss01';
     overscroll-behavior: none;
   }

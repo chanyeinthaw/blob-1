@@ -185,7 +185,7 @@ function UsageCard(props: UsageCardProps) {
 }
 
 const toggleItemClassName =
-  'h-full rounded-[6px] px-2.5 text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-[var(--shadow-card)]'
+  'h-full rounded-[7px] px-3 text-[14px] font-medium text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-[var(--shadow-card)] md:rounded-[6px] md:px-2.5 md:text-xs'
 
 export function UsageSection() {
   const [days, setDays] = useState<RangeDays>(7)
@@ -202,7 +202,7 @@ export function UsageSection() {
             const next = Number(values[0])
             if (next === 1 || next === 7 || next === 30) setDays(next)
           }}
-          className="h-7 rounded-[8px] bg-secondary p-0.5"
+          className="h-9 rounded-[9px] bg-secondary p-0.5 md:h-7 md:rounded-[8px]"
         >
           {RANGES.map(range => (
             <ToggleGroupItem

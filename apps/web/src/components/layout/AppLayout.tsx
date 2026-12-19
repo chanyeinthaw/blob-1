@@ -63,10 +63,12 @@ interface ReadyAppProps {
 
 function ReadyApp({ needsSetup, children }: ReadyAppProps) {
   const [setup, setSetup] = useState(needsSetup)
+  const pathname = useRouterState({ select: state => state.location.pathname })
   const inboxResult = useAtomValue(inboxPageAtom)
   const refreshInbox = useAtomRefresh(inboxPageAtom)
   useChangeRefresh('inbox', refreshInbox)
   const unreadCount = AsyncResult.isSuccess(inboxResult) ? inboxResult.value.unreadCount : 0
+  const showFloatingNav = !(pathname === '/settings' || pathname.startsWith('/settings/'))
 
   if (setup) {
     return (
@@ -80,10 +82,13 @@ function ReadyApp({ needsSetup, children }: ReadyAppProps) {
   }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background md:flex-row md:bg-shelf">
+    <div
+      data-mobile-nav={showFloatingNav ? 'visible' : 'hidden'}
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background md:flex-row md:bg-shelf"
+    >
       <IconRail unreadCount={unreadCount} />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</main>
-      <BottomNav unreadCount={unreadCount} />
+      {showFloatingNav && <BottomNav unreadCount={unreadCount} />}
     </div>
   )
 }
@@ -218,40 +223,40 @@ function BottomNav({ unreadCount }: NavProps) {
   const items = useNavItems(unreadCount)
 
   return (
-    <nav
-      aria-label="Primary"
-      className="flex shrink-0 items-center justify-around border-t bg-card px-2 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] md:hidden"
-    >
-      {items.map(item => {
-        const Icon = item.icon
-        const active = item.match(pathname)
-        const unread = item.badge ?? 0
-        return (
-          <Link
-            key={item.to}
-            to={item.to}
-            aria-current={active ? 'page' : undefined}
-            className={cn(
-              'relative flex min-w-16 flex-col items-center gap-0.5 rounded-[8px] px-3 py-1.5 text-[11px] font-medium transition-colors',
-              focusRingClassName,
-              active ? 'text-foreground' : 'text-muted-foreground',
-            )}
-          >
-            <span className="relative">
-              <Icon className="size-4" strokeWidth={active ? 2 : 1.75} />
+    <div className="mobile-bottom-nav pointer-events-none fixed inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 flex justify-center px-3 md:hidden">
+      <nav
+        aria-label="Primary"
+        className="pointer-events-auto flex h-[56px] items-center rounded-[28px] border border-border bg-card/80 p-1 shadow-[var(--shadow-popover)] backdrop-blur-[20px] backdrop-saturate-[1.8]"
+      >
+        {items.map(item => {
+          const Icon = item.icon
+          const active = item.match(pathname)
+          const unread = item.badge ?? 0
+          return (
+            <Link
+              key={item.to}
+              to={item.to}
+              aria-label={unread > 0 ? `${item.label} (${unread})` : item.label}
+              aria-current={active ? 'page' : undefined}
+              className={cn(
+                'relative grid h-12 w-[68px] place-items-center rounded-full transition-colors',
+                focusRingClassName,
+                active ? 'bg-muted text-foreground' : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <Icon className="size-[21px]" strokeWidth={active ? 2 : 1.75} aria-hidden="true" />
               {unread > 0 && (
                 <span
                   aria-hidden="true"
-                  className="absolute -top-1 -right-2 flex min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-[14px] text-primary-foreground tabular-nums"
+                  className="absolute top-2 right-3.5 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-[16px] text-primary-foreground tabular-nums"
                 >
                   {unread > 99 ? '99+' : unread}
                 </span>
               )}
-            </span>
-            <span>{item.label}</span>
-          </Link>
-        )
-      })}
-    </nav>
+            </Link>
+          )
+        })}
+      </nav>
+    </div>
   )
 }

@@ -19,7 +19,7 @@ export function PanelToolbar({ children }: PanelToolbarProps) {
 
 export function PanelNavigation({ children }: PanelToolbarProps) {
   return (
-    <header className="@container/bar flex min-h-[44px] shrink-0 flex-wrap items-center gap-2 border-b border-border/80 px-4 py-1.5 md:px-6">
+    <header className="@container/bar flex min-h-[52px] shrink-0 flex-wrap items-center gap-2 border-b border-border/80 px-4 py-1.5 md:min-h-[44px] md:px-6">
       {children}
     </header>
   )

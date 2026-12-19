@@ -53,7 +53,10 @@ function itemUiLabel(item: InboxItem): string | null {
 
 function itemParts(item: InboxItem) {
   const title = item.title?.trim() || null
-  const body = item.text.replace(/\s+/g, ' ').trim()
+  const body = item.text
+    .replace(/[*_`~#]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
   const uiLabel = itemUiLabel(item)
   const fallback = body || uiLabel || item.files?.[0]?.name || 'Notification'
   return {
@@ -163,8 +166,10 @@ function InboxContent({ selectedId }: InboxContentProps) {
                 isListView ? 'flex flex-1' : 'hidden',
               )}
             >
-              <div className="flex h-[44px] shrink-0 items-center gap-2 border-b border-border/80 px-4 md:h-12 md:border-b-0 md:pt-2">
-                <h1 className="mr-auto text-[13px] font-medium text-foreground">Inbox</h1>
+              <div className="flex h-[52px] shrink-0 items-center gap-2 border-b border-border/70 px-4 md:h-12 md:border-b-0 md:pt-2">
+                <h1 className="mr-auto text-[17px] font-semibold tracking-[-0.01em] text-foreground md:text-[13px] md:font-medium md:tracking-normal">
+                  Inbox
+                </h1>
                 {(value.unreadCount > 0 || value.items.length > 0) && (
                   <Tooltip>
                     <TooltipTrigger
@@ -175,8 +180,9 @@ function InboxContent({ selectedId }: InboxContentProps) {
                           size="icon-xs"
                           aria-label="Mark all done"
                           onClick={markAllDone}
+                          className="-mr-2 size-11 rounded-full md:mr-0 md:size-6 md:rounded-[6px]"
                         >
-                          <CheckCheck className="size-3.5" strokeWidth={1.75} />
+                          <CheckCheck className="size-5 md:size-3.5" strokeWidth={1.75} />
                         </Button>
                       }
                     />
@@ -185,14 +191,14 @@ function InboxContent({ selectedId }: InboxContentProps) {
                 )}
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pb-[calc(1rem+var(--mobile-nav-clearance))] md:pb-2">
                 {value.items.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center text-[13px] text-muted-foreground">
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center text-[13px] text-muted-foreground">
                     <InboxIcon className="size-5 stroke-[1.5] opacity-50" aria-hidden="true" />
                     <p>All caught up</p>
                   </div>
                 ) : (
-                  <ul className="flex flex-col gap-0.5 px-2 py-1">
+                  <ul className="flex flex-col gap-0.5 px-2 py-1.5 md:py-1">
                     {value.items.map(item => (
                       <InboxRow
                         key={item.id}
@@ -272,16 +278,16 @@ interface InboxRowMetaProps {
 function InboxRowMeta({ uiLabel, replyCount }: InboxRowMetaProps) {
   if (uiLabel === null && replyCount === 0) return null
   return (
-    <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
+    <div className="mt-1.5 flex items-center gap-2.5 text-[13px] text-muted-foreground md:mt-1 md:gap-2 md:text-[11px]">
       {uiLabel !== null && (
         <span className="inline-flex min-w-0 items-center gap-1 truncate">
-          <Sparkles className="size-3 shrink-0" aria-hidden="true" />
+          <Sparkles className="size-3.5 shrink-0 md:size-3" aria-hidden="true" />
           <span className="truncate">{uiLabel}</span>
         </span>
       )}
       {replyCount > 0 && (
         <span className="inline-flex shrink-0 items-center gap-1">
-          <CornerUpLeft className="size-3" aria-hidden="true" />
+          <CornerUpLeft className="size-3.5 md:size-3" aria-hidden="true" />
           Replied
         </span>
       )}
@@ -305,27 +311,27 @@ function InboxRow({ item, active, onMarkDone }: InboxRowProps) {
         to="/inbox/$id"
         params={{ id: String(item.id) }}
         className={cn(
-          'flex items-start rounded-[8px] px-3 py-2 transition-colors',
+          'flex min-h-[60px] items-start rounded-[12px] px-3 py-3 transition-colors md:min-h-0 md:rounded-[8px] md:py-2',
           focusRingClassName,
           active ? 'bg-nav-active text-foreground' : 'hover:bg-accent',
         )}
       >
         <div className="min-w-0 flex-1">
-          <div className="flex items-baseline justify-between gap-2">
+          <div className="flex items-baseline justify-between gap-2.5 md:gap-2">
             <p
               className={cn(
-                'text-[13px] leading-[18px] font-medium text-foreground break-words [overflow-wrap:anywhere]',
+                'text-[16px] leading-[22px] font-semibold text-foreground break-words [overflow-wrap:anywhere] md:text-[13px] md:leading-[18px] md:font-medium',
                 title ? 'truncate' : 'line-clamp-2',
               )}
             >
               {headline}
             </p>
-            <time className="shrink-0 text-[11px] text-[#87888a] tabular-nums transition-opacity group-hover/row:opacity-0 group-focus-within/row:opacity-0">
+            <time className="shrink-0 text-[13px] text-[#87888a] tabular-nums transition-opacity group-hover/row:opacity-0 group-focus-within/row:opacity-0 md:text-[11px]">
               {formatShortTime(item.createdAt)}
             </time>
           </div>
           {subtitle && (
-            <p className="mt-0.5 line-clamp-1 text-[12px] leading-[16px] text-muted-foreground">
+            <p className="mt-1 line-clamp-2 text-[14px] leading-[20px] text-muted-foreground md:mt-0.5 md:line-clamp-1 md:text-[12px] md:leading-[16px]">
               {subtitle}
             </p>
           )}
@@ -391,40 +397,47 @@ interface InboxDetailHeaderProps {
 
 function InboxDetailHeader({ item, onMarkDone }: InboxDetailHeaderProps) {
   return (
-    <header className="flex h-[44px] shrink-0 items-center gap-2 border-b border-border/80 px-4 md:px-6">
+    <header className="flex h-[52px] shrink-0 items-center gap-2 border-b border-border/70 px-4 md:h-[44px] md:px-6">
       <Link
         to="/inbox"
         aria-label="Back to Inbox"
         className={cn(
-          '-ml-1.5 grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden',
+          '-ml-2 grid size-11 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden',
           focusRingClassName,
         )}
       >
-        <ChevronLeft className="size-3.5" />
+        <ChevronLeft className="size-5" strokeWidth={1.75} />
       </Link>
-      <time className="mr-auto text-[12px] font-medium text-muted-foreground">
+      <time className="mr-auto truncate text-[15px] font-medium text-muted-foreground md:text-[12px]">
         {formatFullTime(item.createdAt)}
       </time>
       {item.replyCount > 0 && (
         <Link
           to="/"
           className={cn(
-            'inline-flex items-center gap-1.5 rounded-[7px] px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
+            'inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[14px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:h-7 md:rounded-[7px] md:px-2 md:text-xs',
             focusRingClassName,
           )}
         >
-          <MessageSquare className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-          View in chat
+          <MessageSquare className="size-4 md:size-3.5" strokeWidth={1.75} aria-hidden="true" />
+          <span className="hidden sm:inline">View in chat</span>
+          <span className="sm:hidden">Chat</span>
         </Link>
       )}
       {item.readAt === null ? (
-        <Button type="button" variant="outline" size="sm" onClick={() => onMarkDone(item.id)}>
-          <Check className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => onMarkDone(item.id)}
+          className="h-9 rounded-full px-3.5 text-[14px] md:h-7 md:rounded-[7px] md:px-2.5 md:text-xs"
+        >
+          <Check className="size-4 md:size-3.5" strokeWidth={1.75} aria-hidden="true" />
           Done
         </Button>
       ) : (
-        <span className="inline-flex items-center gap-1 px-1.5 text-[12px] text-muted-foreground">
-          <Check className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+        <span className="inline-flex items-center gap-1 px-1.5 text-[14px] text-muted-foreground md:text-[12px]">
+          <Check className="size-4 md:size-3.5" strokeWidth={1.75} aria-hidden="true" />
           Done
         </span>
       )}
@@ -458,15 +471,15 @@ function InboxDetailBody({ item }: InboxDetailBodyProps) {
   const images = item.images ?? []
   const files = item.files ?? []
   return (
-    <div className="mx-auto mb-auto flex w-full max-w-[640px] shrink-0 flex-col gap-4 px-5 pt-6 pb-6 md:px-8">
+    <div className="mx-auto mb-auto flex w-full max-w-[640px] shrink-0 flex-col gap-4 px-4 pt-5 pb-6 md:px-8 md:pt-6">
       {title && (
-        <h1 className="text-[17px] font-semibold leading-snug tracking-[-0.015em] text-foreground">
+        <h1 className="text-[22px] leading-[28px] font-semibold tracking-[-0.02em] text-foreground md:text-[17px] md:leading-snug md:tracking-[-0.015em]">
           {title}
         </h1>
       )}
       {images.length > 0 && <ChatGallery items={images} />}
       {item.text.trim() !== '' && (
-        <div className="chat-markdown text-[14px] leading-[1.6] break-words [overflow-wrap:anywhere]">
+        <div className="chat-markdown text-[16px] leading-[1.55] break-words [overflow-wrap:anywhere] md:text-[14px] md:leading-[1.6]">
           <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {item.text}
           </Markdown>
@@ -540,56 +553,53 @@ function InboxDetail(props: InboxDetailProps) {
 
         <div className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
           <InboxDetailBody item={item} />
+        </div>
 
-          <div className="pointer-events-none sticky bottom-0 z-10 shrink-0 px-4 pt-1 pb-2.5 md:px-8">
-            <div className="pointer-events-auto mx-auto w-full max-w-[640px]">
-              {(props.error !== null || props.justReplied) && (
-                <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-border bg-card px-2 py-1 text-xs shadow-[var(--shadow-card)]">
-                  {props.error !== null ? (
-                    <p role="alert" className="truncate text-destructive">
-                      {props.error}
-                    </p>
-                  ) : (
-                    <>
-                      <span className="text-muted-foreground">Follow-up sent to chat.</span>
-                      <Link
-                        to="/"
-                        className="font-medium text-primary underline underline-offset-2"
-                      >
-                        Open chat
-                      </Link>
-                    </>
-                  )}
-                </div>
-              )}
-              <form
-                onSubmit={submit}
-                className="flex items-end gap-1.5 rounded-[10px] border border-border bg-card p-1.5 shadow-[var(--shadow-card)] transition-colors focus-within:border-ring/70 lg:gap-1"
+        <div className="shrink-0 bg-background px-4 pt-2 pb-[calc(0.75rem+var(--mobile-nav-clearance))] md:px-8 md:pt-1 md:pb-2.5">
+          <div className="mx-auto w-full max-w-[640px]">
+            {(props.error !== null || props.justReplied) && (
+              <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-[14px] shadow-[var(--shadow-card)] md:px-2 md:py-1 md:text-xs">
+                {props.error !== null ? (
+                  <p role="alert" className="truncate text-destructive">
+                    {props.error}
+                  </p>
+                ) : (
+                  <>
+                    <span className="text-muted-foreground">Follow-up sent to chat.</span>
+                    <Link to="/" className="font-medium text-primary underline underline-offset-2">
+                      Open chat
+                    </Link>
+                  </>
+                )}
+              </div>
+            )}
+            <form
+              onSubmit={submit}
+              className="flex items-end gap-1 rounded-[26px] border border-border bg-card/95 p-1.5 shadow-[var(--shadow-popover)] backdrop-blur-md transition-colors focus-within:border-ring/70 md:rounded-[10px] md:bg-card md:shadow-[var(--shadow-card)] md:backdrop-blur-none"
+            >
+              <textarea
+                ref={inputRef}
+                aria-label="Follow up in chat"
+                placeholder="Follow up in chat…"
+                rows={1}
+                value={text}
+                onChange={event => {
+                  setText(event.target.value)
+                  props.onEdit()
+                }}
+                onKeyDown={onKeyDown}
+                className="block min-h-11 max-h-40 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-2.5 py-2.5 text-base leading-[22px] outline-none placeholder:text-[#87888a] md:min-h-0 md:h-7 md:px-2 md:py-[4px] md:text-[13px] md:leading-5"
+              />
+              <Button
+                type="submit"
+                size="icon"
+                aria-label="Send follow-up"
+                disabled={!canSend}
+                className="size-11 shrink-0 rounded-full md:size-7"
               >
-                <textarea
-                  ref={inputRef}
-                  aria-label="Follow up in chat"
-                  placeholder="Follow up in chat…"
-                  rows={1}
-                  value={text}
-                  onChange={event => {
-                    setText(event.target.value)
-                    props.onEdit()
-                  }}
-                  onKeyDown={onKeyDown}
-                  className="block h-9 max-h-40 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-2 py-2 text-base leading-5 outline-none placeholder:text-[#87888a] lg:h-7 lg:py-[4px] lg:text-[13px]"
-                />
-                <Button
-                  type="submit"
-                  size="icon"
-                  aria-label="Send follow-up"
-                  disabled={!canSend}
-                  className="size-9 shrink-0 rounded-full lg:size-7"
-                >
-                  <ArrowUp />
-                </Button>
-              </form>
-            </div>
+                <ArrowUp />
+              </Button>
+            </form>
           </div>
         </div>
       </div>

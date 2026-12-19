@@ -64,7 +64,7 @@ const ALL = '\0all'
 const NONE_MODEL = '\0none'
 
 const toggleItemClassName =
-  'h-full rounded-[6px] px-2.5 text-[12px] font-medium text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-[var(--shadow-card)]'
+  'h-full rounded-[7px] px-3 text-[14px] font-medium text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-[var(--shadow-card)] md:rounded-[6px] md:px-2.5 md:text-[12px]'
 
 function isReasoning(value: string): value is Reasoning {
   return (
@@ -167,8 +167,43 @@ function SetupFooter({ tab, disabled, onFinish, onSelect }: SetupFooterProps) {
     </footer>
   )
 }
+interface ModelsTabToggleProps {
+  readonly tab: ModelsTab
+  readonly onSelectTab: (tab: ModelsTab) => void
+  readonly className?: string | undefined
+}
+
+function ModelsTabToggle({ tab, onSelectTab, className }: ModelsTabToggleProps) {
+  return (
+    <ToggleGroup
+      aria-label="Model settings"
+      spacing={1}
+      value={[tab]}
+      onValueChange={values => {
+        const next = values[0]
+        if (next === 'models' || next === 'providers' || next === 'roles') onSelectTab(next)
+      }}
+      className={cn(
+        'h-10 rounded-[10px] bg-secondary p-1 md:h-7 md:rounded-[8px] md:p-0.5',
+        className,
+      )}
+    >
+      <ToggleGroupItem value="providers" className={toggleItemClassName}>
+        Providers
+      </ToggleGroupItem>
+      <ToggleGroupItem value="models" className={toggleItemClassName}>
+        Models
+      </ToggleGroupItem>
+      <ToggleGroupItem value="roles" className={toggleItemClassName}>
+        Roles
+      </ToggleGroupItem>
+    </ToggleGroup>
+  )
+}
+
 interface ModelsToolbarProps {
   readonly tab: ModelsTab
+  readonly hideTabsOnMobile?: boolean | undefined
   readonly providerIds: ReadonlyArray<string>
   readonly search: string
   readonly providerFilter: string
@@ -183,26 +218,11 @@ interface ModelsToolbarProps {
 function ModelsToolbar(props: ModelsToolbarProps) {
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2">
-      <ToggleGroup
-        aria-label="Model settings"
-        spacing={1}
-        value={[props.tab]}
-        onValueChange={values => {
-          const next = values[0]
-          if (next === 'models' || next === 'providers' || next === 'roles') props.onSelectTab(next)
-        }}
-        className="h-7 rounded-[8px] bg-secondary p-0.5"
-      >
-        <ToggleGroupItem value="providers" className={toggleItemClassName}>
-          Providers
-        </ToggleGroupItem>
-        <ToggleGroupItem value="models" className={toggleItemClassName}>
-          Models
-        </ToggleGroupItem>
-        <ToggleGroupItem value="roles" className={toggleItemClassName}>
-          Roles
-        </ToggleGroupItem>
-      </ToggleGroup>
+      <ModelsTabToggle
+        tab={props.tab}
+        onSelectTab={props.onSelectTab}
+        className={props.hideTabsOnMobile ? 'hidden md:flex' : undefined}
+      />
       {props.tab === 'providers' && (
         <Button type="button" size="sm" className="ml-auto" onClick={props.onAddProvider}>
           <Plus /> Add provider
@@ -297,6 +317,7 @@ function ModelsContent(props: ModelsPageProps) {
         const navControls = (
           <ModelsToolbar
             tab={tab}
+            hideTabsOnMobile={Boolean(toolbarTarget)}
             providerIds={value.models.providers.map(p => p.id)}
             search={search}
             providerFilter={providerFilter}
@@ -311,7 +332,16 @@ function ModelsContent(props: ModelsPageProps) {
         return (
           <div className={cn(panelClassName, 'flex-col overflow-hidden')}>
             {toolbarTarget ? (
-              <PanelToolbar>{navControls}</PanelToolbar>
+              <>
+                <PanelToolbar>{navControls}</PanelToolbar>
+                <div className="shrink-0 border-b border-border/70 px-4 py-2.5 md:hidden">
+                  <ModelsTabToggle
+                    tab={tab}
+                    onSelectTab={setTab}
+                    className="grid w-full grid-cols-3"
+                  />
+                </div>
+              </>
             ) : (
               <PanelNavigation>{navControls}</PanelNavigation>
             )}
@@ -694,21 +724,21 @@ function ModelCatalogSection(props: ModelCatalogSectionProps) {
               <li
                 key={`${entry.provider}/${entry.info.id}`}
                 className={cn(
-                  '-mx-2 grid grid-cols-[1fr_auto_auto] items-center gap-x-3 gap-y-2 rounded-[6px] px-2 py-2.5 @xl:min-h-11 @xl:py-1.5',
+                  '-mx-2 grid grid-cols-[1fr_auto_auto] items-center gap-x-4 gap-y-2.5 rounded-[10px] px-3 py-3.5 @xl:min-h-11 @xl:gap-x-3 @xl:gap-y-2 @xl:rounded-[6px] @xl:px-2 @xl:py-1.5',
                   gridClassName(showProvider),
                   tableRowHoverClassName,
                 )}
               >
                 <span
                   className={cn(
-                    'col-span-full truncate font-mono text-xs font-medium @xl:col-auto',
+                    'col-span-full truncate font-mono text-[15px] font-medium @xl:col-auto @xl:text-xs',
                     entry.info.enabled ? 'text-foreground' : 'text-muted-foreground',
                   )}
                 >
                   {entry.info.id}
                 </span>
                 {showProvider ? (
-                  <span className="col-span-full truncate text-xs text-muted-foreground @xl:col-auto">
+                  <span className="col-span-full truncate text-[13px] text-muted-foreground @xl:col-auto @xl:text-xs">
                     {entry.provider}
                   </span>
                 ) : null}
@@ -718,7 +748,7 @@ function ModelCatalogSection(props: ModelCatalogSectionProps) {
                   onCommit={limit => props.onSetLimit(entry.provider, entry.info.id, limit)}
                 />
                 <div className="flex flex-col items-center gap-2 @xl:items-end">
-                  <span className="text-xs text-muted-foreground @xl:hidden">Images</span>
+                  <span className="text-[13px] text-muted-foreground @xl:hidden">Images</span>
                   <Switch
                     aria-label={`Images for ${entry.info.id}`}
                     checked={entry.info.images}
@@ -726,7 +756,7 @@ function ModelCatalogSection(props: ModelCatalogSectionProps) {
                   />
                 </div>
                 <div className="flex flex-col items-center gap-2 @xl:items-end">
-                  <span className="text-xs text-muted-foreground @xl:hidden">Enabled</span>
+                  <span className="text-[13px] text-muted-foreground @xl:hidden">Enabled</span>
                   <Switch
                     aria-label={`Enable ${entry.info.id}`}
                     checked={entry.info.enabled}
@@ -782,8 +812,8 @@ function ContextInput(props: ContextInputProps) {
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-1 @xl:items-end">
-      <span className="text-xs text-muted-foreground @xl:hidden">Context limit</span>
+    <div className="flex min-w-0 flex-col gap-1.5 @xl:items-end @xl:gap-1">
+      <span className="text-[13px] text-muted-foreground @xl:hidden">Context limit</span>
       <Input
         aria-label={`Context limit for ${info.id}`}
         aria-invalid={invalid}
@@ -805,7 +835,7 @@ function ContextInput(props: ContextInputProps) {
         }}
         onBlur={commit}
         className={cn(
-          'h-8 w-full max-w-[120px] px-2.5 text-right font-mono text-xs tabular-nums @xl:h-7 @xl:w-[116px]',
+          'h-10 w-full max-w-[140px] px-3 text-right font-mono text-[15px] tabular-nums @xl:h-7 @xl:w-[116px] @xl:px-2.5 @xl:text-xs',
           value === '' ? 'bg-secondary/70' : 'bg-secondary',
         )}
       />

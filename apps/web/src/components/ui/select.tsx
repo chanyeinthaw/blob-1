@@ -40,7 +40,7 @@ function SelectTrigger({
       data-slot="select-trigger"
       data-size={size}
       className={cn(
-        "flex w-fit items-center justify-between gap-1.5 rounded-[8px] border border-input bg-card py-1.5 pr-2.5 pl-3 text-[13px] font-[450] text-secondary-foreground whitespace-nowrap shadow-[var(--shadow-card)] transition-colors outline-none select-none hover:border-[#c4c4c8] hover:bg-[#f5f5f6] focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive data-placeholder:text-[#87888a] data-[size=default]:h-9 md:data-[size=default]:h-[30px] data-[size=sm]:h-8 md:data-[size=sm]:h-7 *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+        "flex w-fit items-center justify-between gap-2 rounded-[10px] border border-input bg-card py-2 pr-3 pl-3.5 text-[16px] font-[450] text-secondary-foreground whitespace-nowrap shadow-[var(--shadow-card)] transition-colors outline-none select-none hover:border-[#c4c4c8] hover:bg-[#f5f5f6] focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive data-placeholder:text-[#87888a] data-[size=default]:h-11 data-[size=sm]:h-10 md:gap-1.5 md:rounded-[8px] md:py-1.5 md:pr-2.5 md:pl-3 md:text-[13px] md:data-[size=default]:h-[30px] md:data-[size=sm]:h-7 *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 md:[&_svg:not([class*='size-'])]:size-3.5",
         className,
       )}
       {...props}
@@ -110,7 +110,7 @@ function SelectItem({ className, children, ...props }: SelectPrimitive.Item.Prop
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        "relative flex min-h-9 w-full cursor-default items-center gap-1.5 rounded-[6px] py-1.5 pr-8 pl-2 text-[13px] font-[450] text-secondary-foreground outline-hidden select-none focus:bg-muted focus:text-foreground not-data-[variant=destructive]:focus:**:text-foreground data-disabled:pointer-events-none data-disabled:opacity-50 md:min-h-7 md:py-1 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+        "relative flex min-h-11 w-full cursor-default items-center gap-2 rounded-[8px] py-2 pr-8 pl-3 text-[16px] font-[450] text-secondary-foreground outline-hidden select-none focus:bg-muted focus:text-foreground not-data-[variant=destructive]:focus:**:text-foreground data-disabled:pointer-events-none data-disabled:opacity-50 md:min-h-7 md:gap-1.5 md:rounded-[6px] md:py-1 md:pl-2 md:text-[13px] [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 md:[&_svg:not([class*='size-'])]:size-3.5 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
         className,
       )}
       {...props}

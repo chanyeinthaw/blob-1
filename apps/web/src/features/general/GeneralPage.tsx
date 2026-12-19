@@ -160,7 +160,7 @@ function InstructionsSection(props: InstructionsSectionProps) {
           onChange={e => setDraft(e.target.value)}
           onBlur={commit}
           rows={10}
-          className="min-h-48 resize-y border-0 bg-transparent px-4 py-3 font-mono text-xs leading-relaxed shadow-none focus-visible:ring-0"
+          className="min-h-48 resize-y border-0 bg-transparent px-4 py-3 font-mono text-[15px] leading-relaxed shadow-none focus-visible:ring-0 md:text-xs"
         />
       </div>
     </Section>
@@ -183,8 +183,10 @@ function TimezoneSection(props: TimezoneSectionProps) {
 
   return (
     <Section title="Timezone">
-      <div className="flex flex-col gap-3 rounded-[10px] border border-border bg-card px-4 py-3 shadow-[var(--shadow-card)] sm:flex-row sm:items-center sm:justify-between">
-        <Label className="text-[13px] font-normal text-muted-foreground">IANA timezone</Label>
+      <div className="flex flex-col gap-3 rounded-[10px] border border-border bg-card p-4 shadow-[var(--shadow-card)] sm:flex-row sm:items-center sm:justify-between md:py-3">
+        <Label className="text-[15px] font-normal text-muted-foreground md:text-[13px]">
+          IANA timezone
+        </Label>
         <Combobox
           value={props.timezone}
           onValueChange={next => {
@@ -198,13 +200,13 @@ function TimezoneSection(props: TimezoneSectionProps) {
                 type="button"
                 variant="outline"
                 size="sm"
-                className="w-56 justify-between font-normal"
+                className="h-11 w-full justify-between font-normal sm:w-56 md:h-7"
               />
             }
           >
             <span className="flex min-w-0 items-center gap-2">
-              <Globe className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate font-mono text-xs">{props.timezone}</span>
+              <Globe className="size-4 shrink-0 text-muted-foreground md:size-3.5" />
+              <span className="truncate font-mono text-[15px] md:text-xs">{props.timezone}</span>
             </span>
           </ComboboxTrigger>
           <ComboboxContent align="end" className="w-72">

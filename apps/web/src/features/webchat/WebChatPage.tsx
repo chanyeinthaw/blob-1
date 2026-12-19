@@ -74,22 +74,41 @@ function WebChatContent() {
     <div className="linear-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden md:my-2 md:mr-2">
       <MachineState machine={machine} path="">
         {({ value, states }) => (
-          <Conversation
-            messages={value.messages}
-            hasMore={value.hasMore}
-            typingUntil={value.typingUntil}
-            onLoadOlder={() => send(WebChatEvents.LoadOlder())}
-            composer={{
-              sentSeq: value.sentSeq,
-              sending: states.Send.state.path === 'Send.Sending',
-              workingTasks: value.workingTasks,
-              error: value.sendError,
-              onSend: (text, files) => send(WebChatEvents.Send({ text, files })),
-              onEdit: () => {
-                if (value.sendError !== null) send(WebChatEvents.ClearSendError())
-              },
-            }}
-          />
+          <>
+            <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border/70 bg-background px-4 md:hidden">
+              <BlobTile className="size-6 rounded-[6px]" />
+              <h1 className="mr-auto text-[17px] font-semibold tracking-[-0.01em] text-foreground">
+                Chat
+              </h1>
+              {value.workingTasks > 0 ? (
+                <Link
+                  to="/settings/extensions"
+                  className={cn(
+                    'inline-flex h-8 items-center rounded-full bg-secondary px-3 text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground',
+                    focusRingClassName,
+                  )}
+                >
+                  {value.workingTasks === 1 ? '1 task' : `${value.workingTasks} tasks`}
+                </Link>
+              ) : null}
+            </header>
+            <Conversation
+              messages={value.messages}
+              hasMore={value.hasMore}
+              typingUntil={value.typingUntil}
+              onLoadOlder={() => send(WebChatEvents.LoadOlder())}
+              composer={{
+                sentSeq: value.sentSeq,
+                sending: states.Send.state.path === 'Send.Sending',
+                workingTasks: value.workingTasks,
+                error: value.sendError,
+                onSend: (text, files) => send(WebChatEvents.Send({ text, files })),
+                onEdit: () => {
+                  if (value.sendError !== null) send(WebChatEvents.ClearSendError())
+                },
+              }}
+            />
+          </>
         )}
       </MachineState>
     </div>
@@ -136,10 +155,13 @@ function Conversation(props: ConversationProps) {
     if (!element) return
     const observer = new MutationObserver(keepAtEnd)
     observer.observe(element, { childList: true, characterData: true, subtree: true })
+    const viewport = window.visualViewport
     window.addEventListener('resize', keepAtEnd)
+    viewport?.addEventListener('resize', keepAtEnd)
     return () => {
       observer.disconnect()
       window.removeEventListener('resize', keepAtEnd)
+      viewport?.removeEventListener('resize', keepAtEnd)
     }
   }, [keepAtEnd])
 
@@ -159,53 +181,56 @@ function Conversation(props: ConversationProps) {
   }
 
   return (
-    <div
-      {...images.handlers}
-      ref={scrollRef}
-      onScroll={onScroll}
-      className="scrollbar-gutter-both scrollbar-hide flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
-    >
+    <div {...images.handlers} className="relative flex min-h-0 flex-1 flex-col">
       {images.dragging && (
         <div className="pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-primary bg-background/90 text-sm font-medium">
           Drop images to attach
         </div>
       )}
-      <ol
-        aria-label="Messages"
-        aria-live="polite"
-        className="mx-auto mt-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-6 pb-4"
-      >
-        {props.messages.length === 0 && !typing && (
-          <li className="flex flex-col items-center gap-3 pb-4">
-            <BlobTile className="size-9 rounded-[10px] shadow-[var(--shadow-card)]" />
-            <h1 className="text-[20px] font-medium tracking-[-0.015em] text-foreground">
-              What’s on your mind?
-            </h1>
-          </li>
-        )}
-        {groupMessages(props.messages).map((group, index, groups) => (
-          <Bubble
-            key={group[0].id}
-            messages={group}
-            grouped={groups[index - 1]?.[0].bot === group[0].bot}
-          />
-        ))}
-      </ol>
-      <div className="sticky bottom-0 z-10 shrink-0">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={scrollRef}
+          onScroll={onScroll}
+          className="scrollbar-gutter-both scrollbar-hide flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+        >
+          <ol
+            aria-label="Messages"
+            aria-live="polite"
+            className="mx-auto mt-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-6 pb-4"
+          >
+            {props.messages.length === 0 && !typing && (
+              <li className="flex flex-col items-center gap-3 pb-4">
+                <BlobTile className="size-9 rounded-[10px] shadow-[var(--shadow-card)]" />
+                <h1 className="text-[20px] font-medium tracking-[-0.015em] text-foreground">
+                  What’s on your mind?
+                </h1>
+              </li>
+            )}
+            {groupMessages(props.messages).map((group, index, groups) => (
+              <Bubble
+                key={group[0].id}
+                messages={group}
+                grouped={groups[index - 1]?.[0].bot === group[0].bot}
+              />
+            ))}
+          </ol>
+        </div>
         {scrolledUp ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-full mb-3 flex justify-center">
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
             <Button
               type="button"
               variant="outline"
               size="icon"
               aria-label="Scroll to the newest message"
               onClick={scrollToEnd}
-              className="pointer-events-auto size-8 rounded-full bg-card shadow-[var(--shadow-popover)] md:size-8"
+              className="pointer-events-auto size-11 rounded-full bg-card shadow-[var(--shadow-popover)] md:size-8"
             >
               <ArrowDown />
             </Button>
           </div>
         ) : null}
+      </div>
+      <div className="shrink-0">
         <Composer images={images} typing={typing} {...props.composer} onResize={keepAtEnd} />
       </div>
     </div>
@@ -339,7 +364,7 @@ function MessageBubble({ message }: MessageBubbleProps) {
       {hasContent && (
         <div
           className={cn(
-            'max-w-full rounded-[10px] px-3.5 py-2.5 text-[14px] leading-[1.55] break-words [overflow-wrap:anywhere]',
+            'max-w-full rounded-[18px] px-4 py-2.5 text-[16px] leading-[1.48] break-words [overflow-wrap:anywhere] md:rounded-[10px] md:px-3.5 md:text-[14px] md:leading-[1.55]',
             message.bot
               ? 'border border-border bg-card text-foreground shadow-[var(--shadow-card)]'
               : 'bg-primary whitespace-pre-wrap text-primary-foreground',
@@ -478,10 +503,10 @@ function Composer(props: ComposerProps) {
   }
 
   return (
-    <div className="px-4 pt-1 pb-2.5">
+    <div className="bg-background px-4 pt-2 pb-[calc(0.75rem+var(--mobile-nav-clearance))] md:pt-1 md:pb-2.5">
       <div className="mx-auto w-full max-w-2xl">
         {images.files.length > 0 && <ChatGallery items={images.files} remove={images.remove} />}
-        <div className="mb-1 flex min-h-4 items-center justify-between gap-3 px-2 text-xs leading-4">
+        <div className="mb-1 flex min-h-4 items-center justify-between gap-3 px-2 text-[13px] leading-4 md:text-xs">
           <div className="min-w-0 truncate">
             {props.error !== null ? (
               <p role="alert" className="truncate text-destructive">
@@ -496,7 +521,7 @@ function Composer(props: ComposerProps) {
           {props.workingTasks > 0 ? (
             <Link
               to="/settings/extensions"
-              className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+              className="hidden shrink-0 text-muted-foreground transition-colors hover:text-foreground md:inline"
             >
               {props.workingTasks === 1
                 ? 'Working on 1 task'
@@ -506,7 +531,7 @@ function Composer(props: ComposerProps) {
         </div>
         <form
           onSubmit={submit}
-          className="flex items-end gap-1.5 rounded-[10px] border border-border bg-card p-1.5 shadow-[var(--shadow-card)] transition-colors focus-within:border-ring/70 lg:gap-1"
+          className="flex items-end gap-1 rounded-[26px] border border-border bg-card/95 p-1.5 shadow-[var(--shadow-popover)] backdrop-blur-md transition-colors focus-within:border-ring/70 md:rounded-[10px] md:bg-card md:shadow-[var(--shadow-card)] md:backdrop-blur-none"
         >
           <ImagePicker add={images.add} />
           <textarea
@@ -521,14 +546,14 @@ function Composer(props: ComposerProps) {
               props.onEdit()
             }}
             onKeyDown={onKeyDown}
-            className="block h-9 max-h-48 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2 text-base leading-5 outline-none placeholder:text-[#87888a] lg:h-7 lg:py-[4px] lg:text-[13px]"
+            className="block min-h-11 max-h-48 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2.5 text-base leading-[22px] outline-none placeholder:text-[#87888a] md:min-h-0 md:h-7 md:py-[4px] md:text-[13px] md:leading-5"
           />
           <Button
             type="submit"
             size="icon"
             aria-label="Send"
             disabled={!canSend}
-            className="size-9 shrink-0 rounded-full lg:size-7"
+            className="size-11 shrink-0 rounded-full md:size-7"
           >
             <ArrowUp />
           </Button>
