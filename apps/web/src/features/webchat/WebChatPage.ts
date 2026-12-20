@@ -3,12 +3,11 @@ import { ChatMessage, ChatPage } from '@blob-1/contracts'
 import { Duration, Effect, Schema } from 'effect'
 import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Toaster } from 'effect/ui/kit'
 
 import { BlobTile } from '~/components/BlobMark'
 import { ChevronRightIcon, MessageSquareIcon } from '~/components/icons'
 import { EmptyLine, PageError, focusRingClassName } from '~/components/layout/Page'
-import { changeSubscription, formatApiError, notifyError } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 import { AppNavigation, AppRoute } from '~/routes'
 
@@ -109,15 +108,11 @@ export class FetchOlderWebChat extends Command.Service<FetchOlderWebChat>()(
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ before }) =>
         api.request('chat.history', { before, limit: 60 }).pipe(
-          Effect.matchEffect({
-            onSuccess: page => Effect.succeed(WebChatMessage.LoadedOlder({ page })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(WebChatMessage.LoadOlderFailed()),
-              ),
+          Effect.match({
+            onSuccess: page => WebChatMessage.LoadedOlder({ page }),
+            onFailure: () => WebChatMessage.LoadOlderFailed(),
           }),
         )
     }),

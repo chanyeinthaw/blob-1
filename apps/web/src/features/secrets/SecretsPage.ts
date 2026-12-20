@@ -3,7 +3,7 @@ import { SecretItem, SecretsPayload } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Dialog, Toaster } from 'effect/ui/kit'
+import { Dialog } from 'effect/ui/kit'
 
 import { CopyIcon, Link2Icon, PlusIcon } from '~/components/icons'
 import {
@@ -26,7 +26,7 @@ import {
   dialogViewportClass,
   inputClass,
 } from '~/components/ui/styles'
-import { changeSubscription, formatApiError, notifyError, notifySuccess } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 export const SECRET_NAME = /^(?!\.)[A-Za-z0-9._-]+$/
@@ -84,10 +84,8 @@ export class SaveSecret extends Command.Service<SaveSecret>()('secrets/Save', {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ name, value }) =>
         api.request('secrets.set', { name, value }).pipe(
-          Effect.tap(() => notifySuccess(toaster, `Saved ${name}`)),
           Effect.andThen(() => api.request('secrets.list', {})),
           Effect.match({
             onSuccess: payload => SecretsMessage.Saved({ payload }),
@@ -123,16 +121,12 @@ export class RemoveSecret extends Command.Service<RemoveSecret>()('secrets/Remov
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ name }) =>
         api.request('secrets.remove', { name }).pipe(
           Effect.andThen(() => api.request('secrets.list', {})),
-          Effect.matchEffect({
-            onSuccess: payload => Effect.succeed(SecretsMessage.RemoveDone({ payload })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(SecretsMessage.RemoveDone({ payload: null })),
-              ),
+          Effect.match({
+            onSuccess: payload => SecretsMessage.RemoveDone({ payload }),
+            onFailure: () => SecretsMessage.RemoveDone({ payload: null }),
           }),
         )
     }),
@@ -143,14 +137,9 @@ export class CopySecretLink extends Command.Service<CopySecretLink>()('secrets/C
   args: { url: Schema.String },
 }) {
   static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const toaster = yield* Toaster
-      return ({ url }) =>
-        Effect.tryPromise(() => navigator.clipboard.writeText(url)).pipe(
-          Effect.andThen(notifySuccess(toaster, 'Copied')),
-          Effect.ignore,
-        )
-    }),
+    Effect.succeed(({ url }) =>
+      Effect.tryPromise(() => navigator.clipboard.writeText(url)).pipe(Effect.ignore),
+    ),
   )
 }
 

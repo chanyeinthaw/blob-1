@@ -3,14 +3,13 @@ import { GeneralPayload } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Toaster } from 'effect/ui/kit'
 
 import { GlobeIcon } from '~/components/icons'
 import { EmptyLine, Page, PageError, Section } from '~/components/layout/Page'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { buttonClass } from '~/components/ui/styles'
 import { Picker } from '~/components/Picker'
-import { changeSubscription, formatApiError, notifyError, notifySuccess } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
 
 import { NotificationsRow } from './NotificationsSection'
 import { UsageSection } from './UsageSection'
@@ -64,7 +63,6 @@ export class MutateGeneral extends Command.Service<MutateGeneral>()('general/Mut
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ action }) => {
         const write =
           action.kind === 'setInstructions'
@@ -73,20 +71,10 @@ export class MutateGeneral extends Command.Service<MutateGeneral>()('general/Mut
               ? api.request('general.resetInstructions', {})
               : api.request('general.setTimezone', { timezone: action.timezone })
         return write.pipe(
-          Effect.tap(() =>
-            action.kind === 'setInstructions'
-              ? notifySuccess(toaster, 'Instructions saved')
-              : action.kind === 'resetInstructions'
-                ? notifySuccess(toaster, 'Instructions reset to default')
-                : notifySuccess(toaster, 'Timezone updated'),
-          ),
           Effect.andThen(() => api.request('general.get', {})),
-          Effect.matchEffect({
-            onSuccess: data => Effect.succeed(GeneralMessage.MutationDone({ data })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(GeneralMessage.MutationDone({ data: null })),
-              ),
+          Effect.match({
+            onSuccess: data => GeneralMessage.MutationDone({ data }),
+            onFailure: () => GeneralMessage.MutationDone({ data: null }),
           }),
         )
       }

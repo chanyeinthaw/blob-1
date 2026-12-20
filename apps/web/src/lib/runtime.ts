@@ -4,7 +4,6 @@ import { sessionLive, sessionMock } from '@blob-1/client/session'
 import { wsTransport } from '@blob-1/client/ws'
 import { Effect, Layer, Predicate, Stream } from 'effect'
 import { Subscription } from 'effect/ui'
-import { Toaster } from 'effect/ui/kit'
 
 const isMock = import.meta.env.VITE_MOCK === '1'
 
@@ -39,21 +38,6 @@ export function unauthorizedSubscription<M>(message: M) {
       ),
     ),
   )
-}
-
-export type ToasterService = Toaster['Service']
-
-export function notifySuccess(toaster: ToasterService, title: string) {
-  return toaster.add({ id: `toast-${crypto.randomUUID()}`, title, type: 'success' })
-}
-
-export function notifyError(toaster: ToasterService, title: string) {
-  return toaster.add({
-    id: `toast-${crypto.randomUUID()}`,
-    title,
-    type: 'error',
-    priority: 'high',
-  })
 }
 
 export type DisplayableError = string | { readonly message?: string }

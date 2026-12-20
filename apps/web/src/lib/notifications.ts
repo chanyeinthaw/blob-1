@@ -56,9 +56,30 @@ function arrayBufferToBase64Url(buffer: ArrayBuffer): string {
   return window.btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
 }
 
+async function getServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (!('serviceWorker' in navigator)) return null
+  return (
+    (await navigator.serviceWorker.getRegistration('/')) ??
+    (await navigator.serviceWorker.getRegistration()) ??
+    null
+  )
+}
+
+function sameApplicationServerKey(
+  existing: ArrayBuffer | null,
+  expected: Uint8Array<ArrayBuffer>,
+): boolean {
+  if (!existing || existing.byteLength !== expected.byteLength) return false
+  const actual = new Uint8Array(existing)
+  for (let i = 0; i < expected.byteLength; i += 1) {
+    if (actual[i] !== expected[i]) return false
+  }
+  return true
+}
+
 export async function getActivePushSubscription(): Promise<PushSubscription | null> {
   if (!isPushSupported()) return null
-  const reg = await navigator.serviceWorker.getRegistration('/sw.js')
+  const reg = await getServiceWorkerRegistration()
   if (!reg) return null
   return await reg.pushManager.getSubscription()
 }
@@ -70,13 +91,16 @@ export async function registerWebPush(publicKey: string): Promise<{
 }> {
   const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' })
   await navigator.serviceWorker.ready
-  const existing = await reg.pushManager.getSubscription()
-  const sub =
-    existing ??
-    (await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(publicKey),
-    }))
+  const expectedKey = urlBase64ToUint8Array(publicKey)
+  let sub = await reg.pushManager.getSubscription()
+  if (sub && !sameApplicationServerKey(sub.options.applicationServerKey, expectedKey)) {
+    await sub.unsubscribe()
+    sub = null
+  }
+  sub ??= await reg.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: expectedKey,
+  })
   const p256dh = sub.getKey('p256dh')
   const auth = sub.getKey('auth')
   if (!p256dh || !auth) throw new Error('Browser push subscription did not include encryption keys')
@@ -95,20 +119,43 @@ export async function unregisterWebPush(): Promise<string | null> {
   return endpoint
 }
 
+export async function showLocalNotification(
+  title: string,
+  body: string,
+  options: { readonly tag: string; readonly url?: string; readonly onClick?: () => void },
+): Promise<void> {
+  const reg = await getServiceWorkerRegistration()
+  if (reg) {
+    await reg.showNotification(title, {
+      body,
+      icon: '/pwa-192.png',
+      badge: '/pwa-192.png',
+      tag: options.tag,
+      data: { url: options.url ?? '/' },
+    })
+    return
+  }
+  const notification = new Notification(title, {
+    body,
+    icon: '/pwa-192.png',
+    tag: options.tag,
+  })
+  notification.addEventListener('click', () => {
+    window.focus()
+    options.onClick?.()
+    notification.close()
+  })
+}
+
 export function showBrowserNotification(
   preview: NotificationPreview,
   onNavigate: (url: string) => void,
 ) {
   if (!isDesktopNotificationsEnabled()) return
   if (document.visibilityState === 'visible') return
-  const notification = new Notification(preview.title, {
-    body: preview.body,
-    icon: '/pwa-192.png',
+  void showLocalNotification(preview.title, preview.body, {
     tag: `blob-1-${preview.id}`,
-  })
-  notification.addEventListener('click', () => {
-    window.focus()
-    onNavigate(preview.url)
-    notification.close()
-  })
+    url: preview.url,
+    onClick: () => onNavigate(preview.url),
+  }).catch(() => undefined)
 }

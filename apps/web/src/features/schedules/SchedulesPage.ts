@@ -11,7 +11,7 @@ import {
 import { Effect, Schema, Stream } from 'effect'
 import { Command, Mount, Subscription, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Dialog, Toaster } from 'effect/ui/kit'
+import { Dialog } from 'effect/ui/kit'
 
 import {
   ChevronLeftIcon,
@@ -44,7 +44,7 @@ import {
   inputClass,
   textareaClass,
 } from '~/components/ui/styles'
-import { changeSubscription, formatApiError, notifyError } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 import {
@@ -306,7 +306,6 @@ export class RunScheduleAction extends Command.Service<RunScheduleAction>()('sch
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ action }) => {
         const write = (() => {
           switch (action.kind) {
@@ -330,12 +329,9 @@ export class RunScheduleAction extends Command.Service<RunScheduleAction>()('sch
         })()
         return write.pipe(
           Effect.andThen(() => api.request('schedules.get', {})),
-          Effect.matchEffect({
-            onSuccess: data => Effect.succeed(SchedulesMessage.ActionDone({ data })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(SchedulesMessage.ActionDone({ data: null })),
-              ),
+          Effect.match({
+            onSuccess: data => SchedulesMessage.ActionDone({ data }),
+            onFailure: () => SchedulesMessage.ActionDone({ data: null }),
           }),
         )
       }

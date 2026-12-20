@@ -3,7 +3,6 @@ import { ChatImage, ChatMessage, ThreadPage } from '@blob-1/contracts'
 import { Duration, Effect, Schema } from 'effect'
 import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Toaster } from 'effect/ui/kit'
 
 import {
   ArrowUpRightIcon,
@@ -14,7 +13,7 @@ import {
 import { EmptyLine, PageError, focusRingClassName } from '~/components/layout/Page'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass } from '~/components/ui/styles'
-import { changeSubscription, formatApiError, notifyError } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 import { chatImageFileKey, isAcceptedChatImage } from './ChatImages'
@@ -117,15 +116,11 @@ export class FetchOlderThread extends Command.Service<FetchOlderThread>()(
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ threadId, before }) =>
         api.request('chat.thread', { threadId, before, limit: 60 }).pipe(
-          Effect.matchEffect({
-            onSuccess: page => Effect.succeed(ThreadMessage.LoadedOlder({ page })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(ThreadMessage.LoadOlderFailed()),
-              ),
+          Effect.match({
+            onSuccess: page => ThreadMessage.LoadedOlder({ page }),
+            onFailure: () => ThreadMessage.LoadOlderFailed(),
           }),
         )
     }),

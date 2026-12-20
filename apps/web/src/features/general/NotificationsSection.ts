@@ -2,7 +2,6 @@ import { Api } from '@blob-1/client/api'
 import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Toaster } from 'effect/ui/kit'
 
 import { BellIcon, BellOffIcon, SendIcon } from '~/components/icons'
 import { Switch } from '~/components/ui/Switch'
@@ -13,9 +12,17 @@ import {
   isPushSupported,
   registerWebPush,
   setDesktopNotificationsPreference,
+  showLocalNotification,
   unregisterWebPush,
 } from '~/lib/notifications'
-import { formatApiError, notifyError, notifySuccess } from '~/lib/runtime'
+import { formatApiError } from '~/lib/runtime'
+
+class PushClientError extends Schema.TaggedError<
+  PushClientError,
+  { readonly brand: unique symbol }
+>()('PushClientError', {
+  message: Schema.String,
+}) {}
 
 const PermissionSchema = Schema.Literals(['default', 'granted', 'denied', 'unsupported'])
 type BrowserPermission = typeof PermissionSchema.Type
@@ -53,9 +60,15 @@ const NotifMessage = UiSchema.TaggedEnum({
     permission: PermissionSchema,
     pushSubscribed: Schema.Boolean,
     subscriptionCount: Schema.Finite,
+    error: Schema.NullOr(Schema.String),
   },
   ClickedTest: {},
-  TestDone: {},
+  TestDone: {
+    publicKey: Schema.optional(Schema.NullOr(Schema.String)),
+    pushSubscribed: Schema.optional(Schema.Boolean),
+    subscriptionCount: Schema.optional(Schema.Finite),
+    error: Schema.NullOr(Schema.String),
+  },
 })
 
 export class LoadPushStatus extends Command.Service<LoadPushStatus>()('general/LoadPushStatus', {
@@ -92,7 +105,6 @@ export class ToggleDesktopNotifications extends Command.Service<ToggleDesktopNot
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ enable, publicKey }) =>
         Effect.gen(function* () {
           if (enable) {
@@ -102,6 +114,7 @@ export class ToggleDesktopNotifications extends Command.Service<ToggleDesktopNot
                 permission: 'unsupported',
                 pushSubscribed: false,
                 subscriptionCount: 0,
+                error: null,
               })
             }
             const perm: BrowserPermission =
@@ -115,18 +128,35 @@ export class ToggleDesktopNotifications extends Command.Service<ToggleDesktopNot
                 permission: perm,
                 pushSubscribed: false,
                 subscriptionCount: 0,
+                error: null,
               })
             }
             setDesktopNotificationsPreference(true)
             let pushSubscribed = false
             let subscriptionCount = 0
-            if (isPushSupported() && publicKey) {
+            let pushError: string | null = null
+            const vapidKey =
+              publicKey ??
+              (yield* api.request('push.status', {}).pipe(
+                Effect.map(s => (s.publicKey.length > 0 ? s.publicKey : null)),
+                Effect.orElseSucceed(() => null),
+              ))
+            if (isPushSupported() && vapidKey) {
               const registered = yield* Effect.tryPromise({
-                try: () => registerWebPush(publicKey),
-                catch: () => null,
+                try: () => registerWebPush(vapidKey),
+                catch: err =>
+                  new PushClientError({
+                    message:
+                      err instanceof Error
+                        ? err.message
+                        : 'Failed to register Web Push subscription',
+                  }),
               }).pipe(
                 Effect.flatMap(sub => api.request('push.subscribe', sub).pipe(Effect.as(true))),
-                Effect.orElseSucceed(() => false),
+                Effect.catch(err => {
+                  pushError = formatApiError(err)
+                  return Effect.succeed(false)
+                }),
               )
               pushSubscribed = registered
               if (registered) {
@@ -136,12 +166,12 @@ export class ToggleDesktopNotifications extends Command.Service<ToggleDesktopNot
                 subscriptionCount = refreshed.subscriptionCount
               }
             }
-            yield* notifySuccess(toaster, 'Notifications enabled')
             return NotifMessage.ToggleDone({
               enabled: true,
               permission: perm,
               pushSubscribed,
               subscriptionCount,
+              error: pushError,
             })
           }
 
@@ -158,6 +188,7 @@ export class ToggleDesktopNotifications extends Command.Service<ToggleDesktopNot
             permission: readPermission(),
             pushSubscribed: false,
             subscriptionCount: refreshed.subscriptionCount,
+            error: null,
           })
         })
     }),
@@ -165,38 +196,64 @@ export class ToggleDesktopNotifications extends Command.Service<ToggleDesktopNot
 }
 
 export class SendTestPush extends Command.Service<SendTestPush>()('general/SendTestPush', {
-  args: { pushSubscribed: Schema.Boolean },
+  args: { publicKey: Schema.NullOr(Schema.String) },
   success: NotifMessage,
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
-      return ({ pushSubscribed }) =>
+      return ({ publicKey }) =>
         Effect.gen(function* () {
-          if (pushSubscribed) {
-            const res = yield* api.request('push.test', {})
-            yield* notifySuccess(
-              toaster,
-              res.sent > 0 ? 'Test push sent' : 'No active push devices reached',
-            )
-          } else if ('Notification' in globalThis && Notification.permission === 'granted') {
-            yield* Effect.sync(() => {
-              const notification = new Notification('Blob-1', {
-                body: 'Browser notifications are working.',
-                icon: '/pwa-192.png',
-                tag: 'blob-1-test',
-              })
-              notification.addEventListener('click', () => {
-                window.focus()
-                notification.close()
-              })
-            })
+          if (!('Notification' in globalThis) || Notification.permission !== 'granted') {
+            return NotifMessage.TestDone({ error: 'Notifications permission is not granted.' })
           }
-          return NotifMessage.TestDone()
+
+          if (isPushSupported()) {
+            const status = yield* api
+              .request('push.status', {})
+              .pipe(
+                Effect.orElseSucceed(() => ({ publicKey: publicKey ?? '', subscriptionCount: 0 })),
+              )
+            const vapidKey = status.publicKey.length > 0 ? status.publicKey : publicKey
+            if (vapidKey) {
+              const registered = yield* Effect.tryPromise({
+                try: () => registerWebPush(vapidKey),
+                catch: err =>
+                  new PushClientError({
+                    message:
+                      err instanceof Error
+                        ? err.message
+                        : 'Failed to register Web Push subscription',
+                  }),
+              })
+              yield* api.request('push.subscribe', registered)
+              const res = yield* api.request('push.test', {})
+              const refreshed = yield* api
+                .request('push.status', {})
+                .pipe(Effect.orElseSucceed(() => status))
+              return NotifMessage.TestDone({
+                publicKey: vapidKey,
+                pushSubscribed: true,
+                subscriptionCount: refreshed.subscriptionCount,
+                error: res.sent > 0 ? null : 'No active push devices reached.',
+              })
+            }
+          }
+
+          yield* Effect.tryPromise({
+            try: () =>
+              showLocalNotification('Blob-1', 'Browser notifications are working.', {
+                tag: 'blob-1-test',
+              }),
+            catch: err =>
+              new PushClientError({
+                message: err instanceof Error ? err.message : 'Failed to show browser notification',
+              }),
+          })
+          return NotifMessage.TestDone({ error: null })
         }).pipe(
           Effect.catch(err =>
-            notifyError(toaster, formatApiError(err)).pipe(Effect.as(NotifMessage.TestDone())),
+            Effect.succeed(NotifMessage.TestDone({ error: formatApiError(err) })),
           ),
         )
     }),
@@ -212,6 +269,7 @@ export const NotificationsRow = Html.component({
     pushSubscribed: Schema.Boolean,
     subscriptionCount: Schema.Finite,
     busy: Schema.Boolean,
+    error: Schema.NullOr(Schema.String),
   }),
   message: NotifMessage,
 }).make({
@@ -223,19 +281,29 @@ export const NotificationsRow = Html.component({
       pushSubscribed: false,
       subscriptionCount: 0,
       busy: false,
+      error: null,
     }).run(LoadPushStatus.make()),
   update: {
     LoadedPush: ($, { publicKey, subscriptionCount, pushSubscribed }) =>
       $.evolve({ publicKey, subscriptionCount, pushSubscribed }),
     Toggled: ($, { enable }) =>
-      $.evolve({ busy: true }).run(
+      $.evolve({ busy: true, error: null }).run(
         ToggleDesktopNotifications.make({ enable, publicKey: $.model.publicKey }),
       ),
-    ToggleDone: ($, { enabled, permission, pushSubscribed, subscriptionCount }) =>
-      $.evolve({ busy: false, enabled, permission, pushSubscribed, subscriptionCount }),
+    ToggleDone: ($, { enabled, permission, pushSubscribed, subscriptionCount, error }) =>
+      $.evolve({ busy: false, enabled, permission, pushSubscribed, subscriptionCount, error }),
     ClickedTest: $ =>
-      $.evolve({ busy: true }).run(SendTestPush.make({ pushSubscribed: $.model.pushSubscribed })),
-    TestDone: $ => $.evolve({ busy: false }),
+      $.evolve({ busy: true, error: null }).run(
+        SendTestPush.make({ publicKey: $.model.publicKey }),
+      ),
+    TestDone: ($, { publicKey, pushSubscribed, subscriptionCount, error }) =>
+      $.evolve({
+        busy: false,
+        publicKey: publicKey !== undefined ? publicKey : $.model.publicKey,
+        pushSubscribed: pushSubscribed ?? $.model.pushSubscribed,
+        subscriptionCount: subscriptionCount ?? $.model.subscriptionCount,
+        error,
+      }),
   },
   view: (h, model) =>
     h.div.class('flex items-center justify-between gap-4 px-4 py-3').children(
@@ -256,14 +324,15 @@ export const NotificationsRow = Html.component({
             .children(
               h.p.class('text-[13px] font-medium text-foreground').children('Notifications'),
               h.p
-                .class('text-xs text-muted-foreground')
+                .class(model.error ? 'text-xs text-destructive' : 'text-xs text-muted-foreground')
                 .children(
-                  statusSummary(
-                    model.permission,
-                    model.enabled,
-                    model.pushSubscribed,
-                    model.subscriptionCount,
-                  ),
+                  model.error ??
+                    statusSummary(
+                      model.permission,
+                      model.enabled,
+                      model.pushSubscribed,
+                      model.subscriptionCount,
+                    ),
                 ),
             ),
         ),

@@ -5,7 +5,6 @@ import './styles.css'
 import { Effect, Layer } from 'effect'
 import { Router } from 'effect/ui'
 import { BrowserHost, BrowserRouter } from 'effect/ui/html'
-import { Toaster } from 'effect/ui/kit'
 
 import { App, CheckAppSession, FetchMainModelStatus, FetchUnreadSummary } from '~/App'
 import { PerformSignOut } from '~/components/layout/Shell'
@@ -162,7 +161,6 @@ const AllCommandsLayer = Layer.mergeAll(
 
 const BaseLayer = Layer.mergeAll(
   AppServicesLayer,
-  Toaster.layer,
   BrowserRouter.layer({ routes: AppRoute, scroll: false, focus: false }),
 )
 

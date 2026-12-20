@@ -9,7 +9,7 @@ import {
 import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Dialog, Toaster } from 'effect/ui/kit'
+import { Dialog } from 'effect/ui/kit'
 
 import {
   CheckIcon,
@@ -44,7 +44,7 @@ import {
   inputClass,
   sheetPopupClass,
 } from '~/components/ui/styles'
-import { changeSubscription, formatApiError, notifyError, notifySuccess } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 const gridClassName = 'grid grid-cols-[minmax(0,1fr)_56px_56px_56px] items-center gap-x-2'
@@ -133,7 +133,6 @@ export class RunSkillAction extends Command.Service<RunSkillAction>()('skills/Ac
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ action }) => {
         const write =
           action.kind === 'setMode'
@@ -141,19 +140,13 @@ export class RunSkillAction extends Command.Service<RunSkillAction>()('skills/Ac
                 .request('skills.setMode', { name: action.name, mode: action.mode })
                 .pipe(Effect.asVoid)
             : action.kind === 'adopt'
-              ? api.request('skills.adopt', { name: action.name }).pipe(
-                  Effect.tap(() => notifySuccess(toaster, `Adopted ${action.name}`)),
-                  Effect.asVoid,
-                )
+              ? api.request('skills.adopt', { name: action.name }).pipe(Effect.asVoid)
               : api.request('skills.remove', { name: action.name }).pipe(Effect.asVoid)
         return write.pipe(
           Effect.andThen(() => api.request('skills.list', {})),
-          Effect.matchEffect({
-            onSuccess: payload => Effect.succeed(SkillsMessage.ActionDone({ payload })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(SkillsMessage.ActionDone({ payload: null })),
-              ),
+          Effect.match({
+            onSuccess: payload => SkillsMessage.ActionDone({ payload }),
+            onFailure: () => SkillsMessage.ActionDone({ payload: null }),
           }),
         )
       }
@@ -215,10 +208,8 @@ export class ImportGithubSkills extends Command.Service<ImportGithubSkills>()(
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return args =>
         api.request('skills.githubImport', args).pipe(
-          Effect.tap(res => notifySuccess(toaster, `Imported ${res.imported.length} skill(s)`)),
           Effect.andThen(() => api.request('skills.list', {})),
           Effect.match({
             onSuccess: payload => SkillsMessage.ImportSucceeded({ payload }),

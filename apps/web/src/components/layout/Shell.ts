@@ -3,10 +3,8 @@ import { Session } from '@blob-1/client/session'
 import { Effect, Schema, Stream } from 'effect'
 import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Toaster } from 'effect/ui/kit'
 
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
-import { notifyError } from '~/lib/runtime'
 import { clearSignedIn } from '~/lib/session'
 import { AppNavigation } from '~/routes'
 
@@ -240,7 +238,6 @@ export class PerformSignOut extends Command.Service<PerformSignOut>()('session/P
     Effect.gen(function* () {
       const api = yield* Api
       const session = yield* Session
-      const toaster = yield* Toaster
       return () =>
         session.signOut.pipe(
           Effect.matchEffect({
@@ -253,10 +250,7 @@ export class PerformSignOut extends Command.Service<PerformSignOut>()('session/P
                   }),
                 ),
               ),
-            onFailure: () =>
-              notifyError(toaster, 'Sign out failed. Try again.').pipe(
-                Effect.as(SignOutMessage.Failed()),
-              ),
+            onFailure: () => Effect.succeed(SignOutMessage.Failed()),
           }),
         )
     }),

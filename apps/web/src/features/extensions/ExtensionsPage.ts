@@ -3,7 +3,7 @@ import { ExtensionItem, ExtensionKind, ExtensionsPayload, SecretsPayload } from 
 import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Dialog, Toaster } from 'effect/ui/kit'
+import { Dialog } from 'effect/ui/kit'
 
 import {
   CopyIcon,
@@ -40,7 +40,7 @@ import {
   sheetPopupClass,
 } from '~/components/ui/styles'
 import { SECRET_NAME } from '~/features/secrets/SecretsPage'
-import { changeSubscription, formatApiError, notifyError, notifySuccess } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 const gridClassName = '@2xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_118px_48px_156px]'
@@ -160,22 +160,16 @@ export class RunExtensionAction extends Command.Service<RunExtensionAction>()('e
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ action }) => {
         if (action.kind === 'rotateToken') {
           return api.request('extensions.rotateToken', { id: action.id }).pipe(
-            Effect.matchEffect({
+            Effect.match({
               onSuccess: res =>
-                Effect.succeed(
-                  ExtensionsMessage.ActionDone({
-                    extensions: null,
-                    minted: { id: action.id, token: res.token },
-                  }),
-                ),
-              onFailure: err =>
-                notifyError(toaster, formatApiError(err)).pipe(
-                  Effect.as(ExtensionsMessage.ActionDone({ extensions: null, minted: null })),
-                ),
+                ExtensionsMessage.ActionDone({
+                  extensions: null,
+                  minted: { id: action.id, token: res.token },
+                }),
+              onFailure: () => ExtensionsMessage.ActionDone({ extensions: null, minted: null }),
             }),
           )
         }
@@ -197,15 +191,10 @@ export class RunExtensionAction extends Command.Service<RunExtensionAction>()('e
         })()
         return write.pipe(
           Effect.andThen(() => api.request('extensions.list', {})),
-          Effect.matchEffect({
+          Effect.match({
             onSuccess: list =>
-              Effect.succeed(
-                ExtensionsMessage.ActionDone({ extensions: list.extensions, minted: null }),
-              ),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(ExtensionsMessage.ActionDone({ extensions: null, minted: null })),
-              ),
+              ExtensionsMessage.ActionDone({ extensions: list.extensions, minted: null }),
+            onFailure: () => ExtensionsMessage.ActionDone({ extensions: null, minted: null }),
           }),
         )
       }
@@ -220,11 +209,9 @@ export class RegisterExtension extends Command.Service<RegisterExtension>()('ext
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ draft }) =>
         Effect.gen(function* () {
           const reply = yield* api.request('extensions.register', { ...draft, autoRestart: true })
-          yield* notifySuccess(toaster, `Registered extension ${reply.id}`)
           const list = yield* api.request('extensions.list', {})
           return ExtensionsMessage.AddSucceeded({
             extensions: list.extensions,
@@ -287,10 +274,8 @@ export class SaveExtensionSecrets extends Command.Service<SaveExtensionSecrets>(
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return args =>
         api.request('extensions.setSecrets', args).pipe(
-          Effect.tap(() => notifySuccess(toaster, 'Allowed secrets updated')),
           Effect.andThen(() => api.request('extensions.list', {})),
           Effect.match({
             onSuccess: list => ExtensionsMessage.SecretsSaved({ extensions: list.extensions }),
@@ -308,14 +293,9 @@ export class CopyExtensionToken extends Command.Service<CopyExtensionToken>()(
   },
 ) {
   static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const toaster = yield* Toaster
-      return ({ token }) =>
-        Effect.tryPromise(() => navigator.clipboard.writeText(token)).pipe(
-          Effect.andThen(notifySuccess(toaster, 'Token copied')),
-          Effect.ignore,
-        )
-    }),
+    Effect.succeed(({ token }) =>
+      Effect.tryPromise(() => navigator.clipboard.writeText(token)).pipe(Effect.ignore),
+    ),
   )
 }
 

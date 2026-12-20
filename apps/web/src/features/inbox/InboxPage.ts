@@ -3,7 +3,6 @@ import { InboxItem, InboxPage as InboxPagePayload } from '@blob-1/contracts'
 import { Duration, Effect, Schema } from 'effect'
 import { Command, Component, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Toaster } from 'effect/ui/kit'
 
 import {
   ArrowUpIcon,
@@ -25,7 +24,7 @@ import { ChatImageGallery } from '~/features/webchat/ChatImages'
 import { AttachComposerInput, type ComposerInputEvent } from '~/features/webchat/chatMounts'
 import { SecretRequestForm } from '~/features/webchat/SecretRequestForm'
 import { ThreadPane } from '~/features/webchat/ThreadPane'
-import { changeSubscription, formatApiError, notifyError } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 import { AppNavigation, AppRoute } from '~/routes'
 
@@ -158,15 +157,11 @@ export class FetchInboxOlder extends Command.Service<FetchInboxOlder>()('inbox/F
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ before }) =>
         api.request('inbox.list', { before, limit: 50 }).pipe(
-          Effect.matchEffect({
-            onSuccess: page => Effect.succeed(InboxMessage.LoadedOlder({ page })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(InboxMessage.LoadOlderFailed()),
-              ),
+          Effect.match({
+            onSuccess: page => InboxMessage.LoadedOlder({ page }),
+            onFailure: () => InboxMessage.LoadOlderFailed(),
           }),
         )
     }),
@@ -243,12 +238,7 @@ export class MarkAllInboxRead extends Command.Service<MarkAllInboxRead>()('inbox
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
-      return () =>
-        api.request('inbox.readAll', {}).pipe(
-          Effect.catch(err => notifyError(toaster, formatApiError(err))),
-          Effect.asVoid,
-        )
+      return () => api.request('inbox.readAll', {}).pipe(Effect.ignore)
     }),
   )
 }

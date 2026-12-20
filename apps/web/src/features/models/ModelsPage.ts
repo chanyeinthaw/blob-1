@@ -9,7 +9,7 @@ import {
 import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Dialog, Toaster } from 'effect/ui/kit'
+import { Dialog } from 'effect/ui/kit'
 
 import {
   ArchiveIcon,
@@ -46,7 +46,7 @@ import {
   dialogViewportClass,
   inputClass,
 } from '~/components/ui/styles'
-import { changeSubscription, formatApiError, notifyError, notifySuccess } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 const ModelsTab = Schema.Literals(['providers', 'models', 'roles'])
@@ -233,7 +233,6 @@ export class MutateModels extends Command.Service<MutateModels>()('models/Mutate
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ mutation }) => {
         const write = (() => {
           switch (mutation.kind) {
@@ -297,22 +296,16 @@ export class MutateModels extends Command.Service<MutateModels>()('models/Mutate
                 .request('providers.setApi', { id: mutation.id, api: mutation.api })
                 .pipe(Effect.asVoid)
             case 'refreshProvider':
-              return api.request('providers.refresh', { id: mutation.id }).pipe(
-                Effect.tap(res => notifySuccess(toaster, `Discovered ${res.count} models`)),
-                Effect.asVoid,
-              )
+              return api.request('providers.refresh', { id: mutation.id }).pipe(Effect.asVoid)
             case 'removeProvider':
               return api.request('providers.remove', { id: mutation.id }).pipe(Effect.asVoid)
           }
         })()
         return write.pipe(
           Effect.andThen(() => fetchModelsAndProviders.pipe(Effect.provideService(Api, api))),
-          Effect.matchEffect({
-            onSuccess: bundle => Effect.succeed(ModelsMessage.MutationDone({ bundle })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(ModelsMessage.MutationDone({ bundle: null })),
-              ),
+          Effect.match({
+            onSuccess: bundle => ModelsMessage.MutationDone({ bundle }),
+            onFailure: () => ModelsMessage.MutationDone({ bundle: null }),
           }),
         )
       }
@@ -333,21 +326,11 @@ export class AddProvider extends Command.Service<AddProvider>()('models/AddProvi
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return draft =>
         Effect.gen(function* () {
           yield* api.request('providers.add', draft)
           if (!draft.models?.length && draft.api !== 'decision') {
-            yield* api
-              .request('providers.refresh', { id: draft.id })
-              .pipe(
-                Effect.catch(err =>
-                  notifyError(
-                    toaster,
-                    'Saved provider. Model discovery failed. ' + formatApiError(err),
-                  ),
-                ),
-              )
+            yield* api.request('providers.refresh', { id: draft.id }).pipe(Effect.ignore)
           }
           const bundle = yield* fetchModelsAndProviders.pipe(Effect.provideService(Api, api))
           return ModelsMessage.AddProviderSucceeded({ bundle })
@@ -370,13 +353,11 @@ export class UpdateProviderKey extends Command.Service<UpdateProviderKey>()(
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ id, apiKey }) =>
         (apiKey === ''
           ? api.request('providers.clearKey', { id })
           : api.request('providers.setKey', { id, apiKey })
         ).pipe(
-          Effect.tap(() => notifySuccess(toaster, 'API key updated')),
           Effect.andThen(() => fetchModelsAndProviders.pipe(Effect.provideService(Api, api))),
           Effect.match({
             onSuccess: bundle => ModelsMessage.KeySucceeded({ bundle }),

@@ -3,7 +3,6 @@ import { BackupObject, BackupsPayload } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Toaster } from 'effect/ui/kit'
 
 import { DownloadIcon, KeyRoundIcon, ListIcon, PlayIcon, RefreshCwIcon } from '~/components/icons'
 import { EmptyLine, FieldRow, Page, PageError, Section } from '~/components/layout/Page'
@@ -11,7 +10,7 @@ import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { Select } from '~/components/ui/Select'
 import { Switch } from '~/components/ui/Switch'
 import { buttonClass, inputClass } from '~/components/ui/styles'
-import { changeSubscription, formatApiError, notifyError, notifySuccess } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
 
 const INTERVAL_OPTIONS = [
   { value: '21600', label: 'Every 6 hours' },
@@ -161,17 +160,12 @@ export class SaveS3Backup extends Command.Service<SaveS3Backup>()('backups/SaveS
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return payload =>
         api.request('backups.set', payload).pipe(
-          Effect.tap(() => notifySuccess(toaster, 'Backup settings saved')),
           Effect.andThen(() => api.request('backups.get', {})),
-          Effect.matchEffect({
-            onSuccess: data => Effect.succeed(BackupsMessage.S3Done({ data })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(BackupsMessage.S3Done({ data: null })),
-              ),
+          Effect.match({
+            onSuccess: data => BackupsMessage.S3Done({ data }),
+            onFailure: () => BackupsMessage.S3Done({ data: null }),
           }),
         )
     }),
@@ -184,19 +178,12 @@ export class RunBackupNow extends Command.Service<RunBackupNow>()('backups/RunNo
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return () =>
         api.request('backups.run', {}).pipe(
-          Effect.tap(res =>
-            notifySuccess(toaster, `Uploaded ${res.key} (${res.size.toLocaleString()} bytes)`),
-          ),
           Effect.andThen(() => api.request('backups.get', {})),
-          Effect.matchEffect({
-            onSuccess: data => Effect.succeed(BackupsMessage.S3Done({ data })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(BackupsMessage.S3Done({ data: null })),
-              ),
+          Effect.match({
+            onSuccess: data => BackupsMessage.S3Done({ data }),
+            onFailure: () => BackupsMessage.S3Done({ data: null }),
           }),
         )
     }),
@@ -209,17 +196,12 @@ export class DisableS3Backup extends Command.Service<DisableS3Backup>()('backups
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return () =>
         api.request('backups.disable', {}).pipe(
-          Effect.tap(() => notifySuccess(toaster, 'S3 backup config cleared')),
           Effect.andThen(() => api.request('backups.get', {})),
-          Effect.matchEffect({
-            onSuccess: data => Effect.succeed(BackupsMessage.S3Done({ data, cleared: true })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(BackupsMessage.S3Done({ data: null })),
-              ),
+          Effect.match({
+            onSuccess: data => BackupsMessage.S3Done({ data, cleared: true }),
+            onFailure: () => BackupsMessage.S3Done({ data: null }),
           }),
         )
     }),
@@ -250,18 +232,11 @@ export class RekeyDatabase extends Command.Service<RekeyDatabase>()('backups/Rek
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return input =>
         api.request('security.rekey', input).pipe(
-          Effect.matchEffect({
-            onSuccess: res =>
-              notifySuccess(toaster, `Re-encrypted ${res.reencryptedRows} secret value(s)`).pipe(
-                Effect.as(BackupsMessage.RekeyDone({ ok: true })),
-              ),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(BackupsMessage.RekeyDone({ ok: false })),
-              ),
+          Effect.match({
+            onSuccess: () => BackupsMessage.RekeyDone({ ok: true }),
+            onFailure: () => BackupsMessage.RekeyDone({ ok: false }),
           }),
         )
     }),
@@ -278,18 +253,11 @@ export class UpdateDashboardPassword extends Command.Service<UpdateDashboardPass
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return input =>
         api.request('security.setPassword', input).pipe(
-          Effect.matchEffect({
-            onSuccess: () =>
-              notifySuccess(toaster, 'Dashboard password updated').pipe(
-                Effect.as(BackupsMessage.PasswordDone({ ok: true })),
-              ),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(BackupsMessage.PasswordDone({ ok: false })),
-              ),
+          Effect.match({
+            onSuccess: () => BackupsMessage.PasswordDone({ ok: true }),
+            onFailure: () => BackupsMessage.PasswordDone({ ok: false }),
           }),
         )
     }),

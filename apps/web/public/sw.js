@@ -28,22 +28,14 @@ function parsePushData(data) {
 self.addEventListener('push', event => {
   if (!event.data) return
   const payload = parsePushData(event.data)
-  const targetPath = new URL(payload.url, self.location.origin).pathname
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clientList => {
-      const viewingSameRoute = clientList.some(client => {
-        if (!client.focused && client.visibilityState !== 'visible') return false
-        return new URL(client.url).pathname === targetPath
-      })
-      if (viewingSameRoute) return
-      return self.registration.showNotification(payload.title, {
-        body: payload.body,
-        icon: '/pwa-192.png',
-        badge: '/pwa-192.png',
-        tag: payload.tag,
-        data: { url: payload.url },
-      })
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: '/pwa-192.png',
+      badge: '/pwa-192.png',
+      tag: payload.tag,
+      data: { url: payload.url },
     }),
   )
 })

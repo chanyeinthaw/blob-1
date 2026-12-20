@@ -181,10 +181,21 @@ const encryptWebPushPayload = (sub: PushSubscriptionRow, plaintext: string) =>
     return concatBytes(salt, rs, new Uint8Array([asPublic.byteLength]), asPublic, encrypted)
   })
 
+const isPublicHost = (host: string) =>
+  host.includes('.') &&
+  !host.endsWith('.local') &&
+  !host.endsWith('.localhost') &&
+  !/^\d+(?:\.\d+){3}$/.test(host) &&
+  !host.includes(':')
+
 const parseSubject = (baseUrl: string | null) => {
-  if (!baseUrl || !URL.canParse(baseUrl)) return 'mailto:notifications@blob-1.local'
-  const parsed = new URL(baseUrl)
-  return parsed.protocol === 'https:' ? parsed.origin : 'mailto:notifications@blob-1.local'
+  if (baseUrl && URL.canParse(baseUrl)) {
+    const parsed = new URL(baseUrl)
+    if (isPublicHost(parsed.hostname)) {
+      return `mailto:notifications@${parsed.hostname}`
+    }
+  }
+  return 'mailto:notifications@blob-1.app'
 }
 
 const vapidSubject = Effect.map(Settings, settings => parseSubject(settings.publicUrl))
@@ -200,7 +211,7 @@ const sendOne = Effect.fn('WebPush.sendOne')(function* (
   const req = HttpClientRequest.post(sub.endpoint, {
     headers: {
       TTL: '86400',
-      Urgency: 'normal',
+      Urgency: 'high',
       'Content-Encoding': 'aes128gcm',
       Authorization: authHeader,
     },
@@ -211,7 +222,18 @@ const sendOne = Effect.fn('WebPush.sendOne')(function* (
     yield* db.deletePushSubscription(sub.endpoint)
     return false
   }
-  return res.status >= 200 && res.status < 300
+  if (res.status < 200 || res.status >= 300) {
+    const detail = yield* res.text.pipe(Effect.orElseSucceed(() => ''))
+    yield* Effect.logWarning('WebPush delivery failed').pipe(
+      Effect.annotateLogs({
+        status: res.status,
+        origin: new URL(sub.endpoint).origin,
+        detail,
+      }),
+    )
+    return false
+  }
+  return true
 })
 
 export const sendWebPush = Effect.fn('WebPush.send')(function* (payload: PushPayload) {
@@ -226,7 +248,15 @@ export const sendWebPush = Effect.fn('WebPush.send')(function* (payload: PushPay
     sub =>
       encryptWebPushPayload(sub, plaintext).pipe(
         Effect.flatMap(body => sendOne(sub, body, subject, vapid)),
-        Effect.orElseSucceed(() => false),
+        Effect.catch(err =>
+          Effect.logWarning('WebPush delivery error').pipe(
+            Effect.annotateLogs({
+              origin: URL.canParse(sub.endpoint) ? new URL(sub.endpoint).origin : 'unknown',
+              error: String(err),
+            }),
+            Effect.as(false),
+          ),
+        ),
       ),
     { concurrency: 4 },
   )

@@ -4,13 +4,11 @@ import { AuthState } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Toaster } from 'effect/ui/kit'
 
 import { BlobTile } from '~/components/BlobMark'
 import { CopyIcon, KeyRoundIcon, LockIcon, RefreshCwIcon } from '~/components/icons'
 import { FieldError } from '~/components/layout/Page'
 import { buttonClass, inputClass, labelClass } from '~/components/ui/styles'
-import { notifySuccess } from '~/lib/runtime'
 import { checkAuthState, markSignedIn } from '~/lib/session'
 
 const SignInViewState = Schema.Union([AuthState, Schema.Literals(['loading', 'unreachable'])])
@@ -138,14 +136,9 @@ export class CopyEncryptionKey extends Command.Service<CopyEncryptionKey>()(
   { args: { value: Schema.String } },
 ) {
   static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const toaster = yield* Toaster
-      return ({ value }) =>
-        Effect.tryPromise(() => navigator.clipboard.writeText(value)).pipe(
-          Effect.andThen(notifySuccess(toaster, 'Encryption key copied')),
-          Effect.ignore,
-        )
-    }),
+    Effect.succeed(({ value }) =>
+      Effect.tryPromise(() => navigator.clipboard.writeText(value)).pipe(Effect.ignore),
+    ),
   )
 }
 

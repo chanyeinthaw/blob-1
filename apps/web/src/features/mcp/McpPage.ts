@@ -3,7 +3,7 @@ import { McpListPayload, McpServerStatus } from '@blob-1/contracts'
 import { Effect, Schema, Stream } from 'effect'
 import { Command, Subscription, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { Dialog, Toaster } from 'effect/ui/kit'
+import { Dialog } from 'effect/ui/kit'
 
 import { Link2Icon, PlusIcon, TerminalIcon } from '~/components/icons'
 import {
@@ -28,7 +28,7 @@ import {
   inputClass,
   textareaClass,
 } from '~/components/ui/styles'
-import { changeSubscription, formatApiError, notifyError, notifySuccess } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 const gridClassName = '@2xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_148px_48px_124px]'
@@ -143,7 +143,6 @@ export class RunMcpAction extends Command.Service<RunMcpAction>()('mcp/Action', 
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ action }) => {
         const write = (() => {
           switch (action.kind) {
@@ -159,12 +158,9 @@ export class RunMcpAction extends Command.Service<RunMcpAction>()('mcp/Action', 
         })()
         return write.pipe(
           Effect.andThen(() => api.request('mcp.list', {})),
-          Effect.matchEffect({
-            onSuccess: payload => Effect.succeed(McpMessage.ActionDone({ payload })),
-            onFailure: err =>
-              notifyError(toaster, formatApiError(err)).pipe(
-                Effect.as(McpMessage.ActionDone({ payload: null })),
-              ),
+          Effect.match({
+            onSuccess: payload => McpMessage.ActionDone({ payload }),
+            onFailure: () => McpMessage.ActionDone({ payload: null }),
           }),
         )
       }
@@ -179,10 +175,8 @@ export class AddMcpServer extends Command.Service<AddMcpServer>()('mcp/Add', {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const toaster = yield* Toaster
       return ({ draft }) =>
         api.request('mcp.add', { ...draft, enabled: true }).pipe(
-          Effect.tap(() => notifySuccess(toaster, `Added MCP server ${draft.id}`)),
           Effect.andThen(() => api.request('mcp.list', {})),
           Effect.match({
             onSuccess: payload => McpMessage.AddSucceeded({ payload }),

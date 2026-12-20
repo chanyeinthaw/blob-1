@@ -4,16 +4,10 @@ import { UnreadSummary } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { Command, Router, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { ToastProvider, ToasterRelay, Tooltip } from 'effect/ui/kit'
+import { Tooltip } from 'effect/ui/kit'
 
 import { BlobTile } from '~/components/BlobMark'
-import {
-  CalendarClockIcon,
-  InboxIcon,
-  MessageSquareIcon,
-  SettingsIcon,
-  XIcon,
-} from '~/components/icons'
+import { CalendarClockIcon, InboxIcon, MessageSquareIcon, SettingsIcon } from '~/components/icons'
 import { PageError, focusRingClassName } from '~/components/layout/Page'
 import { AttachViewportShell, SignOutButton } from '~/components/layout/Shell'
 import { tooltipPopupClass, topLayerResetClass } from '~/components/ui/styles'
@@ -418,61 +412,10 @@ export const App = Html.component({
     },
   },
   view: (h, model) =>
-    ToastProvider(h, {
-      props: { timeout: 4000, limit: 4 },
-      view: toast =>
-        h.div
-          .class('app-shell flex')
-          .onMount(AttachViewportShell())
-          .children(
-            ToasterRelay(h, {}),
-            renderRootContent(h, model),
-            toast
-              .viewport(h.div)
-              .class(
-                'pointer-events-none fixed right-4 bottom-[calc(1rem+var(--mobile-nav-clearance))] z-50 flex w-full max-w-sm flex-col gap-2 md:bottom-4',
-              )
-              .children(
-                toast.toasts.map(item =>
-                  toast
-                    .root({ element: h.div, toast: item })
-                    .class(
-                      cn(
-                        'pointer-events-auto flex items-center justify-between gap-3 rounded-[10px] border bg-popover px-3.5 py-2.5 text-[13px] text-popover-foreground shadow-[var(--shadow-popover)]',
-                        item.type === 'error' ? 'border-destructive/40' : 'border-border',
-                      ),
-                    )
-                    .children(
-                      h.div
-                        .class('min-w-0 flex-1')
-                        .children(
-                          item.title
-                            ? toast
-                                .title({ element: h.p, toast: item })
-                                .class('font-medium')
-                                .children(item.title)
-                            : null,
-                          item.description
-                            ? toast
-                                .description({ element: h.p, toast: item })
-                                .class('text-xs text-muted-foreground')
-                                .children(item.description)
-                            : null,
-                        ),
-                      toast
-                        .close({
-                          element: h.button.attrs({ type: 'button', 'aria-label': 'Dismiss' }),
-                          toast: item,
-                        })
-                        .class(
-                          'grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground',
-                        )
-                        .children(XIcon(h, { className: 'size-3.5' })),
-                    ),
-                ),
-              ),
-          ),
-    }),
+    h.div
+      .class('app-shell flex')
+      .onMount(AttachViewportShell())
+      .children(renderRootContent(h, model)),
 })
 
 function renderRootContent(
@@ -546,7 +489,7 @@ function renderRootContent(
   }
 
   const route = model.route
-  const showFloatingNav = !isSettingsRoute(route)
+  const showFloatingNav = !isSettingsRoute(route) || route._tag === 'Settings'
 
   return h.div
     .attrs({ 'data-mobile-nav': showFloatingNav ? 'visible' : 'hidden' })
