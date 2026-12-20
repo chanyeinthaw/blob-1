@@ -33,7 +33,8 @@ const upgradeWebMessages = Effect.gen(function* () {
   const columns = new Set(
     (yield* sql<{ name: string }>`pragma table_info(web_messages)`).map(c => c.name),
   )
-  if (!columns.has('group_key')) yield* sql`alter table web_messages add column group_key TEXT`
+  if (!columns.has('thread_id'))
+    yield* sql`alter table web_messages add column thread_id INTEGER REFERENCES web_messages(id) ON DELETE CASCADE`
   if (!columns.has('home'))
     yield* sql`alter table web_messages add column home INTEGER NOT NULL DEFAULT 0 CHECK (home IN (0, 1))`
   if (!columns.has('read_at')) yield* sql`alter table web_messages add column read_at INTEGER`
@@ -41,6 +42,7 @@ const upgradeWebMessages = Effect.gen(function* () {
     yield* sql`alter table web_messages add column quote_id INTEGER REFERENCES web_messages(id) ON DELETE SET NULL`
   if (!columns.has('title')) yield* sql`alter table web_messages add column title TEXT`
   yield* sql`create index if not exists web_messages_home_id_idx on web_messages (home, id desc)`
+  yield* sql`create index if not exists web_messages_thread_id_idx on web_messages (thread_id, id desc)`
   yield* sql`create index if not exists web_messages_quote_id_idx on web_messages (quote_id)`
 })
 
@@ -78,6 +80,20 @@ const upgrade = Effect.fn('Database.upgrade')(function* (tables: Set<string>) {
     yield* sql`alter table extensions add column origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('builtin', 'agent'))`
   if (!columns.has('builtin_hash')) yield* sql`alter table extensions add column builtin_hash TEXT`
   yield* upgradeWebMessages
+  if (!tables.has('web_reads')) {
+    yield* sql`insert or ignore into web_reads(thread_id, last_read_id, dismissed_id)
+      select 0, coalesce(max(id), 0), coalesce(max(id), 0) from web_messages where home=0 and thread_id is null`
+    yield* sql`insert or ignore into web_reads(thread_id, last_read_id, dismissed_id)
+      select thread_id, max(id), max(id) from web_messages where home=0 and thread_id is not null group by thread_id`
+  } else {
+    const readCols = new Set(
+      (yield* sql<{ name: string }>`pragma table_info(web_reads)`).map(c => c.name),
+    )
+    if (!readCols.has('dismissed_id')) {
+      yield* sql`alter table web_reads add column dismissed_id INTEGER NOT NULL DEFAULT 0`
+      yield* sql`update web_reads set dismissed_id = last_read_id`
+    }
+  }
 })
 export const init = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient

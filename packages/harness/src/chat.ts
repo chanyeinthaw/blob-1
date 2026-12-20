@@ -5,6 +5,7 @@ import { loadImages, acceptsImages } from '@blob-1/messenger/images'
 import { messageSummary } from '@blob-1/workspace'
 import { DateTime, Effect, Fiber, Predicate, Queue, Schedule, Schema, Stream } from 'effect'
 import { pendingEvents, consumeEvent, type EventRow } from '@blob-1/storage/events'
+import { MessengerStore } from '@blob-1/storage/messenger'
 import { Prompt } from 'effect/ai'
 import { Changes, changed, now, problem } from '@blob-1/shared'
 import { json } from '@blob-1/shared/encoding'
@@ -106,9 +107,11 @@ const controls = Effect.fn('Chat.controls')(function* () {
     name: string,
     p: Schema.JsonObject,
     web: boolean,
+    threadId: number | null,
   ) {
     if (isControl(name)) return yield* operations[name](p)
-    if (name === 'request_secret' && web) return yield* secretForm(str(p, 'name'), str(p, 'label'))
+    if (name === 'request_secret' && web)
+      return yield* secretForm(str(p, 'name'), str(p, 'label'), threadId)
     if (
       [
         'schedule',
@@ -132,8 +135,15 @@ export const chat = Effect.fn('Chat.open')(function* () {
   const { inbox } = registry
   const { execute, active } = yield* controls()
   const memory = yield* Memory
+  const messengerDb = yield* MessengerStore
   let busy = false
+  let activeThreadId: number | null = null
   let queuedId = 0
+  const resolveWebThreadId = Effect.fn('Chat.webThreadId')(function* (input: Input) {
+    if (input.meta.type !== 'message' || input.meta.messenger !== 'web') return null
+    const [row] = yield* messengerDb.resolve(input.meta.to)
+    return row?.thread && /^\d+$/.test(row.thread) ? Number(row.thread) : null
+  })
   const drain = Effect.gen(function* () {
     if (!(yield* slots).main) return
     const rows = yield* pendingEvents(queuedId)
@@ -164,6 +174,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
     call: Generation['output']['toolCalls'][number],
     replies: ReturnType<typeof toolReplies>,
     web: boolean,
+    threadId: number | null,
   ) {
     if (call.name !== 'pin')
       yield* memory.append(
@@ -171,7 +182,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
         call.name + ' ' + (yield* json(messageSummary(call.name, call.params))),
       )
     const result = yield* params(call.params).pipe(
-      Effect.flatMap(p => execute(ctx, call.name, p, web)),
+      Effect.flatMap(p => execute(ctx, call.name, p, web, threadId)),
       Effect.catch(e => Effect.succeed('error: ' + e.message)),
     )
     const body = Predicate.isString(result) ? result : result.content
@@ -185,7 +196,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
     if (call.name !== 'pin') yield* memory.append('echo', content)
     return reply
   })
-  const turn = Effect.fn('Chat.turn')(function* (input: Input) {
+  const turn = Effect.fn('Chat.turn')(function* (input: Input, threadId: number | null) {
     const view = yield* memory.settle
     const message = yield* admit(input)
     const ctx = yield* context('chat')
@@ -210,7 +221,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
       prompt = Prompt.concat(prompt, Prompt.fromResponseParts(output.content))
       const replies = toolReplies(yield* acceptsImages)
       for (const call of output.toolCalls) {
-        const reply = yield* runTool(ctx, call, replies, web)
+        const reply = yield* runTool(ctx, call, replies, web, threadId)
         prompt = Prompt.concat(prompt, Prompt.fromMessages([reply]))
       }
       prompt = Prompt.concat(prompt, Prompt.fromMessages(replies.flush()))
@@ -223,6 +234,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
   })
   const process = Effect.fn('Chat.process')(function* (input: Input) {
     busy = true
+    activeThreadId = yield* resolveWebThreadId(input)
     yield* changed('chat')
     const typingFiber =
       input.meta.type === 'message' && input.meta.messenger !== 'web'
@@ -233,13 +245,16 @@ export const chat = Effect.fn('Chat.open')(function* () {
               Effect.forkDetach,
             )
         : undefined
-    yield* turn(input).pipe(
-      Effect.catch(e => webMessage('Error: ' + e.message).pipe(Effect.asVoid)),
+    yield* turn(input, activeThreadId).pipe(
+      Effect.catch(e =>
+        webMessage('Error: ' + e.message, { threadId: activeThreadId }).pipe(Effect.asVoid),
+      ),
       Effect.ensuring(
         Effect.gen(function* () {
           if (typingFiber) yield* Fiber.interrupt(typingFiber)
           yield* registry.endTurn
           busy = false
+          activeThreadId = null
           yield* changed('chat')
         }),
       ),
@@ -266,6 +281,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
         working: active.size > 0,
         workingTasks: active.size,
         typingUntil: busy ? (yield* now) + 12 : null,
+        typingThreadId: busy ? activeThreadId : null,
       }
     }),
   }

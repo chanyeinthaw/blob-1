@@ -26,6 +26,7 @@ import { Route as AppSettingsProvidersRouteImport } from './routes/_app.settings
 import { Route as AppSettingsSchedulesRouteImport } from './routes/_app.settings.schedules'
 import { Route as AppSettingsSecretsRouteImport } from './routes/_app.settings.secrets'
 import { Route as AppSettingsSkillsRouteImport } from './routes/_app.settings.skills'
+import { Route as AppTThreadIdRouteImport } from './routes/_app.t.$threadId'
 import { Route as AppSettingsExtIdRouteImport } from './routes/_app.settings.ext.$id'
 
 const AppRoute = AppRouteImport.update({
@@ -112,6 +113,11 @@ const AppSettingsSkillsRoute = AppSettingsSkillsRouteImport.update({
   path: '/skills',
   getParentRoute: () => AppSettingsRoute,
 } as any)
+const AppTThreadIdRoute = AppTThreadIdRouteImport.update({
+  id: '/t/$threadId',
+  path: '/t/$threadId',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppSettingsExtIdRoute = AppSettingsExtIdRouteImport.update({
   id: '/ext/$id',
   path: '/ext/$id',
@@ -133,6 +139,7 @@ export interface FileRoutesByFullPath {
   '/settings/schedules': typeof AppSettingsSchedulesRoute
   '/settings/secrets': typeof AppSettingsSecretsRoute
   '/settings/skills': typeof AppSettingsSkillsRoute
+  '/t/$threadId': typeof AppTThreadIdRoute
   '/inbox/': typeof AppInboxIndexRoute
   '/settings/': typeof AppSettingsIndexRoute
   '/settings/ext/$id': typeof AppSettingsExtIdRoute
@@ -150,6 +157,7 @@ export interface FileRoutesByTo {
   '/settings/schedules': typeof AppSettingsSchedulesRoute
   '/settings/secrets': typeof AppSettingsSecretsRoute
   '/settings/skills': typeof AppSettingsSkillsRoute
+  '/t/$threadId': typeof AppTThreadIdRoute
   '/inbox': typeof AppInboxIndexRoute
   '/settings': typeof AppSettingsIndexRoute
   '/settings/ext/$id': typeof AppSettingsExtIdRoute
@@ -171,6 +179,7 @@ export interface FileRoutesById {
   '/_app/settings/schedules': typeof AppSettingsSchedulesRoute
   '/_app/settings/secrets': typeof AppSettingsSecretsRoute
   '/_app/settings/skills': typeof AppSettingsSkillsRoute
+  '/_app/t/$threadId': typeof AppTThreadIdRoute
   '/_app/inbox/': typeof AppInboxIndexRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
   '/_app/settings/ext/$id': typeof AppSettingsExtIdRoute
@@ -192,6 +201,7 @@ export interface FileRouteTypes {
     | '/settings/schedules'
     | '/settings/secrets'
     | '/settings/skills'
+    | '/t/$threadId'
     | '/inbox/'
     | '/settings/'
     | '/settings/ext/$id'
@@ -209,6 +219,7 @@ export interface FileRouteTypes {
     | '/settings/schedules'
     | '/settings/secrets'
     | '/settings/skills'
+    | '/t/$threadId'
     | '/inbox'
     | '/settings'
     | '/settings/ext/$id'
@@ -229,6 +240,7 @@ export interface FileRouteTypes {
     | '/_app/settings/schedules'
     | '/_app/settings/secrets'
     | '/_app/settings/skills'
+    | '/_app/t/$threadId'
     | '/_app/inbox/'
     | '/_app/settings/'
     | '/_app/settings/ext/$id'
@@ -360,6 +372,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsSkillsRouteImport
       parentRoute: typeof AppSettingsRoute
     }
+    '/_app/t/$threadId': {
+      id: '/_app/t/$threadId'
+      path: '/t/$threadId'
+      fullPath: '/t/$threadId'
+      preLoaderRoute: typeof AppTThreadIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/settings/ext/$id': {
       id: '/_app/settings/ext/$id'
       path: '/ext/$id'
@@ -420,12 +439,14 @@ interface AppRouteChildren {
   AppInboxRoute: typeof AppInboxRouteWithChildren
   AppSettingsRoute: typeof AppSettingsRouteWithChildren
   AppIndexRoute: typeof AppIndexRoute
+  AppTThreadIdRoute: typeof AppTThreadIdRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppInboxRoute: AppInboxRouteWithChildren,
   AppSettingsRoute: AppSettingsRouteWithChildren,
   AppIndexRoute: AppIndexRoute,
+  AppTThreadIdRoute: AppTThreadIdRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

@@ -51,7 +51,11 @@ export const ChatMessage = Schema.Struct({
   images,
   ui: Schema.optional(ChatSurface),
   text: Schema.String,
-  group: Schema.optional(Schema.NullOr(Schema.String)),
+  threadId: Schema.optional(Schema.NullOr(Schema.Int)),
+  threadTitle: Schema.optional(Schema.NullOr(Schema.String)),
+  replyCount: Schema.optional(Schema.Finite),
+  unreadCount: Schema.optional(Schema.Finite),
+  lastReplyAt: Schema.optional(Schema.NullOr(Schema.Finite)),
   quote: Schema.optional(Schema.NullOr(ChatQuote)),
   createdAt: Schema.Finite,
 })
@@ -60,24 +64,44 @@ export type ChatMessage = typeof ChatMessage.Type
 export const ChatPage = Schema.Struct({
   messages: Schema.Array(ChatMessage),
   hasMore: Schema.Boolean,
+  lastReadId: Schema.optional(Schema.Finite),
+  unreadCount: Schema.optional(Schema.Finite),
   working: Schema.Boolean,
   workingTasks: Schema.optional(Schema.Finite),
   typingUntil: Schema.NullOr(Schema.Finite),
+  typingThreadId: Schema.optional(Schema.NullOr(Schema.Int)),
 })
 export type ChatPage = typeof ChatPage.Type
 
+export const ThreadPage = Schema.Struct({
+  starter: ChatMessage,
+  messages: Schema.Array(ChatMessage),
+  hasMore: Schema.Boolean,
+  lastReadId: Schema.optional(Schema.Finite),
+  working: Schema.Boolean,
+  workingTasks: Schema.optional(Schema.Finite),
+  typingUntil: Schema.NullOr(Schema.Finite),
+  typingThreadId: Schema.optional(Schema.NullOr(Schema.Int)),
+})
+export type ThreadPage = typeof ThreadPage.Type
+
+export const InboxItemKind = Schema.Literals(['notify', 'thread'])
+export type InboxItemKind = typeof InboxItemKind.Type
+
 export const InboxItem = Schema.Struct({
   id: Schema.Finite,
+  kind: InboxItemKind,
   bot: Schema.Boolean,
   title: Schema.optional(Schema.NullOr(Schema.String)),
   images,
   files,
   ui: Schema.optional(ChatSurface),
   text: Schema.String,
-  group: Schema.optional(Schema.NullOr(Schema.String)),
   createdAt: Schema.Finite,
   readAt: Schema.NullOr(Schema.Finite),
   replyCount: Schema.Finite,
+  unreadCount: Schema.optional(Schema.Finite),
+  archived: Schema.optional(Schema.Boolean),
 })
 export type InboxItem = typeof InboxItem.Type
 
@@ -88,6 +112,28 @@ export const InboxPage = Schema.Struct({
 })
 export type InboxPage = typeof InboxPage.Type
 
+export const NotificationPreview = Schema.Struct({
+  id: Schema.Int,
+  kind: Schema.Literals(['chat', 'thread', 'notify']),
+  title: Schema.String,
+  body: Schema.String,
+  url: Schema.String,
+})
+export type NotificationPreview = typeof NotificationPreview.Type
+
+export const UnreadSummary = Schema.Struct({
+  mainUnread: Schema.Finite,
+  inboxUnread: Schema.Finite,
+  latest: Schema.NullOr(NotificationPreview),
+})
+export type UnreadSummary = typeof UnreadSummary.Type
+
+export const PushStatus = Schema.Struct({
+  publicKey: Schema.String,
+  subscriptionCount: Schema.Finite,
+})
+export type PushStatus = typeof PushStatus.Type
+
 export const chatRequests = {
   'chat.history': {
     request: Schema.Struct({
@@ -95,6 +141,14 @@ export const chatRequests = {
       limit: Schema.optional(Schema.Finite),
     }),
     reply: ChatPage,
+  },
+  'chat.thread': {
+    request: Schema.Struct({
+      threadId: Schema.Int,
+      before: Schema.optional(Schema.Finite),
+      limit: Schema.optional(Schema.Finite),
+    }),
+    reply: ThreadPage,
   },
   'chat.surface': {
     request: Schema.Struct({ id: Schema.Int }),
@@ -113,13 +167,28 @@ export const chatRequests = {
       text: Schema.String,
       images,
       quoteId: Schema.optional(Schema.Int),
+      threadId: Schema.optional(Schema.Int),
     }),
     reply: OkReply,
+  },
+  'chat.markRead': {
+    request: Schema.Struct({
+      threadId: Schema.NullOr(Schema.Int),
+      upToId: Schema.Int,
+      dismiss: Schema.optional(Schema.Boolean),
+    }),
+    reply: OkReply,
+  },
+  'chat.unread': {
+    request: EmptyPayload,
+    reply: UnreadSummary,
   },
   'inbox.list': {
     request: Schema.Struct({
       before: Schema.optional(Schema.Finite),
       limit: Schema.optional(Schema.Finite),
+      status: Schema.optional(Schema.Literals(['open', 'done', 'all'])),
+      query: Schema.optional(Schema.String),
     }),
     reply: InboxPage,
   },
@@ -131,8 +200,34 @@ export const chatRequests = {
     request: Schema.Struct({ id: Schema.Int }),
     reply: OkReply,
   },
+  'inbox.reopen': {
+    request: Schema.Struct({ id: Schema.Int }),
+    reply: OkReply,
+  },
   'inbox.readAll': {
     request: EmptyPayload,
     reply: OkReply,
+  },
+  'push.status': {
+    request: EmptyPayload,
+    reply: PushStatus,
+  },
+  'push.subscribe': {
+    request: Schema.Struct({
+      endpoint: Schema.NonEmptyString,
+      p256dh: Schema.NonEmptyString,
+      auth: Schema.NonEmptyString,
+    }),
+    reply: OkReply,
+  },
+  'push.unsubscribe': {
+    request: Schema.Struct({
+      endpoint: Schema.NonEmptyString,
+    }),
+    reply: OkReply,
+  },
+  'push.test': {
+    request: EmptyPayload,
+    reply: Schema.Struct({ sent: Schema.Finite }),
   },
 } as const

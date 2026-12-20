@@ -41,11 +41,14 @@ const sendFollowUp = Effect.fn('Inbox.followUp')(function* ({
   return yield* api.request('inbox.list', { limit: 50 })
 })
 
-/** Merges a fresh head page with already-loaded older items so pagination isn't lost on refresh. */
+/** Merges a fresh head page with already-loaded older notify items so pagination isn't lost on refresh. */
 function mergeLatest(current: readonly InboxItem[], incoming: InboxPage) {
-  const oldestIncoming = incoming.items.at(-1)?.id
-  if (oldestIncoming === undefined) return { items: incoming.items, hasMore: incoming.hasMore }
-  const tail = current.filter(item => item.id < oldestIncoming)
+  const incomingIds = new Set(incoming.items.map(item => item.id))
+  const oldestNotifyId = incoming.items.findLast(item => item.kind === 'notify')?.id
+  if (oldestNotifyId === undefined) return { items: incoming.items, hasMore: incoming.hasMore }
+  const tail = current.filter(
+    item => item.kind === 'notify' && item.id < oldestNotifyId && !incomingIds.has(item.id),
+  )
   return {
     items: [...incoming.items, ...tail],
     hasMore: tail.length > 0 ? true : incoming.hasMore,

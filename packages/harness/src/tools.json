@@ -172,11 +172,6 @@
           "type": "boolean",
           "description": "Move an inline reply into a thread started from the replied message"
         },
-        "group": {
-          "type": "string",
-          "pattern": "^[\\w-]{1,64}$",
-          "description": "Web chat only. Messages sent one after another with the same group key show as a foldable thread under the first message; use a new key or omit it for an unrelated update"
-        },
         "files": {
           "type": "array",
           "maxItems": 10,

@@ -72,16 +72,16 @@ export const makeRegistry = Effect.fn('MessengerRegistry.make')(function* (
       return yield* problem('Expected messenger.register followed by messenger.receive')
     return yield* receiveMessage(id, inbox, p)
   })
+  const shouldAutoThread = (target: Target, replyKey: string | null) => {
+    if (!target.original || target.place.thread) return false
+    if (target.messenger !== 'web' && target.place.dm) return false
+    return target.original.inline !== true || (replyKey !== null && moved.has(replyKey))
+  }
   const replyContext = (target: Target, p: Schema.JsonObject) => {
     const replyKey = target.original?.message
       ? target.messenger + ':' + target.place.channel + ':' + target.original.message
       : null
-    const autoThread =
-      target.original !== undefined &&
-      !target.place.dm &&
-      !target.place.thread &&
-      (target.original.inline !== true || (replyKey !== null && moved.has(replyKey)))
-    const thread = p.thread === true || autoThread
+    const thread = p.thread === true || shouldAutoThread(target, replyKey)
     const first = replyKey === null || !answered.has(replyKey)
     return { replyKey, first, thread }
   }

@@ -1,11 +1,21 @@
 import { invokeSurface, miniAppOperations, surfaceContent } from '@blob-1/workspace'
 import {
   markAllInboxRead,
+  markChatRead,
   markInboxRead,
+  reopenInboxItem,
   webHistory,
   webInbox,
   webInboxItem,
+  webThread,
+  webUnreadSummary,
 } from '@blob-1/messenger/web'
+import {
+  subscribeWebPush,
+  testWebPush,
+  unsubscribeWebPush,
+  webPushStatus,
+} from '@blob-1/messenger/push'
 import { receiveWebMessage, MessengerRegistry } from '@blob-1/messenger'
 import { rpc } from './http/rpc.ts'
 import { chat } from '@blob-1/harness'
@@ -146,11 +156,26 @@ export const runtime = Effect.gen(function* () {
           return { ...(yield* webHistory(p.before, p.limit)), ...(yield* conversation.status) }
         }),
       ),
+      rpc('chat.thread', p =>
+        Effect.gen(function* () {
+          return {
+            ...(yield* webThread(p.threadId, p.before, p.limit)),
+            ...(yield* conversation.status),
+          }
+        }),
+      ),
       rpc('chat.send', p => receiveWebMessage(extension.registry.inbox, p)),
-      rpc('inbox.list', p => webInbox(p.before, p.limit)),
+      rpc('chat.markRead', p => markChatRead(p.threadId, p.upToId, p.dismiss)),
+      rpc('chat.unread', () => webUnreadSummary()),
+      rpc('inbox.list', p => webInbox(p.before, p.limit, p.status, p.query)),
       rpc('inbox.get', p => webInboxItem(p.id)),
       rpc('inbox.read', p => markInboxRead(p.id)),
+      rpc('inbox.reopen', p => reopenInboxItem(p.id)),
       rpc('inbox.readAll', () => markAllInboxRead()),
+      rpc('push.status', () => webPushStatus()),
+      rpc('push.subscribe', p => subscribeWebPush(p)),
+      rpc('push.unsubscribe', p => unsubscribeWebPush(p.endpoint)),
+      rpc('push.test', () => testWebPush()),
     ] as const,
   }
 })

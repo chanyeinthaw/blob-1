@@ -1,16 +1,21 @@
 import { useAtomRefresh, useAtomValue } from '@effect/atom-react'
-import { Link, useRouterState, type LinkProps } from '@tanstack/react-router'
+import { Link, useNavigate, useRouterState, type LinkProps } from '@tanstack/react-router'
 import { AsyncResult } from 'effect/reactivity'
 import { Inbox, MessageSquare, Settings, type LucideIcon } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { BlobTile } from '~/components/BlobMark'
 import { PageError, focusRingClassName } from '~/components/layout/Page'
 import { SignOut } from '~/components/layout/Shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
-import { inboxPageAtom } from '~/features/inbox/inboxState'
 import { ModelsPage } from '~/features/models/ModelsPage'
 import { modelsPageAtom } from '~/features/models/modelsState'
+import {
+  getActivePushSubscription,
+  showBrowserNotification,
+  syncTabBadge,
+  unreadSummaryAtom,
+} from '~/lib/notifications'
 import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 import { cn } from '~/lib/utils'
 
@@ -63,12 +68,42 @@ interface ReadyAppProps {
 
 function ReadyApp({ needsSetup, children }: ReadyAppProps) {
   const [setup, setSetup] = useState(needsSetup)
+  const navigate = useNavigate()
   const pathname = useRouterState({ select: state => state.location.pathname })
-  const inboxResult = useAtomValue(inboxPageAtom)
-  const refreshInbox = useAtomRefresh(inboxPageAtom)
-  useChangeRefresh('inbox', refreshInbox)
-  const unreadCount = AsyncResult.isSuccess(inboxResult) ? inboxResult.value.unreadCount : 0
+  const unreadResult = useAtomValue(unreadSummaryAtom)
+  const refreshUnread = useAtomRefresh(unreadSummaryAtom)
+  useChangeRefresh('chat', refreshUnread)
+  useChangeRefresh('inbox', refreshUnread)
+
+  const summary = AsyncResult.isSuccess(unreadResult) ? unreadResult.value : null
+  const chatUnread = summary?.mainUnread ?? 0
+  const inboxUnread = summary?.inboxUnread ?? 0
+  const latest = summary?.latest ?? null
+  const lastSeenIdRef = useRef<number | null>(null)
   const showFloatingNav = !(pathname === '/settings' || pathname.startsWith('/settings/'))
+
+  useEffect(() => {
+    syncTabBadge(chatUnread + inboxUnread)
+  }, [chatUnread, inboxUnread])
+
+  useEffect(() => {
+    if (!summary) return
+    const latestId = latest?.id ?? 0
+    if (lastSeenIdRef.current === null) {
+      lastSeenIdRef.current = latestId
+      return
+    }
+    if (!latest || latestId <= lastSeenIdRef.current) return
+    lastSeenIdRef.current = latestId
+    void getActivePushSubscription()
+      .then(sub => {
+        if (sub !== null) return
+        showBrowserNotification(latest, url => {
+          void navigate({ to: url })
+        })
+      })
+      .catch(() => undefined)
+  }, [summary, latest, navigate])
 
   if (setup) {
     return (
@@ -86,9 +121,9 @@ function ReadyApp({ needsSetup, children }: ReadyAppProps) {
       data-mobile-nav={showFloatingNav ? 'visible' : 'hidden'}
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-background md:flex-row md:bg-shelf"
     >
-      <IconRail unreadCount={unreadCount} />
+      <IconRail chatUnread={chatUnread} inboxUnread={inboxUnread} />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</main>
-      {showFloatingNav && <BottomNav unreadCount={unreadCount} />}
+      {showFloatingNav && <BottomNav chatUnread={chatUnread} inboxUnread={inboxUnread} />}
     </div>
   )
 }
@@ -101,20 +136,21 @@ interface NavItem {
   readonly badge?: number
 }
 
-function useNavItems(unreadCount: number): ReadonlyArray<NavItem> {
+function useNavItems(chatUnread: number, inboxUnread: number): ReadonlyArray<NavItem> {
   return [
     {
       to: '/',
       label: 'Chat',
       icon: MessageSquare,
-      match: pathname => pathname === '/',
+      match: pathname => pathname === '/' || pathname.startsWith('/t/'),
+      badge: chatUnread,
     },
     {
       to: '/inbox',
       label: 'Inbox',
       icon: Inbox,
       match: pathname => pathname === '/inbox' || pathname.startsWith('/inbox/'),
-      badge: unreadCount,
+      badge: inboxUnread,
     },
     {
       to: '/settings',
@@ -126,12 +162,13 @@ function useNavItems(unreadCount: number): ReadonlyArray<NavItem> {
 }
 
 interface NavProps {
-  readonly unreadCount: number
+  readonly chatUnread: number
+  readonly inboxUnread: number
 }
 
-function IconRail({ unreadCount }: NavProps) {
+function IconRail({ chatUnread, inboxUnread }: NavProps) {
   const pathname = useRouterState({ select: state => state.location.pathname })
-  const items = useNavItems(unreadCount)
+  const items = useNavItems(chatUnread, inboxUnread)
   const primary = items.filter(item => item.to !== '/settings')
   const settings = items.find(item => item.to === '/settings')
 
@@ -218,9 +255,9 @@ function RailItem({ item, active }: RailItemProps) {
   )
 }
 
-function BottomNav({ unreadCount }: NavProps) {
+function BottomNav({ chatUnread, inboxUnread }: NavProps) {
   const pathname = useRouterState({ select: state => state.location.pathname })
-  const items = useNavItems(unreadCount)
+  const items = useNavItems(chatUnread, inboxUnread)
 
   return (
     <div className="mobile-bottom-nav pointer-events-none fixed inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 flex justify-center px-3 md:hidden">

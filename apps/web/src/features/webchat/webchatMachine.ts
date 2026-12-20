@@ -21,7 +21,11 @@ const fetchOlder = Effect.fn('WebChat.loadOlder')(function* (before: number) {
     .pipe(Effect.catch(error => notify.error(error.message).pipe(Effect.as(null))))
 })
 
-const fields = { text: Schema.String, files: Schema.Array(Schema.instanceOf(File)) }
+const fields = {
+  text: Schema.String,
+  files: Schema.Array(Schema.instanceOf(File)),
+  quoteId: Schema.optional(Schema.Int),
+}
 const draft = Schema.Struct(fields)
 const decodeImage = Schema.decodeUnknownEffect(ChatImage)
 const upload = Effect.fn('WebChat.upload')(function* (file: File) {
@@ -35,10 +39,11 @@ const upload = Effect.fn('WebChat.upload')(function* (file: File) {
   })
   return yield* decodeImage(name)
 })
-const sendChat = Effect.fn('WebChat.send')(function* ({ text, files }: typeof draft.Type) {
+const sendChat = Effect.fn('WebChat.send')(function* ({ text, files, quoteId }: typeof draft.Type) {
   const api = yield* Api
-  const images = yield* Effect.forEach(files, upload, { concurrency: 2 })
-  yield* api.request('chat.send', { text, images: [...new Set(images)] })
+  const images = [...new Set(yield* Effect.forEach(files, upload, { concurrency: 2 }))]
+  const request = quoteId === undefined ? { text, images } : { text, images, quoteId }
+  yield* api.request('chat.send', request)
   return yield* api.request('chat.history', { limit: 60 })
 })
 
@@ -60,9 +65,11 @@ export const WebChatStates = Machine.state({
   fields: {
     messages: Schema.Array(ChatMessage),
     hasMore: Schema.Boolean,
+    lastReadId: Schema.Finite,
     working: Schema.Boolean,
     workingTasks: Schema.Finite,
     typingUntil: Schema.NullOr(Schema.Finite),
+    typingThreadId: Schema.NullOr(Schema.Int),
     sentSeq: Schema.Finite,
     sendError: Schema.NullOr(Schema.String),
   },
@@ -106,9 +113,11 @@ export const WebChatMachine = Machine.make({
   root: ({ input }) => ({
     messages: input.messages,
     hasMore: input.hasMore,
+    lastReadId: input.lastReadId ?? 0,
     working: input.working,
     workingTasks: taskCount(input),
     typingUntil: input.typingUntil,
+    typingThreadId: input.typingThreadId ?? null,
     sentSeq: 0,
     sendError: null,
   }),
@@ -138,9 +147,11 @@ export const WebChatMachine = Machine.make({
                         ...root,
                         messages: output.messages,
                         hasMore: output.hasMore,
+                        lastReadId: output.lastReadId ?? root.lastReadId,
                         working: output.working,
                         workingTasks: taskCount(output),
                         typingUntil: output.typingUntil,
+                        typingThreadId: output.typingThreadId ?? null,
                       },
               }),
             },
@@ -192,7 +203,7 @@ export const WebChatMachine = Machine.make({
               target: 'Send.Sending',
               update: 'root',
               data: ({ root, event }) => ({
-                target: { text: event.text, files: event.files },
+                target: { text: event.text, files: event.files, quoteId: event.quoteId },
                 update:
                   event.files.length > 0
                     ? { ...root, sendError: null }
@@ -209,7 +220,11 @@ export const WebChatMachine = Machine.make({
         Sending: {
           invoke: {
             src: 'sendChat',
-            input: ({ state }) => ({ text: state.text, files: state.files }),
+            input: ({ state }) => ({
+              text: state.text,
+              files: state.files,
+              quoteId: state.quoteId,
+            }),
             onDone: {
               target: 'Send.Idle',
               update: 'root',
@@ -219,9 +234,11 @@ export const WebChatMachine = Machine.make({
                   ...root,
                   messages: output.messages,
                   hasMore: output.hasMore,
+                  lastReadId: output.lastReadId ?? root.lastReadId,
                   working: output.working,
                   workingTasks: taskCount(output),
                   typingUntil: output.typingUntil,
+                  typingThreadId: output.typingThreadId ?? null,
                   sentSeq: state.files.length > 0 ? root.sentSeq + 1 : root.sentSeq,
                   sendError: null,
                 },

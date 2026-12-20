@@ -23,6 +23,7 @@ import { matchCached, useChangeRefresh } from '~/lib/useBackgroundRefresh'
 
 import { GeneralEvents, type GeneralInput, GeneralMachine } from './generalMachine'
 import { generalPageAtom } from './generalState'
+import { NotificationsSection } from './NotificationsSection'
 import { UsageSection } from './UsageSection'
 
 const GeneralOwner = createPersistentMachineContext(
@@ -87,6 +88,7 @@ function GeneralContent() {
               saving={value.saving}
               onSelect={timezone => send(GeneralEvents.SetTimezone({ timezone }))}
             />
+            <NotificationsSection />
             <UsageSection />
           </div>
         )}
