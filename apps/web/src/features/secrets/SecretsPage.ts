@@ -1,6 +1,6 @@
 import { Api } from '@blob-1/client/api'
-import { SecretItem, SecretsPayload } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
@@ -26,7 +26,8 @@ import {
   dialogViewportClass,
   inputClass,
 } from '~/components/ui/styles'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import { InvalidateQueries, SecretsQuery } from '~/lib/queries'
+import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 export const SECRET_NAME = /^(?!\.)[A-Za-z0-9._-]+$/
@@ -42,8 +43,6 @@ function formatUpdatedAt(ts: number): string {
 }
 
 const SecretsMessage = UiSchema.TaggedEnum({
-  Loaded: { payload: SecretsPayload },
-  LoadFailed: { error: Schema.String },
   RefreshRequested: {},
   OpenedAdd: {},
   ClosedAdd: {},
@@ -51,44 +50,27 @@ const SecretsMessage = UiSchema.TaggedEnum({
   UpdatedValue: { value: Schema.String },
   SubmittedSave: {},
   ClickedRequestLink: {},
-  Saved: { payload: SecretsPayload },
+  Saved: {},
   LinkCreated: { url: Schema.String },
   AddFailed: { error: Schema.String },
   DismissedLink: {},
   CopiedLink: {},
   RemovedSecret: { name: Schema.String },
-  RemoveDone: { payload: Schema.NullOr(SecretsPayload) },
+  RemoveDone: {},
 })
-
-export class FetchSecrets extends Command.Service<FetchSecrets>()('secrets/Fetch', {
-  success: SecretsMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('secrets.list', {}).pipe(
-          Effect.match({
-            onSuccess: payload => SecretsMessage.Loaded({ payload }),
-            onFailure: err => SecretsMessage.LoadFailed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
 
 export class SaveSecret extends Command.Service<SaveSecret>()('secrets/Save', {
   args: { name: Schema.String, value: Schema.String },
   success: SecretsMessage,
+  invalidates: () => [SecretsQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
       return ({ name, value }) =>
         api.request('secrets.set', { name, value }).pipe(
-          Effect.andThen(() => api.request('secrets.list', {})),
           Effect.match({
-            onSuccess: payload => SecretsMessage.Saved({ payload }),
+            onSuccess: () => SecretsMessage.Saved(),
             onFailure: err => SecretsMessage.AddFailed({ error: formatApiError(err) }),
           }),
         )
@@ -117,16 +99,16 @@ export class RequestSecretLink extends Command.Service<RequestSecretLink>()('sec
 export class RemoveSecret extends Command.Service<RemoveSecret>()('secrets/Remove', {
   args: { name: Schema.String },
   success: SecretsMessage,
+  invalidates: () => [SecretsQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
       return ({ name }) =>
         api.request('secrets.remove', { name }).pipe(
-          Effect.andThen(() => api.request('secrets.list', {})),
           Effect.match({
-            onSuccess: payload => SecretsMessage.RemoveDone({ payload }),
-            onFailure: () => SecretsMessage.RemoveDone({ payload: null }),
+            onSuccess: () => SecretsMessage.RemoveDone(),
+            onFailure: () => SecretsMessage.RemoveDone(),
           }),
         )
     }),
@@ -146,10 +128,6 @@ export class CopySecretLink extends Command.Service<CopySecretLink>()('secrets/C
 export const SecretsPage = Html.component({
   name: 'SecretsPage',
   model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    loadError: Schema.NullOr(Schema.String),
-    publicUrl: Schema.NullOr(Schema.String),
-    secrets: Schema.Array(SecretItem),
     linkUrl: Schema.NullOr(Schema.String),
     busy: Schema.Boolean,
     addOpen: Schema.Boolean,
@@ -159,33 +137,25 @@ export const SecretsPage = Html.component({
     draftValue: Schema.String,
   }),
   message: SecretsMessage,
+  queries: {
+    secrets: {
+      query: SecretsQuery,
+      args: () => ({}),
+    },
+  },
 }).make({
-  init: $ =>
-    $.set({
-      status: 'loading',
-      loadError: null,
-      publicUrl: null,
-      secrets: [],
-      linkUrl: null,
-      busy: false,
-      addOpen: false,
-      addSaving: false,
-      addError: null,
-      draftName: '',
-      draftValue: '',
-    }).run(FetchSecrets.make()),
-  subscriptions: () => [changeSubscription('secrets', SecretsMessage.RefreshRequested())],
+  init: () => ({
+    linkUrl: null,
+    busy: false,
+    addOpen: false,
+    addSaving: false,
+    addError: null,
+    draftName: '',
+    draftValue: '',
+  }),
   update: {
-    Loaded: ($, { payload }) =>
-      $.evolve({
-        status: 'ready',
-        loadError: null,
-        publicUrl: payload.publicUrl,
-        secrets: payload.secrets,
-      }),
-    LoadFailed: ($, { error }) =>
-      $.model.status === 'ready' ? $.model : $.evolve({ status: 'error', loadError: error }),
-    RefreshRequested: $ => $.run(FetchSecrets.make()),
+    RefreshRequested: $ =>
+      $.run(InvalidateQueries.make({ keys: ['secrets'] }).pipe(Command.asNoop)),
     OpenedAdd: $ =>
       $.evolve({ addOpen: true, addSaving: false, addError: null, draftName: '', draftValue: '' }),
     ClosedAdd: $ => $.evolve({ addOpen: false, addError: null }),
@@ -209,14 +179,7 @@ export const SecretsPage = Html.component({
         RequestSecretLink.make({ name: trimmed }),
       )
     },
-    Saved: ($, { payload }) =>
-      $.evolve({
-        addOpen: false,
-        addSaving: false,
-        addError: null,
-        publicUrl: payload.publicUrl,
-        secrets: payload.secrets,
-      }),
+    Saved: $ => $.evolve({ addOpen: false, addSaving: false, addError: null }),
     LinkCreated: ($, { url }) =>
       $.evolve({ addOpen: false, addSaving: false, addError: null, linkUrl: url }),
     AddFailed: ($, { error }) => $.evolve({ addSaving: false, addError: error }),
@@ -226,10 +189,7 @@ export const SecretsPage = Html.component({
         ? $.run(CopySecretLink.make({ url: $.model.linkUrl }).pipe(Command.asNoop))
         : $.model,
     RemovedSecret: ($, { name }) => $.evolve({ busy: true }).run(RemoveSecret.make({ name })),
-    RemoveDone: ($, { payload }) =>
-      payload === null
-        ? $.evolve({ busy: false })
-        : $.evolve({ busy: false, publicUrl: payload.publicUrl, secrets: payload.secrets }),
+    RemoveDone: $ => $.evolve({ busy: false }),
   },
   view: (h, model) => {
     const actions = h.div.class('contents').children(
@@ -251,21 +211,21 @@ export const SecretsPage = Html.component({
         .children(PlusIcon(h, { className: 'size-3.5' }), 'Add secret'),
     )
 
-    if (model.status === 'loading') {
-      return Page(h, { title: 'Secrets', width: 'full' }, EmptyLine(h, 'Loading…'))
+    const result = h.queries.secrets
+    if (AsyncResult.isInitial(result)) {
+      return Page(h, { title: 'Secrets', width: 'full' })
     }
-    if (model.status === 'error') {
+    if (AsyncResult.isFailure(result)) {
+      const error = AsyncResult.error(result)
+      const message = error._tag === 'Some' ? formatApiError(error.value) : 'Failed to load secrets'
       return Page(
         h,
         { title: 'Secrets', width: 'full' },
-        PageError(
-          h,
-          model.loadError ?? 'Failed to load secrets',
-          SecretsMessage.RefreshRequested(),
-        ),
+        PageError(h, message, SecretsMessage.RefreshRequested()),
       )
     }
 
+    const { publicUrl, secrets } = result.value
     const trimmed = model.draftName.trim()
     const validName = trimmed !== '' && SECRET_NAME.test(trimmed)
 
@@ -293,7 +253,7 @@ export const SecretsPage = Html.component({
                   .children('Dismiss'),
               )
           : null,
-        model.secrets.length === 0
+        secrets.length === 0
           ? EmptyLine(h, 'No secrets yet.')
           : h.div.children(
               h.div
@@ -305,7 +265,7 @@ export const SecretsPage = Html.component({
                 )
                 .children(h.span.children('Name'), h.span.children('Updated'), h.span),
               h.ul.class('flex flex-col divide-y').children(
-                model.secrets.map(secret =>
+                secrets.map(secret =>
                   h.li
                     .key(secret.name)
                     .class(
@@ -401,7 +361,7 @@ export const SecretsPage = Html.component({
                           ),
                           model.addError ? FieldError(h, model.addError) : null,
                           h.div.class(`${dialogFooterClass} mt-4`).children(
-                            model.publicUrl
+                            publicUrl
                               ? h.button
                                   .attrs({ type: 'button' })
                                   .disabled(model.addSaving || !validName)

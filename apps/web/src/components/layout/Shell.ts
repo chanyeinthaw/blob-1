@@ -1,10 +1,12 @@
 import { Api } from '@blob-1/client/api'
 import { Session } from '@blob-1/client/session'
 import { Effect, Schema, Stream } from 'effect'
+import { KeyValueStore } from 'effect/persistence'
 import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
+import { clearPersistedQueries } from '~/lib/queries'
 import { clearSignedIn } from '~/lib/session'
 import { AppNavigation } from '~/routes'
 
@@ -238,18 +240,19 @@ export class PerformSignOut extends Command.Service<PerformSignOut>()('session/P
     Effect.gen(function* () {
       const api = yield* Api
       const session = yield* Session
+      const kvs = yield* KeyValueStore.KeyValueStore
       return () =>
         session.signOut.pipe(
           Effect.matchEffect({
             onSuccess: () =>
-              api.disconnect.pipe(
-                Effect.andThen(
-                  Effect.sync(() => {
-                    clearSignedIn()
-                    return SignOutMessage.Succeeded()
-                  }),
-                ),
-              ),
+              Effect.gen(function* () {
+                yield* api.disconnect
+                yield* clearPersistedQueries.pipe(
+                  Effect.provideService(KeyValueStore.KeyValueStore, kvs),
+                )
+                clearSignedIn()
+                return SignOutMessage.Succeeded()
+              }),
             onFailure: () => Effect.succeed(SignOutMessage.Failed()),
           }),
         )

@@ -1,8 +1,9 @@
 import { Api } from '@blob-1/client/api'
 import { serverUrl } from '@blob-1/client/serverUrl'
-import { McpListPayload, McpServerStatus } from '@blob-1/contracts'
-import { Effect, Schema, Stream } from 'effect'
-import { Command, Subscription, UiSchema } from 'effect/ui'
+import { McpServerStatus } from '@blob-1/contracts'
+import { Effect, Schema } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
+import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
@@ -29,7 +30,8 @@ import {
   inputClass,
   textareaClass,
 } from '~/components/ui/styles'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import { InvalidateQueries, McpQuery } from '~/lib/queries'
+import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 const gridClassName = '@2xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_148px_48px_124px]'
@@ -88,14 +90,12 @@ const McpAddDraft = Schema.Struct({
 })
 
 const McpMessage = UiSchema.TaggedEnum({
-  Loaded: { payload: McpListPayload },
-  LoadFailed: { error: Schema.String },
   RefreshRequested: {},
   ToggledEnabled: { id: Schema.String, enabled: Schema.Boolean },
   ClickedReconnect: { id: Schema.optional(Schema.String) },
   ClickedLogout: { id: Schema.String },
   RemovedServer: { id: Schema.String },
-  ActionDone: { payload: Schema.NullOr(McpListPayload) },
+  ActionDone: {},
   OpenedAdd: {},
   ClosedAdd: {},
   SetDraftField: {
@@ -104,27 +104,10 @@ const McpMessage = UiSchema.TaggedEnum({
   },
   SetDraftTransport: { transport: Schema.Literals(['http', 'stdio']) },
   SubmittedAdd: {},
-  AddSucceeded: { payload: McpListPayload },
+  AddSucceeded: {},
   AddFailed: { error: Schema.String },
   ClickedOauthLogin: { id: Schema.String },
 })
-
-export class FetchMcp extends Command.Service<FetchMcp>()('mcp/Fetch', {
-  success: McpMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('mcp.list', {}).pipe(
-          Effect.match({
-            onSuccess: payload => McpMessage.Loaded({ payload }),
-            onFailure: err => McpMessage.LoadFailed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
 
 export class RunMcpAction extends Command.Service<RunMcpAction>()('mcp/Action', {
   args: {
@@ -140,6 +123,7 @@ export class RunMcpAction extends Command.Service<RunMcpAction>()('mcp/Action', 
     ]),
   },
   success: McpMessage,
+  invalidates: () => [McpQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -158,10 +142,9 @@ export class RunMcpAction extends Command.Service<RunMcpAction>()('mcp/Action', 
           }
         })()
         return write.pipe(
-          Effect.andThen(() => api.request('mcp.list', {})),
           Effect.match({
-            onSuccess: payload => McpMessage.ActionDone({ payload }),
-            onFailure: () => McpMessage.ActionDone({ payload: null }),
+            onSuccess: () => McpMessage.ActionDone(),
+            onFailure: () => McpMessage.ActionDone(),
           }),
         )
       }
@@ -172,15 +155,15 @@ export class RunMcpAction extends Command.Service<RunMcpAction>()('mcp/Action', 
 export class AddMcpServer extends Command.Service<AddMcpServer>()('mcp/Add', {
   args: { draft: McpAddDraft },
   success: McpMessage,
+  invalidates: () => [McpQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
       return ({ draft }) =>
         api.request('mcp.add', { ...draft, enabled: true }).pipe(
-          Effect.andThen(() => api.request('mcp.list', {})),
           Effect.match({
-            onSuccess: payload => McpMessage.AddSucceeded({ payload }),
+            onSuccess: () => McpMessage.AddSucceeded(),
             onFailure: err => McpMessage.AddFailed({ error: formatApiError(err) }),
           }),
         )
@@ -235,9 +218,6 @@ const EMPTY_DRAFT: McpFormDraft = {
 export const McpPage = Html.component({
   name: 'McpPage',
   model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    loadError: Schema.NullOr(Schema.String),
-    servers: Schema.Array(McpServerStatus),
     busy: Schema.Boolean,
     addOpen: Schema.Boolean,
     addSaving: Schema.Boolean,
@@ -253,38 +233,22 @@ export const McpPage = Html.component({
     }),
   }),
   message: McpMessage,
-}).make({
-  init: $ =>
-    $.set({
-      status: 'loading',
-      loadError: null,
-      servers: [],
-      busy: false,
-      addOpen: false,
-      addSaving: false,
-      addError: null,
-      draft: EMPTY_DRAFT,
-    }).run(FetchMcp.make()),
-  subscriptions: $ => {
-    const hasProbing = $.model.servers.some(
-      s => s.enabled && (s.status === 'connecting' || s.status === 'idle'),
-    )
-    return [
-      changeSubscription('mcp', McpMessage.RefreshRequested()),
-      hasProbing
-        ? Subscription.make(
-            'mcp-probe-poll',
-            Stream.tick('1500 millis').pipe(Stream.as(McpMessage.RefreshRequested())),
-          )
-        : false,
-    ]
+  queries: {
+    mcp: {
+      query: McpQuery,
+      args: () => ({}),
+    },
   },
+}).make({
+  init: () => ({
+    busy: false,
+    addOpen: false,
+    addSaving: false,
+    addError: null,
+    draft: EMPTY_DRAFT,
+  }),
   update: {
-    Loaded: ($, { payload }) =>
-      $.evolve({ status: 'ready', loadError: null, servers: payload.servers }),
-    LoadFailed: ($, { error }) =>
-      $.model.status === 'ready' ? $.model : $.evolve({ status: 'error', loadError: error }),
-    RefreshRequested: $ => $.run(FetchMcp.make()),
+    RefreshRequested: $ => $.run(InvalidateQueries.make({ keys: ['mcp'] }).pipe(Command.asNoop)),
     ToggledEnabled: ($, { id, enabled }) =>
       $.evolve({ busy: true }).run(
         RunMcpAction.make({ action: { kind: 'setEnabled', id, enabled } }),
@@ -299,10 +263,7 @@ export const McpPage = Html.component({
       $.evolve({ busy: true }).run(RunMcpAction.make({ action: { kind: 'logout', id } })),
     RemovedServer: ($, { id }) =>
       $.evolve({ busy: true }).run(RunMcpAction.make({ action: { kind: 'remove', id } })),
-    ActionDone: ($, { payload }) =>
-      payload === null
-        ? $.evolve({ busy: false })
-        : $.evolve({ busy: false, servers: payload.servers }),
+    ActionDone: $ => $.evolve({ busy: false }),
     OpenedAdd: $ =>
       $.evolve({ addOpen: true, addSaving: false, addError: null, draft: EMPTY_DRAFT }),
     ClosedAdd: $ => $.evolve({ addOpen: false, addError: null }),
@@ -339,8 +300,7 @@ export const McpPage = Html.component({
       if (env !== undefined) draft.env = env
       return $.evolve({ addSaving: true, addError: null }).run(AddMcpServer.make({ draft }))
     },
-    AddSucceeded: ($, { payload }) =>
-      $.evolve({ addOpen: false, addSaving: false, addError: null, servers: payload.servers }),
+    AddSucceeded: $ => $.evolve({ addOpen: false, addSaving: false, addError: null }),
     AddFailed: ($, { error }) => $.evolve({ addSaving: false, addError: error }),
     ClickedOauthLogin: ($, { id }) => $.run(NavigateOauthCommand.make({ id }).pipe(Command.asNoop)),
   },
@@ -364,21 +324,22 @@ export const McpPage = Html.component({
         .children(PlusIcon(h, { className: 'size-3.5' }), 'Add server'),
     )
 
-    if (model.status === 'loading') {
-      return Page(h, { title: 'MCP', width: 'full' }, EmptyLine(h, 'Loading…'))
+    const result = h.queries.mcp
+    if (AsyncResult.isInitial(result)) {
+      return Page(h, { title: 'MCP', width: 'full' })
     }
-    if (model.status === 'error') {
+    if (AsyncResult.isFailure(result)) {
+      const error = AsyncResult.error(result)
+      const message =
+        error._tag === 'Some' ? formatApiError(error.value) : 'Failed to load MCP servers'
       return Page(
         h,
         { title: 'MCP', width: 'full' },
-        PageError(
-          h,
-          model.loadError ?? 'Failed to load MCP servers',
-          McpMessage.RefreshRequested(),
-        ),
+        PageError(h, message, McpMessage.RefreshRequested()),
       )
     }
 
+    const servers = result.value.servers
     const d = model.draft
     const canSubmitAdd =
       !model.addSaving &&
@@ -389,7 +350,7 @@ export const McpPage = Html.component({
       h,
       { title: 'MCP', width: 'full', actions },
       h.div.class('contents').children(
-        model.servers.length === 0
+        servers.length === 0
           ? EmptyLine(h, 'No MCP servers yet.')
           : h.div
               .class('@container')
@@ -410,7 +371,7 @@ export const McpPage = Html.component({
                   ),
                 h.ul
                   .class('flex flex-col divide-y')
-                  .children(model.servers.map(server => renderMcpRow(h, server, model.busy))),
+                  .children(servers.map(server => renderMcpRow(h, server, model.busy))),
               ),
         Dialog(h, {
           props: { open: model.addOpen },

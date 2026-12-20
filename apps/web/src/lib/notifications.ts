@@ -11,16 +11,15 @@ function makeFaviconUri(hasUnread: boolean): string {
   return `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2318181b'/%3E%3Csvg x='8' y='8' width='16' height='16' viewBox='-80 -80 160 160'%3E%3Cpath fill='%23fafafa' d='${BLOB_PATH}'/%3E%3C/svg%3E${dot}%3C/svg%3E`
 }
 
-const CLEAN_FAVICON = makeFaviconUri(false)
-const BADGE_FAVICON = makeFaviconUri(true)
+export const CLEAN_FAVICON = makeFaviconUri(false)
+export const BADGE_FAVICON = makeFaviconUri(true)
 
-export function syncTabBadge(totalUnread: number) {
-  document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) Blob-1` : 'Blob-1'
+export function formatTabTitle(totalUnread: number): string {
+  return totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) Blob-1` : 'Blob-1'
+}
+
+export function syncDesktopUnreadCount(totalUnread: number) {
   void getDesktopBridge()?.setUnreadCount(totalUnread)
-  const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
-  if (!link) return
-  const desired = totalUnread > 0 ? BADGE_FAVICON : CLEAN_FAVICON
-  if (link.href !== desired) link.href = desired
 }
 
 const PREF_KEY = 'blob-1:browser-notifications'

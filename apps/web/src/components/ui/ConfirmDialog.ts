@@ -110,7 +110,8 @@ export const ConfirmDialog = Html.component({
   view: (h, model) => {
     const iconFn = renderConfirmIcon(h.props.icon ?? 'none')
     const triggerVariant: ButtonVariant = h.props.triggerVariant ?? 'ghost'
-    const triggerSize: ButtonSize = h.props.triggerSize ?? 'icon-xs'
+    const triggerSize: ButtonSize =
+      h.props.triggerSize ?? (h.props.triggerLabel !== undefined ? 'default' : 'icon-xs')
     const confirmVariant: ButtonVariant = h.props.confirmVariant ?? 'destructive'
 
     return AlertDialog(h, {

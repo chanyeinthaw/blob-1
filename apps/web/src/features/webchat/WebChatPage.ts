@@ -1,13 +1,16 @@
 import { Api } from '@blob-1/client/api'
 import { ChatMessage, ChatPage } from '@blob-1/contracts'
 import { Duration, Effect, Schema } from 'effect'
+import { HttpClient } from 'effect/http'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { BlobTile } from '~/components/BlobMark'
 import { ChevronRightIcon, MessageSquareIcon } from '~/components/icons'
-import { EmptyLine, PageError, focusRingClassName } from '~/components/layout/Page'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import { PageError, focusRingClassName } from '~/components/layout/Page'
+import { ChatHistoryQuery, ChatUnreadQuery, InvalidateQueries } from '~/lib/queries'
+import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 import { AppNavigation, AppRoute } from '~/routes'
 
@@ -55,9 +58,19 @@ function mergeFiles(existing: ReadonlyArray<File>, incoming: ReadonlyArray<File>
   return next
 }
 
+function mergeChatMessages(
+  older: ReadonlyArray<ChatMessage>,
+  latest: ReadonlyArray<ChatMessage>,
+  pending: ReadonlyArray<ChatMessage>,
+): ReadonlyArray<ChatMessage> {
+  if (older.length === 0 && pending.length === 0) return latest
+  const latestIds = new Set(latest.map(m => m.id))
+  const uniqueOlder = older.filter(m => !latestIds.has(m.id))
+  return [...uniqueOlder, ...latest, ...pending]
+}
+
 const WebChatMessage = UiSchema.TaggedEnum({
-  Loaded: { page: ChatPage },
-  LoadFailed: { error: Schema.String },
+  ChatSynced: { page: ChatPage, settled: Schema.Boolean },
   RefreshRequested: {},
   LoadedOlder: { page: ChatPage },
   LoadOlderFailed: {},
@@ -72,7 +85,7 @@ const WebChatMessage = UiSchema.TaggedEnum({
   StartedReply: { message: ChatMessage },
   CancelledReply: {},
   Submitted: {},
-  SentChat: { page: ChatPage },
+  SentChat: {},
   SendFailed: { error: Schema.String },
   TypingExpired: {},
   OpenedThread: { id: Schema.Int },
@@ -80,23 +93,6 @@ const WebChatMessage = UiSchema.TaggedEnum({
   ChangedChatRatio: { ratio: Schema.Finite },
   ChangedResizing: { resizing: Schema.Boolean },
 })
-
-export class FetchWebChat extends Command.Service<FetchWebChat>()('webchat/FetchWebChat', {
-  success: WebChatMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('chat.history', { limit: 60 }).pipe(
-          Effect.match({
-            onSuccess: page => WebChatMessage.Loaded({ page }),
-            onFailure: err => WebChatMessage.LoadFailed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
 
 export class FetchOlderWebChat extends Command.Service<FetchOlderWebChat>()(
   'webchat/FetchOlderWebChat',
@@ -126,19 +122,24 @@ export class SendWebChat extends Command.Service<SendWebChat>()('webchat/SendWeb
     quoteId: Schema.optional(Schema.Int),
   },
   success: WebChatMessage,
+  invalidates: () => [ChatHistoryQuery, ChatUnreadQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
+      const http = yield* HttpClient.HttpClient
       return ({ text, files, quoteId }) =>
         Effect.gen(function* () {
           const images = [
-            ...new Set(yield* Effect.forEach(files, uploadChatImage, { concurrency: 2 })),
+            ...new Set(
+              yield* Effect.forEach(files, uploadChatImage, { concurrency: 2 }).pipe(
+                Effect.provideService(HttpClient.HttpClient, http),
+              ),
+            ),
           ]
           const request = quoteId === undefined ? { text, images } : { text, images, quoteId }
           yield* api.request('chat.send', request)
-          const page = yield* api.request('chat.history', { limit: 60 })
-          return WebChatMessage.SentChat({ page })
+          return WebChatMessage.SentChat()
         }).pipe(
           Effect.catch(err =>
             Effect.succeed(WebChatMessage.SendFailed({ error: formatApiError(err) })),
@@ -163,15 +164,11 @@ export const WebChatPage = Html.component({
     threadId: Schema.optional(Schema.Int),
   }),
   model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    loadError: Schema.NullOr(Schema.String),
-    messages: Schema.Array(ChatMessage),
-    hasMore: Schema.Boolean,
+    olderMessages: Schema.Array(ChatMessage),
+    olderHasMore: Schema.NullOr(Schema.Boolean),
     loadingOlder: Schema.Boolean,
-    lastReadId: Schema.Int,
+    pendingMessages: Schema.Array(ChatMessage),
     initialBoundary: Schema.NullOr(Schema.Int),
-    workingTasks: Schema.Int,
-    typingUntil: Schema.NullOr(Schema.Finite),
     typingNow: Schema.Finite,
     scrolledUp: Schema.Boolean,
     scrollToEndSeq: Schema.Int,
@@ -188,68 +185,68 @@ export const WebChatPage = Html.component({
     resizing: Schema.Boolean,
   }),
   message: WebChatMessage,
+  queries: {
+    chat: {
+      query: ChatHistoryQuery,
+      args: () => ({ limit: 60 }),
+      onChange: result =>
+        AsyncResult.isSuccess(result)
+          ? WebChatMessage.ChatSynced({ page: result.value, settled: !result.waiting })
+          : undefined,
+    },
+  },
 }).make({
-  init: $ =>
-    $.set({
-      status: 'loading',
-      loadError: null,
-      messages: [],
-      hasMore: false,
-      loadingOlder: false,
-      lastReadId: 0,
-      initialBoundary: null,
-      workingTasks: 0,
-      typingUntil: null,
-      typingNow: Date.now() / 1000,
-      scrolledUp: false,
-      scrollToEndSeq: 0,
-      text: '',
-      files: [],
-      dragging: false,
-      replyTo: null,
-      focusSeq: 0,
-      sending: false,
-      sentSeq: 0,
-      lastSubmittedText: '',
-      sendError: null,
-      chatRatio: DEFAULT_CHAT_RATIO,
-      resizing: false,
-    }).run(FetchWebChat.make()),
-  subscriptions: () => [changeSubscription('chat', WebChatMessage.RefreshRequested())],
+  init: () => ({
+    olderMessages: [],
+    olderHasMore: null,
+    loadingOlder: false,
+    pendingMessages: [],
+    initialBoundary: null,
+    typingNow: Date.now() / 1000,
+    scrolledUp: false,
+    scrollToEndSeq: 0,
+    text: '',
+    files: [],
+    dragging: false,
+    replyTo: null,
+    focusSeq: 0,
+    sending: false,
+    sentSeq: 0,
+    lastSubmittedText: '',
+    sendError: null,
+    chatRatio: DEFAULT_CHAT_RATIO,
+    resizing: false,
+  }),
   update: {
-    Loaded: ($, { page }) => {
+    ChatSynced: ($, { page, settled }) => {
       const typingUntil = (page.typingThreadId ?? null) === null ? page.typingUntil : null
       const now = Date.now() / 1000
       const lastRead = page.lastReadId ?? 0
       const next = $.evolve({
-        status: 'ready',
-        loadError: null,
-        messages: page.messages,
-        hasMore: page.hasMore,
-        lastReadId: lastRead,
         initialBoundary: b => (b === null ? lastRead : b),
-        workingTasks: taskCount(page),
-        typingUntil,
         typingNow: now,
+        pendingMessages: prev => (settled && !$.model.sending ? [] : prev),
       })
       if (typingUntil !== null && typingUntil > now) {
         return next.run(ChatTypingTimeout.make({ waitMs: (typingUntil - now) * 1000 }))
       }
       return next
     },
-    LoadFailed: ($, { error }) =>
-      $.model.status === 'ready' ? $.model : $.evolve({ status: 'error', loadError: error }),
-    RefreshRequested: $ => $.run(FetchWebChat.make()),
+    RefreshRequested: $ => $.run(InvalidateQueries.make({ keys: ['chat'] }).pipe(Command.asNoop)),
     ReachedTop: $ => {
-      if ($.model.loadingOlder || !$.model.hasMore || $.model.messages.length === 0) return $.model
-      const before = $.model.messages[0]?.id ?? 0
+      if ($.model.loadingOlder || !AsyncResult.isSuccess($.queries.chat)) return $.model
+      const page = $.queries.chat.value
+      const hasMore = $.model.olderHasMore !== null ? $.model.olderHasMore : page.hasMore
+      const all = mergeChatMessages($.model.olderMessages, page.messages, [])
+      if (!hasMore || all.length === 0) return $.model
+      const before = all[0]?.id ?? 0
       return $.evolve({ loadingOlder: true }).run(FetchOlderWebChat.make({ before }))
     },
     LoadedOlder: ($, { page }) =>
       $.evolve({
         loadingOlder: false,
-        messages: [...page.messages, ...$.model.messages],
-        hasMore: page.hasMore,
+        olderMessages: prev => [...page.messages, ...prev],
+        olderHasMore: page.hasMore,
       }),
     LoadOlderFailed: $ => $.evolve({ loadingOlder: false }),
     Scrolled: ($, { scrolledUp }) => $.evolve({ scrolledUp }),
@@ -268,12 +265,12 @@ export const WebChatPage = Html.component({
       const files = $.model.files
       if ($.model.sending || (text.trim() === '' && files.length === 0)) return $.model
       const quoteId = $.model.replyTo?.id
-      const optimistic =
+      const pending =
         files.length === 0
-          ? [...$.model.messages, pendingMessage($.model.sentSeq, text)]
-          : $.model.messages
+          ? [...$.model.pendingMessages, pendingMessage($.model.sentSeq, text)]
+          : $.model.pendingMessages
       return $.evolve({
-        messages: optimistic,
+        pendingMessages: pending,
         text: '',
         files: [],
         replyTo: null,
@@ -283,29 +280,16 @@ export const WebChatPage = Html.component({
         sendError: null,
       }).run(SendWebChat.make(quoteId !== undefined ? { text, files, quoteId } : { text, files }))
     },
-    SentChat: ($, { page }) => {
-      const typingUntil = (page.typingThreadId ?? null) === null ? page.typingUntil : null
-      const now = Date.now() / 1000
-      const next = $.evolve({
-        messages: page.messages,
-        hasMore: page.hasMore,
-        lastReadId: page.lastReadId ?? $.model.lastReadId,
-        workingTasks: taskCount(page),
-        typingUntil,
-        typingNow: now,
+    SentChat: $ =>
+      $.evolve({
         sending: false,
         lastSubmittedText: '',
         sendError: null,
-      })
-      if (typingUntil !== null && typingUntil > now) {
-        return next.run(ChatTypingTimeout.make({ waitMs: (typingUntil - now) * 1000 }))
-      }
-      return next
-    },
+      }),
     SendFailed: ($, { error }) =>
       $.evolve({
         sending: false,
-        messages: $.model.messages.filter(m => m.id >= 0),
+        pendingMessages: [],
         text: $.model.text === '' ? $.model.lastSubmittedText : $.model.text,
         lastSubmittedText: '',
         sendError: error,
@@ -318,16 +302,23 @@ export const WebChatPage = Html.component({
     ChangedResizing: ($, { resizing }) => $.evolve({ resizing }),
   },
   view: (h, model) => {
-    if (model.status === 'loading') {
-      return h.div.class('m-auto').children(EmptyLine(h, 'Loading…'))
+    const chatResult = h.queries.chat
+    if (AsyncResult.isInitial(chatResult)) {
+      return h.div.class('linear-canvas flex min-h-0 min-w-0 flex-1 md:my-2 md:mr-2')
     }
-    if (model.status === 'error') {
+    if (AsyncResult.isFailure(chatResult)) {
+      const err = AsyncResult.error(chatResult)
+      const message = err._tag === 'Some' ? formatApiError(err.value) : 'Failed to load chat'
       return h.div
         .class('m-auto p-6')
-        .children(
-          PageError(h, model.loadError ?? 'Failed to load chat', WebChatMessage.RefreshRequested()),
-        )
+        .children(PageError(h, message, WebChatMessage.RefreshRequested()))
     }
+
+    const page = chatResult.value
+    const lastReadId = page.lastReadId ?? 0
+    const messages = mergeChatMessages(model.olderMessages, page.messages, model.pendingMessages)
+    const hasMore = model.olderHasMore !== null ? model.olderHasMore : page.hasMore
+    const typingUntil = (page.typingThreadId ?? null) === null ? page.typingUntil : null
 
     const threadId = h.props.threadId
     const hasThread = threadId !== undefined
@@ -337,7 +328,29 @@ export const WebChatPage = Html.component({
         cn('relative flex min-h-0 min-w-0 flex-1 md:my-2 md:mr-2', model.resizing && 'select-none'),
       )
       .children(
-        renderChatPane(h, model, threadId),
+        renderChatPane(
+          h,
+          {
+            messages,
+            hasMore,
+            lastReadId,
+            initialBoundary: model.initialBoundary ?? lastReadId,
+            scrollToEndSeq: model.scrollToEndSeq,
+            scrolledUp: model.scrolledUp,
+            typingUntil,
+            typingNow: model.typingNow,
+            workingTasks: taskCount(page),
+            dragging: model.dragging,
+            text: model.text,
+            files: model.files,
+            sending: model.sending,
+            sendError: model.sendError,
+            replyTo: model.replyTo,
+            focusSeq: model.focusSeq,
+            chatRatio: model.chatRatio,
+          },
+          threadId,
+        ),
         hasThread ? renderSplitResizeHandle(h, model.chatRatio, model.resizing) : null,
         hasThread
           ? ThreadPane(h, {

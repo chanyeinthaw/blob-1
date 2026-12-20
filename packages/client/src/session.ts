@@ -1,5 +1,6 @@
 import type { AuthState } from '@blob-1/contracts'
-import { Context, Effect, Layer, Option, Schema } from 'effect'
+import { Context, Effect, Layer, Schema } from 'effect'
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http'
 
 import { getDesktopBridge, serverUrl } from './serverUrl.ts'
 
@@ -12,15 +13,12 @@ export class SessionError extends Schema.TaggedError<SessionError>()('SessionErr
 const SessionReply = Schema.Struct({
   state: Schema.Literals(['setup', 'locked', 'unauthenticated', 'authenticated']),
 })
-const decodeSessionReply = Schema.decodeUnknownOption(SessionReply)
 
 const TokenReply = Schema.Struct({
   token: Schema.String,
 })
-const decodeTokenReply = Schema.decodeUnknownOption(TokenReply)
 
 const ErrorBody = Schema.Struct({ error: Schema.String })
-const decodeErrorBody = Schema.decodeUnknownOption(ErrorBody)
 
 export interface SessionService {
   readonly state: Effect.Effect<AuthState, SessionError>
@@ -35,120 +33,100 @@ export interface SessionService {
 
 export class Session extends Context.Service<Session, SessionService>()('@blob-1/client/session') {}
 
-const fetchEffect = (path: string, init: RequestInit = {}) =>
-  Effect.tryPromise({
-    try: signal => fetch(serverUrl(path), { ...init, signal }),
-    catch: () => new SessionError(),
-  })
-
-const persistDesktopToken = (response: Response) => {
+const persistDesktopToken = Effect.fnUntraced(function* (
+  response: HttpClientResponse.HttpClientResponse,
+) {
   const bridge = getDesktopBridge()
-  if (!bridge) return Effect.void
-  return Effect.tryPromise({
-    try: () => response.json(),
-    catch: () => new SessionError(),
-  }).pipe(
-    Effect.flatMap(body =>
-      Option.match(decodeTokenReply(body), {
-        onNone: () => Effect.void,
-        onSome: ({ token }) =>
-          Effect.tryPromise({
-            try: () => bridge.saveToken(token),
-            catch: () => new SessionError(),
-          }),
-      }),
-    ),
-  )
-}
+  if (!bridge) return
+  const decoded = yield* HttpClientResponse.schemaBodyJson(TokenReply)(response).pipe(Effect.option)
+  if (decoded._tag === 'Some') {
+    yield* Effect.tryPromise({
+      try: () => bridge.saveToken(decoded.value.token),
+      catch: () => new SessionError(),
+    })
+  }
+})
 
-const clearDesktopToken = () => {
+const clearDesktopToken = Effect.fnUntraced(function* () {
   const bridge = getDesktopBridge()
-  if (!bridge) return Effect.void
-  return Effect.tryPromise({
+  if (!bridge) return
+  yield* Effect.tryPromise({
     try: () => bridge.saveToken(null),
     catch: () => new SessionError(),
   })
-}
+})
 
-const readError = (response: Response, fallback: string) =>
-  Effect.tryPromise({ try: () => response.json(), catch: () => new SessionError() }).pipe(
-    Effect.map(body =>
-      Option.match(decodeErrorBody(body), {
-        onNone: () => fallback,
-        onSome: ({ error }) => error,
-      }),
-    ),
-    Effect.orElseSucceed(() => fallback),
-    Effect.flatMap(message => Effect.fail(new AuthFailure({ message }))),
-  )
+const readError = Effect.fnUntraced(function* (
+  response: HttpClientResponse.HttpClientResponse,
+  fallback: string,
+) {
+  const decoded = yield* HttpClientResponse.schemaBodyJson(ErrorBody)(response).pipe(Effect.option)
+  const message = decoded._tag === 'Some' ? decoded.value.error : fallback
+  return yield* new AuthFailure({ message })
+})
 
-export const sessionLive: Layer.Layer<Session> = Layer.succeed(
-  Session,
-  Session.of({
-    state: fetchEffect('/api/session').pipe(
-      Effect.flatMap(response => {
-        if (!response.ok) return Effect.fail(new SessionError())
-        return Effect.tryPromise({
-          try: () => response.json(),
-          catch: () => new SessionError(),
-        })
-      }),
-      Effect.flatMap(body =>
-        Option.match(decodeSessionReply(body), {
-          onNone: () => Effect.fail(new SessionError()),
-          onSome: ({ state }) => Effect.succeed(state),
-        }),
+const isOkStatus = (status: number): boolean => status >= 200 && status < 300
+
+const makeSessionLive = Effect.gen(function* () {
+  const http = yield* HttpClient.HttpClient
+
+  const execute = (request: HttpClientRequest.HttpClientRequest) =>
+    http.execute(request).pipe(Effect.mapError(() => new SessionError()))
+
+  const state: Effect.Effect<AuthState, SessionError> = Effect.gen(function* () {
+    const response = yield* execute(HttpClientRequest.get(serverUrl('/api/session')))
+    if (!isOkStatus(response.status)) return yield* new SessionError()
+    const body = yield* HttpClientResponse.schemaBodyJson(SessionReply)(response).pipe(
+      Effect.mapError(() => new SessionError()),
+    )
+    return body.state
+  })
+
+  const setup = Effect.fn('Session.setup')(function* (password: string, appKey: string) {
+    const response = yield* execute(
+      HttpClientRequest.post(serverUrl('/api/setup')).pipe(
+        HttpClientRequest.bodyJsonUnsafe({ password, appKey }),
       ),
-    ),
-    setup: (password, appKey) =>
-      fetchEffect('/api/setup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password, appKey }),
-      }).pipe(
-        Effect.flatMap((response): Effect.Effect<void, AuthFailure | SessionError> =>
-          response.ok ? persistDesktopToken(response) : readError(response, 'Setup failed.'),
-        ),
+    )
+    if (!isOkStatus(response.status)) return yield* readError(response, 'Setup failed.')
+    yield* persistDesktopToken(response)
+  })
+
+  const unlock = Effect.fn('Session.unlock')(function* (appKey: string) {
+    const response = yield* execute(
+      HttpClientRequest.post(serverUrl('/api/unlock')).pipe(
+        HttpClientRequest.bodyJsonUnsafe({ appKey }),
       ),
-    unlock: appKey =>
-      fetchEffect('/api/unlock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ appKey }),
-      }).pipe(
-        Effect.flatMap((response): Effect.Effect<AuthState, AuthFailure | SessionError> => {
-          if (!response.ok) return readError(response, 'Wrong encryption key.')
-          return Effect.tryPromise({
-            try: () => response.json(),
-            catch: () => new SessionError(),
-          }).pipe(
-            Effect.map(body =>
-              Option.match(decodeSessionReply(body), {
-                onNone: (): AuthState => 'unauthenticated',
-                onSome: ({ state }) => state,
-              }),
-            ),
-          )
-        }),
+    )
+    if (!isOkStatus(response.status)) return yield* readError(response, 'Wrong encryption key.')
+    const decoded = yield* HttpClientResponse.schemaBodyJson(SessionReply)(response).pipe(
+      Effect.option,
+    )
+    return decoded._tag === 'Some' ? decoded.value.state : ('unauthenticated' as const)
+  })
+
+  const signIn = Effect.fn('Session.signIn')(function* (password: string) {
+    const response = yield* execute(
+      HttpClientRequest.post(serverUrl('/api/login')).pipe(
+        HttpClientRequest.bodyJsonUnsafe({ password }),
       ),
-    signIn: password =>
-      fetchEffect('/api/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      }).pipe(
-        Effect.flatMap((response): Effect.Effect<void, AuthFailure | SessionError> =>
-          response.ok
-            ? persistDesktopToken(response)
-            : readError(response, 'Wrong password. Try again.'),
-        ),
-      ),
-    signOut: fetchEffect('/api/logout', { method: 'POST' }).pipe(
-      Effect.flatMap(response =>
-        response.ok ? clearDesktopToken() : Effect.fail(new SessionError()),
-      ),
-    ),
-  }),
+    )
+    if (!isOkStatus(response.status))
+      return yield* readError(response, 'Wrong password. Try again.')
+    yield* persistDesktopToken(response)
+  })
+
+  const signOut: Effect.Effect<void, SessionError> = Effect.gen(function* () {
+    const response = yield* execute(HttpClientRequest.post(serverUrl('/api/logout')))
+    if (!isOkStatus(response.status)) return yield* new SessionError()
+    yield* clearDesktopToken()
+  })
+
+  return Session.of({ state, setup, unlock, signIn, signOut })
+})
+
+export const sessionLive: Layer.Layer<Session> = Layer.effect(Session, makeSessionLive).pipe(
+  Layer.provide(FetchHttpClient.layer),
 )
 
 const MOCK_KEY = 'blob1.mockSession'

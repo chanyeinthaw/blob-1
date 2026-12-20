@@ -1,12 +1,7 @@
 import { Api } from '@blob-1/client/api'
-import {
-  BotSkill,
-  BotSkillDetail,
-  BotSkillMode,
-  GithubSkillsPreview,
-  SkillsPayload,
-} from '@blob-1/contracts'
+import { BotSkill, BotSkillDetail, BotSkillMode, GithubSkillsPreview } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
@@ -44,7 +39,8 @@ import {
   inputClass,
   sheetPopupClass,
 } from '~/components/ui/styles'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import { InvalidateQueries, SkillDetailQuery, SkillsQuery, queryErrorMessage } from '~/lib/queries'
+import { formatApiError, type DisplayableError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 const gridClassName = 'grid grid-cols-[minmax(0,1fr)_56px_56px_56px] items-center gap-x-2'
@@ -77,18 +73,14 @@ function splitGithubUrl(raw: string) {
 }
 
 const SkillsMessage = UiSchema.TaggedEnum({
-  Loaded: { payload: SkillsPayload },
-  LoadFailed: { error: Schema.String },
   RefreshRequested: {},
   UpdatedSearch: { value: Schema.String },
   ChangedMode: { name: Schema.String, mode: BotSkillMode },
   AdoptedSkill: { name: Schema.String },
   RemovedSkill: { name: Schema.String },
-  ActionDone: { payload: Schema.NullOr(SkillsPayload) },
+  ActionDone: {},
   OpenedDetail: { skill: BotSkill },
   ClosedDetail: {},
-  LoadedDetail: { name: Schema.String, detail: BotSkillDetail },
-  DetailFailed: { name: Schema.String, error: Schema.String },
   OpenedImport: {},
   ClosedImport: {},
   UpdatedImportUrl: { value: Schema.String },
@@ -100,25 +92,8 @@ const SkillsMessage = UiSchema.TaggedEnum({
   ToggledAllFolders: {},
   ClickedBackToUrl: {},
   ClickedRunImport: {},
-  ImportSucceeded: { payload: SkillsPayload },
+  ImportSucceeded: {},
 })
-
-export class FetchSkills extends Command.Service<FetchSkills>()('skills/Fetch', {
-  success: SkillsMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('skills.list', {}).pipe(
-          Effect.match({
-            onSuccess: payload => SkillsMessage.Loaded({ payload }),
-            onFailure: err => SkillsMessage.LoadFailed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
 
 export class RunSkillAction extends Command.Service<RunSkillAction>()('skills/Action', {
   args: {
@@ -129,6 +104,7 @@ export class RunSkillAction extends Command.Service<RunSkillAction>()('skills/Ac
     ]),
   },
   success: SkillsMessage,
+  invalidates: () => [SkillsQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -143,32 +119,12 @@ export class RunSkillAction extends Command.Service<RunSkillAction>()('skills/Ac
               ? api.request('skills.adopt', { name: action.name }).pipe(Effect.asVoid)
               : api.request('skills.remove', { name: action.name }).pipe(Effect.asVoid)
         return write.pipe(
-          Effect.andThen(() => api.request('skills.list', {})),
           Effect.match({
-            onSuccess: payload => SkillsMessage.ActionDone({ payload }),
-            onFailure: () => SkillsMessage.ActionDone({ payload: null }),
+            onSuccess: () => SkillsMessage.ActionDone(),
+            onFailure: () => SkillsMessage.ActionDone(),
           }),
         )
       }
-    }),
-  )
-}
-
-export class FetchSkillDetail extends Command.Service<FetchSkillDetail>()('skills/Read', {
-  args: { name: Schema.String },
-  success: SkillsMessage,
-  mode: 'switch',
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return ({ name }) =>
-        api.request('skills.read', { name }).pipe(
-          Effect.match({
-            onSuccess: detail => SkillsMessage.LoadedDetail({ name, detail }),
-            onFailure: err => SkillsMessage.DetailFailed({ name, error: formatApiError(err) }),
-          }),
-        )
     }),
   )
 }
@@ -203,6 +159,7 @@ export class ImportGithubSkills extends Command.Service<ImportGithubSkills>()(
       folders: Schema.Array(Schema.String),
     },
     success: SkillsMessage,
+    invalidates: () => [SkillsQuery],
   },
 ) {
   static readonly layer = this.toLayer(
@@ -210,9 +167,8 @@ export class ImportGithubSkills extends Command.Service<ImportGithubSkills>()(
       const api = yield* Api
       return args =>
         api.request('skills.githubImport', args).pipe(
-          Effect.andThen(() => api.request('skills.list', {})),
           Effect.match({
-            onSuccess: payload => SkillsMessage.ImportSucceeded({ payload }),
+            onSuccess: () => SkillsMessage.ImportSucceeded(),
             onFailure: err => SkillsMessage.ImportFailed({ error: formatApiError(err) }),
           }),
         )
@@ -223,15 +179,9 @@ export class ImportGithubSkills extends Command.Service<ImportGithubSkills>()(
 export const SkillsPage = Html.component({
   name: 'SkillsPage',
   model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    loadError: Schema.NullOr(Schema.String),
-    skills: Schema.Array(BotSkill),
     search: Schema.String,
     busy: Schema.Boolean,
     detailSkill: Schema.NullOr(BotSkill),
-    detailStatus: Schema.Literals(['idle', 'loading', 'ready', 'error']),
-    detailData: Schema.NullOr(BotSkillDetail),
-    detailError: Schema.NullOr(Schema.String),
     importOpen: Schema.Boolean,
     importUrl: Schema.String,
     importPath: Schema.String,
@@ -241,33 +191,31 @@ export const SkillsPage = Html.component({
     importError: Schema.NullOr(Schema.String),
   }),
   message: SkillsMessage,
+  queries: {
+    skills: {
+      query: SkillsQuery,
+      args: () => ({}),
+    },
+    detail: {
+      query: SkillDetailQuery,
+      args: ({ model }) => (model.detailSkill ? { name: model.detailSkill.name } : undefined),
+    },
+  },
 }).make({
-  init: $ =>
-    $.set({
-      status: 'loading',
-      loadError: null,
-      skills: [],
-      search: '',
-      busy: false,
-      detailSkill: null,
-      detailStatus: 'idle',
-      detailData: null,
-      detailError: null,
-      importOpen: false,
-      importUrl: '',
-      importPath: '',
-      importPreview: null,
-      importSelected: [],
-      importBusy: false,
-      importError: null,
-    }).run(FetchSkills.make()),
-  subscriptions: () => [changeSubscription('skills', SkillsMessage.RefreshRequested())],
+  init: () => ({
+    search: '',
+    busy: false,
+    detailSkill: null,
+    importOpen: false,
+    importUrl: '',
+    importPath: '',
+    importPreview: null,
+    importSelected: [],
+    importBusy: false,
+    importError: null,
+  }),
   update: {
-    Loaded: ($, { payload }) =>
-      $.evolve({ status: 'ready', loadError: null, skills: payload.skills }),
-    LoadFailed: ($, { error }) =>
-      $.model.status === 'ready' ? $.model : $.evolve({ status: 'error', loadError: error }),
-    RefreshRequested: $ => $.run(FetchSkills.make()),
+    RefreshRequested: $ => $.run(InvalidateQueries.make({ keys: ['skills'] }).pipe(Command.asNoop)),
     UpdatedSearch: ($, { value }) => $.evolve({ search: value }),
     ChangedMode: ($, { name, mode }) =>
       $.evolve({ busy: true }).run(
@@ -277,27 +225,12 @@ export const SkillsPage = Html.component({
       $.evolve({ busy: true }).run(RunSkillAction.make({ action: { kind: 'adopt', name } })),
     RemovedSkill: ($, { name }) =>
       $.evolve({ busy: true }).run(RunSkillAction.make({ action: { kind: 'remove', name } })),
-    ActionDone: ($, { payload }) =>
-      payload === null
-        ? $.evolve({ busy: false })
-        : $.evolve({ busy: false, skills: payload.skills }),
+    ActionDone: $ => $.evolve({ busy: false }),
     OpenedDetail: ($, { skill }) =>
-      $.evolve({
-        detailSkill: skill,
-        detailStatus: 'loading',
-        detailData: null,
-        detailError: null,
-      }).run(FetchSkillDetail.make({ name: skill.name })),
-    ClosedDetail: $ =>
-      $.evolve({ detailSkill: null, detailStatus: 'idle', detailData: null, detailError: null }),
-    LoadedDetail: ($, { name, detail }) =>
-      $.model.detailSkill?.name === name
-        ? $.evolve({ detailStatus: 'ready', detailData: detail, detailError: null })
-        : $.model,
-    DetailFailed: ($, { name, error }) =>
-      $.model.detailSkill?.name === name
-        ? $.evolve({ detailStatus: 'error', detailError: error })
-        : $.model,
+      $.model.detailSkill?.name === skill.name
+        ? $.run(InvalidateQueries.make({ keys: ['skills'] }).pipe(Command.asNoop))
+        : $.evolve({ detailSkill: skill }),
+    ClosedDetail: $ => $.evolve({ detailSkill: null }),
     OpenedImport: $ =>
       $.evolve({
         importOpen: true,
@@ -357,14 +290,13 @@ export const SkillsPage = Html.component({
         ImportGithubSkills.make({ repo: preview.repo, commit: preview.commit, folders }),
       )
     },
-    ImportSucceeded: ($, { payload }) =>
+    ImportSucceeded: $ =>
       $.evolve({
         importOpen: false,
         importBusy: false,
         importPreview: null,
         importSelected: [],
         importError: null,
-        skills: payload.skills,
       }),
   },
   view: (h, model) => {
@@ -384,26 +316,33 @@ export const SkillsPage = Html.component({
         ),
     )
 
-    if (model.status === 'loading') {
-      return Page(h, { title: 'Skills', width: 'full' }, EmptyLine(h, 'Loading…'))
+    const skillsResult = h.queries.skills
+    if (AsyncResult.isInitial(skillsResult)) {
+      return Page(h, { title: 'Skills', width: 'full' })
     }
-    if (model.status === 'error') {
+    if (AsyncResult.isFailure(skillsResult)) {
       return Page(
         h,
         { title: 'Skills', width: 'full' },
-        PageError(h, model.loadError ?? 'Failed to load skills', SkillsMessage.RefreshRequested()),
+        PageError(
+          h,
+          queryErrorMessage(skillsResult, 'Failed to load skills'),
+          SkillsMessage.RefreshRequested(),
+        ),
       )
     }
 
+    const skills = skillsResult.value.skills
     const needle = model.search.trim().toLowerCase()
     const filtered =
       needle === ''
-        ? model.skills
-        : model.skills.filter(
+        ? skills
+        : skills.filter(
             skill =>
               skill.name.toLowerCase().includes(needle) ||
               skill.description.toLowerCase().includes(needle),
           )
+    const detailView = buildSkillDetailView(model.detailSkill, h.queries.detail)
 
     return Page(
       h,
@@ -411,7 +350,7 @@ export const SkillsPage = Html.component({
       h.div
         .class('contents')
         .children(
-          model.skills.length === 0
+          skills.length === 0
             ? EmptyLine(h, 'No skills found.')
             : filtered.length === 0
               ? EmptyLine(h, 'No skills match.')
@@ -433,12 +372,30 @@ export const SkillsPage = Html.component({
                     .class('flex flex-col divide-y')
                     .children(filtered.map(skill => renderSkillRow(h, skill, model.busy))),
                 ),
-          renderSkillDetailSheet(h, model),
+          renderSkillDetailSheet(h, detailView),
           renderGithubImportDialog(h, model),
         ),
     )
   },
 })
+
+function buildSkillDetailView(
+  detailSkill: BotSkill | null,
+  detailResult: AsyncResult.AsyncResult<BotSkillDetail, DisplayableError>,
+) {
+  return {
+    detailSkill,
+    detailStatus: AsyncResult.isSuccess(detailResult)
+      ? ('ready' as const)
+      : AsyncResult.isFailure(detailResult)
+        ? ('error' as const)
+        : ('loading' as const),
+    detailData: AsyncResult.isSuccess(detailResult) ? detailResult.value : null,
+    detailError: AsyncResult.isFailure(detailResult)
+      ? queryErrorMessage(detailResult, 'Failed to load skill')
+      : null,
+  }
+}
 
 function renderSkillRow(h: Html.H<typeof SkillsMessage.Type>, skill: BotSkill, busy: boolean) {
   const { chat, task } = flagsFromMode(skill.mode)
@@ -589,7 +546,7 @@ function renderSkillDetailSheet(
                         ),
                       h.div.class('min-h-0 flex-1 overflow-y-auto px-5 py-4').children(
                         model.detailStatus === 'loading'
-                          ? EmptyLine(h, 'Loading…')
+                          ? null
                           : model.detailStatus === 'error'
                             ? PageError(
                                 h,

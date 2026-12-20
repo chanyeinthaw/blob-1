@@ -1,11 +1,12 @@
-import { Api } from '@blob-1/client/api'
 import { type UsageKind, UsageSummary } from '@blob-1/contracts'
-import { Effect, Schema } from 'effect'
+import { Schema } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { EmptyLine, PageError, Section } from '~/components/layout/Page'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import { InvalidateQueries, UsageQuery } from '~/lib/queries'
+import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 const RangeDays = Schema.Literals([1, 7, 30])
@@ -38,71 +39,48 @@ function cacheRate(input: number, cached: number): string {
 
 const UsageMessage = UiSchema.TaggedEnum({
   SelectedDays: { days: RangeDays },
-  Loaded: { days: RangeDays, payload: UsageSummary },
-  Failed: { error: Schema.String },
   RefreshRequested: {},
 })
-
-export class FetchUsage extends Command.Service<FetchUsage>()('general/FetchUsage', {
-  args: { days: RangeDays },
-  success: UsageMessage,
-  mode: 'switch',
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return ({ days }) =>
-        api.request('usage.get', { days }).pipe(
-          Effect.match({
-            onSuccess: payload => UsageMessage.Loaded({ days, payload }),
-            onFailure: err => UsageMessage.Failed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
 
 export const UsageSection = Html.component({
   name: 'UsageSection',
   model: Schema.Struct({
     days: RangeDays,
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    data: Schema.NullOr(UsageSummary),
-    error: Schema.NullOr(Schema.String),
   }),
   message: UsageMessage,
-}).make({
-  init: $ =>
-    $.set({ days: 7, status: 'loading', data: null, error: null }).run(
-      FetchUsage.make({ days: 7 }),
-    ),
-  subscriptions: () => [changeSubscription('usage', UsageMessage.RefreshRequested())],
-  update: {
-    SelectedDays: ($, { days }) =>
-      $.evolve({ days, status: $.model.data === null ? 'loading' : $.model.status }).run(
-        FetchUsage.make({ days }),
-      ),
-    Loaded: ($, { days, payload }) =>
-      days === $.model.days ? $.evolve({ status: 'ready', data: payload, error: null }) : $.model,
-    Failed: ($, { error }) =>
-      $.model.data !== null ? $.model : $.evolve({ status: 'error', error }),
-    RefreshRequested: $ => $.run(FetchUsage.make({ days: $.model.days })),
+  queries: {
+    usage: {
+      query: UsageQuery,
+      args: ({ model }) => ({ days: model.days }),
+    },
   },
-  view: (h, model) =>
-    Section(
+}).make({
+  init: () => ({ days: 7 }),
+  update: {
+    SelectedDays: (_, { days }) => ({ days }),
+    RefreshRequested: $ => $.run(InvalidateQueries.make({ keys: ['usage'] }).pipe(Command.asNoop)),
+  },
+  view: (h, model) => {
+    const usage = h.queries.usage
+    const body = AsyncResult.isSuccess(usage)
+      ? renderUsageBody(h, usage.value)
+      : AsyncResult.isFailure(usage)
+        ? PageError(
+            h,
+            (() => {
+              const err = AsyncResult.error(usage)
+              return err._tag === 'Some' ? formatApiError(err.value) : 'Failed to load usage'
+            })(),
+            UsageMessage.RefreshRequested(),
+          )
+        : null
+
+    return Section(
       h,
       'Usage',
       h.div
         .class('rounded-[10px] border border-border bg-card p-5 shadow-[var(--shadow-card)]')
-        .children(
-          model.status === 'loading' && model.data === null
-            ? EmptyLine(h, 'Loading…')
-            : model.status === 'error' && model.data === null
-              ? PageError(h, model.error ?? 'Failed to load usage', UsageMessage.RefreshRequested())
-              : model.data !== null
-                ? renderUsageBody(h, model.data)
-                : null,
-        ),
+        .children(body),
       {
         action: h.div
           .attrs({ role: 'group', 'aria-label': 'Usage range' })
@@ -131,7 +109,8 @@ export const UsageSection = Html.component({
             }),
           ),
       },
-    ),
+    )
+  },
 })
 
 function renderStat<M>(h: Html.H<M>, label: string, value: string) {

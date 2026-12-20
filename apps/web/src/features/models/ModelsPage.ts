@@ -7,6 +7,7 @@ import {
   Reasoning,
 } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
@@ -46,7 +47,8 @@ import {
   dialogViewportClass,
   inputClass,
 } from '~/components/ui/styles'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import { InvalidateQueries, ModelsQuery, ProvidersQuery, queryErrorMessage } from '~/lib/queries'
+import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 const ModelsTab = Schema.Literals(['providers', 'models', 'roles'])
@@ -155,14 +157,7 @@ const ModelsMutation = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('removeProvider'), id: Schema.String }),
 ])
 
-const ModelsBundle = Schema.Struct({
-  models: ModelsPayload,
-  providers: Schema.Array(ProviderItem),
-})
-
 const ModelsMessage = UiSchema.TaggedEnum({
-  Loaded: { bundle: ModelsBundle },
-  LoadFailed: { error: Schema.String },
   RefreshRequested: {},
   SelectedTab: { tab: ModelsTab },
   UpdatedSearch: { value: Schema.String },
@@ -170,7 +165,7 @@ const ModelsMessage = UiSchema.TaggedEnum({
   ClearedEnabledFilter: {},
   ChangedPage: { page: Schema.Int },
   RunMutation: { mutation: ModelsMutation },
-  MutationDone: { bundle: Schema.NullOr(ModelsBundle) },
+  MutationDone: {},
   OpenedAddProvider: {},
   ClosedAddProvider: {},
   UpdatedProviderField: {
@@ -179,13 +174,13 @@ const ModelsMessage = UiSchema.TaggedEnum({
   },
   UpdatedProviderApi: { api: ProviderApi },
   SubmittedAddProvider: {},
-  AddProviderSucceeded: { bundle: ModelsBundle },
+  AddProviderSucceeded: {},
   AddProviderFailed: { error: Schema.String },
   OpenedKeyDialog: { provider: ProviderItem },
   ClosedKeyDialog: {},
   UpdatedKeyDraft: { value: Schema.String },
   SubmittedKey: {},
-  KeySucceeded: { bundle: ModelsBundle },
+  KeySucceeded: {},
   KeyFailed: { error: Schema.String },
   UpdatedLimitDraft: { key: Schema.String, value: Schema.String },
   CommittedLimit: { provider: Schema.String, model: Schema.String, raw: Schema.String },
@@ -196,39 +191,10 @@ export const ModelsPageEvents = UiSchema.TaggedEnum({
   FinishedSetup: {},
 })
 
-const fetchModelsAndProviders = Effect.gen(function* () {
-  const api = yield* Api
-  const { models, providers } = yield* Effect.all(
-    {
-      models: api.request('models.get', {}),
-      providers: api.request('providers.list', {}),
-    },
-    { concurrency: 'unbounded' },
-  )
-  return { models, providers: providers.providers }
-})
-
-export class FetchModelsBundle extends Command.Service<FetchModelsBundle>()('models/FetchBundle', {
-  success: ModelsMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        fetchModelsAndProviders.pipe(
-          Effect.provideService(Api, api),
-          Effect.match({
-            onSuccess: bundle => ModelsMessage.Loaded({ bundle }),
-            onFailure: err => ModelsMessage.LoadFailed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
-
 export class MutateModels extends Command.Service<MutateModels>()('models/Mutate', {
   args: { mutation: ModelsMutation },
   success: ModelsMessage,
+  invalidates: () => [ModelsQuery, ProvidersQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -302,10 +268,9 @@ export class MutateModels extends Command.Service<MutateModels>()('models/Mutate
           }
         })()
         return write.pipe(
-          Effect.andThen(() => fetchModelsAndProviders.pipe(Effect.provideService(Api, api))),
           Effect.match({
-            onSuccess: bundle => ModelsMessage.MutationDone({ bundle }),
-            onFailure: () => ModelsMessage.MutationDone({ bundle: null }),
+            onSuccess: () => ModelsMessage.MutationDone(),
+            onFailure: () => ModelsMessage.MutationDone(),
           }),
         )
       }
@@ -322,6 +287,7 @@ export class AddProvider extends Command.Service<AddProvider>()('models/AddProvi
     models: Schema.optional(Schema.Array(Schema.String)),
   },
   success: ModelsMessage,
+  invalidates: () => [ModelsQuery, ProvidersQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -332,8 +298,7 @@ export class AddProvider extends Command.Service<AddProvider>()('models/AddProvi
           if (!draft.models?.length && draft.api !== 'decision') {
             yield* api.request('providers.refresh', { id: draft.id }).pipe(Effect.ignore)
           }
-          const bundle = yield* fetchModelsAndProviders.pipe(Effect.provideService(Api, api))
-          return ModelsMessage.AddProviderSucceeded({ bundle })
+          return ModelsMessage.AddProviderSucceeded()
         }).pipe(
           Effect.catch(err =>
             Effect.succeed(ModelsMessage.AddProviderFailed({ error: formatApiError(err) })),
@@ -348,6 +313,7 @@ export class UpdateProviderKey extends Command.Service<UpdateProviderKey>()(
   {
     args: { id: Schema.String, apiKey: Schema.String },
     success: ModelsMessage,
+    invalidates: () => [ModelsQuery, ProvidersQuery],
   },
 ) {
   static readonly layer = this.toLayer(
@@ -358,9 +324,8 @@ export class UpdateProviderKey extends Command.Service<UpdateProviderKey>()(
           ? api.request('providers.clearKey', { id })
           : api.request('providers.setKey', { id, apiKey })
         ).pipe(
-          Effect.andThen(() => fetchModelsAndProviders.pipe(Effect.provideService(Api, api))),
           Effect.match({
-            onSuccess: bundle => ModelsMessage.KeySucceeded({ bundle }),
+            onSuccess: () => ModelsMessage.KeySucceeded(),
             onFailure: err => ModelsMessage.KeyFailed({ error: formatApiError(err) }),
           }),
         )
@@ -400,10 +365,6 @@ export const ModelsPage = Html.component({
     setupMode: Schema.optional(Schema.Boolean),
   }),
   model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    loadError: Schema.NullOr(Schema.String),
-    models: Schema.NullOr(ModelsPayload),
-    providers: Schema.Array(ProviderItem),
     selectedTab: Schema.NullOr(ModelsTab),
     search: Schema.String,
     providerFilter: Schema.String,
@@ -429,49 +390,42 @@ export const ModelsPage = Html.component({
   }),
   message: ModelsMessage,
   events: ModelsPageEvents,
+  queries: {
+    models: {
+      query: ModelsQuery,
+      args: () => ({}),
+    },
+    providers: {
+      query: ProvidersQuery,
+      args: () => ({}),
+    },
+  },
 }).make({
-  init: $ =>
-    $.set({
-      status: 'loading',
-      loadError: null,
-      models: null,
-      providers: [],
-      selectedTab: $.props.initialTab ?? null,
-      search: '',
-      providerFilter: '',
-      enabledFilter: $.props.enabledFilter ?? null,
-      page: 0,
-      busy: false,
-      refreshingProviderId: null,
-      addOpen: false,
-      addSaving: false,
-      addError: null,
-      providerDraft: EMPTY_PROVIDER_DRAFT,
-      keyProvider: null,
-      keyDraft: '',
-      keySaving: false,
-      keyError: null,
-      limitDrafts: {},
-    }).run(FetchModelsBundle.make()),
+  init: $ => ({
+    selectedTab: $.props.initialTab ?? null,
+    search: '',
+    providerFilter: '',
+    enabledFilter: $.props.enabledFilter ?? null,
+    page: 0,
+    busy: false,
+    refreshingProviderId: null,
+    addOpen: false,
+    addSaving: false,
+    addError: null,
+    providerDraft: EMPTY_PROVIDER_DRAFT,
+    keyProvider: null,
+    keyDraft: '',
+    keySaving: false,
+    keyError: null,
+    limitDrafts: {},
+  }),
   onPropsChange: (next, prev) =>
     prev.initialTab !== next.initialTab && next.initialTab !== undefined
       ? ModelsMessage.SelectedTab({ tab: next.initialTab })
       : undefined,
-  subscriptions: () => [
-    changeSubscription('models', ModelsMessage.RefreshRequested()),
-    changeSubscription('providers', ModelsMessage.RefreshRequested()),
-  ],
   update: {
-    Loaded: ($, { bundle }) =>
-      $.evolve({
-        status: 'ready',
-        loadError: null,
-        models: bundle.models,
-        providers: bundle.providers,
-      }),
-    LoadFailed: ($, { error }) =>
-      $.model.status === 'ready' ? $.model : $.evolve({ status: 'error', loadError: error }),
-    RefreshRequested: $ => $.run(FetchModelsBundle.make()),
+    RefreshRequested: $ =>
+      $.run(InvalidateQueries.make({ keys: ['models', 'providers'] }).pipe(Command.asNoop)),
     SelectedTab: ($, { tab }) => $.evolve({ selectedTab: tab }),
     UpdatedSearch: ($, { value }) => $.evolve({ search: value, page: 0 }),
     SelectedProviderFilter: ($, { provider }) => $.evolve({ providerFilter: provider, page: 0 }),
@@ -482,15 +436,7 @@ export const ModelsPage = Html.component({
         busy: true,
         refreshingProviderId: mutation.kind === 'refreshProvider' ? mutation.id : null,
       }).run(MutateModels.make({ mutation })),
-    MutationDone: ($, { bundle }) =>
-      bundle === null
-        ? $.evolve({ busy: false, refreshingProviderId: null })
-        : $.evolve({
-            busy: false,
-            refreshingProviderId: null,
-            models: bundle.models,
-            providers: bundle.providers,
-          }),
+    MutationDone: $ => $.evolve({ busy: false, refreshingProviderId: null }),
     OpenedAddProvider: $ =>
       $.evolve({
         addOpen: true,
@@ -520,14 +466,12 @@ export const ModelsPage = Html.component({
       if (models.length > 0) payload.models = models
       return $.evolve({ addSaving: true, addError: null }).run(AddProvider.make(payload))
     },
-    AddProviderSucceeded: ($, { bundle }) =>
+    AddProviderSucceeded: $ =>
       $.evolve({
         addOpen: false,
         addSaving: false,
         addError: null,
         providerDraft: EMPTY_PROVIDER_DRAFT,
-        models: bundle.models,
-        providers: bundle.providers,
       }),
     AddProviderFailed: ($, { error }) => $.evolve({ addSaving: false, addError: error }),
     OpenedKeyDialog: ($, { provider }) =>
@@ -543,14 +487,12 @@ export const ModelsPage = Html.component({
         }),
       )
     },
-    KeySucceeded: ($, { bundle }) =>
+    KeySucceeded: $ =>
       $.evolve({
         keyProvider: null,
         keyDraft: '',
         keySaving: false,
         keyError: null,
-        models: bundle.models,
-        providers: bundle.providers,
       }),
     KeyFailed: ($, { error }) => $.evolve({ keySaving: false, keyError: error }),
     UpdatedLimitDraft: ($, { key, value }) =>
@@ -570,21 +512,27 @@ export const ModelsPage = Html.component({
     ClickedFinishSetup: $ => $.emit(ModelsPageEvents.FinishedSetup()),
   },
   view: (h, model) => {
-    if (model.status === 'loading') {
-      return Page(h, { title: 'Models', width: 'wide' }, EmptyLine(h, 'Loading…'))
+    const modelsResult = h.queries.models
+    const providersResult = h.queries.providers
+    if (AsyncResult.isInitial(modelsResult) || AsyncResult.isInitial(providersResult)) {
+      return Page(h, { title: 'Models', width: 'wide' })
     }
-    if (model.status === 'error' || model.models === null) {
+    if (AsyncResult.isFailure(modelsResult) || AsyncResult.isFailure(providersResult)) {
+      const message = AsyncResult.isFailure(modelsResult)
+        ? queryErrorMessage(modelsResult, 'Failed to load models')
+        : queryErrorMessage(providersResult, 'Failed to load models')
       return Page(
         h,
         { title: 'Models', width: 'wide' },
-        PageError(h, model.loadError ?? 'Failed to load models', ModelsMessage.RefreshRequested()),
+        PageError(h, message, ModelsMessage.RefreshRequested()),
       )
     }
 
     const setup = h.props.setupMode === true
-    const models = model.models
+    const models = modelsResult.value
+    const providers = providersResult.value.providers
     const choices = models.providers.filter(p => p.api !== 'decision').flatMap(p => p.models)
-    if (setup && model.providers.length === 0) {
+    if (setup && providers.length === 0) {
       return renderFirstSetupCard(h, model.providerDraft, model.addSaving, model.addError)
     }
 
@@ -597,12 +545,7 @@ export const ModelsPage = Html.component({
       search: model.search,
     })
 
-    const body =
-      tab === 'providers'
-        ? renderProvidersTable(h, model.providers, model.refreshingProviderId, model.busy)
-        : tab === 'roles'
-          ? renderRolesSection(h, models, model.busy)
-          : renderModelsCatalog(h, models, model)
+    const body = renderModelsBody(h, tab, models, providers, model)
 
     return h.div.class(cn(panelClassName, 'flex-col overflow-hidden')).children(
       toolbar,
@@ -717,6 +660,30 @@ export const ModelsPage = Html.component({
     )
   },
 })
+
+function renderModelsBody(
+  h: Html.H<typeof ModelsMessage.Type>,
+  tab: ModelsTab,
+  models: ModelsPayload,
+  providers: ReadonlyArray<ProviderItem>,
+  model: {
+    readonly refreshingProviderId: string | null
+    readonly busy: boolean
+    readonly search: string
+    readonly providerFilter: string
+    readonly enabledFilter: boolean | null
+    readonly page: number
+    readonly limitDrafts: Readonly<Record<string, string>>
+  },
+) {
+  if (tab === 'providers') {
+    return renderProvidersTable(h, providers, model.refreshingProviderId, model.busy)
+  }
+  if (tab === 'roles') {
+    return renderRolesSection(h, models, model.busy)
+  }
+  return renderModelsCatalog(h, models, model)
+}
 
 function resolveModelsTab(
   selectedTab: ModelsTab | null,

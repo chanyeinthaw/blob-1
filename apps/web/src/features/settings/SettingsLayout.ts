@@ -1,7 +1,6 @@
-import { Api } from '@blob-1/client/api'
 import { ExtensionItem } from '@blob-1/contracts'
-import { Effect, Schema } from 'effect'
-import { Command, UiSchema } from 'effect/ui'
+import { Schema } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Html } from 'effect/ui/html'
 
 import {
@@ -25,7 +24,7 @@ import { McpPage } from '~/features/mcp/McpPage'
 import { ModelsPage } from '~/features/models/ModelsPage'
 import { SecretsPage } from '~/features/secrets/SecretsPage'
 import { MiniApp } from '~/features/workspace/MiniApp'
-import { changeSubscription } from '~/lib/runtime'
+import { ExtensionsQuery } from '~/lib/queries'
 import { cn } from '~/lib/utils'
 import { AppRoute } from '~/routes'
 
@@ -42,31 +41,6 @@ export const SettingsSection = Schema.Literals([
   'backups',
 ])
 export type SettingsSection = typeof SettingsSection.Type
-
-const SettingsMessage = UiSchema.TaggedEnum({
-  LoadedApps: { apps: Schema.Array(ExtensionItem) },
-  RefreshApps: {},
-})
-
-export class FetchSettingsApps extends Command.Service<FetchSettingsApps>()('settings/FetchApps', {
-  success: SettingsMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('extensions.list', { icons: true }).pipe(
-          Effect.match({
-            onSuccess: ({ extensions }) =>
-              SettingsMessage.LoadedApps({
-                apps: extensions.filter(e => e.app !== undefined && e.enabled),
-              }),
-            onFailure: () => SettingsMessage.LoadedApps({ apps: [] }),
-          }),
-        )
-    }),
-  )
-}
 
 const SECTION_TITLES = {
   index: 'General',
@@ -92,11 +66,7 @@ function sectionTitle(
   return SECTION_TITLES[section]
 }
 
-function renderExtensionSidebarIcon(
-  h: Html.H<typeof SettingsMessage.Type>,
-  extension: ExtensionItem,
-  iconCls: string,
-) {
+function renderExtensionSidebarIcon(h: Html.H<never>, extension: ExtensionItem, iconCls: string) {
   const icon = extension.app?.icon
   const background = extension.app?.iconBackground
   if (icon) {
@@ -116,7 +86,7 @@ function renderExtensionSidebarIcon(
 }
 
 function renderSettingsContent(
-  h: Html.H<typeof SettingsMessage.Type>,
+  h: Html.H<never>,
   opts: {
     readonly section: SettingsSection
     readonly extId: string | undefined
@@ -172,22 +142,25 @@ export const SettingsLayout = Html.component({
     modelsEnabledFilter: Schema.optional(Schema.Boolean),
     extensionsFilter: Schema.optional(Schema.String),
   }),
-  model: Schema.Struct({
-    apps: Schema.Array(ExtensionItem),
-  }),
-  message: SettingsMessage,
-}).make({
-  init: $ => $.set({ apps: [] }).run(FetchSettingsApps.make()),
-  subscriptions: () => [changeSubscription('extensions', SettingsMessage.RefreshApps())],
-  update: {
-    LoadedApps: (_, { apps }) => ({ apps }),
-    RefreshApps: $ => $.run(FetchSettingsApps.make()),
+  model: Schema.Null,
+  message: Schema.Never,
+  queries: {
+    extensions: {
+      query: ExtensionsQuery,
+      args: () => ({ icons: true }),
+    },
   },
-  view: (h, model) => {
+}).make({
+  init: () => null,
+  update: {},
+  view: h => {
+    const apps = AsyncResult.isSuccess(h.queries.extensions)
+      ? h.queries.extensions.value.extensions.filter(e => e.app !== undefined && e.enabled)
+      : []
     const section = h.props.section
     const isIndex = section === 'index'
     const extId = h.props.extensionId
-    const title = sectionTitle(section, extId, model.apps)
+    const title = sectionTitle(section, extId, apps)
     const iconCls = 'size-[18px] shrink-0 md:size-3.5'
 
     const sidebar = h.aside
@@ -265,8 +238,8 @@ export const SettingsLayout = Html.component({
               icon: HardDriveIcon(h, { className: iconCls, strokeWidth: 1.75 }),
               isActive: section === 'backups',
             }),
-            model.apps.length > 0 ? SplitGroupLabel(h, 'Apps') : null,
-            ...model.apps.map(app =>
+            apps.length > 0 ? SplitGroupLabel(h, 'Apps') : null,
+            ...apps.map(app =>
               SplitItem(h, {
                 key: `nav-app-${app.id}`,
                 href: AppRoute.SettingsExt.href({ params: { id: app.id } }),

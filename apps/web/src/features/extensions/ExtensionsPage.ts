@@ -1,6 +1,7 @@
 import { Api } from '@blob-1/client/api'
-import { ExtensionItem, ExtensionKind, ExtensionsPayload, SecretsPayload } from '@blob-1/contracts'
+import { ExtensionItem, ExtensionKind } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
@@ -40,7 +41,14 @@ import {
   sheetPopupClass,
 } from '~/components/ui/styles'
 import { SECRET_NAME } from '~/features/secrets/SecretsPage'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import {
+  ExtensionLogsQuery,
+  ExtensionsQuery,
+  InvalidateQueries,
+  SecretsQuery,
+  queryErrorMessage,
+} from '~/lib/queries'
+import { formatApiError, type DisplayableError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 const gridClassName = '@2xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_118px_48px_156px]'
@@ -95,14 +103,11 @@ const ExtensionAction = Schema.Union([
 const MintedToken = Schema.Struct({ id: Schema.String, token: Schema.String })
 
 const ExtensionsMessage = UiSchema.TaggedEnum({
-  Loaded: { payload: ExtensionsPayload },
-  LoadFailed: { error: Schema.String },
   RefreshRequested: {},
   UpdatedQuery: { value: Schema.String },
   SetRunningOnly: { running: Schema.Boolean },
   RunAction: { action: ExtensionAction },
   ActionDone: {
-    extensions: Schema.NullOr(Schema.Array(ExtensionItem)),
     minted: Schema.NullOr(MintedToken),
   },
   DismissedToken: {},
@@ -117,45 +122,25 @@ const ExtensionsMessage = UiSchema.TaggedEnum({
   SetAddHttp: { enabled: Schema.Boolean },
   SubmittedAdd: {},
   AddSucceeded: {
-    extensions: Schema.Array(ExtensionItem),
     minted: Schema.NullOr(MintedToken),
   },
   AddFailed: { error: Schema.String },
   OpenedLogs: { id: Schema.String },
   ClosedLogs: {},
-  LoadedLogs: { id: Schema.String, lines: Schema.Array(Schema.String) },
-  LogsFailed: { id: Schema.String, error: Schema.String },
   OpenedSecrets: { extension: ExtensionItem },
   ClosedSecrets: {},
-  LoadedStoredSecrets: { payload: SecretsPayload },
   ToggledAllowedSecret: { name: Schema.String, checked: Schema.Boolean },
   UpdatedSecretDraft: { value: Schema.String },
   AddedDraftSecrets: {},
   SubmittedSecrets: {},
-  SecretsSaved: { extensions: Schema.Array(ExtensionItem) },
+  SecretsSaved: {},
   SecretsFailed: { error: Schema.String },
 })
-
-export class FetchExtensions extends Command.Service<FetchExtensions>()('extensions/Fetch', {
-  success: ExtensionsMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('extensions.list', {}).pipe(
-          Effect.match({
-            onSuccess: payload => ExtensionsMessage.Loaded({ payload }),
-            onFailure: err => ExtensionsMessage.LoadFailed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
 
 export class RunExtensionAction extends Command.Service<RunExtensionAction>()('extensions/Action', {
   args: { action: ExtensionAction },
   success: ExtensionsMessage,
+  invalidates: () => [ExtensionsQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -166,10 +151,9 @@ export class RunExtensionAction extends Command.Service<RunExtensionAction>()('e
             Effect.match({
               onSuccess: res =>
                 ExtensionsMessage.ActionDone({
-                  extensions: null,
                   minted: { id: action.id, token: res.token },
                 }),
-              onFailure: () => ExtensionsMessage.ActionDone({ extensions: null, minted: null }),
+              onFailure: () => ExtensionsMessage.ActionDone({ minted: null }),
             }),
           )
         }
@@ -190,11 +174,9 @@ export class RunExtensionAction extends Command.Service<RunExtensionAction>()('e
           }
         })()
         return write.pipe(
-          Effect.andThen(() => api.request('extensions.list', {})),
           Effect.match({
-            onSuccess: list =>
-              ExtensionsMessage.ActionDone({ extensions: list.extensions, minted: null }),
-            onFailure: () => ExtensionsMessage.ActionDone({ extensions: null, minted: null }),
+            onSuccess: () => ExtensionsMessage.ActionDone({ minted: null }),
+            onFailure: () => ExtensionsMessage.ActionDone({ minted: null }),
           }),
         )
       }
@@ -205,6 +187,7 @@ export class RunExtensionAction extends Command.Service<RunExtensionAction>()('e
 export class RegisterExtension extends Command.Service<RegisterExtension>()('extensions/Register', {
   args: { draft: ExtensionRegisterDraft },
   success: ExtensionsMessage,
+  invalidates: () => [ExtensionsQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -212,9 +195,7 @@ export class RegisterExtension extends Command.Service<RegisterExtension>()('ext
       return ({ draft }) =>
         Effect.gen(function* () {
           const reply = yield* api.request('extensions.register', { ...draft, autoRestart: true })
-          const list = yield* api.request('extensions.list', {})
           return ExtensionsMessage.AddSucceeded({
-            extensions: list.extensions,
             minted: reply.token ? { id: reply.id, token: reply.token } : null,
           })
         }).pipe(
@@ -226,49 +207,12 @@ export class RegisterExtension extends Command.Service<RegisterExtension>()('ext
   )
 }
 
-export class FetchExtensionLogs extends Command.Service<FetchExtensionLogs>()('extensions/Logs', {
-  args: { id: Schema.String },
-  success: ExtensionsMessage,
-  mode: 'switch',
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return ({ id }) =>
-        api.request('extensions.logs', { id }).pipe(
-          Effect.match({
-            onSuccess: ({ lines }) => ExtensionsMessage.LoadedLogs({ id, lines }),
-            onFailure: err => ExtensionsMessage.LogsFailed({ id, error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
-
-export class FetchStoredSecretsForExtension extends Command.Service<FetchStoredSecretsForExtension>()(
-  'extensions/FetchStoredSecrets',
-  { success: ExtensionsMessage },
-) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('secrets.list', {}).pipe(
-          Effect.match({
-            onSuccess: payload => ExtensionsMessage.LoadedStoredSecrets({ payload }),
-            onFailure: () =>
-              ExtensionsMessage.LoadedStoredSecrets({ payload: { publicUrl: null, secrets: [] } }),
-          }),
-        )
-    }),
-  )
-}
-
 export class SaveExtensionSecrets extends Command.Service<SaveExtensionSecrets>()(
   'extensions/SaveSecrets',
   {
     args: { id: Schema.String, secrets: Schema.Array(Schema.String) },
     success: ExtensionsMessage,
+    invalidates: () => [ExtensionsQuery],
   },
 ) {
   static readonly layer = this.toLayer(
@@ -276,9 +220,8 @@ export class SaveExtensionSecrets extends Command.Service<SaveExtensionSecrets>(
       const api = yield* Api
       return args =>
         api.request('extensions.setSecrets', args).pipe(
-          Effect.andThen(() => api.request('extensions.list', {})),
           Effect.match({
-            onSuccess: list => ExtensionsMessage.SecretsSaved({ extensions: list.extensions }),
+            onSuccess: () => ExtensionsMessage.SecretsSaved(),
             onFailure: err => ExtensionsMessage.SecretsFailed({ error: formatApiError(err) }),
           }),
         )
@@ -335,9 +278,6 @@ export const ExtensionsPage = Html.component({
     filter: Schema.optional(Schema.String),
   }),
   model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    loadError: Schema.NullOr(Schema.String),
-    extensions: Schema.Array(ExtensionItem),
     query: Schema.String,
     runningOnly: Schema.Boolean,
     busy: Schema.Boolean,
@@ -355,56 +295,53 @@ export const ExtensionsPage = Html.component({
       httpEnabled: Schema.Boolean,
     }),
     logsId: Schema.NullOr(Schema.String),
-    logsStatus: Schema.Literals(['idle', 'loading', 'ready', 'error']),
-    logsLines: Schema.Array(Schema.String),
-    logsError: Schema.NullOr(Schema.String),
     secretsExt: Schema.NullOr(ExtensionItem),
-    storedSecrets: Schema.Array(Schema.String),
     allowedSecrets: Schema.Array(Schema.String),
     secretDraft: Schema.String,
     secretsSaving: Schema.Boolean,
     secretsError: Schema.NullOr(Schema.String),
   }),
   message: ExtensionsMessage,
+  queries: {
+    extensions: {
+      query: ExtensionsQuery,
+      args: () => ({}),
+    },
+    logs: {
+      query: ExtensionLogsQuery,
+      args: ({ model }) => (model.logsId ? { id: model.logsId } : undefined),
+    },
+    secrets: {
+      query: SecretsQuery,
+      args: ({ model }) => (model.secretsExt ? {} : undefined),
+    },
+  },
 }).make({
-  init: $ =>
-    $.set({
-      status: 'loading',
-      loadError: null,
-      extensions: [],
-      query: $.props.filter ?? '',
-      runningOnly: false,
-      busy: false,
-      mintedToken: null,
-      addOpen: false,
-      addSaving: false,
-      addError: null,
-      addDraft: EMPTY_ADD,
-      logsId: null,
-      logsStatus: 'idle',
-      logsLines: [],
-      logsError: null,
-      secretsExt: null,
-      storedSecrets: [],
-      allowedSecrets: [],
-      secretDraft: '',
-      secretsSaving: false,
-      secretsError: null,
-    }).run(FetchExtensions.make()),
-  subscriptions: () => [changeSubscription('extensions', ExtensionsMessage.RefreshRequested())],
+  init: $ => ({
+    query: $.props.filter ?? '',
+    runningOnly: false,
+    busy: false,
+    mintedToken: null,
+    addOpen: false,
+    addSaving: false,
+    addError: null,
+    addDraft: EMPTY_ADD,
+    logsId: null,
+    secretsExt: null,
+    allowedSecrets: [],
+    secretDraft: '',
+    secretsSaving: false,
+    secretsError: null,
+  }),
   update: {
-    Loaded: ($, { payload }) =>
-      $.evolve({ status: 'ready', loadError: null, extensions: payload.extensions }),
-    LoadFailed: ($, { error }) =>
-      $.model.status === 'ready' ? $.model : $.evolve({ status: 'error', loadError: error }),
-    RefreshRequested: $ => $.run(FetchExtensions.make()),
+    RefreshRequested: $ =>
+      $.run(InvalidateQueries.make({ keys: ['extensions'] }).pipe(Command.asNoop)),
     UpdatedQuery: ($, { value }) => $.evolve({ query: value }),
     SetRunningOnly: ($, { running }) => $.evolve({ runningOnly: running }),
     RunAction: ($, { action }) => $.evolve({ busy: true }).run(RunExtensionAction.make({ action })),
-    ActionDone: ($, { extensions, minted }) =>
+    ActionDone: ($, { minted }) =>
       $.evolve({
         busy: false,
-        extensions: prev => extensions ?? prev,
         mintedToken: prev => minted ?? prev,
       }),
     DismissedToken: $ => $.evolve({ mintedToken: null }),
@@ -441,26 +378,19 @@ export const ExtensionsPage = Html.component({
       }
       return $.evolve({ addSaving: true, addError: null }).run(RegisterExtension.make({ draft }))
     },
-    AddSucceeded: ($, { extensions, minted }) =>
+    AddSucceeded: ($, { minted }) =>
       $.evolve({
         addOpen: false,
         addSaving: false,
         addError: null,
-        extensions,
         mintedToken: prev => minted ?? prev,
       }),
     AddFailed: ($, { error }) => $.evolve({ addSaving: false, addError: error }),
     OpenedLogs: ($, { id }) =>
-      $.evolve({ logsId: id, logsStatus: 'loading', logsLines: [], logsError: null }).run(
-        FetchExtensionLogs.make({ id }),
-      ),
-    ClosedLogs: $ => $.evolve({ logsId: null, logsStatus: 'idle', logsLines: [], logsError: null }),
-    LoadedLogs: ($, { id, lines }) =>
       $.model.logsId === id
-        ? $.evolve({ logsStatus: 'ready', logsLines: lines, logsError: null })
-        : $.model,
-    LogsFailed: ($, { id, error }) =>
-      $.model.logsId === id ? $.evolve({ logsStatus: 'error', logsError: error }) : $.model,
+        ? $.run(InvalidateQueries.make({ keys: ['extensions'] }).pipe(Command.asNoop))
+        : $.evolve({ logsId: id }),
+    ClosedLogs: $ => $.evolve({ logsId: null }),
     OpenedSecrets: ($, { extension }) =>
       $.evolve({
         secretsExt: extension,
@@ -468,11 +398,9 @@ export const ExtensionsPage = Html.component({
         secretDraft: '',
         secretsSaving: false,
         secretsError: null,
-      }).run(FetchStoredSecretsForExtension.make()),
+      }),
     ClosedSecrets: $ =>
       $.evolve({ secretsExt: null, secretDraft: '', secretsSaving: false, secretsError: null }),
-    LoadedStoredSecrets: ($, { payload }) =>
-      $.evolve({ storedSecrets: payload.secrets.map(s => s.name) }),
     ToggledAllowedSecret: ($, { name, checked }) =>
       $.evolve({
         allowedSecrets: current =>
@@ -497,162 +425,197 @@ export const ExtensionsPage = Html.component({
         SaveExtensionSecrets.make({ id: ext.id, secrets: $.model.allowedSecrets }),
       )
     },
-    SecretsSaved: ($, { extensions }) =>
-      $.evolve({ secretsExt: null, secretsSaving: false, secretsError: null, extensions }),
+    SecretsSaved: $ => $.evolve({ secretsExt: null, secretsSaving: false, secretsError: null }),
     SecretsFailed: ($, { error }) => $.evolve({ secretsSaving: false, secretsError: error }),
   },
   view: (h, model) => {
-    if (model.status === 'loading') {
-      return Page(h, { title: 'Extensions', width: 'full' }, EmptyLine(h, 'Loading…'))
+    const extResult = h.queries.extensions
+    if (AsyncResult.isInitial(extResult)) {
+      return Page(h, { title: 'Extensions', width: 'full' })
     }
-    if (model.status === 'error') {
+    if (AsyncResult.isFailure(extResult)) {
       return Page(
         h,
         { title: 'Extensions', width: 'full' },
         PageError(
           h,
-          model.loadError ?? 'Failed to load extensions',
+          queryErrorMessage(extResult, 'Failed to load extensions'),
           ExtensionsMessage.RefreshRequested(),
         ),
       )
     }
 
-    const live = model.extensions.filter(e => e.processRunning || e.connected)
-    const visible = (model.runningOnly ? live : model.extensions).filter(e =>
+    const extensions = extResult.value.extensions
+    const live = extensions.filter(e => e.processRunning || e.connected)
+    const visible = (model.runningOnly ? live : extensions).filter(e =>
       (e.id + ' ' + e.name).toLowerCase().includes(model.query.trim().toLowerCase()),
     )
+    const logsView = buildExtensionLogsView(model.logsId, h.queries.logs)
+    const storedSecrets = AsyncResult.isSuccess(h.queries.secrets)
+      ? h.queries.secrets.value.secrets.map(s => s.name)
+      : []
 
-    return h.div.class(cn(panelClassName, 'flex-col')).children(
-      PanelNavigation(
-        h,
-        h.div.class('flex min-w-0 flex-1 items-center gap-2 md:gap-3').children(
-          h.h1
-            .class('hidden shrink-0 truncate text-[13px] font-medium text-foreground md:block')
-            .children('Extensions'),
-          h.div
-            .attrs({ role: 'tablist', 'aria-label': 'Extension filter' })
-            .class('inline-flex h-7 items-center gap-0.5 rounded-[8px] bg-secondary p-0.5')
-            .children(
-              h.button
-                .attrs({
-                  type: 'button',
-                  role: 'tab',
-                  'aria-selected': !model.runningOnly ? 'true' : 'false',
-                })
-                .class(
-                  cn(
-                    'h-full rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
-                    !model.runningOnly
-                      ? 'bg-card text-foreground shadow-[var(--shadow-card)]'
-                      : 'text-muted-foreground hover:text-foreground',
-                  ),
+    return h.div
+      .class(cn(panelClassName, 'flex-col'))
+      .children(
+        renderExtensionsToolbar(h, extensions.length, live.length, model.runningOnly, model.query),
+        h.div
+          .class('scrollbar-gutter-both min-h-0 flex-1 overflow-auto px-4 pt-2 pb-10 md:px-6')
+          .children(
+            renderMintedTokenBanner(h, model.mintedToken),
+            visible.length === 0
+              ? EmptyLine(
+                  h,
+                  extensions.length > 0 ? 'No matching extensions.' : 'No extensions registered.',
                 )
-                .on('click', ExtensionsMessage.SetRunningOnly({ running: false }))
-                .children(`All · ${model.extensions.length}`),
-              h.button
-                .attrs({
-                  type: 'button',
-                  role: 'tab',
-                  'aria-selected': model.runningOnly ? 'true' : 'false',
-                })
-                .class(
-                  cn(
-                    'h-full rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
-                    model.runningOnly
-                      ? 'bg-card text-foreground shadow-[var(--shadow-card)]'
-                      : 'text-muted-foreground hover:text-foreground',
-                  ),
-                )
-                .on('click', ExtensionsMessage.SetRunningOnly({ running: true }))
-                .children(`Live · ${live.length}`),
-            ),
-          h.div.class('ml-auto flex min-w-0 items-center gap-1.5').children(
-            ToolbarSearch(h, {
-              key: 'ext-search',
-              props: { label: 'Filter extensions', value: model.query },
-              onEmit: { Changed: ({ value }) => ExtensionsMessage.UpdatedQuery({ value }) },
-            }),
-            TipButton(h, {
-              key: 'ext-refresh',
-              props: {
-                tip: 'Refresh extensions',
-                ariaLabel: 'Refresh extensions',
-                icon: 'refresh-cw',
-                variant: 'ghost',
-                size: 'icon-sm',
-              },
-              onEmit: { Clicked: () => ExtensionsMessage.RefreshRequested() },
-            }),
-            h.button
-              .attrs({ type: 'button' })
-              .class(buttonClass({ size: 'sm' }))
-              .on('click', ExtensionsMessage.OpenedAdd())
-              .children(PlusIcon(h, { className: 'size-3.5' }), 'Add'),
-          ),
-        ),
-      ),
-      h.div
-        .class('scrollbar-gutter-both min-h-0 flex-1 overflow-auto px-4 pt-2 pb-10 md:px-6')
-        .children(
-          model.mintedToken !== null
-            ? h.div
-                .class(
-                  'mb-5 flex items-center gap-2 rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-xs shadow-[var(--shadow-card)]',
-                )
-                .children(
-                  h.span
-                    .class('font-medium text-muted-foreground')
-                    .children(`Token · ${model.mintedToken.id}`),
-                  h.code
-                    .class('flex-1 truncate font-mono text-foreground')
-                    .children(model.mintedToken.token),
-                  h.button
-                    .attrs({ type: 'button' })
-                    .class(buttonClass({ variant: 'ghost', size: 'xs' }))
-                    .on('click', ExtensionsMessage.CopiedToken())
-                    .children(CopyIcon(h, { className: 'size-3.5' }), 'Copy'),
-                  h.button
-                    .attrs({ type: 'button' })
-                    .class(buttonClass({ variant: 'ghost', size: 'xs' }))
-                    .on('click', ExtensionsMessage.DismissedToken())
-                    .children('Dismiss'),
-                )
-            : null,
-          visible.length === 0
-            ? EmptyLine(
-                h,
-                model.extensions.length > 0
-                  ? 'No matching extensions.'
-                  : 'No extensions registered.',
-              )
-            : h.div
-                .class('@container')
-                .children(
-                  h.div
-                    .class(
-                      cn(
-                        'hidden h-9 items-center gap-x-3 border-b border-border text-[12px] font-medium text-muted-foreground @2xl:grid',
-                        gridClassName,
+              : h.div
+                  .class('@container')
+                  .children(
+                    h.div
+                      .class(
+                        cn(
+                          'hidden h-9 items-center gap-x-3 border-b border-border text-[12px] font-medium text-muted-foreground @2xl:grid',
+                          gridClassName,
+                        ),
+                      )
+                      .children(
+                        h.span.children('Extension'),
+                        h.span.children('Runtime'),
+                        h.span.children('Status'),
+                        h.span.class('text-right').children('HTTP'),
+                        h.span,
                       ),
-                    )
-                    .children(
-                      h.span.children('Extension'),
-                      h.span.children('Runtime'),
-                      h.span.children('Status'),
-                      h.span.class('text-right').children('HTTP'),
-                      h.span,
-                    ),
-                  h.ul
-                    .class('flex flex-col divide-y')
-                    .children(visible.map(ext => renderExtensionRow(h, ext, model.busy))),
-                ),
-        ),
-      renderAddExtensionDialog(h, model),
-      renderExtensionLogsSheet(h, model),
-      renderExtensionSecretsDialog(h, model),
-    )
+                    h.ul
+                      .class('flex flex-col divide-y')
+                      .children(visible.map(ext => renderExtensionRow(h, ext, model.busy))),
+                  ),
+          ),
+        renderAddExtensionDialog(h, model),
+        renderExtensionLogsSheet(h, logsView),
+        renderExtensionSecretsDialog(h, { ...model, storedSecrets }),
+      )
   },
 })
+
+function buildExtensionLogsView(
+  logsId: string | null,
+  logsResult: AsyncResult.AsyncResult<{ readonly lines: ReadonlyArray<string> }, DisplayableError>,
+) {
+  return {
+    logsId,
+    logsStatus: AsyncResult.isSuccess(logsResult)
+      ? ('ready' as const)
+      : AsyncResult.isFailure(logsResult)
+        ? ('error' as const)
+        : ('loading' as const),
+    logsLines: AsyncResult.isSuccess(logsResult) ? logsResult.value.lines : [],
+    logsError: AsyncResult.isFailure(logsResult)
+      ? queryErrorMessage(logsResult, 'Failed to load logs')
+      : null,
+  }
+}
+
+function renderExtensionsToolbar(
+  h: Html.H<typeof ExtensionsMessage.Type>,
+  totalCount: number,
+  liveCount: number,
+  runningOnly: boolean,
+  query: string,
+) {
+  return PanelNavigation(
+    h,
+    h.div.class('flex min-w-0 flex-1 items-center gap-2 md:gap-3').children(
+      h.h1
+        .class('hidden shrink-0 truncate text-[13px] font-medium text-foreground md:block')
+        .children('Extensions'),
+      h.div
+        .attrs({ role: 'tablist', 'aria-label': 'Extension filter' })
+        .class('inline-flex h-7 items-center gap-0.5 rounded-[8px] bg-secondary p-0.5')
+        .children(
+          h.button
+            .attrs({
+              type: 'button',
+              role: 'tab',
+              'aria-selected': !runningOnly ? 'true' : 'false',
+            })
+            .class(
+              cn(
+                'h-full rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
+                !runningOnly
+                  ? 'bg-card text-foreground shadow-[var(--shadow-card)]'
+                  : 'text-muted-foreground hover:text-foreground',
+              ),
+            )
+            .on('click', ExtensionsMessage.SetRunningOnly({ running: false }))
+            .children(`All · ${totalCount}`),
+          h.button
+            .attrs({
+              type: 'button',
+              role: 'tab',
+              'aria-selected': runningOnly ? 'true' : 'false',
+            })
+            .class(
+              cn(
+                'h-full rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
+                runningOnly
+                  ? 'bg-card text-foreground shadow-[var(--shadow-card)]'
+                  : 'text-muted-foreground hover:text-foreground',
+              ),
+            )
+            .on('click', ExtensionsMessage.SetRunningOnly({ running: true }))
+            .children(`Live · ${liveCount}`),
+        ),
+      h.div.class('ml-auto flex min-w-0 items-center gap-1.5').children(
+        ToolbarSearch(h, {
+          key: 'ext-search',
+          props: { label: 'Filter extensions', value: query },
+          onEmit: { Changed: ({ value }) => ExtensionsMessage.UpdatedQuery({ value }) },
+        }),
+        TipButton(h, {
+          key: 'ext-refresh',
+          props: {
+            tip: 'Refresh extensions',
+            ariaLabel: 'Refresh extensions',
+            icon: 'refresh-cw',
+            variant: 'ghost',
+            size: 'icon-sm',
+          },
+          onEmit: { Clicked: () => ExtensionsMessage.RefreshRequested() },
+        }),
+        h.button
+          .attrs({ type: 'button' })
+          .class(buttonClass({ size: 'sm' }))
+          .on('click', ExtensionsMessage.OpenedAdd())
+          .children(PlusIcon(h, { className: 'size-3.5' }), 'Add'),
+      ),
+    ),
+  )
+}
+
+function renderMintedTokenBanner(
+  h: Html.H<typeof ExtensionsMessage.Type>,
+  mintedToken: { readonly id: string; readonly token: string } | null,
+) {
+  if (mintedToken === null) return null
+  return h.div
+    .class(
+      'mb-5 flex items-center gap-2 rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-xs shadow-[var(--shadow-card)]',
+    )
+    .children(
+      h.span.class('font-medium text-muted-foreground').children(`Token · ${mintedToken.id}`),
+      h.code.class('flex-1 truncate font-mono text-foreground').children(mintedToken.token),
+      h.button
+        .attrs({ type: 'button' })
+        .class(buttonClass({ variant: 'ghost', size: 'xs' }))
+        .on('click', ExtensionsMessage.CopiedToken())
+        .children(CopyIcon(h, { className: 'size-3.5' }), 'Copy'),
+      h.button
+        .attrs({ type: 'button' })
+        .class(buttonClass({ variant: 'ghost', size: 'xs' }))
+        .on('click', ExtensionsMessage.DismissedToken())
+        .children('Dismiss'),
+    )
+}
 
 function renderExtensionSecretWarning(
   h: Html.H<typeof ExtensionsMessage.Type>,
@@ -1147,7 +1110,7 @@ function renderExtensionLogsSheet(
                         .class('min-h-0 flex-1 overflow-y-auto p-4')
                         .children(
                           model.logsStatus === 'loading'
-                            ? EmptyLine(h, 'Loading…')
+                            ? null
                             : model.logsStatus === 'error'
                               ? PageError(
                                   h,

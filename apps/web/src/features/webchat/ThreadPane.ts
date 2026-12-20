@@ -2,6 +2,8 @@ import { Api, ApiError } from '@blob-1/client/api'
 import { serverUrl } from '@blob-1/client/serverUrl'
 import { ChatImage, ChatMessage, ThreadPage } from '@blob-1/contracts'
 import { Duration, Effect, Schema } from 'effect'
+import { HttpClient, HttpClientRequest } from 'effect/http'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
@@ -11,10 +13,17 @@ import {
   MessageSquareIcon,
   RotateCcwIcon,
 } from '~/components/icons'
-import { EmptyLine, PageError, focusRingClassName } from '~/components/layout/Page'
+import { PageError, focusRingClassName } from '~/components/layout/Page'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass } from '~/components/ui/styles'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import {
+  ChatHistoryQuery,
+  ChatThreadQuery,
+  ChatUnreadQuery,
+  InvalidateQueries,
+  queryErrorMessage,
+} from '~/lib/queries'
+import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 import { chatImageFileKey, isAcceptedChatImage } from './ChatImages'
@@ -37,14 +46,23 @@ import {
 const decodeImage = Schema.decodeUnknownEffect(ChatImage)
 
 export const uploadChatImage = Effect.fn('Chat.uploadImage')(function* (file: File) {
-  const name = yield* Effect.tryPromise({
-    try: async signal => {
-      const response = await fetch(serverUrl('/api/images'), { method: 'POST', body: file, signal })
-      if (!response.ok) throw new ApiError({ message: 'Image upload failed' })
-      return response.text()
-    },
+  const http = yield* HttpClient.HttpClient
+  const bytes = yield* Effect.tryPromise({
+    try: () => file.arrayBuffer().then(buf => new Uint8Array(buf)),
     catch: () => new ApiError({ message: 'Could not upload ' + file.name }),
   })
+  const request = HttpClientRequest.post(serverUrl('/api/images')).pipe(
+    HttpClientRequest.bodyUint8Array(bytes, file.type || 'application/octet-stream'),
+  )
+  const response = yield* http
+    .execute(request)
+    .pipe(Effect.mapError(() => new ApiError({ message: 'Could not upload ' + file.name })))
+  if (response.status < 200 || response.status >= 300) {
+    return yield* new ApiError({ message: 'Image upload failed' })
+  }
+  const name = yield* response.text.pipe(
+    Effect.mapError(() => new ApiError({ message: 'Could not upload ' + file.name })),
+  )
   return yield* decodeImage(name)
 })
 
@@ -56,9 +74,19 @@ const pendingReply = (seq: number, text: string, threadId: number): ChatMessage 
   createdAt: Math.floor(Date.now() / 1000),
 })
 
+function mergeThreadMessages(
+  older: ReadonlyArray<ChatMessage>,
+  latest: ReadonlyArray<ChatMessage>,
+  pending: ReadonlyArray<ChatMessage>,
+): ReadonlyArray<ChatMessage> {
+  if (older.length === 0 && pending.length === 0) return latest
+  const latestIds = new Set(latest.map(m => m.id))
+  const uniqueOlder = older.filter(m => !latestIds.has(m.id))
+  return [...uniqueOlder, ...latest, ...pending]
+}
+
 const ThreadMessage = UiSchema.TaggedEnum({
-  Loaded: { page: ThreadPage },
-  LoadFailed: { error: Schema.String },
+  ThreadSynced: { page: ThreadPage, settled: Schema.Boolean },
   RefreshRequested: {},
   LoadedOlder: { page: ThreadPage },
   LoadOlderFailed: {},
@@ -73,7 +101,7 @@ const ThreadMessage = UiSchema.TaggedEnum({
   StartedReply: { message: ChatMessage },
   CancelledReply: {},
   Submitted: {},
-  SentReply: { page: ThreadPage },
+  SentReply: {},
   SendFailed: { error: Schema.String },
   TypingExpired: {},
   ClickedClose: {},
@@ -88,24 +116,6 @@ export const ThreadPaneEvents = UiSchema.TaggedEnum({
   MarkedDone: {},
   Reopened: {},
 })
-
-export class FetchThread extends Command.Service<FetchThread>()('webchat/FetchThread', {
-  args: { threadId: Schema.Int },
-  success: ThreadMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return ({ threadId }) =>
-        api.request('chat.thread', { threadId, limit: 60 }).pipe(
-          Effect.match({
-            onSuccess: page => ThreadMessage.Loaded({ page }),
-            onFailure: err => ThreadMessage.LoadFailed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
 
 export class FetchOlderThread extends Command.Service<FetchOlderThread>()(
   'webchat/FetchOlderThread',
@@ -136,20 +146,29 @@ export class SendThreadReply extends Command.Service<SendThreadReply>()('webchat
     quoteId: Schema.optional(Schema.Int),
   },
   success: ThreadMessage,
+  invalidates: ({ threadId }) => [
+    ChatThreadQuery.entry({ threadId, limit: 60 }),
+    ChatHistoryQuery,
+    ChatUnreadQuery,
+  ],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
+      const http = yield* HttpClient.HttpClient
       return ({ threadId, text, files, quoteId }) =>
         Effect.gen(function* () {
           const images = [
-            ...new Set(yield* Effect.forEach(files, uploadChatImage, { concurrency: 2 })),
+            ...new Set(
+              yield* Effect.forEach(files, uploadChatImage, { concurrency: 2 }).pipe(
+                Effect.provideService(HttpClient.HttpClient, http),
+              ),
+            ),
           ]
           const request =
             quoteId === undefined ? { text, images, threadId } : { text, images, threadId, quoteId }
           yield* api.request('chat.send', request)
-          const page = yield* api.request('chat.thread', { threadId, limit: 60 })
-          return ThreadMessage.SentReply({ page })
+          return ThreadMessage.SentReply()
         }).pipe(
           Effect.catch(err =>
             Effect.succeed(ThreadMessage.SendFailed({ error: formatApiError(err) })),
@@ -165,6 +184,7 @@ export class MarkChatRead extends Command.Service<MarkChatRead>()('webchat/MarkC
     upToId: Schema.Int,
     dismiss: Schema.optional(Schema.Boolean),
   },
+  invalidates: () => [ChatUnreadQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -217,15 +237,11 @@ export const ThreadPane = Html.component({
     showReopen: Schema.optional(Schema.Boolean),
   }),
   model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    loadError: Schema.NullOr(Schema.String),
-    starter: Schema.NullOr(ChatMessage),
-    messages: Schema.Array(ChatMessage),
-    hasMore: Schema.Boolean,
+    olderMessages: Schema.Array(ChatMessage),
+    olderHasMore: Schema.NullOr(Schema.Boolean),
     loadingOlder: Schema.Boolean,
-    lastReadId: Schema.Int,
+    pendingMessages: Schema.Array(ChatMessage),
     initialBoundary: Schema.NullOr(Schema.Int),
-    typingUntil: Schema.NullOr(Schema.Finite),
     typingNow: Schema.Finite,
     scrolledUp: Schema.Boolean,
     scrollToEndSeq: Schema.Int,
@@ -241,59 +257,59 @@ export const ThreadPane = Html.component({
   }),
   message: ThreadMessage,
   events: ThreadPaneEvents,
+  queries: {
+    thread: {
+      query: ChatThreadQuery,
+      args: ({ props }) => ({ threadId: props.threadId, limit: 60 }),
+      onChange: result =>
+        AsyncResult.isSuccess(result)
+          ? ThreadMessage.ThreadSynced({ page: result.value, settled: !result.waiting })
+          : undefined,
+    },
+  },
 }).make({
-  init: $ =>
-    $.set({
-      status: 'loading',
-      loadError: null,
-      starter: null,
-      messages: [],
-      hasMore: false,
-      loadingOlder: false,
-      lastReadId: 0,
-      initialBoundary: null,
-      typingUntil: null,
-      typingNow: Date.now() / 1000,
-      scrolledUp: false,
-      scrollToEndSeq: 0,
-      text: '',
-      files: [],
-      dragging: false,
-      replyTo: null,
-      focusSeq: 0,
-      sending: false,
-      sentSeq: 0,
-      lastSubmittedText: '',
-      sendError: null,
-    }).run(FetchThread.make({ threadId: $.props.threadId })),
-  subscriptions: () => [changeSubscription('chat', ThreadMessage.RefreshRequested())],
+  init: () => ({
+    olderMessages: [],
+    olderHasMore: null,
+    loadingOlder: false,
+    pendingMessages: [],
+    initialBoundary: null,
+    typingNow: Date.now() / 1000,
+    scrolledUp: false,
+    scrollToEndSeq: 0,
+    text: '',
+    files: [],
+    dragging: false,
+    replyTo: null,
+    focusSeq: 0,
+    sending: false,
+    sentSeq: 0,
+    lastSubmittedText: '',
+    sendError: null,
+  }),
   update: {
-    Loaded: ($, { page }) => {
+    ThreadSynced: ($, { page, settled }) => {
       const typingUntil = page.typingThreadId === page.starter.id ? page.typingUntil : null
       const now = Date.now() / 1000
       const lastRead = page.lastReadId ?? 0
       const next = $.evolve({
-        status: 'ready',
-        loadError: null,
-        starter: page.starter,
-        messages: page.messages,
-        hasMore: page.hasMore,
-        lastReadId: lastRead,
         initialBoundary: b => (b === null ? lastRead : b),
-        typingUntil,
         typingNow: now,
+        pendingMessages: prev => (settled && !$.model.sending ? [] : prev),
       })
       if (typingUntil !== null && typingUntil > now) {
         return next.run(TypingTimeout.make({ waitMs: (typingUntil - now) * 1000 }))
       }
       return next
     },
-    LoadFailed: ($, { error }) =>
-      $.model.status === 'ready' ? $.model : $.evolve({ status: 'error', loadError: error }),
-    RefreshRequested: $ => $.run(FetchThread.make({ threadId: $.props.threadId })),
+    RefreshRequested: $ => $.run(InvalidateQueries.make({ keys: ['chat'] }).pipe(Command.asNoop)),
     ReachedTop: $ => {
-      if ($.model.loadingOlder || !$.model.hasMore || $.model.messages.length === 0) return $.model
-      const before = $.model.messages[0]?.id ?? 0
+      if ($.model.loadingOlder || !AsyncResult.isSuccess($.queries.thread)) return $.model
+      const page = $.queries.thread.value
+      const hasMore = $.model.olderHasMore !== null ? $.model.olderHasMore : page.hasMore
+      const all = mergeThreadMessages($.model.olderMessages, page.messages, [])
+      if (!hasMore || all.length === 0) return $.model
+      const before = all[0]?.id ?? 0
       return $.evolve({ loadingOlder: true }).run(
         FetchOlderThread.make({ threadId: $.props.threadId, before }),
       )
@@ -301,8 +317,8 @@ export const ThreadPane = Html.component({
     LoadedOlder: ($, { page }) =>
       $.evolve({
         loadingOlder: false,
-        messages: [...page.messages, ...$.model.messages],
-        hasMore: page.hasMore,
+        olderMessages: prev => [...page.messages, ...prev],
+        olderHasMore: page.hasMore,
       }),
     LoadOlderFailed: $ => $.evolve({ loadingOlder: false }),
     Scrolled: ($, { scrolledUp }) => $.evolve({ scrolledUp }),
@@ -330,12 +346,12 @@ export const ThreadPane = Html.component({
       const files = $.model.files
       if ($.model.sending || (text.trim() === '' && files.length === 0)) return $.model
       const quoteId = $.model.replyTo?.id
-      const optimistic =
+      const pending =
         files.length === 0
-          ? [...$.model.messages, pendingReply($.model.sentSeq, text, $.props.threadId)]
-          : $.model.messages
+          ? [...$.model.pendingMessages, pendingReply($.model.sentSeq, text, $.props.threadId)]
+          : $.model.pendingMessages
       return $.evolve({
-        messages: optimistic,
+        pendingMessages: pending,
         text: '',
         files: [],
         replyTo: null,
@@ -351,29 +367,16 @@ export const ThreadPane = Html.component({
         ),
       )
     },
-    SentReply: ($, { page }) => {
-      const typingUntil = page.typingThreadId === page.starter.id ? page.typingUntil : null
-      const now = Date.now() / 1000
-      const next = $.evolve({
-        starter: page.starter,
-        messages: page.messages,
-        hasMore: page.hasMore,
-        lastReadId: page.lastReadId ?? $.model.lastReadId,
-        typingUntil,
-        typingNow: now,
+    SentReply: $ =>
+      $.evolve({
         sending: false,
         lastSubmittedText: '',
         sendError: null,
-      })
-      if (typingUntil !== null && typingUntil > now) {
-        return next.run(TypingTimeout.make({ waitMs: (typingUntil - now) * 1000 }))
-      }
-      return next
-    },
+      }),
     SendFailed: ($, { error }) =>
       $.evolve({
         sending: false,
-        messages: $.model.messages.filter(m => m.id >= 0),
+        pendingMessages: [],
         text: $.model.text === '' ? $.model.lastSubmittedText : $.model.text,
         lastSubmittedText: '',
         sendError: error,
@@ -387,26 +390,17 @@ export const ThreadPane = Html.component({
   view: (h, model) => {
     const variant = h.props.variant ?? 'split'
     const paneClass = variant === 'inbox' ? inboxPaneClassName : splitPaneClassName
-    const starter = model.starter
-    const replyCount = starter ? Math.max(starter.replyCount ?? 0, model.messages.length) : 0
-    const header = renderThreadHeader(h, {
-      title: starter?.threadTitle?.trim() || 'Thread',
-      replyCount,
-      variant,
-      archived: h.props.archived === true,
-      showOpenInChat: h.props.showOpenInChat === true,
-      showMarkDone: h.props.showMarkDone === true,
-      showReopen: h.props.showReopen === true,
-    })
+    const threadResult = h.queries.thread
+    const { page, starter, messages, replyCount } = extractThreadSummary(threadResult, model)
+    const header = renderThreadHeader(
+      h,
+      buildThreadHeaderOpts(h.props, variant, starter, replyCount),
+    )
 
-    if (model.status === 'loading') {
-      return h.aside
-        .attrs({ 'aria-label': 'Thread' })
-        .class(paneClass)
-        .children(header, h.div.class('m-auto').children(EmptyLine(h, 'Loading thread…')))
+    if (AsyncResult.isInitial(threadResult)) {
+      return h.aside.attrs({ 'aria-label': 'Thread' }).class(paneClass).children(header)
     }
-
-    if (model.status === 'error' || starter === null) {
+    if (AsyncResult.isFailure(threadResult) || page === null || starter === null) {
       return h.aside
         .attrs({ 'aria-label': 'Thread' })
         .class(paneClass)
@@ -417,23 +411,99 @@ export const ThreadPane = Html.component({
             .children(
               PageError(
                 h,
-                model.loadError ?? 'Failed to load thread',
+                queryErrorMessage(threadResult, 'Failed to load thread'),
                 ThreadMessage.RefreshRequested(),
               ),
             ),
         )
     }
-
     return renderThreadReadyAside(h, {
       paneClass,
       header,
       starter,
       replyCount,
       variant,
-      model,
+      model: buildThreadViewModel(page, starter, messages, model),
     })
   },
 })
+
+function extractThreadSummary(
+  threadResult: AsyncResult.AsyncResult<ThreadPage, ApiError>,
+  model: {
+    readonly olderMessages: ReadonlyArray<ChatMessage>
+    readonly pendingMessages: ReadonlyArray<ChatMessage>
+  },
+) {
+  const page = AsyncResult.isSuccess(threadResult) ? threadResult.value : null
+  const starter = page?.starter ?? null
+  const messages = page
+    ? mergeThreadMessages(model.olderMessages, page.messages, model.pendingMessages)
+    : []
+  const replyCount = starter ? Math.max(starter.replyCount ?? 0, messages.length) : 0
+  return { page, starter, messages, replyCount }
+}
+
+function buildThreadHeaderOpts(
+  props: {
+    readonly archived?: boolean | undefined
+    readonly showOpenInChat?: boolean | undefined
+    readonly showMarkDone?: boolean | undefined
+    readonly showReopen?: boolean | undefined
+  },
+  variant: 'split' | 'inbox',
+  starter: ChatMessage | null,
+  replyCount: number,
+) {
+  return {
+    title: starter?.threadTitle?.trim() || 'Thread',
+    replyCount,
+    variant,
+    archived: props.archived === true,
+    showOpenInChat: props.showOpenInChat === true,
+    showMarkDone: props.showMarkDone === true,
+    showReopen: props.showReopen === true,
+  }
+}
+
+function buildThreadViewModel(
+  page: ThreadPage,
+  starter: ChatMessage,
+  messages: ReadonlyArray<ChatMessage>,
+  model: {
+    readonly olderHasMore: boolean | null
+    readonly initialBoundary: number | null
+    readonly scrollToEndSeq: number
+    readonly scrolledUp: boolean
+    readonly typingNow: number
+    readonly dragging: boolean
+    readonly text: string
+    readonly files: ReadonlyArray<File>
+    readonly sending: boolean
+    readonly sendError: string | null
+    readonly replyTo: ChatMessage | null
+    readonly focusSeq: number
+  },
+) {
+  const lastReadId = page.lastReadId ?? 0
+  return {
+    messages,
+    hasMore: model.olderHasMore !== null ? model.olderHasMore : page.hasMore,
+    lastReadId,
+    initialBoundary: model.initialBoundary ?? lastReadId,
+    scrollToEndSeq: model.scrollToEndSeq,
+    scrolledUp: model.scrolledUp,
+    typingUntil: page.typingThreadId === starter.id ? page.typingUntil : null,
+    typingNow: model.typingNow,
+    dragging: model.dragging,
+    text: model.text,
+    files: model.files,
+    sending: model.sending,
+    sendError: model.sendError,
+    replyTo: model.replyTo,
+    focusSeq: model.focusSeq,
+  }
+}
 
 function renderThreadReadyAside(
   h: Html.H<typeof ThreadMessage.Type>,

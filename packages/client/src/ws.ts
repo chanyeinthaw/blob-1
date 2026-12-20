@@ -1,10 +1,14 @@
-import { Effect, Layer, PubSub, Schema, Stream, SubscriptionRef } from 'effect'
+import { Duration, Effect, Fiber, Layer, PubSub, Schema, Stream, SubscriptionRef } from 'effect'
+import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http'
 
 import { ApiError, type DataChange, Transport } from './api.ts'
 import { getDesktopBridge, serverUrl, wsServerUrl } from './serverUrl.ts'
 import { ChangeFrame, type PresenceState, ReplyFrame, type RequestFrame } from '@blob-1/contracts'
 
 const decodeServerFrame = Schema.decodeUnknownSync(Schema.Union([ChangeFrame, ReplyFrame]))
+const SessionStateReply = Schema.Struct({
+  state: Schema.optional(Schema.String),
+})
 const PRESENCE_THROTTLE_MS = 15_000
 
 const functionTimeout = Schema.is(
@@ -25,222 +29,239 @@ type Pending = Readonly<{
   resume: (result: Effect.Effect<ReplyFrame, ApiError>) => void
 }>
 
-export const wsTransport: Layer.Layer<Transport> = Layer.effect(
-  Transport,
-  Effect.gen(function* () {
-    const connected = yield* SubscriptionRef.make(false)
-    const unauthorized = yield* SubscriptionRef.make(false)
-    const changes = yield* PubSub.unbounded<DataChange>()
-    const pending = new Map<string, Pending>()
-    let socket: WebSocket | undefined
-    let reconnectTimer: ReturnType<typeof setTimeout> | undefined
-    let attempts = 0
-    let stopped = true
-    let everOpened = false
-    let lastActiveSentAt = 0
+const makeWsTransport = Effect.gen(function* () {
+  const http = yield* HttpClient.HttpClient
+  const scope = yield* Effect.scope
+  const services = yield* Effect.context<never>()
+  const runSync = Effect.runSyncWith(services)
+  const runFork = Effect.runForkWith(services)
 
-    const setConnected = (value: boolean) => Effect.runSync(SubscriptionRef.set(connected, value))
-    const setUnauthorized = (value: boolean) =>
-      Effect.runSync(SubscriptionRef.set(unauthorized, value))
+  const connected = yield* SubscriptionRef.make(false)
+  const unauthorized = yield* SubscriptionRef.make(false)
+  const changes = yield* PubSub.unbounded<DataChange>()
+  const pending = new Map<string, Pending>()
+  let socket: WebSocket | undefined
+  let reconnectFiber: Fiber.Fiber<void, never> | undefined
+  let attempts = 0
+  let stopped = true
+  let everOpened = false
+  let lastActiveSentAt = 0
 
-    const sendFrame = (frame: RequestFrame) => {
-      if (socket?.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify(frame))
-      }
+  const setConnected = (value: boolean) => runSync(SubscriptionRef.set(connected, value))
+  const setUnauthorized = (value: boolean) => runSync(SubscriptionRef.set(unauthorized, value))
+
+  const cancelReconnect = () => {
+    const fiber = reconnectFiber
+    reconnectFiber = undefined
+    if (fiber !== undefined) {
+      runFork(Fiber.interrupt(fiber))
     }
+  }
 
-    const sendPresence = (state: PresenceState) => {
-      if (socket?.readyState !== WebSocket.OPEN) return
-      if (state === 'active') lastActiveSentAt = Date.now()
-      socket.send(JSON.stringify({ type: 'presence', state }))
+  const sendFrame = (frame: RequestFrame) => {
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(frame))
     }
+  }
 
-    const reportActivity = () => {
-      if (document.visibilityState !== 'visible') return
-      const now = Date.now()
-      if (now - lastActiveSentAt < PRESENCE_THROTTLE_MS) return
+  const sendPresence = (state: PresenceState) => {
+    if (socket?.readyState !== WebSocket.OPEN) return
+    if (state === 'active') lastActiveSentAt = Date.now()
+    socket.send(JSON.stringify({ type: 'presence', state }))
+  }
+
+  const reportActivity = () => {
+    if (document.visibilityState !== 'visible') return
+    const now = Date.now()
+    if (now - lastActiveSentAt < PRESENCE_THROTTLE_MS) return
+    sendPresence('active')
+  }
+
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'visible') {
       sendPresence('active')
     }
+  }
 
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        sendPresence('active')
+  const onPageHide = () => {
+    sendPresence('idle')
+  }
+
+  const desktop = getDesktopBridge()
+  const unsubscribeDesktopPresence = desktop?.onPresenceChange(state => sendPresence(state))
+
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('pointerdown', reportActivity, { passive: true })
+  window.addEventListener('keydown', reportActivity, { passive: true })
+  window.addEventListener('touchstart', reportActivity, { passive: true })
+  window.addEventListener('wheel', reportActivity, { passive: true })
+
+  const checkSessionUnauthorized = (current: WebSocket) =>
+    http.get(serverUrl('/api/session')).pipe(
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(SessionStateReply)),
+      Effect.tap(body =>
+        Effect.sync(() => {
+          if (!stopped && socket === current) {
+            setUnauthorized(body.state !== 'authenticated')
+          }
+        }),
+      ),
+      Effect.ignore,
+    )
+
+  const connect = () => {
+    const current = new WebSocket(wsServerUrl('/ws?changes=1'))
+    socket = current
+    let opened = false
+
+    current.addEventListener('open', () => {
+      if (stopped || socket !== current) {
+        current.close()
+        return
       }
-    }
-
-    const onPageHide = () => {
-      sendPresence('idle')
-    }
-
-    const desktop = getDesktopBridge()
-    const unsubscribeDesktopPresence = desktop?.onPresenceChange(state => sendPresence(state))
-
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    window.addEventListener('pagehide', onPageHide)
-    window.addEventListener('pointerdown', reportActivity, { passive: true })
-    window.addEventListener('keydown', reportActivity, { passive: true })
-    window.addEventListener('touchstart', reportActivity, { passive: true })
-    window.addEventListener('wheel', reportActivity, { passive: true })
-
-    const connect = () => {
-      const current = new WebSocket(wsServerUrl('/ws?changes=1'))
-      socket = current
-      let opened = false
-
-      current.addEventListener('open', () => {
-        if (stopped || socket !== current) {
-          current.close()
-          return
-        }
-        opened = true
-        if (everOpened) {
-          PubSub.publishUnsafe(changes, { type: 'resync' })
-        }
-        everOpened = true
-        attempts = 0
-        setUnauthorized(false)
-        setConnected(true)
-        if (desktop) {
-          void desktop
-            .getPresence()
-            .then(state => sendPresence(state))
-            .catch(() => sendPresence(document.visibilityState === 'visible' ? 'active' : 'idle'))
-        } else {
-          sendPresence(document.visibilityState === 'visible' ? 'active' : 'idle')
-        }
-        for (const { frame } of pending.values()) {
-          sendFrame(frame)
-        }
-      })
-
-      current.addEventListener('message', event => {
-        try {
-          const frame = decodeServerFrame(JSON.parse(String(event.data)))
-          if ('topic' in frame) {
-            PubSub.publishUnsafe(changes, frame)
-            return
-          }
-          const request = pending.get(frame.id)
-          if (request !== undefined) {
-            pending.delete(frame.id)
-            request.resume(Effect.succeed(frame))
-          }
-        } catch {
-          current.close()
-        }
-      })
-
-      current.addEventListener('close', () => {
-        if (socket !== current) return
-        setConnected(false)
-        if (opened) {
-          for (const request of pending.values()) {
-            request.resume(Effect.fail(new ApiError({ message: 'Connection lost' })))
-          }
-          pending.clear()
-        }
-        void fetch(serverUrl('/api/session'))
-          .then(res => res.json())
-          .then((body: { state?: string }) => {
-            if (!stopped && socket === current) {
-              if (body.state !== 'authenticated') {
-                setUnauthorized(true)
-              } else {
-                setUnauthorized(false)
-              }
-            }
-          })
-          .catch(() => {})
-        if (!stopped) {
-          const delay = Math.min(1000 * 2 ** attempts, 30_000)
-          attempts = Math.min(attempts + 1, 5)
-          reconnectTimer = setTimeout(connect, delay)
-        }
-      })
-    }
-
-    const reconnect = Effect.sync(() => {
-      setUnauthorized(false)
+      opened = true
+      if (everOpened) {
+        PubSub.publishUnsafe(changes, { type: 'resync' })
+      }
+      everOpened = true
       attempts = 0
-      clearTimeout(reconnectTimer)
-      reconnectTimer = undefined
-      const prev = socket
-      socket = undefined
-      prev?.close()
-      stopped = false
-      connect()
+      setUnauthorized(false)
+      setConnected(true)
+      if (desktop) {
+        void desktop
+          .getPresence()
+          .then(state => sendPresence(state))
+          .catch(() => sendPresence(document.visibilityState === 'visible' ? 'active' : 'idle'))
+      } else {
+        sendPresence(document.visibilityState === 'visible' ? 'active' : 'idle')
+      }
+      for (const { frame } of pending.values()) {
+        sendFrame(frame)
+      }
     })
 
-    const stop = () => {
-      stopped = true
-      clearTimeout(reconnectTimer)
-      reconnectTimer = undefined
-      const current = socket
-      socket = undefined
-      current?.close()
-      setConnected(false)
-      setUnauthorized(false)
-      for (const request of pending.values()) {
-        request.resume(Effect.fail(new ApiError({ message: 'Connection closed' })))
+    current.addEventListener('message', event => {
+      try {
+        const frame = decodeServerFrame(JSON.parse(String(event.data)))
+        if ('topic' in frame) {
+          PubSub.publishUnsafe(changes, frame)
+          return
+        }
+        const request = pending.get(frame.id)
+        if (request !== undefined) {
+          pending.delete(frame.id)
+          request.resume(Effect.succeed(frame))
+        }
+      } catch {
+        current.close()
       }
-      pending.clear()
+    })
+
+    current.addEventListener('close', () => {
+      if (socket !== current) return
+      setConnected(false)
+      if (opened) {
+        for (const request of pending.values()) {
+          request.resume(Effect.fail(new ApiError({ message: 'Connection lost' })))
+        }
+        pending.clear()
+      }
+      runFork(Effect.forkIn(checkSessionUnauthorized(current), scope))
+      if (!stopped) {
+        const delay = Math.min(1000 * 2 ** attempts, 30_000)
+        attempts = Math.min(attempts + 1, 5)
+        cancelReconnect()
+        reconnectFiber = runSync(
+          Effect.sleep(Duration.millis(delay)).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                reconnectFiber = undefined
+                if (!stopped) connect()
+              }),
+            ),
+            Effect.forkIn(scope),
+          ),
+        )
+      }
+    })
+  }
+
+  const reconnect = Effect.sync(() => {
+    setUnauthorized(false)
+    attempts = 0
+    cancelReconnect()
+    const prev = socket
+    socket = undefined
+    prev?.close()
+    stopped = false
+    connect()
+  })
+
+  const stop = () => {
+    stopped = true
+    cancelReconnect()
+    const current = socket
+    socket = undefined
+    current?.close()
+    setConnected(false)
+    setUnauthorized(false)
+    for (const request of pending.values()) {
+      request.resume(Effect.fail(new ApiError({ message: 'Connection closed' })))
     }
+    pending.clear()
+  }
 
-    const disconnect = Effect.sync(stop)
+  const disconnect = Effect.sync(stop)
 
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        unsubscribeDesktopPresence?.()
-        document.removeEventListener('visibilitychange', onVisibilityChange)
-        window.removeEventListener('pagehide', onPageHide)
-        window.removeEventListener('pointerdown', reportActivity)
-        window.removeEventListener('keydown', reportActivity)
-        window.removeEventListener('touchstart', reportActivity)
-        window.removeEventListener('wheel', reportActivity)
-        stop()
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      unsubscribeDesktopPresence?.()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('pointerdown', reportActivity)
+      window.removeEventListener('keydown', reportActivity)
+      window.removeEventListener('touchstart', reportActivity)
+      window.removeEventListener('wheel', reportActivity)
+      stop()
+    }),
+  )
+
+  const ensureConnected = () => {
+    if (stopped) {
+      stopped = false
+      connect()
+    }
+  }
+
+  const send = (frame: RequestFrame): Effect.Effect<ReplyFrame, ApiError> =>
+    Effect.callback<ReplyFrame, ApiError>(resume => {
+      ensureConnected()
+      pending.set(frame.id, { frame, resume })
+      sendFrame(frame)
+      return Effect.sync(() => {
+        pending.delete(frame.id)
+      })
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.millis(timeoutFor(frame)),
+        orElse: () => Effect.fail(new ApiError({ message: `Request timed out: ${frame.type}` })),
       }),
     )
 
-    const ensureConnected = () => {
-      if (stopped) {
-        stopped = false
-        connect()
-      }
-    }
+  return Transport.of({
+    send,
+    reconnect,
+    disconnect,
+    status: Stream.suspend(() => {
+      ensureConnected()
+      return SubscriptionRef.changes(connected)
+    }),
+    unauthorized: SubscriptionRef.changes(unauthorized),
+    changes: Stream.fromPubSub(changes),
+  })
+})
 
-    const send = (frame: RequestFrame): Effect.Effect<ReplyFrame, ApiError> =>
-      Effect.callback<ReplyFrame, ApiError>(resume => {
-        ensureConnected()
-        const timer = setTimeout(() => {
-          if (pending.delete(frame.id)) {
-            resume(Effect.fail(new ApiError({ message: `Request timed out: ${frame.type}` })))
-          }
-        }, timeoutFor(frame))
-
-        pending.set(frame.id, {
-          frame,
-          resume: result => {
-            clearTimeout(timer)
-            resume(result)
-          },
-        })
-        sendFrame(frame)
-        return Effect.sync(() => {
-          clearTimeout(timer)
-          pending.delete(frame.id)
-        })
-      })
-
-    return Transport.of({
-      send,
-      reconnect,
-      disconnect,
-      status: Stream.suspend(() => {
-        ensureConnected()
-        return SubscriptionRef.changes(connected)
-      }),
-      unauthorized: SubscriptionRef.changes(unauthorized),
-      changes: Stream.fromPubSub(changes),
-    })
-  }),
+export const wsTransport: Layer.Layer<Transport> = Layer.effect(Transport, makeWsTransport).pipe(
+  Layer.provide(FetchHttpClient.layer),
 )

@@ -1,15 +1,16 @@
 import { Api } from '@blob-1/client/api'
-import { GeneralPayload } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { GlobeIcon } from '~/components/icons'
-import { EmptyLine, Page, PageError, Section } from '~/components/layout/Page'
+import { Page, PageError, Section } from '~/components/layout/Page'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { buttonClass } from '~/components/ui/styles'
 import { Picker } from '~/components/Picker'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import { GeneralQuery, InvalidateQueries } from '~/lib/queries'
+import { formatApiError } from '~/lib/runtime'
 
 import { NotificationsRow } from './NotificationsSection'
 import { UsageSection } from './UsageSection'
@@ -23,32 +24,13 @@ function listTimezones(): ReadonlyArray<{ readonly value: string; readonly label
 const TIMEZONE_ITEMS = listTimezones()
 
 const GeneralMessage = UiSchema.TaggedEnum({
-  Loaded: { data: GeneralPayload },
-  LoadFailed: { error: Schema.String },
   RefreshRequested: {},
   UpdatedDraft: { value: Schema.String },
   SavedInstructions: {},
   ResetInstructions: {},
   ChangedTimezone: { timezone: Schema.String },
-  MutationDone: { data: Schema.NullOr(GeneralPayload) },
+  MutationDone: { resetDraft: Schema.Boolean },
 })
-
-export class FetchGeneral extends Command.Service<FetchGeneral>()('general/Fetch', {
-  success: GeneralMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('general.get', {}).pipe(
-          Effect.match({
-            onSuccess: data => GeneralMessage.Loaded({ data }),
-            onFailure: err => GeneralMessage.LoadFailed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
 
 export class MutateGeneral extends Command.Service<MutateGeneral>()('general/Mutate', {
   args: {
@@ -59,6 +41,7 @@ export class MutateGeneral extends Command.Service<MutateGeneral>()('general/Mut
     ]),
   },
   success: GeneralMessage,
+  invalidates: () => [GeneralQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -71,10 +54,10 @@ export class MutateGeneral extends Command.Service<MutateGeneral>()('general/Mut
               ? api.request('general.resetInstructions', {})
               : api.request('general.setTimezone', { timezone: action.timezone })
         return write.pipe(
-          Effect.andThen(() => api.request('general.get', {})),
           Effect.match({
-            onSuccess: data => GeneralMessage.MutationDone({ data }),
-            onFailure: () => GeneralMessage.MutationDone({ data: null }),
+            onSuccess: () =>
+              GeneralMessage.MutationDone({ resetDraft: action.kind !== 'setTimezone' }),
+            onFailure: () => GeneralMessage.MutationDone({ resetDraft: false }),
           }),
         )
       }
@@ -85,76 +68,65 @@ export class MutateGeneral extends Command.Service<MutateGeneral>()('general/Mut
 export const GeneralPage = Html.component({
   name: 'GeneralPage',
   model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    loadError: Schema.NullOr(Schema.String),
-    data: Schema.NullOr(GeneralPayload),
-    draft: Schema.String,
-    dirty: Schema.Boolean,
+    draft: Schema.NullOr(Schema.String),
     saving: Schema.Boolean,
   }),
   message: GeneralMessage,
+  queries: {
+    general: {
+      query: GeneralQuery,
+      args: () => ({}),
+    },
+  },
 }).make({
-  init: $ =>
-    $.set({
-      status: 'loading',
-      loadError: null,
-      data: null,
-      draft: '',
-      dirty: false,
-      saving: false,
-    }).run(FetchGeneral.make()),
-  subscriptions: () => [changeSubscription('general', GeneralMessage.RefreshRequested())],
+  init: () => ({
+    draft: null,
+    saving: false,
+  }),
   update: {
-    Loaded: ($, { data }) =>
-      $.evolve({
-        status: 'ready',
-        loadError: null,
-        data,
-        draft: $.model.dirty ? $.model.draft : data.instructions.text,
-      }),
-    LoadFailed: ($, { error }) =>
-      $.model.data !== null ? $.model : $.evolve({ status: 'error', loadError: error }),
-    RefreshRequested: $ => $.run(FetchGeneral.make()),
-    UpdatedDraft: ($, { value }) =>
-      $.evolve({
-        draft: value,
-        dirty: $.model.data !== null ? value !== $.model.data.instructions.text : true,
-      }),
-    SavedInstructions: $ =>
-      $.model.saving || !$.model.dirty
-        ? $.model
-        : $.evolve({ saving: true }).run(
-            MutateGeneral.make({ action: { kind: 'setInstructions', text: $.model.draft } }),
-          ),
+    RefreshRequested: $ =>
+      $.run(InvalidateQueries.make({ keys: ['general'] }).pipe(Command.asNoop)),
+    UpdatedDraft: ($, { value }) => {
+      const serverText = AsyncResult.isSuccess($.queries.general)
+        ? $.queries.general.value.instructions.text
+        : null
+      return $.evolve({
+        draft: serverText !== null && value === serverText ? null : value,
+      })
+    },
+    SavedInstructions: $ => {
+      if ($.model.saving || $.model.draft === null) return $.model
+      return $.evolve({ saving: true }).run(
+        MutateGeneral.make({ action: { kind: 'setInstructions', text: $.model.draft } }),
+      )
+    },
     ResetInstructions: $ =>
       $.evolve({ saving: true }).run(MutateGeneral.make({ action: { kind: 'resetInstructions' } })),
     ChangedTimezone: ($, { timezone }) =>
       $.evolve({ saving: true }).run(
         MutateGeneral.make({ action: { kind: 'setTimezone', timezone } }),
       ),
-    MutationDone: ($, { data }) =>
-      data === null
-        ? $.evolve({ saving: false })
-        : $.evolve({ saving: false, data, draft: data.instructions.text, dirty: false }),
+    MutationDone: ($, { resetDraft }) =>
+      $.evolve({
+        saving: false,
+        draft: resetDraft ? null : $.model.draft,
+      }),
   },
   view: (h, model) => {
-    if (model.status === 'loading') {
-      return Page(h, { title: 'General' }, EmptyLine(h, 'Loading…'))
+    const general = h.queries.general
+    if (AsyncResult.isInitial(general)) {
+      return Page(h, { title: 'General' })
     }
-    if (model.status === 'error' || model.data === null) {
-      return Page(
-        h,
-        { title: 'General' },
-        PageError(
-          h,
-          model.loadError ?? 'Failed to load settings',
-          GeneralMessage.RefreshRequested(),
-        ),
-      )
+    if (AsyncResult.isFailure(general)) {
+      const error = AsyncResult.error(general)
+      const message =
+        error._tag === 'Some' ? formatApiError(error.value) : 'Failed to load settings'
+      return Page(h, { title: 'General' }, PageError(h, message, GeneralMessage.RefreshRequested()))
     }
 
-    const data = model.data
-    const changed = model.draft !== data.instructions.text
+    const data = general.value
+    const draftValue = model.draft ?? data.instructions.text
+    const changed = draftValue !== data.instructions.text
 
     return Page(
       h,
@@ -171,7 +143,7 @@ export const GeneralPage = Html.component({
                   rows: '10',
                   'aria-label': 'Instructions',
                 })
-                .value(model.draft)
+                .value(draftValue)
                 .disabled(model.saving)
                 .class(
                   'min-h-48 w-full resize-y border-0 bg-transparent px-4 py-3 font-mono text-[15px] leading-relaxed text-foreground shadow-none outline-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-50 md:text-xs',

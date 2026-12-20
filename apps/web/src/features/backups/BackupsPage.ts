@@ -2,6 +2,7 @@ import { Api } from '@blob-1/client/api'
 import { serverUrl } from '@blob-1/client/serverUrl'
 import { BackupObject, BackupsPayload } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
@@ -11,7 +12,13 @@ import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { Select } from '~/components/ui/Select'
 import { Switch } from '~/components/ui/Switch'
 import { buttonClass, inputClass } from '~/components/ui/styles'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import {
+  BackupRemoteListQuery,
+  BackupsQuery,
+  InvalidateQueries,
+  queryErrorMessage,
+} from '~/lib/queries'
+import type { DisplayableError } from '~/lib/runtime'
 
 const INTERVAL_OPTIONS = [
   { value: '21600', label: 'Every 6 hours' },
@@ -88,8 +95,6 @@ function formFromConfig(cfg: BackupsPayload['config']) {
 }
 
 const BackupsMessage = UiSchema.TaggedEnum({
-  Loaded: { data: BackupsPayload },
-  LoadFailed: { error: Schema.String },
   RefreshRequested: {},
   UpdatedS3Field: {
     field: Schema.Literals([
@@ -109,12 +114,10 @@ const BackupsMessage = UiSchema.TaggedEnum({
     value: Schema.Boolean,
   },
   SubmittedS3: {},
-  S3Done: { data: Schema.NullOr(BackupsPayload), cleared: Schema.optional(Schema.Boolean) },
+  S3Done: { ok: Schema.Boolean, cleared: Schema.optional(Schema.Boolean) },
   ClickedRunNow: {},
   ConfirmedClearS3: {},
   ClickedLoadRemote: {},
-  RemoteLoaded: { objects: Schema.Array(BackupObject) },
-  RemoteFailed: { error: Schema.String },
   UpdatedRekeyCurrent: { value: Schema.String },
   UpdatedRekeyNew: { value: Schema.String },
   ClickedGenerateKey: {},
@@ -125,23 +128,6 @@ const BackupsMessage = UiSchema.TaggedEnum({
   SubmittedPassword: {},
   PasswordDone: { ok: Schema.Boolean },
 })
-
-export class FetchBackups extends Command.Service<FetchBackups>()('backups/Fetch', {
-  success: BackupsMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('backups.get', {}).pipe(
-          Effect.match({
-            onSuccess: data => BackupsMessage.Loaded({ data }),
-            onFailure: err => BackupsMessage.LoadFailed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
 
 export class SaveS3Backup extends Command.Service<SaveS3Backup>()('backups/SaveS3', {
   args: {
@@ -157,16 +143,16 @@ export class SaveS3Backup extends Command.Service<SaveS3Backup>()('backups/SaveS
     keep: Schema.Finite,
   },
   success: BackupsMessage,
+  invalidates: () => [BackupsQuery, BackupRemoteListQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
       return payload =>
         api.request('backups.set', payload).pipe(
-          Effect.andThen(() => api.request('backups.get', {})),
           Effect.match({
-            onSuccess: data => BackupsMessage.S3Done({ data }),
-            onFailure: () => BackupsMessage.S3Done({ data: null }),
+            onSuccess: () => BackupsMessage.S3Done({ ok: true }),
+            onFailure: () => BackupsMessage.S3Done({ ok: false }),
           }),
         )
     }),
@@ -175,16 +161,16 @@ export class SaveS3Backup extends Command.Service<SaveS3Backup>()('backups/SaveS
 
 export class RunBackupNow extends Command.Service<RunBackupNow>()('backups/RunNow', {
   success: BackupsMessage,
+  invalidates: () => [BackupsQuery, BackupRemoteListQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
       return () =>
         api.request('backups.run', {}).pipe(
-          Effect.andThen(() => api.request('backups.get', {})),
           Effect.match({
-            onSuccess: data => BackupsMessage.S3Done({ data }),
-            onFailure: () => BackupsMessage.S3Done({ data: null }),
+            onSuccess: () => BackupsMessage.S3Done({ ok: true }),
+            onFailure: () => BackupsMessage.S3Done({ ok: false }),
           }),
         )
     }),
@@ -193,33 +179,16 @@ export class RunBackupNow extends Command.Service<RunBackupNow>()('backups/RunNo
 
 export class DisableS3Backup extends Command.Service<DisableS3Backup>()('backups/DisableS3', {
   success: BackupsMessage,
+  invalidates: () => [BackupsQuery, BackupRemoteListQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
       return () =>
         api.request('backups.disable', {}).pipe(
-          Effect.andThen(() => api.request('backups.get', {})),
           Effect.match({
-            onSuccess: data => BackupsMessage.S3Done({ data, cleared: true }),
-            onFailure: () => BackupsMessage.S3Done({ data: null }),
-          }),
-        )
-    }),
-  )
-}
-
-export class ListRemoteBackups extends Command.Service<ListRemoteBackups>()('backups/ListRemote', {
-  success: BackupsMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('backups.list', {}).pipe(
-          Effect.match({
-            onSuccess: ({ objects }) => BackupsMessage.RemoteLoaded({ objects }),
-            onFailure: err => BackupsMessage.RemoteFailed({ error: formatApiError(err) }),
+            onSuccess: () => BackupsMessage.S3Done({ ok: true, cleared: true }),
+            onFailure: () => BackupsMessage.S3Done({ ok: false }),
           }),
         )
     }),
@@ -268,16 +237,9 @@ export class UpdateDashboardPassword extends Command.Service<UpdateDashboardPass
 export const BackupsPage = Html.component({
   name: 'BackupsPage',
   model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    loadError: Schema.NullOr(Schema.String),
-    data: Schema.NullOr(BackupsPayload),
-    s3Form: S3FormSchema,
-    s3Dirty: Schema.Boolean,
+    s3Form: Schema.NullOr(S3FormSchema),
     s3Action: Schema.Literals(['idle', 'saving', 'running', 'disabling']),
-    remoteObjects: Schema.Array(BackupObject),
-    remoteLoaded: Schema.Boolean,
-    remoteLoading: Schema.Boolean,
-    remoteError: Schema.NullOr(Schema.String),
+    remoteRequested: Schema.Boolean,
     rekeyCurrent: Schema.String,
     rekeyNew: Schema.String,
     rekeyWorking: Schema.Boolean,
@@ -286,44 +248,53 @@ export const BackupsPage = Html.component({
     pwWorking: Schema.Boolean,
   }),
   message: BackupsMessage,
+  queries: {
+    backups: {
+      query: BackupsQuery,
+      args: () => ({}),
+    },
+    remote: {
+      query: BackupRemoteListQuery,
+      args: ({ model }) => (model.remoteRequested ? {} : undefined),
+    },
+  },
 }).make({
-  init: $ =>
-    $.set({
-      status: 'loading',
-      loadError: null,
-      data: null,
-      s3Form: formFromConfig(null),
-      s3Dirty: false,
-      s3Action: 'idle',
-      remoteObjects: [],
-      remoteLoaded: false,
-      remoteLoading: false,
-      remoteError: null,
-      rekeyCurrent: '',
-      rekeyNew: '',
-      rekeyWorking: false,
-      pwCurrent: '',
-      pwNew: '',
-      pwWorking: false,
-    }).run(FetchBackups.make()),
-  subscriptions: () => [changeSubscription('backups', BackupsMessage.RefreshRequested())],
+  init: () => ({
+    s3Form: null,
+    s3Action: 'idle' as const,
+    remoteRequested: false,
+    rekeyCurrent: '',
+    rekeyNew: '',
+    rekeyWorking: false,
+    pwCurrent: '',
+    pwNew: '',
+    pwWorking: false,
+  }),
   update: {
-    Loaded: ($, { data }) =>
-      $.evolve({
-        status: 'ready',
-        loadError: null,
-        data,
-        s3Form: $.model.s3Dirty ? $.model.s3Form : formFromConfig(data.config),
-      }),
-    LoadFailed: ($, { error }) =>
-      $.model.data !== null ? $.model : $.evolve({ status: 'error', loadError: error }),
-    RefreshRequested: $ => $.run(FetchBackups.make()),
-    UpdatedS3Field: ($, { field, value }) =>
-      $.evolve({ s3Dirty: true, s3Form: f => ({ ...f, [field]: value }) }),
-    UpdatedS3Bool: ($, { field, value }) =>
-      $.evolve({ s3Dirty: true, s3Form: f => ({ ...f, [field]: value }) }),
+    RefreshRequested: $ =>
+      $.run(InvalidateQueries.make({ keys: ['backups'] }).pipe(Command.asNoop)),
+    UpdatedS3Field: ($, { field, value }) => {
+      const base =
+        $.model.s3Form ??
+        formFromConfig(
+          AsyncResult.isSuccess($.queries.backups) ? $.queries.backups.value.config : null,
+        )
+      return $.evolve({ s3Form: { ...base, [field]: value } })
+    },
+    UpdatedS3Bool: ($, { field, value }) => {
+      const base =
+        $.model.s3Form ??
+        formFromConfig(
+          AsyncResult.isSuccess($.queries.backups) ? $.queries.backups.value.config : null,
+        )
+      return $.evolve({ s3Form: { ...base, [field]: value } })
+    },
     SubmittedS3: $ => {
-      const f = $.model.s3Form
+      const f =
+        $.model.s3Form ??
+        formFromConfig(
+          AsyncResult.isSuccess($.queries.backups) ? $.queries.backups.value.config : null,
+        )
       const secret = f.secretAccessKey.trim()
       const base = {
         enabled: f.enabled,
@@ -342,36 +313,24 @@ export const BackupsPage = Html.component({
     },
     ClickedRunNow: $ => $.evolve({ s3Action: 'running' }).run(RunBackupNow.make()),
     ConfirmedClearS3: $ => $.evolve({ s3Action: 'disabling' }).run(DisableS3Backup.make()),
-    S3Done: ($, { data, cleared }) => {
-      if (data === null) return $.evolve({ s3Action: 'idle' })
+    S3Done: ($, { ok, cleared }) => {
+      if (!ok) return $.evolve({ s3Action: 'idle' })
       if (cleared === true) {
         return $.evolve({
           s3Action: 'idle',
-          data,
-          s3Form: formFromConfig(data.config),
-          s3Dirty: false,
-          remoteObjects: [],
-          remoteLoaded: false,
-          remoteError: null,
+          s3Form: null,
+          remoteRequested: false,
         })
       }
       return $.evolve({
         s3Action: 'idle',
-        data,
-        s3Form: formFromConfig(data.config),
-        s3Dirty: false,
+        s3Form: null,
       })
     },
-    ClickedLoadRemote: $ => $.evolve({ remoteLoading: true }).run(ListRemoteBackups.make()),
-    RemoteLoaded: ($, { objects }) =>
-      $.evolve({
-        remoteLoading: false,
-        remoteLoaded: true,
-        remoteObjects: objects,
-        remoteError: null,
-      }),
-    RemoteFailed: ($, { error }) =>
-      $.evolve({ remoteLoading: false, remoteLoaded: true, remoteError: error }),
+    ClickedLoadRemote: $ =>
+      $.model.remoteRequested
+        ? $.run(InvalidateQueries.make({ keys: ['backups'] }).pipe(Command.asNoop))
+        : $.evolve({ remoteRequested: true }),
     UpdatedRekeyCurrent: ($, { value }) => $.evolve({ rekeyCurrent: value }),
     UpdatedRekeyNew: ($, { value }) => $.evolve({ rekeyNew: value }),
     ClickedGenerateKey: $ => $.evolve({ rekeyNew: generateKey() }),
@@ -402,25 +361,27 @@ export const BackupsPage = Html.component({
         : $.evolve({ pwWorking: false }),
   },
   view: (h, model) => {
-    if (model.status === 'loading') {
-      return Page(h, { title: 'Backups & Security' }, EmptyLine(h, 'Loading…'))
+    const backups = h.queries.backups
+    if (AsyncResult.isInitial(backups)) {
+      return Page(h, { title: 'Backups & Security' })
     }
-    if (model.status === 'error' || model.data === null) {
+    if (AsyncResult.isFailure(backups)) {
       return Page(
         h,
         { title: 'Backups & Security' },
         PageError(
           h,
-          model.loadError ?? 'Failed to load backups',
+          queryErrorMessage(backups, 'Failed to load backups'),
           BackupsMessage.RefreshRequested(),
         ),
       )
     }
 
-    const cfg = model.data.config
-    const status = model.data.status
-    const form = model.s3Form
+    const cfg = backups.value.config
+    const status = backups.value.status
+    const form = model.s3Form ?? formFromConfig(cfg)
     const intervalOptions = resolveIntervalOptions(form.everySeconds)
+    const remoteView = buildRemoteView(h.queries.remote, model.remoteRequested, model.s3Action)
 
     return Page(
       h,
@@ -435,7 +396,7 @@ export const BackupsPage = Html.component({
         Section(
           h,
           'S3 Scheduled Backups',
-          renderS3ScheduledSection(h, { cfg, status, form, intervalOptions, model }),
+          renderS3ScheduledSection(h, { cfg, status, form, intervalOptions, model: remoteView }),
         ),
         Section(
           h,
@@ -531,6 +492,25 @@ export const BackupsPage = Html.component({
     )
   },
 })
+
+function buildRemoteView(
+  remote: AsyncResult.AsyncResult<
+    { readonly objects: ReadonlyArray<BackupObject> },
+    DisplayableError
+  >,
+  remoteRequested: boolean,
+  s3Action: 'idle' | 'saving' | 'running' | 'disabling',
+) {
+  return {
+    s3Action,
+    remoteLoading: remoteRequested && AsyncResult.isWaiting(remote),
+    remoteLoaded: remoteRequested && !AsyncResult.isInitial(remote),
+    remoteError: AsyncResult.isFailure(remote)
+      ? queryErrorMessage(remote, 'Failed to load snapshots')
+      : null,
+    remoteObjects: AsyncResult.isSuccess(remote) ? remote.value.objects : [],
+  }
+}
 
 function renderS3ScheduledSection(
   h: Html.H<typeof BackupsMessage.Type>,
@@ -795,7 +775,9 @@ function renderRemoteSnapshots(
       ? model.remoteObjects.length === 0
         ? EmptyLine(h, 'No snapshots in bucket yet.')
         : h.ul
-            .class('divide-y divide-border rounded-xl border border-border bg-background')
+            .class(
+              'max-h-[133px] divide-y divide-border overflow-y-auto overscroll-contain rounded-xl border border-border bg-background',
+            )
             .children(
               model.remoteObjects.map(obj =>
                 h.li

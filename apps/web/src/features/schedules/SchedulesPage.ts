@@ -9,6 +9,7 @@ import {
   type Weekday,
 } from '@blob-1/contracts'
 import { Effect, Schema, Stream } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, Mount, Subscription, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
@@ -21,13 +22,7 @@ import {
   PlusIcon,
   RepeatIcon,
 } from '~/components/icons'
-import {
-  EmptyLine,
-  FieldError,
-  FieldRow,
-  PageError,
-  panelClassName,
-} from '~/components/layout/Page'
+import { FieldError, FieldRow, PageError, panelClassName } from '~/components/layout/Page'
 import { PanelNavigation } from '~/components/layout/PanelToolbar'
 import { Picker } from '~/components/Picker'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
@@ -44,7 +39,13 @@ import {
   inputClass,
   textareaClass,
 } from '~/components/ui/styles'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import {
+  GeneralQuery,
+  InvalidateQueries,
+  ScheduleOccurrencesQuery,
+  SchedulesQuery,
+} from '~/lib/queries'
+import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 import {
@@ -231,9 +232,6 @@ const AnchorSchema = Schema.Struct({
 })
 
 const SchedulesMessage = UiSchema.TaggedEnum({
-  Loaded: { data: ScheduleState },
-  LoadFailed: { error: Schema.String },
-  LoadedOccurrences: { occurrences: Schema.Array(ScheduleOccurrence) },
   RefreshRequested: {},
   ClockTick: {},
   ClickedToday: {},
@@ -241,7 +239,7 @@ const SchedulesMessage = UiSchema.TaggedEnum({
   ClickedNext: {},
   ChangedView: { view: CalendarView },
   RunAction: { action: ScheduleAction },
-  ActionDone: { data: Schema.NullOr(ScheduleState) },
+  ActionDone: {},
   SelectedEvent: { id: Schema.NullOr(Schema.String) },
   OpenedAddSchedule: { prefillWhen: Schema.NullOr(Schema.String) },
   ClosedAddSchedule: {},
@@ -260,48 +258,10 @@ const SchedulesMessage = UiSchema.TaggedEnum({
   SubmittedAddWatch: {},
 })
 
-export class FetchSchedules extends Command.Service<FetchSchedules>()('schedules/Fetch', {
-  success: SchedulesMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('schedules.get', {}).pipe(
-          Effect.match({
-            onSuccess: data => SchedulesMessage.Loaded({ data }),
-            onFailure: err => SchedulesMessage.LoadFailed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
-
-export class FetchScheduleOccurrences extends Command.Service<FetchScheduleOccurrences>()(
-  'schedules/Occurrences',
-  {
-    args: { start: Schema.Int, end: Schema.Int },
-    success: SchedulesMessage,
-    mode: 'switch',
-  },
-) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return ({ start, end }) =>
-        api.request('schedules.occurrences', { from: start, to: end }).pipe(
-          Effect.match({
-            onSuccess: ({ occurrences }) => SchedulesMessage.LoadedOccurrences({ occurrences }),
-            onFailure: () => SchedulesMessage.LoadedOccurrences({ occurrences: [] }),
-          }),
-        )
-    }),
-  )
-}
-
 export class RunScheduleAction extends Command.Service<RunScheduleAction>()('schedules/Action', {
   args: { action: ScheduleAction },
   success: SchedulesMessage,
+  invalidates: () => [SchedulesQuery, ScheduleOccurrencesQuery, GeneralQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -328,10 +288,9 @@ export class RunScheduleAction extends Command.Service<RunScheduleAction>()('sch
           }
         })()
         return write.pipe(
-          Effect.andThen(() => api.request('schedules.get', {})),
           Effect.match({
-            onSuccess: data => SchedulesMessage.ActionDone({ data }),
-            onFailure: () => SchedulesMessage.ActionDone({ data: null }),
+            onSuccess: () => SchedulesMessage.ActionDone(),
+            onFailure: () => SchedulesMessage.ActionDone(),
           }),
         )
       }
@@ -353,13 +312,9 @@ function visibleGrid(
 export const SchedulesPage = Html.component({
   name: 'SchedulesPage',
   model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    loadError: Schema.NullOr(Schema.String),
-    data: Schema.NullOr(ScheduleState),
-    occurrences: Schema.Array(ScheduleOccurrence),
     nowSeconds: Schema.Int,
     view: CalendarView,
-    anchor: AnchorSchema,
+    anchor: Schema.NullOr(AnchorSchema),
     busy: Schema.Boolean,
     selectedId: Schema.NullOr(Schema.String),
     addScheduleOpen: Schema.Boolean,
@@ -373,101 +328,67 @@ export const SchedulesPage = Html.component({
     addWatchUntil: Schema.String,
   }),
   message: SchedulesMessage,
-}).make({
-  init: $ => {
-    const now = Math.floor(Date.now() / 1000)
-    const today = toZonedDate(now, 'UTC')
-    return $.set({
-      status: 'loading',
-      loadError: null,
-      data: null,
-      occurrences: [],
-      nowSeconds: now,
-      view: 'week',
-      anchor: { year: today.year, month: today.month, day: today.day },
-      busy: false,
-      selectedId: null,
-      addScheduleOpen: false,
-      addScheduleKind: 'at',
-      addScheduleText: '',
-      addScheduleWhen: '',
-      addScheduleTimezone: 'UTC',
-      addScheduleError: null,
-      addWatchOpen: false,
-      addWatchText: '',
-      addWatchUntil: '',
-    }).run(FetchSchedules.make())
+  queries: {
+    schedules: {
+      query: SchedulesQuery,
+      args: () => ({}),
+    },
+    occurrences: {
+      query: ScheduleOccurrencesQuery,
+      args: ({ model, queries }) => {
+        if (!AsyncResult.isSuccess(queries.schedules)) return undefined
+        const today = toZonedDate(model.nowSeconds, queries.schedules.value.timezone)
+        const anchor = model.anchor ?? { year: today.year, month: today.month, day: today.day }
+        const { range } = visibleGrid(model.view, anchor, today.key)
+        return { from: range.start, to: range.end }
+      },
+    },
   },
+}).make({
+  init: () => ({
+    nowSeconds: Math.floor(Date.now() / 1000),
+    view: 'week' as const,
+    anchor: null,
+    busy: false,
+    selectedId: null,
+    addScheduleOpen: false,
+    addScheduleKind: 'at' as const,
+    addScheduleText: '',
+    addScheduleWhen: '',
+    addScheduleTimezone: 'UTC',
+    addScheduleError: null,
+    addWatchOpen: false,
+    addWatchText: '',
+    addWatchUntil: '',
+  }),
   subscriptions: () => [
-    changeSubscription('schedule', SchedulesMessage.RefreshRequested()),
     Subscription.make(
       'schedules-clock',
       Stream.tick('60 seconds').pipe(Stream.as(SchedulesMessage.ClockTick())),
     ),
   ],
   update: {
-    Loaded: ($, { data }) => {
-      const today = toZonedDate($.model.nowSeconds, data.timezone)
-      const anchor =
-        $.model.data === null
-          ? { year: today.year, month: today.month, day: today.day }
-          : $.model.anchor
-      const { range } = visibleGrid($.model.view, anchor, today.key)
-      return $.evolve({ status: 'ready', loadError: null, data, anchor }).run(
-        FetchScheduleOccurrences.make({ start: range.start, end: range.end }),
-      )
-    },
-    LoadFailed: ($, { error }) =>
-      $.model.data !== null ? $.model : $.evolve({ status: 'error', loadError: error }),
-    LoadedOccurrences: ($, { occurrences }) => $.evolve({ occurrences }),
-    RefreshRequested: $ => $.run(FetchSchedules.make()),
+    RefreshRequested: $ =>
+      $.run(InvalidateQueries.make({ keys: ['schedule'] }).pipe(Command.asNoop)),
     ClockTick: $ => $.evolve({ nowSeconds: Math.floor(Date.now() / 1000) }),
-    ClickedToday: $ => {
-      if (!$.model.data) return $.model
-      const today = toZonedDate($.model.nowSeconds, $.model.data.timezone)
-      const anchor = { year: today.year, month: today.month, day: today.day }
-      const { range } = visibleGrid($.model.view, anchor, today.key)
-      return $.evolve({ anchor }).run(
-        FetchScheduleOccurrences.make({ start: range.start, end: range.end }),
-      )
-    },
+    ClickedToday: $ => $.evolve({ anchor: null }),
     ClickedPrev: $ => {
-      if (!$.model.data) return $.model
-      const anchor =
-        $.model.view === 'week' ? addDays($.model.anchor, -7) : addMonths($.model.anchor, -1)
-      const today = toZonedDate($.model.nowSeconds, $.model.data.timezone)
-      const { range } = visibleGrid($.model.view, anchor, today.key)
-      return $.evolve({ anchor }).run(
-        FetchScheduleOccurrences.make({ start: range.start, end: range.end }),
-      )
+      if (!AsyncResult.isSuccess($.queries.schedules)) return $.model
+      const today = toZonedDate($.model.nowSeconds, $.queries.schedules.value.timezone)
+      const current = $.model.anchor ?? { year: today.year, month: today.month, day: today.day }
+      const anchor = $.model.view === 'week' ? addDays(current, -7) : addMonths(current, -1)
+      return $.evolve({ anchor })
     },
     ClickedNext: $ => {
-      if (!$.model.data) return $.model
-      const anchor =
-        $.model.view === 'week' ? addDays($.model.anchor, 7) : addMonths($.model.anchor, 1)
-      const today = toZonedDate($.model.nowSeconds, $.model.data.timezone)
-      const { range } = visibleGrid($.model.view, anchor, today.key)
-      return $.evolve({ anchor }).run(
-        FetchScheduleOccurrences.make({ start: range.start, end: range.end }),
-      )
+      if (!AsyncResult.isSuccess($.queries.schedules)) return $.model
+      const today = toZonedDate($.model.nowSeconds, $.queries.schedules.value.timezone)
+      const current = $.model.anchor ?? { year: today.year, month: today.month, day: today.day }
+      const anchor = $.model.view === 'week' ? addDays(current, 7) : addMonths(current, 1)
+      return $.evolve({ anchor })
     },
-    ChangedView: ($, { view }) => {
-      if (!$.model.data) return $.model
-      const today = toZonedDate($.model.nowSeconds, $.model.data.timezone)
-      const { range } = visibleGrid(view, $.model.anchor, today.key)
-      return $.evolve({ view }).run(
-        FetchScheduleOccurrences.make({ start: range.start, end: range.end }),
-      )
-    },
+    ChangedView: ($, { view }) => $.evolve({ view }),
     RunAction: ($, { action }) => $.evolve({ busy: true }).run(RunScheduleAction.make({ action })),
-    ActionDone: ($, { data }) => {
-      if (data === null) return $.evolve({ busy: false })
-      const today = toZonedDate($.model.nowSeconds, data.timezone)
-      const { range } = visibleGrid($.model.view, $.model.anchor, today.key)
-      return $.evolve({ busy: false, data }).run(
-        FetchScheduleOccurrences.make({ start: range.start, end: range.end }),
-      )
-    },
+    ActionDone: $ => $.evolve({ busy: false }),
     SelectedEvent: ($, { id }) => $.evolve({ selectedId: id }),
     OpenedAddSchedule: ($, { prefillWhen }) =>
       $.evolve({
@@ -475,7 +396,9 @@ export const SchedulesPage = Html.component({
         addScheduleKind: 'at',
         addScheduleText: '',
         addScheduleWhen: prefillWhen ?? '',
-        addScheduleTimezone: $.model.data?.timezone ?? 'UTC',
+        addScheduleTimezone: AsyncResult.isSuccess($.queries.schedules)
+          ? $.queries.schedules.value.timezone
+          : 'UTC',
         addScheduleError: null,
       }),
     ClosedAddSchedule: $ => $.evolve({ addScheduleOpen: false, addScheduleError: null }),
@@ -527,26 +450,25 @@ export const SchedulesPage = Html.component({
     },
   },
   view: (h, model) => {
-    if (model.status === 'loading') {
-      return h.div
-        .class(cn(panelClassName, 'items-center justify-center p-6'))
-        .children(EmptyLine(h, 'Loading…'))
+    const schedulesResult = h.queries.schedules
+    if (AsyncResult.isInitial(schedulesResult)) {
+      return h.div.class(panelClassName)
     }
-    if (model.status === 'error' || model.data === null) {
+    if (AsyncResult.isFailure(schedulesResult)) {
+      const err = AsyncResult.error(schedulesResult)
+      const message = err._tag === 'Some' ? formatApiError(err.value) : 'Failed to load schedules'
       return h.div
         .class(cn(panelClassName, 'items-center justify-center p-6'))
-        .children(
-          PageError(
-            h,
-            model.loadError ?? 'Failed to load schedules',
-            SchedulesMessage.RefreshRequested(),
-          ),
-        )
+        .children(PageError(h, message, SchedulesMessage.RefreshRequested()))
     }
 
-    const data = model.data
+    const data = schedulesResult.value
+    const occurrences = AsyncResult.isSuccess(h.queries.occurrences)
+      ? h.queries.occurrences.value.occurrences
+      : []
     const today = toZonedDate(model.nowSeconds, data.timezone)
-    const { cells, title } = visibleGrid(model.view, model.anchor, today.key)
+    const anchor = model.anchor ?? { year: today.year, month: today.month, day: today.day }
+    const { cells, title } = visibleGrid(model.view, anchor, today.key)
     const selectedSchedule = data.schedules.find(s => s.id === model.selectedId) ?? null
 
     return h.div
@@ -637,8 +559,8 @@ export const SchedulesPage = Html.component({
               ),
             ),
             model.view === 'week'
-              ? renderWeekCalendar(h, cells, data, model.occurrences, model.nowSeconds)
-              : renderMonthCalendar(h, cells, data, model.occurrences),
+              ? renderWeekCalendar(h, cells, data, occurrences, model.nowSeconds)
+              : renderMonthCalendar(h, cells, data, occurrences),
           ),
         h.aside
           .class(

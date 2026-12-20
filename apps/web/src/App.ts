@@ -2,9 +2,11 @@ import { Api } from '@blob-1/client/api'
 import { getDesktopBridge } from '@blob-1/client/serverUrl'
 import { Session } from '@blob-1/client/session'
 import { UnreadSummary } from '@blob-1/contracts'
-import { Effect, Queue, Schema, Stream } from 'effect'
-import { Command, Router, Subscription, UiSchema } from 'effect/ui'
-import { Html } from 'effect/ui/html'
+import { Effect, Layer, Queue, Schema, Stream } from 'effect'
+import { KeyValueStore } from 'effect/persistence'
+import { AsyncResult } from 'effect/reactivity'
+import { Command, Component, Head, Router, Subscription, UiSchema } from 'effect/ui'
+import { Html, HtmlHead } from 'effect/ui/html'
 import { Tooltip } from 'effect/ui/kit'
 
 import { BlobTile } from '~/components/BlobMark'
@@ -19,8 +21,21 @@ import { ServerConnectScreen } from '~/features/session/ServerConnectScreen'
 import { SignInScreen } from '~/features/session/SignInScreen'
 import { SettingsLayout, type SettingsSection } from '~/features/settings/SettingsLayout'
 import { WebChatPage } from '~/features/webchat/WebChatPage'
-import { showBrowserNotification, syncTabBadge } from '~/lib/notifications'
-import { changeSubscription, formatApiError, unauthorizedSubscription } from '~/lib/runtime'
+import {
+  BADGE_FAVICON,
+  CLEAN_FAVICON,
+  formatTabTitle,
+  showBrowserNotification,
+  syncDesktopUnreadCount,
+} from '~/lib/notifications'
+import {
+  AuthenticatedQueryLayer,
+  ChatUnreadQuery,
+  ModelsQuery,
+  clearPersistedQueries,
+  prefetchAllQueries,
+} from '~/lib/queries'
+import { formatApiError, unauthorizedSubscription } from '~/lib/runtime'
 import { clearSignedIn, isConfirmedSignedIn, markSignedIn } from '~/lib/session'
 import { cn } from '~/lib/utils'
 import {
@@ -124,12 +139,6 @@ const AppMessage = UiSchema.TaggedEnum({
   ServerConnected: {},
   CancelledServerPrompt: {},
   DesktopNavigateRequested: { url: Schema.String },
-  ModelsLoaded: { hasMain: Schema.Boolean },
-  ModelsFailed: { error: Schema.String },
-  RefreshModels: {},
-  FinishedSetup: {},
-  UnreadLoaded: { summary: UnreadSummary },
-  RefreshUnread: {},
 })
 
 export class CheckAppSession extends Command.Service<CheckAppSession>()('app/CheckSession', {
@@ -160,87 +169,86 @@ export class DisconnectAppApi extends Command.Service<DisconnectAppApi>()('app/D
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      return () => api.disconnect
+      const kvs = yield* KeyValueStore.KeyValueStore
+      return () =>
+        Effect.gen(function* () {
+          yield* api.disconnect
+          yield* clearPersistedQueries.pipe(Effect.provideService(KeyValueStore.KeyValueStore, kvs))
+        })
     }),
   )
 }
 
-const NavigateDesktopUrlCommand = Command.make(
-  'app/NavigateDesktopUrl',
-  { args: { url: Schema.String } },
-  ({ url }) =>
-    Effect.sync(() => {
-      window.history.pushState(null, '', url)
-      window.dispatchEvent(new PopStateEvent('popstate'))
+export class NavigateUrl extends Command.Service<NavigateUrl>()('app/NavigateUrl', {
+  args: { url: Schema.String },
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const router = yield* Router.Router
+      return ({ url }) => router.navigate(url).pipe(Effect.asVoid)
     }),
-)
+  )
+}
 
-export class FetchMainModelStatus extends Command.Service<FetchMainModelStatus>()(
-  'app/FetchMainModelStatus',
-  { success: AppMessage },
+const WorkspaceMessage = UiSchema.TaggedEnum({
+  ModelsSettled: { hasMain: Schema.Boolean },
+  RetryModels: {},
+  FinishedSetup: {},
+  UnreadUpdated: { summary: UnreadSummary },
+})
+
+class PrefetchWorkspaceQueries extends Command.Service<PrefetchWorkspaceQueries>()(
+  'app/PrefetchWorkspaceQueries',
 ) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('models.get', {}).pipe(
-          Effect.match({
-            onSuccess: models => AppMessage.ModelsLoaded({ hasMain: models.main !== null }),
-            onFailure: err => AppMessage.ModelsFailed({ error: formatApiError(err) }),
-          }),
-        )
+      const ctx = yield* Effect.context<Effect.Services<typeof prefetchAllQueries>>()
+      return () => prefetchAllQueries.pipe(Effect.provide(ctx))
     }),
   )
 }
 
-export class FetchUnreadSummary extends Command.Service<FetchUnreadSummary>()(
-  'app/FetchUnreadSummary',
-  { success: AppMessage },
-) {
+class RetryModelsQuery extends Command.Service<RetryModelsQuery>()('app/RetryModelsQuery') {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('chat.unread', {}).pipe(
-          Effect.match({
-            onSuccess: summary => AppMessage.UnreadLoaded({ summary }),
-            onFailure: () =>
-              AppMessage.UnreadLoaded({
-                summary: { mainUnread: 0, inboxUnread: 0, latest: null },
-              }),
-          }),
-        )
+      const ctx =
+        yield* Effect.context<Effect.Services<ReturnType<typeof ModelsQuery.invalidate>>>()
+      return () => ModelsQuery.invalidate().pipe(Effect.provide(ctx))
     }),
   )
 }
 
-const SyncTabBadgeCommand = Command.make(
-  'app/SyncTabBadge',
+const SyncDesktopBadgeCommand = Command.make(
+  'app/SyncDesktopBadge',
   { args: { count: Schema.Int } },
-  ({ count }) => Effect.sync(() => syncTabBadge(count)),
+  ({ count }) => Effect.sync(() => syncDesktopUnreadCount(count)),
 )
 
-const MaybeNotifyBrowserCommand = Command.make(
-  'app/MaybeNotifyBrowser',
-  {
-    args: {
-      latest: Schema.Struct({
-        id: Schema.Int,
-        kind: Schema.Literals(['chat', 'thread', 'notify']),
-        title: Schema.String,
-        body: Schema.String,
-        url: Schema.String,
-      }),
-    },
-  },
-  ({ latest }) =>
-    Effect.sync(() => {
-      showBrowserNotification(latest, url => {
-        window.history.pushState(null, '', url)
-        window.dispatchEvent(new PopStateEvent('popstate'))
-      })
+class MaybeNotifyBrowser extends Command.Service<MaybeNotifyBrowser>()('app/MaybeNotifyBrowser', {
+  args: {
+    latest: Schema.Struct({
+      id: Schema.Int,
+      kind: Schema.Literals(['chat', 'thread', 'notify']),
+      title: Schema.String,
+      body: Schema.String,
+      url: Schema.String,
     }),
-)
+  },
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const router = yield* Router.Router
+      const services = yield* Effect.context<never>()
+      const runFork = Effect.runForkWith(services)
+      return ({ latest }) =>
+        Effect.sync(() => {
+          showBrowserNotification(latest, url => {
+            runFork(router.navigate(url).pipe(Effect.asVoid))
+          })
+        })
+    }),
+  )
+}
 
 const SIMPLE_SETTINGS_SECTION = new Map<AppRoute['_tag'], SettingsSection>([
   ['Settings', 'index'],
@@ -275,6 +283,132 @@ function settingsPropsFor(route: AppRoute): ResolvedSettingsProps | null {
   const section = SIMPLE_SETTINGS_SECTION.get(route._tag)
   return section !== undefined ? { section } : null
 }
+
+const AuthenticatedWorkspaceInner = Html.component({
+  name: 'AuthenticatedWorkspace',
+  props: Schema.Struct({
+    route: AppRoute,
+  }),
+  model: Schema.Struct({
+    setupChecked: Schema.Boolean,
+    needsSetup: Schema.Boolean,
+    prefetched: Schema.Boolean,
+    lastSeenNotifId: Schema.NullOr(Schema.Int),
+  }),
+  message: WorkspaceMessage,
+  queries: {
+    models: {
+      query: ModelsQuery,
+      args: () => ({}),
+      onChange: result =>
+        AsyncResult.isSuccess(result)
+          ? WorkspaceMessage.ModelsSettled({ hasMain: result.value.main !== null })
+          : undefined,
+    },
+    unread: {
+      query: ChatUnreadQuery,
+      args: () => ({}),
+      onChange: result =>
+        AsyncResult.isSuccess(result)
+          ? WorkspaceMessage.UnreadUpdated({ summary: result.value })
+          : undefined,
+    },
+  },
+}).make({
+  init: () => ({
+    setupChecked: false,
+    needsSetup: false,
+    prefetched: false,
+    lastSeenNotifId: null,
+  }),
+  head: ({ queries }) => {
+    const totalUnread = AsyncResult.isSuccess(queries.unread)
+      ? queries.unread.value.mainUnread + queries.unread.value.inboxUnread
+      : 0
+    return [
+      Head.title(formatTabTitle(totalUnread)),
+      HtmlHead.link({
+        key: 'favicon',
+        rel: 'icon',
+        type: 'image/svg+xml',
+        href: totalUnread > 0 ? BADGE_FAVICON : CLEAN_FAVICON,
+      }),
+    ]
+  },
+  update: {
+    ModelsSettled: ($, { hasMain }) => {
+      const needsSetup = $.model.setupChecked ? $.model.needsSetup : !hasMain
+      const shouldPrefetch = !$.model.prefetched && hasMain
+      const next = $.evolve({
+        setupChecked: true,
+        needsSetup,
+        prefetched: $.model.prefetched || shouldPrefetch,
+      })
+      return shouldPrefetch ? next.run(PrefetchWorkspaceQueries.make().pipe(Command.asNoop)) : next
+    },
+    RetryModels: $ => $.run(RetryModelsQuery.make().pipe(Command.asNoop)),
+    FinishedSetup: $ =>
+      $.evolve({ needsSetup: false, prefetched: true }).run(
+        PrefetchWorkspaceQueries.make().pipe(Command.asNoop),
+      ),
+    UnreadUpdated: ($, { summary }) => {
+      const total = summary.mainUnread + summary.inboxUnread
+      const latest = summary.latest
+      const latestId = latest?.id ?? 0
+      const prevSeen = $.model.lastSeenNotifId
+      const shouldNotify = prevSeen !== null && latest !== null && latestId > prevSeen
+      const next = $.evolve({
+        lastSeenNotifId: prevSeen === null ? latestId : Math.max(prevSeen, latestId),
+      })
+      return shouldNotify && latest !== null
+        ? next.run(
+            SyncDesktopBadgeCommand.make({ count: total }).pipe(Command.asNoop),
+            MaybeNotifyBrowser.make({ latest }).pipe(Command.asNoop),
+          )
+        : next.run(SyncDesktopBadgeCommand.make({ count: total }).pipe(Command.asNoop))
+    },
+  },
+  view: (h, model) => {
+    const modelsResult = h.queries.models
+    if (AsyncResult.isInitial(modelsResult)) {
+      return h.div.class('flex min-h-0 flex-1')
+    }
+    if (AsyncResult.isFailure(modelsResult)) {
+      const error = AsyncResult.error(modelsResult)
+      const message = error._tag === 'Some' ? formatApiError(error.value) : 'Failed to connect'
+      return h.div.class('m-auto').children(PageError(h, message, WorkspaceMessage.RetryModels()))
+    }
+
+    const needsSetup = model.setupChecked ? model.needsSetup : modelsResult.value.main === null
+    if (needsSetup) {
+      return renderNeedsSetup(h)
+    }
+
+    const chatUnread = AsyncResult.isSuccess(h.queries.unread)
+      ? h.queries.unread.value.mainUnread
+      : 0
+    const inboxUnread = AsyncResult.isSuccess(h.queries.unread)
+      ? h.queries.unread.value.inboxUnread
+      : 0
+    return renderAppShell(h, h.props.route, chatUnread, inboxUnread)
+  },
+})
+
+const workspaceCommandsLayer = Layer.mergeAll(
+  PrefetchWorkspaceQueries.layer,
+  RetryModelsQuery.layer,
+  MaybeNotifyBrowser.layer,
+)
+
+const AuthenticatedWorkspaceLayer = workspaceCommandsLayer.pipe(
+  Layer.provideMerge(AuthenticatedQueryLayer),
+)
+
+const AuthenticatedWorkspace = Component.provide(
+  AuthenticatedWorkspaceInner,
+  AuthenticatedWorkspaceLayer,
+  { local: true },
+)
 
 const desktopSwitchServerSubscription = Subscription.make(
   'desktop-switch-server',
@@ -313,12 +447,7 @@ export const App = Html.component({
     route: AppRoute,
     serverPrompt: Schema.Boolean,
     authStatus: Schema.Literals(['checking', 'authenticated', 'unauthenticated']),
-    modelsStatus: Schema.Literals(['idle', 'loading', 'ready', 'error']),
-    modelsError: Schema.NullOr(Schema.String),
-    needsSetup: Schema.Boolean,
-    chatUnread: Schema.Int,
-    inboxUnread: Schema.Int,
-    lastSeenNotifId: Schema.NullOr(Schema.Int),
+    sessionEpoch: Schema.Int,
   }),
   message: AppMessage,
 }).make({
@@ -330,35 +459,19 @@ export const App = Html.component({
       route: $.props.route,
       serverPrompt: needsServerUrl,
       authStatus: signedIn ? 'authenticated' : 'checking',
-      modelsStatus: signedIn && $.props.route._tag !== 'Login' ? 'loading' : 'idle',
-      modelsError: null,
-      needsSetup: false,
-      chatUnread: 0,
-      inboxUnread: 0,
-      lastSeenNotifId: null,
+      sessionEpoch: 0,
     })
-    if (needsServerUrl) return base
-    if (signedIn && $.props.route._tag !== 'Login') {
-      return base.run(
-        CheckAppSession.make(),
-        FetchMainModelStatus.make(),
-        FetchUnreadSummary.make(),
-      )
-    }
-    return base.run(CheckAppSession.make())
+    return needsServerUrl ? base : base.run(CheckAppSession.make())
   },
+  head: () => [Head.title('Blob-1')],
   subscriptions: $ => {
     const isDesktop = getDesktopBridge() !== null
     const authed = !$.model.serverPrompt && $.model.authStatus === 'authenticated'
-    const authedApp = authed && $.model.route._tag !== 'Login'
     return [
       Router.subscription(AppRoute, $.model.route, route => AppMessage.RouteChanged({ route })),
       isDesktop ? desktopSwitchServerSubscription : false,
       isDesktop ? desktopNavigateSubscription : false,
       authed ? unauthorizedSubscription(AppMessage.BecameUnauthorized()) : false,
-      authedApp ? changeSubscription('models', AppMessage.RefreshModels()) : false,
-      authedApp ? changeSubscription('chat', AppMessage.RefreshUnread()) : false,
-      authedApp ? changeSubscription('inbox', AppMessage.RefreshUnread()) : false,
     ]
   },
   update: {
@@ -367,44 +480,36 @@ export const App = Html.component({
         return $.evolve({ route }).run(AppNavigation.Chat.replace().pipe(Command.asNoop))
       }
       if (route._tag === 'Login' && !isConfirmedSignedIn()) {
-        return $.evolve({ route, authStatus: 'unauthenticated', modelsStatus: 'idle' })
+        return $.evolve({
+          route,
+          authStatus: 'unauthenticated',
+          sessionEpoch: $.model.sessionEpoch + 1,
+        })
       }
       if (route._tag !== 'Login' && $.model.authStatus === 'unauthenticated') {
         return $.evolve({ route }).run(AppNavigation.Login.replace().pipe(Command.asNoop))
-      }
-      if (
-        route._tag !== 'Login' &&
-        $.model.authStatus === 'authenticated' &&
-        $.model.modelsStatus === 'idle'
-      ) {
-        return $.evolve({ route, modelsStatus: 'loading' }).run(
-          FetchMainModelStatus.make(),
-          FetchUnreadSummary.make(),
-        )
       }
       return $.evolve({ route })
     },
     Authenticated: $ => {
       markSignedIn()
-      const next = $.evolve({
-        authStatus: 'authenticated',
-        modelsStatus: 'loading',
-        modelsError: null,
-      })
+      const next = $.evolve({ authStatus: 'authenticated' })
       return $.model.route._tag === 'Login'
-        ? next.run(
-            AppNavigation.Chat.replace().pipe(Command.asNoop),
-            FetchMainModelStatus.make(),
-            FetchUnreadSummary.make(),
-          )
-        : next.run(FetchMainModelStatus.make(), FetchUnreadSummary.make())
+        ? next.run(AppNavigation.Chat.replace().pipe(Command.asNoop))
+        : next
     },
     BecameUnauthorized: $ => {
       clearSignedIn()
-      const next = $.evolve({ authStatus: 'unauthenticated', modelsStatus: 'idle' })
+      const next = $.evolve({
+        authStatus: 'unauthenticated',
+        sessionEpoch: $.model.sessionEpoch + 1,
+      })
       return $.model.route._tag === 'Login'
-        ? next
-        : next.run(AppNavigation.Login.replace().pipe(Command.asNoop))
+        ? next.run(DisconnectAppApi.make().pipe(Command.asNoop))
+        : next.run(
+            DisconnectAppApi.make().pipe(Command.asNoop),
+            AppNavigation.Login.replace().pipe(Command.asNoop),
+          )
     },
     OpenedServerPrompt: $ => $.evolve({ serverPrompt: true }),
     CancelledServerPrompt: $ => $.evolve({ serverPrompt: false }),
@@ -413,68 +518,26 @@ export const App = Html.component({
       return $.evolve({
         serverPrompt: false,
         authStatus: 'checking',
-        modelsStatus: 'idle',
-        modelsError: null,
-        needsSetup: false,
-        chatUnread: 0,
-        inboxUnread: 0,
-        lastSeenNotifId: null,
+        sessionEpoch: $.model.sessionEpoch + 1,
       }).run(DisconnectAppApi.make().pipe(Command.asNoop), CheckAppSession.make())
     },
-    DesktopNavigateRequested: ($, { url }) =>
-      $.run(NavigateDesktopUrlCommand.make({ url }).pipe(Command.asNoop)),
+    DesktopNavigateRequested: ($, { url }) => $.run(NavigateUrl.make({ url }).pipe(Command.asNoop)),
     SessionChecked: ($, { authenticated }) => {
       if (!authenticated) {
-        const next = $.evolve({ authStatus: 'unauthenticated', modelsStatus: 'idle' })
+        const next = $.evolve({
+          authStatus: 'unauthenticated',
+          sessionEpoch: $.model.sessionEpoch + 1,
+        })
         return $.model.route._tag === 'Login'
           ? next
           : next.run(AppNavigation.Login.replace().pipe(Command.asNoop))
       }
       if ($.model.route._tag === 'Login') {
-        return $.evolve({ authStatus: 'authenticated', modelsStatus: 'loading' }).run(
+        return $.evolve({ authStatus: 'authenticated' }).run(
           AppNavigation.Chat.replace().pipe(Command.asNoop),
-          FetchMainModelStatus.make(),
-          FetchUnreadSummary.make(),
-        )
-      }
-      if ($.model.modelsStatus === 'idle') {
-        return $.evolve({ authStatus: 'authenticated', modelsStatus: 'loading' }).run(
-          FetchMainModelStatus.make(),
-          FetchUnreadSummary.make(),
         )
       }
       return $.evolve({ authStatus: 'authenticated' })
-    },
-    ModelsLoaded: ($, { hasMain }) =>
-      $.evolve({
-        modelsStatus: 'ready',
-        modelsError: null,
-        needsSetup: $.model.modelsStatus === 'ready' ? $.model.needsSetup : !hasMain,
-      }),
-    ModelsFailed: ($, { error }) =>
-      $.model.modelsStatus === 'ready'
-        ? $.model
-        : $.evolve({ modelsStatus: 'error', modelsError: error }),
-    RefreshModels: $ => $.run(FetchMainModelStatus.make()),
-    FinishedSetup: $ => $.evolve({ needsSetup: false }),
-    RefreshUnread: $ => $.run(FetchUnreadSummary.make()),
-    UnreadLoaded: ($, { summary }) => {
-      const total = summary.mainUnread + summary.inboxUnread
-      const latest = summary.latest
-      const latestId = latest?.id ?? 0
-      const prevSeen = $.model.lastSeenNotifId
-      const shouldNotify = prevSeen !== null && latest !== null && latestId > prevSeen
-      const next = $.evolve({
-        chatUnread: summary.mainUnread,
-        inboxUnread: summary.inboxUnread,
-        lastSeenNotifId: prevSeen === null ? latestId : Math.max(prevSeen, latestId),
-      })
-      return shouldNotify && latest !== null
-        ? next.run(
-            SyncTabBadgeCommand.make({ count: total }).pipe(Command.asNoop),
-            MaybeNotifyBrowserCommand.make({ latest }).pipe(Command.asNoop),
-          )
-        : next.run(SyncTabBadgeCommand.make({ count: total }).pipe(Command.asNoop))
     },
   },
   view: (h, model) => {
@@ -506,8 +569,39 @@ function renderServerConnect(h: Html.H<typeof AppMessage.Type>) {
   })
 }
 
-function renderAppShell(
+function renderRootContent(
   h: Html.H<typeof AppMessage.Type>,
+  model: {
+    readonly route: AppRoute
+    readonly serverPrompt: boolean
+    readonly authStatus: 'checking' | 'authenticated' | 'unauthenticated'
+    readonly sessionEpoch: number
+  },
+) {
+  if (model.serverPrompt) return renderServerConnect(h)
+
+  if (model.route._tag === 'Login' || model.authStatus === 'unauthenticated') {
+    return SignInScreen(h, {
+      key: 'signin',
+      onEmit: {
+        Authenticated: () => AppMessage.Authenticated(),
+        RequestedSwitchServer: () => AppMessage.OpenedServerPrompt(),
+      },
+    })
+  }
+
+  if (model.authStatus === 'checking') {
+    return null
+  }
+
+  return AuthenticatedWorkspace(h, {
+    key: `session-${model.sessionEpoch}`,
+    props: { route: model.route },
+  })
+}
+
+function renderAppShell(
+  h: Html.H<typeof WorkspaceMessage.Type>,
   route: AppRoute,
   chatUnread: number,
   inboxUnread: number,
@@ -525,51 +619,7 @@ function renderAppShell(
     )
 }
 
-function renderRootContent(
-  h: Html.H<typeof AppMessage.Type>,
-  model: {
-    readonly route: AppRoute
-    readonly serverPrompt: boolean
-    readonly authStatus: 'checking' | 'authenticated' | 'unauthenticated'
-    readonly modelsStatus: 'idle' | 'loading' | 'ready' | 'error'
-    readonly modelsError: string | null
-    readonly needsSetup: boolean
-    readonly chatUnread: number
-    readonly inboxUnread: number
-  },
-) {
-  if (model.serverPrompt) return renderServerConnect(h)
-
-  if (model.route._tag === 'Login' || model.authStatus === 'unauthenticated') {
-    return SignInScreen(h, {
-      key: 'signin',
-      onEmit: {
-        Authenticated: () => AppMessage.Authenticated(),
-        RequestedSwitchServer: () => AppMessage.OpenedServerPrompt(),
-      },
-    })
-  }
-
-  if (
-    model.authStatus === 'checking' ||
-    model.modelsStatus === 'idle' ||
-    model.modelsStatus === 'loading'
-  ) {
-    return h.div.class('m-auto text-muted-foreground').children('Connecting…')
-  }
-
-  if (model.modelsStatus === 'error') {
-    return h.div
-      .class('m-auto')
-      .children(PageError(h, model.modelsError ?? 'Failed to connect', AppMessage.RefreshModels()))
-  }
-
-  if (model.needsSetup) return renderNeedsSetup(h)
-
-  return renderAppShell(h, model.route, model.chatUnread, model.inboxUnread)
-}
-
-function renderNeedsSetup(h: Html.H<typeof AppMessage.Type>) {
+function renderNeedsSetup(h: Html.H<typeof WorkspaceMessage.Type>) {
   return h.main.class('relative size-full bg-shelf').children(
     h.div
       .class('absolute top-3 right-3')
@@ -594,7 +644,7 @@ function renderNeedsSetup(h: Html.H<typeof AppMessage.Type>) {
               ModelsPage(h, {
                 key: 'first-run-models',
                 props: { setupMode: true },
-                onEmit: { FinishedSetup: () => AppMessage.FinishedSetup() },
+                onEmit: { FinishedSetup: () => WorkspaceMessage.FinishedSetup() },
               }),
             ),
         ),
@@ -607,7 +657,7 @@ function parsePositiveInt(raw: string): number | undefined {
   return Number.isInteger(n) && n > 0 ? n : undefined
 }
 
-function renderRouteView(h: Html.H<typeof AppMessage.Type>, route: AppRoute) {
+function renderRouteView(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRoute) {
   if (route._tag === 'Chat') {
     return WebChatPage(h, { key: 'webchat', props: {} })
   }
@@ -643,7 +693,7 @@ function renderRouteView(h: Html.H<typeof AppMessage.Type>, route: AppRoute) {
 }
 
 function renderIconRail(
-  h: Html.H<typeof AppMessage.Type>,
+  h: Html.H<typeof WorkspaceMessage.Type>,
   route: AppRoute,
   chatUnread: number,
   inboxUnread: number,
@@ -716,7 +766,7 @@ function renderIconRail(
 }
 
 function renderBottomNav(
-  h: Html.H<typeof AppMessage.Type>,
+  h: Html.H<typeof WorkspaceMessage.Type>,
   route: AppRoute,
   chatUnread: number,
   inboxUnread: number,

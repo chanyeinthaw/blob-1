@@ -1,0 +1,390 @@
+import { Api, ApiError } from '@blob-1/client/api'
+import { serverUrl } from '@blob-1/client/serverUrl'
+import { requests, type RequestPayload, type RequestType } from '@blob-1/contracts'
+import { Effect, Layer, Schema, Stream } from 'effect'
+import { KeyValueStore } from 'effect/persistence'
+import { AsyncResult, Reactivity } from 'effect/reactivity'
+import { Command, Query, QueryPersistence } from 'effect/ui'
+
+import { formatApiError, type DisplayableError } from './runtime'
+
+const STALE_TIME = '10 seconds'
+const IDLE_TTL = '10 minutes'
+const PERSIST_VERSION = '1'
+
+const encodeStringArrayJson = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)))
+
+export function queryErrorMessage<A, E extends DisplayableError>(
+  result: AsyncResult.AsyncResult<A, E>,
+  fallback: string,
+): string {
+  const err = AsyncResult.error(result)
+  return err._tag === 'Some' ? formatApiError(err.value) : fallback
+}
+
+const apiLayerFor = <K extends RequestType>(type: K) =>
+  Effect.gen(function* () {
+    const api = yield* Api
+    return (args: RequestPayload<K>) => api.request(type, args)
+  })
+
+export const queryPersistPrefix = (): string => `blob1:q:${serverUrl('')}`
+
+export const clearPersistedQueries: Effect.Effect<void, never, KeyValueStore.KeyValueStore> =
+  Effect.gen(function* () {
+    const kvs = yield* KeyValueStore.KeyValueStore
+    const start = `${encodeStringArrayJson([queryPersistPrefix()]).slice(0, -1)},`
+    yield* kvs.clearPrefix(start).pipe(Effect.ignore)
+  })
+
+export class ChatHistoryQuery extends Query.Service<ChatHistoryQuery>()('blob1/chat.history', {
+  args: requests['chat.history'].request,
+  success: requests['chat.history'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['chat', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('chat.history'))
+}
+
+export class ChatThreadQuery extends Query.Service<ChatThreadQuery>()('blob1/chat.thread', {
+  args: requests['chat.thread'].request,
+  success: requests['chat.thread'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['chat', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('chat.thread'))
+}
+
+export class ChatUnreadQuery extends Query.Service<ChatUnreadQuery>()('blob1/chat.unread', {
+  args: requests['chat.unread'].request,
+  success: requests['chat.unread'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['chat', 'inbox', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('chat.unread'))
+}
+
+export class InboxListQuery extends Query.Service<InboxListQuery>()('blob1/inbox.list', {
+  args: requests['inbox.list'].request,
+  success: requests['inbox.list'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['inbox', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('inbox.list'))
+}
+
+export class InboxItemQuery extends Query.Service<InboxItemQuery>()('blob1/inbox.get', {
+  args: requests['inbox.get'].request,
+  success: requests['inbox.get'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['inbox', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('inbox.get'))
+}
+
+export class SchedulesQuery extends Query.Service<SchedulesQuery>()('blob1/schedules.get', {
+  args: requests['schedules.get'].request,
+  success: requests['schedules.get'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['schedule', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('schedules.get'))
+}
+
+export class ScheduleOccurrencesQuery extends Query.Service<ScheduleOccurrencesQuery>()(
+  'blob1/schedules.occurrences',
+  {
+    args: requests['schedules.occurrences'].request,
+    success: requests['schedules.occurrences'].reply,
+    error: ApiError,
+    staleTime: STALE_TIME,
+    idleTimeToLive: IDLE_TTL,
+    reactivityKeys: () => ['schedule', 'resync'],
+  },
+) {
+  static readonly layer = this.toLayer(apiLayerFor('schedules.occurrences'))
+}
+
+export class GeneralQuery extends Query.Service<GeneralQuery>()('blob1/general.get', {
+  args: requests['general.get'].request,
+  success: requests['general.get'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['general', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('general.get'))
+}
+
+export class PushStatusQuery extends Query.Service<PushStatusQuery>()('blob1/push.status', {
+  args: requests['push.status'].request,
+  success: requests['push.status'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['push', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('push.status'))
+}
+
+export class UsageQuery extends Query.Service<UsageQuery>()('blob1/usage.get', {
+  args: requests['usage.get'].request,
+  success: requests['usage.get'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['usage', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('usage.get'))
+}
+
+export class ModelsQuery extends Query.Service<ModelsQuery>()('blob1/models.get', {
+  args: requests['models.get'].request,
+  success: requests['models.get'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['models', 'providers', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('models.get'))
+}
+
+export class ProvidersQuery extends Query.Service<ProvidersQuery>()('blob1/providers.list', {
+  args: requests['providers.list'].request,
+  success: requests['providers.list'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['models', 'providers', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('providers.list'))
+}
+
+export class SkillsQuery extends Query.Service<SkillsQuery>()('blob1/skills.list', {
+  args: requests['skills.list'].request,
+  success: requests['skills.list'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['skills', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('skills.list'))
+}
+
+export class SkillDetailQuery extends Query.Service<SkillDetailQuery>()('blob1/skills.read', {
+  args: requests['skills.read'].request,
+  success: requests['skills.read'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['skills', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('skills.read'))
+}
+
+export class SecretsQuery extends Query.Service<SecretsQuery>()('blob1/secrets.list', {
+  args: requests['secrets.list'].request,
+  success: requests['secrets.list'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['secrets', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('secrets.list'))
+}
+
+export class McpQuery extends Query.Service<McpQuery>()('blob1/mcp.list', {
+  args: requests['mcp.list'].request,
+  success: requests['mcp.list'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['mcp', 'resync'],
+  refetchInterval: result =>
+    AsyncResult.isSuccess(result) &&
+    result.value.servers.some(s => s.enabled && (s.status === 'connecting' || s.status === 'idle'))
+      ? '1500 millis'
+      : undefined,
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('mcp.list'))
+}
+
+export class BackupsQuery extends Query.Service<BackupsQuery>()('blob1/backups.get', {
+  args: requests['backups.get'].request,
+  success: requests['backups.get'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['backups', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('backups.get'))
+}
+
+export class BackupRemoteListQuery extends Query.Service<BackupRemoteListQuery>()(
+  'blob1/backups.list',
+  {
+    args: requests['backups.list'].request,
+    success: requests['backups.list'].reply,
+    error: ApiError,
+    staleTime: '30 seconds',
+    idleTimeToLive: IDLE_TTL,
+    reactivityKeys: () => ['backups', 'resync'],
+  },
+) {
+  static readonly layer = this.toLayer(apiLayerFor('backups.list'))
+}
+
+export class ExtensionsQuery extends Query.Service<ExtensionsQuery>()('blob1/extensions.list', {
+  args: requests['extensions.list'].request,
+  success: requests['extensions.list'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['extensions', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('extensions.list'))
+}
+
+export class ExtensionLogsQuery extends Query.Service<ExtensionLogsQuery>()(
+  'blob1/extensions.logs',
+  {
+    args: requests['extensions.logs'].request,
+    success: requests['extensions.logs'].reply,
+    error: ApiError,
+    staleTime: '5 seconds',
+    idleTimeToLive: '2 minutes',
+    reactivityKeys: () => ['extensions', 'resync'],
+  },
+) {
+  static readonly layer = this.toLayer(apiLayerFor('extensions.logs'))
+}
+
+export class MiniAppPageQuery extends Query.Service<MiniAppPageQuery>()('blob1/extensions.page', {
+  args: requests['extensions.page'].request,
+  success: requests['extensions.page'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: ({ id }) => ['extensions', `mini-app:${id}`, 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('extensions.page'))
+}
+
+export const AllQueryFetchersLayer = Layer.mergeAll(
+  ChatHistoryQuery.layer,
+  ChatThreadQuery.layer,
+  ChatUnreadQuery.layer,
+  InboxListQuery.layer,
+  InboxItemQuery.layer,
+  SchedulesQuery.layer,
+  ScheduleOccurrencesQuery.layer,
+  GeneralQuery.layer,
+  PushStatusQuery.layer,
+  UsageQuery.layer,
+  ModelsQuery.layer,
+  ProvidersQuery.layer,
+  SkillsQuery.layer,
+  SkillDetailQuery.layer,
+  SecretsQuery.layer,
+  McpQuery.layer,
+  BackupsQuery.layer,
+  BackupRemoteListQuery.layer,
+  ExtensionsQuery.layer,
+  ExtensionLogsQuery.layer,
+  MiniAppPageQuery.layer,
+)
+
+const wsReactivityBridgeLayer = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const api = yield* Api
+    const reactivity = yield* Reactivity.Reactivity
+    yield* api.changes.pipe(
+      Stream.runForEach(change =>
+        reactivity.invalidate([change.type === 'resync' ? 'resync' : change.topic]),
+      ),
+      Effect.forkScoped,
+    )
+  }),
+)
+
+const queryPersistenceLayer = Layer.suspend(() =>
+  QueryPersistence.layerKvs({
+    prefix: queryPersistPrefix(),
+    maxAge: '1 day',
+    version: PERSIST_VERSION,
+  }),
+)
+
+export class InvalidateQueries extends Command.Service<InvalidateQueries>()('queries/Invalidate', {
+  args: { keys: Schema.Array(Schema.String) },
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const reactivity = yield* Reactivity.Reactivity
+      return ({ keys }) => reactivity.invalidate(keys)
+    }),
+  )
+}
+
+const queryAndBridgeLayer = Layer.mergeAll(
+  Query.layer({ idleTimeToLive: IDLE_TTL }).pipe(Layer.provide(queryPersistenceLayer)),
+  wsReactivityBridgeLayer,
+  InvalidateQueries.layer,
+).pipe(Layer.provideMerge(Reactivity.layer))
+
+export const AuthenticatedQueryLayer = Layer.mergeAll(queryAndBridgeLayer, AllQueryFetchersLayer)
+
+export const prefetchAllQueries = Effect.all(
+  [
+    ChatHistoryQuery.prefetch({ limit: 60 }),
+    ChatUnreadQuery.prefetch({}),
+    InboxListQuery.prefetch({ limit: 50 }),
+    SchedulesQuery.prefetch({}),
+    GeneralQuery.prefetch({}),
+    PushStatusQuery.prefetch({}),
+    UsageQuery.prefetch({ days: 7 }),
+    ModelsQuery.prefetch({}),
+    ProvidersQuery.prefetch({}),
+    SkillsQuery.prefetch({}),
+    SecretsQuery.prefetch({}),
+    McpQuery.prefetch({}),
+    BackupsQuery.prefetch({}),
+    ExtensionsQuery.prefetch({}),
+    ExtensionsQuery.get({ icons: true }).pipe(
+      Effect.flatMap(({ extensions }) =>
+        Effect.forEach(
+          extensions.filter(e => e.app !== undefined && e.enabled),
+          ext => MiniAppPageQuery.prefetch({ id: ext.id }),
+          { concurrency: 'unbounded', discard: true },
+        ),
+      ),
+      Effect.ignore,
+    ),
+  ],
+  { concurrency: 'unbounded', discard: true },
+)

@@ -30,7 +30,7 @@ export function Page<M, R = never>(
     readonly hideHeader?: boolean | undefined
     readonly actions?: View.Content<M, R> | undefined
   },
-  children: View.Content<M, R>,
+  children?: View.Content<M, R> | undefined,
 ) {
   const width = options.width ?? 'form'
   const hasActions = options.actions !== undefined
@@ -68,7 +68,7 @@ export function Page<M, R = never>(
         .children(
           h.div
             .class(cn('mx-auto flex w-full flex-col md:flex-1', columnClassName[width]))
-            .children(children),
+            .children(children ?? null),
         ),
     )
 }

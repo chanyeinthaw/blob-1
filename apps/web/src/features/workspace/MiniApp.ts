@@ -3,11 +3,13 @@ import { MiniAppCall } from '@blob-1/contracts'
 import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?inline'
 import mono from '@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?inline'
 import { Effect, Schema, Stream } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, Component, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { PageError } from '~/components/layout/Page'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import { InvalidateQueries, MiniAppPageQuery } from '~/lib/queries'
+import { formatApiError } from '~/lib/runtime'
 import theme from '~/theme.css?raw'
 
 import kit from './miniAppKit.css?raw'
@@ -135,30 +137,8 @@ const AttachMiniAppFrame = Mount.make(
 )
 
 const MiniAppMessage = UiSchema.TaggedEnum({
-  Loaded: { html: Schema.String },
-  Failed: { error: Schema.String },
   ReloadRequested: {},
-  IdChanged: { id: Schema.String },
 })
-
-export class FetchMiniAppPage extends Command.Service<FetchMiniAppPage>()('miniapp/FetchPage', {
-  args: { id: Schema.String },
-  success: MiniAppMessage,
-  mode: 'switch',
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return ({ id }) =>
-        api.request('extensions.page', { id }).pipe(
-          Effect.match({
-            onSuccess: ({ html }) => MiniAppMessage.Loaded({ html }),
-            onFailure: err => MiniAppMessage.Failed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
 
 export const MiniApp = Html.component({
   name: 'MiniApp',
@@ -166,43 +146,30 @@ export const MiniApp = Html.component({
     id: Schema.String,
     title: Schema.String,
   }),
-  model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    html: Schema.NullOr(Schema.String),
-    error: Schema.NullOr(Schema.String),
-  }),
+  model: Schema.Null,
   message: MiniAppMessage,
-}).make({
-  init: $ =>
-    $.set({ status: 'loading', html: null, error: null }).run(
-      FetchMiniAppPage.make({ id: $.props.id }),
-    ),
-  onPropsChange: (next, prev) =>
-    prev.id !== next.id ? MiniAppMessage.IdChanged({ id: next.id }) : undefined,
-  subscriptions: $ => [
-    changeSubscription('mini-app:' + $.props.id, MiniAppMessage.ReloadRequested()),
-  ],
-  update: {
-    Loaded: (_, { html }) => ({ status: 'ready', html, error: null }),
-    Failed: (_, { error }) => ({ status: 'error', html: null, error }),
-    ReloadRequested: $ => $.run(FetchMiniAppPage.make({ id: $.props.id })),
-    IdChanged: ($, { id }) =>
-      $.set({ status: 'loading', html: null, error: null }).run(FetchMiniAppPage.make({ id })),
+  queries: {
+    page: {
+      query: MiniAppPageQuery,
+      args: ({ props }) => ({ id: props.id }),
+    },
   },
-  view: (h, model) => {
-    if (model.status === 'loading') {
-      return h.p.class('p-5 text-muted-foreground').children('Loading…')
+}).make({
+  init: () => null,
+  update: {
+    ReloadRequested: $ =>
+      $.run(InvalidateQueries.make({ keys: ['mini-app:' + $.props.id] }).pipe(Command.asNoop)),
+  },
+  view: h => {
+    const page = h.queries.page
+    if (AsyncResult.isInitial(page)) {
+      return h.div.class('flex min-h-0 flex-1')
     }
-    if (model.status === 'error' || model.html === null) {
-      return h.div
-        .class('p-5')
-        .children(
-          PageError(
-            h,
-            model.error ?? 'Failed to load extension UI',
-            MiniAppMessage.ReloadRequested(),
-          ),
-        )
+    if (AsyncResult.isFailure(page)) {
+      const error = AsyncResult.error(page)
+      const message =
+        error._tag === 'Some' ? formatApiError(error.value) : 'Failed to load extension UI'
+      return h.div.class('p-5').children(PageError(h, message, MiniAppMessage.ReloadRequested()))
     }
     return h.iframe
       .attrs({
@@ -211,6 +178,6 @@ export const MiniApp = Html.component({
         referrerpolicy: 'no-referrer',
       })
       .class('mini-app min-h-0 w-full flex-1 transform-gpu border-0')
-      .onMount(AttachMiniAppFrame({ id: h.props.id, html: model.html }))
+      .onMount(AttachMiniAppFrame({ id: h.props.id, html: page.value.html }))
   },
 })

@@ -1,6 +1,7 @@
 import { Api } from '@blob-1/client/api'
 import { InboxItem, InboxPage as InboxPagePayload } from '@blob-1/contracts'
-import { Duration, Effect, Schema } from 'effect'
+import { Effect, Schema } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, Component, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
@@ -16,7 +17,7 @@ import {
   SearchIcon,
   XIcon,
 } from '~/components/icons'
-import { EmptyLine, PageError, focusRingClassName } from '~/components/layout/Page'
+import { PageError, focusRingClassName } from '~/components/layout/Page'
 import { MarkdownView } from '~/components/ui/Markdown'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass } from '~/components/ui/styles'
@@ -24,7 +25,14 @@ import { ChatImageGallery } from '~/features/webchat/ChatImages'
 import { AttachComposerInput, type ComposerInputEvent } from '~/features/webchat/chatMounts'
 import { SecretRequestForm } from '~/features/webchat/SecretRequestForm'
 import { ThreadPane } from '~/features/webchat/ThreadPane'
-import { changeSubscription, formatApiError } from '~/lib/runtime'
+import {
+  ChatUnreadQuery,
+  InboxItemQuery,
+  InboxListQuery,
+  InvalidateQueries,
+  queryErrorMessage,
+} from '~/lib/queries'
+import { formatApiError, type DisplayableError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 import { AppNavigation, AppRoute } from '~/routes'
 
@@ -104,51 +112,27 @@ function emptyLabelFor(filter: InboxFilter, showArchive: boolean, searching: boo
 }
 
 const InboxMessage = UiSchema.TaggedEnum({
-  LoadedOpen: { page: InboxPagePayload },
-  LoadOpenFailed: { error: Schema.String },
+  OpenSettled: {},
+  ArchiveSettled: {},
   LoadedOlder: { page: InboxPagePayload },
   LoadOlderFailed: {},
-  LoadedArchive: { page: InboxPagePayload },
-  ArchiveFailed: {},
-  LoadedSearch: { query: Schema.String, page: InboxPagePayload },
-  SearchFailed: {},
-  LoadedRemoteItem: { id: Schema.Int, item: Schema.NullOr(InboxItem) },
-  RemoteItemFailed: { id: Schema.Int, error: Schema.String },
   RefreshRequested: {},
   ChangedFilter: { filter: InboxFilter },
   ToggledArchive: {},
   UpdatedQuery: { value: Schema.String },
-  DebouncedQuery: { query: Schema.String },
   ClickedLoadOlder: {},
   MarkedDone: { id: Schema.Int },
   ReopenedItem: { id: Schema.Int },
   ClickedMarkAllDone: {},
   UpdatedFollowUp: { value: Schema.String },
   SubmittedFollowUp: {},
-  FollowUpSent: { quoteId: Schema.Int, page: InboxPagePayload },
+  FollowUpSent: { quoteId: Schema.Int },
   FollowUpFailed: { error: Schema.String },
   ClosedDetail: {},
   OpenedThreadInChat: { id: Schema.Int },
   RetryRemote: { id: Schema.Int },
-  SelectedIdChanged: { id: Schema.NullOr(Schema.Int) },
+  SelectedIdChanged: {},
 })
-
-export class FetchInboxOpen extends Command.Service<FetchInboxOpen>()('inbox/FetchOpen', {
-  success: InboxMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('inbox.list', { limit: 50 }).pipe(
-          Effect.match({
-            onSuccess: page => InboxMessage.LoadedOpen({ page }),
-            onFailure: err => InboxMessage.LoadOpenFailed({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
 
 export class FetchInboxOlder extends Command.Service<FetchInboxOlder>()('inbox/FetchOlder', {
   args: { before: Schema.Int },
@@ -168,63 +152,9 @@ export class FetchInboxOlder extends Command.Service<FetchInboxOlder>()('inbox/F
   )
 }
 
-export class FetchInboxArchive extends Command.Service<FetchInboxArchive>()('inbox/FetchArchive', {
-  success: InboxMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return () =>
-        api.request('inbox.list', { limit: 100, status: 'done' }).pipe(
-          Effect.match({
-            onSuccess: page => InboxMessage.LoadedArchive({ page }),
-            onFailure: () => InboxMessage.ArchiveFailed(),
-          }),
-        )
-    }),
-  )
-}
-
-export class SearchInbox extends Command.Service<SearchInbox>()('inbox/Search', {
-  args: { query: Schema.String },
-  success: InboxMessage,
-  mode: 'switch',
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return ({ query }) =>
-        api.request('inbox.list', { limit: 100, status: 'all', query }).pipe(
-          Effect.match({
-            onSuccess: page => InboxMessage.LoadedSearch({ query, page }),
-            onFailure: () => InboxMessage.SearchFailed(),
-          }),
-        )
-    }),
-  )
-}
-
-export class FetchInboxItem extends Command.Service<FetchInboxItem>()('inbox/FetchItem', {
-  args: { id: Schema.Int },
-  success: InboxMessage,
-  mode: 'switch',
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return ({ id }) =>
-        api.request('inbox.get', { id }).pipe(
-          Effect.match({
-            onSuccess: ({ item }) => InboxMessage.LoadedRemoteItem({ id, item }),
-            onFailure: err => InboxMessage.RemoteItemFailed({ id, error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
-
 export class MarkInboxRead extends Command.Service<MarkInboxRead>()('inbox/MarkRead', {
   args: { id: Schema.Int },
+  invalidates: () => [InboxListQuery, InboxItemQuery, ChatUnreadQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -234,7 +164,9 @@ export class MarkInboxRead extends Command.Service<MarkInboxRead>()('inbox/MarkR
   )
 }
 
-export class MarkAllInboxRead extends Command.Service<MarkAllInboxRead>()('inbox/MarkAllRead', {}) {
+export class MarkAllInboxRead extends Command.Service<MarkAllInboxRead>()('inbox/MarkAllRead', {
+  invalidates: () => [InboxListQuery, InboxItemQuery, ChatUnreadQuery],
+}) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
@@ -245,6 +177,7 @@ export class MarkAllInboxRead extends Command.Service<MarkAllInboxRead>()('inbox
 
 export class ReopenInboxItem extends Command.Service<ReopenInboxItem>()('inbox/Reopen', {
   args: { id: Schema.Int },
+  invalidates: () => [InboxListQuery, InboxItemQuery, ChatUnreadQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -257,30 +190,46 @@ export class ReopenInboxItem extends Command.Service<ReopenInboxItem>()('inbox/R
 export class SendInboxFollowUp extends Command.Service<SendInboxFollowUp>()('inbox/SendFollowUp', {
   args: { quoteId: Schema.Int, text: Schema.String },
   success: InboxMessage,
+  invalidates: () => [InboxListQuery, InboxItemQuery, ChatUnreadQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
       return ({ quoteId, text }) =>
-        Effect.gen(function* () {
-          yield* api.request('chat.send', { text, quoteId })
-          const page = yield* api.request('inbox.list', { limit: 50 })
-          return InboxMessage.FollowUpSent({ quoteId, page })
-        }).pipe(
-          Effect.catch(err =>
-            Effect.succeed(InboxMessage.FollowUpFailed({ error: formatApiError(err) })),
-          ),
+        api.request('chat.send', { text, quoteId }).pipe(
+          Effect.match({
+            onSuccess: () => InboxMessage.FollowUpSent({ quoteId }),
+            onFailure: err => InboxMessage.FollowUpFailed({ error: formatApiError(err) }),
+          }),
         )
     }),
   )
 }
 
-const DebounceSearch = Command.make(
-  'inbox/DebounceSearch',
-  { args: { query: Schema.String }, mode: 'switch' },
-  ({ query }) =>
-    Effect.sleep(Duration.millis(200)).pipe(Effect.as(InboxMessage.DebouncedQuery({ query }))),
-)
+interface OptimisticOpenItems {
+  readonly items: ReadonlyArray<InboxItem>
+  readonly hasMore: boolean
+}
+
+function applyOptimisticOpen(
+  openPage: InboxPagePayload,
+  olderItems: ReadonlyArray<InboxItem>,
+  olderHasMore: boolean | null,
+  doneIds: ReadonlyArray<number>,
+  allDone: boolean,
+): OptimisticOpenItems {
+  if (allDone) return { items: [], hasMore: false }
+  const merged =
+    olderItems.length > 0
+      ? mergeLatest(olderItems, openPage)
+      : { items: openPage.items, hasMore: openPage.hasMore }
+  const items =
+    doneIds.length > 0 ? merged.items.filter(i => !doneIds.includes(i.id)) : merged.items
+  return {
+    items,
+    hasMore: olderHasMore !== null ? olderHasMore : merged.hasMore,
+  }
+}
 
 export const InboxPage = Html.component({
   name: 'InboxPage',
@@ -288,205 +237,128 @@ export const InboxPage = Html.component({
     selectedId: Schema.optional(Schema.Int),
   }),
   model: Schema.Struct({
-    status: Schema.Literals(['loading', 'ready', 'error']),
-    loadError: Schema.NullOr(Schema.String),
-    openItems: Schema.Array(InboxItem),
-    hasMore: Schema.Boolean,
+    olderItems: Schema.Array(InboxItem),
+    olderHasMore: Schema.NullOr(Schema.Boolean),
     loadingOlder: Schema.Boolean,
-    unreadCount: Schema.Int,
-    archiveItems: Schema.Array(InboxItem),
-    archiveLoaded: Schema.Boolean,
-    archiveLoading: Schema.Boolean,
+    optimisticDoneIds: Schema.Array(Schema.Int),
+    optimisticAllDone: Schema.Boolean,
+    optimisticReopenedIds: Schema.Array(Schema.Int),
     searchQuery: Schema.String,
-    activeSearchQuery: Schema.String,
-    searchItems: Schema.Array(InboxItem),
-    searchLoading: Schema.Boolean,
     filter: InboxFilter,
     showArchive: Schema.Boolean,
-    remoteId: Schema.NullOr(Schema.Int),
-    remoteStatus: Schema.Literals(['idle', 'loading', 'ready', 'error']),
-    remoteItem: Schema.NullOr(InboxItem),
-    remoteError: Schema.NullOr(Schema.String),
     followUpText: Schema.String,
     followUpSending: Schema.Boolean,
     followUpError: Schema.NullOr(Schema.String),
     lastRepliedId: Schema.NullOr(Schema.Int),
   }),
   message: InboxMessage,
-}).make({
-  init: $ => {
-    const base = $.set({
-      status: 'loading',
-      loadError: null,
-      openItems: [],
-      hasMore: false,
-      loadingOlder: false,
-      unreadCount: 0,
-      archiveItems: [],
-      archiveLoaded: false,
-      archiveLoading: false,
-      searchQuery: '',
-      activeSearchQuery: '',
-      searchItems: [],
-      searchLoading: false,
-      filter: 'all',
-      showArchive: false,
-      remoteId: $.props.selectedId ?? null,
-      remoteStatus: $.props.selectedId !== undefined ? 'loading' : 'idle',
-      remoteItem: null,
-      remoteError: null,
-      followUpText: '',
-      followUpSending: false,
-      followUpError: null,
-      lastRepliedId: null,
-    })
-    return $.props.selectedId !== undefined
-      ? base.run(FetchInboxOpen.make(), FetchInboxItem.make({ id: $.props.selectedId }))
-      : base.run(FetchInboxOpen.make())
+  queries: {
+    open: {
+      query: InboxListQuery,
+      args: () => ({ limit: 50 }),
+      onChange: result =>
+        AsyncResult.isSuccess(result) && !result.waiting ? InboxMessage.OpenSettled() : undefined,
+    },
+    archive: {
+      query: InboxListQuery,
+      args: ({ model }) =>
+        model.showArchive ? { limit: 100, status: 'done' as const } : undefined,
+      onChange: result =>
+        AsyncResult.isSuccess(result) && !result.waiting
+          ? InboxMessage.ArchiveSettled()
+          : undefined,
+    },
+    search: {
+      query: InboxListQuery,
+      args: ({ model }) => {
+        const q = model.searchQuery.trim()
+        return q !== '' ? { limit: 100, status: 'all' as const, query: q } : undefined
+      },
+      debounce: '200 millis',
+    },
+    remoteItem: {
+      query: InboxItemQuery,
+      args: ({ props, queries }) => {
+        const id = props.selectedId
+        if (id === undefined) return undefined
+        const inOpen =
+          AsyncResult.isSuccess(queries.open) && queries.open.value.items.some(i => i.id === id)
+        const inArchive =
+          AsyncResult.isSuccess(queries.archive) &&
+          queries.archive.value.items.some(i => i.id === id)
+        const inSearch =
+          AsyncResult.isSuccess(queries.search) && queries.search.value.items.some(i => i.id === id)
+        return inOpen || inArchive || inSearch ? undefined : { id }
+      },
+    },
   },
+}).make({
+  init: () => ({
+    olderItems: [],
+    olderHasMore: null,
+    loadingOlder: false,
+    optimisticDoneIds: [],
+    optimisticAllDone: false,
+    optimisticReopenedIds: [],
+    searchQuery: '',
+    filter: 'all' as const,
+    showArchive: false,
+    followUpText: '',
+    followUpSending: false,
+    followUpError: null,
+    lastRepliedId: null,
+  }),
   onPropsChange: (next, prev) =>
-    prev.selectedId !== next.selectedId
-      ? InboxMessage.SelectedIdChanged({ id: next.selectedId ?? null })
-      : undefined,
-  subscriptions: () => [changeSubscription('inbox', InboxMessage.RefreshRequested())],
+    prev.selectedId !== next.selectedId ? InboxMessage.SelectedIdChanged() : undefined,
   update: {
-    SelectedIdChanged: ($, { id }) => {
-      if (id === null) {
-        return $.evolve({
-          remoteId: null,
-          remoteStatus: 'idle',
-          remoteItem: null,
-          remoteError: null,
-          followUpText: '',
-          followUpError: null,
-        })
-      }
-      const local =
-        $.model.openItems.find(i => i.id === id) ??
-        $.model.archiveItems.find(i => i.id === id) ??
-        $.model.searchItems.find(i => i.id === id) ??
-        null
-      if (local !== null) {
-        return $.evolve({
-          remoteId: id,
-          remoteStatus: 'ready',
-          remoteItem: local,
-          remoteError: null,
-          followUpText: '',
-          followUpError: null,
-        })
-      }
-      return $.evolve({
-        remoteId: id,
-        remoteStatus: 'loading',
-        remoteItem: null,
-        remoteError: null,
-        followUpText: '',
-        followUpError: null,
-      }).run(FetchInboxItem.make({ id }))
-    },
-    LoadedOpen: ($, { page }) => {
-      const merged =
-        $.model.status === 'ready'
-          ? mergeLatest($.model.openItems, page)
-          : { items: page.items, hasMore: page.hasMore }
-      return $.evolve({
-        status: 'ready',
-        loadError: null,
-        openItems: merged.items,
-        hasMore: merged.hasMore,
-        unreadCount: page.unreadCount,
-      })
-    },
-    LoadOpenFailed: ($, { error }) =>
-      $.model.status === 'ready' ? $.model : $.evolve({ status: 'error', loadError: error }),
-    RefreshRequested: $ =>
-      $.run(
-        FetchInboxOpen.make(),
-        ...($.model.showArchive || $.model.archiveLoaded ? [FetchInboxArchive.make()] : []),
-        ...($.model.activeSearchQuery.trim() !== ''
-          ? [SearchInbox.make({ query: $.model.activeSearchQuery.trim() })]
-          : []),
-        ...($.props.selectedId !== undefined
-          ? [FetchInboxItem.make({ id: $.props.selectedId })]
-          : []),
-      ),
+    SelectedIdChanged: $ => $.evolve({ followUpText: '', followUpError: null }),
+    OpenSettled: $ =>
+      $.model.optimisticDoneIds.length > 0 || $.model.optimisticAllDone
+        ? $.evolve({ optimisticDoneIds: [], optimisticAllDone: false })
+        : $.model,
+    ArchiveSettled: $ =>
+      $.model.optimisticReopenedIds.length > 0 ? $.evolve({ optimisticReopenedIds: [] }) : $.model,
+    RefreshRequested: $ => $.run(InvalidateQueries.make({ keys: ['inbox'] }).pipe(Command.asNoop)),
     ClickedLoadOlder: $ => {
-      if ($.model.loadingOlder || !$.model.hasMore || $.model.openItems.length === 0) return $.model
-      const before = $.model.openItems.at(-1)?.id ?? 0
+      if ($.model.loadingOlder || !AsyncResult.isSuccess($.queries.open)) return $.model
+      const { items, hasMore } = applyOptimisticOpen(
+        $.queries.open.value,
+        $.model.olderItems,
+        $.model.olderHasMore,
+        $.model.optimisticDoneIds,
+        $.model.optimisticAllDone,
+      )
+      if (!hasMore || items.length === 0) return $.model
+      const before = items.at(-1)?.id ?? 0
       return $.evolve({ loadingOlder: true }).run(FetchInboxOlder.make({ before }))
     },
     LoadedOlder: ($, { page }) =>
       $.evolve({
         loadingOlder: false,
-        openItems: [...$.model.openItems, ...page.items],
-        hasMore: page.hasMore,
-        unreadCount: page.unreadCount,
+        olderItems: prev => [...prev, ...page.items],
+        olderHasMore: page.hasMore,
       }),
     LoadOlderFailed: $ => $.evolve({ loadingOlder: false }),
-    LoadedArchive: ($, { page }) =>
-      $.evolve({
-        archiveItems: page.items,
-        archiveLoaded: true,
-        archiveLoading: false,
-      }),
-    ArchiveFailed: $ => $.evolve({ archiveLoading: false }),
-    LoadedSearch: ($, { query, page }) =>
-      query === $.model.activeSearchQuery
-        ? $.evolve({ searchItems: page.items, searchLoading: false })
-        : $.model,
-    SearchFailed: $ => $.evolve({ searchLoading: false }),
-    LoadedRemoteItem: ($, { id, item }) =>
-      $.props.selectedId === id
-        ? $.evolve({ remoteId: id, remoteStatus: 'ready', remoteItem: item, remoteError: null })
-        : $.model,
-    RemoteItemFailed: ($, { id, error }) =>
-      $.props.selectedId === id
-        ? $.evolve({ remoteId: id, remoteStatus: 'error', remoteError: error })
-        : $.model,
-    RetryRemote: ($, { id }) =>
-      $.evolve({ remoteStatus: 'loading', remoteError: null }).run(FetchInboxItem.make({ id })),
+    RetryRemote: $ => $.run(InvalidateQueries.make({ keys: ['inbox'] }).pipe(Command.asNoop)),
     ChangedFilter: ($, { filter }) => $.evolve({ filter }),
-    ToggledArchive: $ => {
-      const nextShow = !$.model.showArchive
-      if (nextShow && !$.model.archiveLoaded) {
-        return $.evolve({ showArchive: true, archiveLoading: true }).run(FetchInboxArchive.make())
-      }
-      return $.evolve({ showArchive: nextShow })
-    },
-    UpdatedQuery: ($, { value }) => {
-      const trimmed = value.trim()
-      if (trimmed === '') {
-        return $.evolve({
-          searchQuery: value,
-          activeSearchQuery: '',
-          searchItems: [],
-          searchLoading: false,
-        })
-      }
-      return $.evolve({ searchQuery: value, searchLoading: true }).run(
-        DebounceSearch.make({ query: trimmed }),
-      )
-    },
-    DebouncedQuery: ($, { query }) => {
-      if (query !== $.model.searchQuery.trim()) return $.model
-      return $.evolve({ activeSearchQuery: query, searchLoading: true }).run(
-        SearchInbox.make({ query }),
-      )
-    },
+    ToggledArchive: $ => $.evolve({ showArchive: prev => !prev }),
+    UpdatedQuery: ($, { value }) => $.evolve({ searchQuery: value }),
     MarkedDone: ($, { id }) => {
-      const nextOpen = $.model.openItems.filter(item => item.id !== id)
-      const removed = nextOpen.length !== $.model.openItems.length
+      const currentOpen = AsyncResult.isSuccess($.queries.open)
+        ? applyOptimisticOpen(
+            $.queries.open.value,
+            $.model.olderItems,
+            $.model.olderHasMore,
+            $.model.optimisticDoneIds,
+            $.model.optimisticAllDone,
+          ).items
+        : []
       const next = $.evolve({
-        openItems: nextOpen,
-        unreadCount: removed ? Math.max(0, $.model.unreadCount - 1) : $.model.unreadCount,
-        remoteItem:
-          $.model.remoteItem && $.model.remoteItem.id === id
-            ? { ...$.model.remoteItem, readAt: Math.floor(Date.now() / 1000), archived: true }
-            : $.model.remoteItem,
+        optimisticDoneIds: prev => (prev.includes(id) ? prev : [...prev, id]),
+        optimisticReopenedIds: prev => prev.filter(x => x !== id),
       }).run(MarkInboxRead.make({ id }))
-      if ($.props.selectedId === id && !$.model.showArchive && $.model.activeSearchQuery === '') {
-        const nextId = nextIdAfterDone($.model.openItems, id)
+      if ($.props.selectedId === id && !$.model.showArchive && $.model.searchQuery.trim() === '') {
+        const nextId = nextIdAfterDone(currentOpen, id)
         return next.run(
           (nextId !== null
             ? AppNavigation.InboxItem.replace({ params: { id: String(nextId) } })
@@ -496,21 +368,21 @@ export const InboxPage = Html.component({
       }
       return next
     },
-    ReopenedItem: ($, { id }) => {
-      const nextArchive = $.model.archiveItems.filter(item => item.id !== id)
-      return $.evolve({
-        archiveItems: nextArchive,
-        remoteItem:
-          $.model.remoteItem && $.model.remoteItem.id === id
-            ? { ...$.model.remoteItem, readAt: null, archived: false }
-            : $.model.remoteItem,
-      }).run(ReopenInboxItem.make({ id }), FetchInboxOpen.make())
-    },
+    ReopenedItem: ($, { id }) =>
+      $.evolve({
+        optimisticReopenedIds: prev => (prev.includes(id) ? prev : [...prev, id]),
+        optimisticDoneIds: prev => prev.filter(x => x !== id),
+      }).run(ReopenInboxItem.make({ id })),
     ClickedMarkAllDone: $ => {
-      if ($.model.unreadCount === 0 && $.model.openItems.length === 0) return $.model
-      const next = $.evolve({ openItems: [], hasMore: false, unreadCount: 0 }).run(
-        MarkAllInboxRead.make(),
-      )
+      const openCount = AsyncResult.isSuccess($.queries.open)
+        ? $.queries.open.value.items.length
+        : 0
+      if (openCount === 0 && $.model.olderItems.length === 0) return $.model
+      const next = $.evolve({
+        optimisticAllDone: true,
+        olderItems: [],
+        olderHasMore: false,
+      }).run(MarkAllInboxRead.make())
       if ($.props.selectedId !== undefined) {
         return next.run(AppNavigation.Inbox.replace().pipe(Command.asNoop))
       }
@@ -529,46 +401,147 @@ export const InboxPage = Html.component({
         SendInboxFollowUp.make({ quoteId: id, text }),
       )
     },
-    FollowUpSent: ($, { quoteId, page }) => {
-      const merged = mergeLatest($.model.openItems, page)
-      return $.evolve({
-        openItems: merged.items,
-        hasMore: merged.hasMore,
-        unreadCount: page.unreadCount,
+    FollowUpSent: ($, { quoteId }) =>
+      $.evolve({
         followUpText: '',
         followUpSending: false,
         followUpError: null,
         lastRepliedId: quoteId,
-      })
-    },
+      }),
     FollowUpFailed: ($, { error }) => $.evolve({ followUpSending: false, followUpError: error }),
     ClosedDetail: $ => $.run(AppNavigation.Inbox.push().pipe(Command.asNoop)),
     OpenedThreadInChat: ($, { id }) =>
       $.run(AppNavigation.Thread.push({ params: { threadId: String(id) } }).pipe(Command.asNoop)),
   },
   view: (h, model) => {
-    if (model.status === 'loading') {
-      return h.div.class('m-auto').children(EmptyLine(h, 'Loading…'))
+    const openResult = h.queries.open
+    if (AsyncResult.isInitial(openResult)) {
+      return h.div.class(
+        'linear-canvas flex min-h-0 min-w-0 flex-1 overflow-hidden md:my-2 md:mr-2',
+      )
     }
-    if (model.status === 'error') {
+    if (AsyncResult.isFailure(openResult)) {
       return h.div
         .class('m-auto p-6')
         .children(
-          PageError(h, model.loadError ?? 'Failed to load inbox', InboxMessage.RefreshRequested()),
+          PageError(
+            h,
+            queryErrorMessage(openResult, 'Failed to load inbox'),
+            InboxMessage.RefreshRequested(),
+          ),
         )
     }
 
-    const selectedId = h.props.selectedId
-    const selectedItem = resolveSelectedItem(model, selectedId)
+    const { sidebarModel, detailModel, selectedItem } = buildInboxViewData(
+      openResult.value,
+      h.queries.archive,
+      h.queries.search,
+      h.queries.remoteItem,
+      model,
+      h.props.selectedId,
+    )
 
     return h.div
       .class('linear-canvas flex min-h-0 min-w-0 flex-1 overflow-hidden md:my-2 md:mr-2')
       .children(
-        renderInboxSidebar(h, model, selectedId),
-        renderInboxDetailPane(h, model, selectedId, selectedItem),
+        renderInboxSidebar(h, sidebarModel, h.props.selectedId),
+        renderInboxDetailPane(h, detailModel, h.props.selectedId, selectedItem),
       )
   },
 })
+
+function applyOptimisticItem(
+  item: InboxItem | null,
+  doneIds: ReadonlyArray<number>,
+  reopenedIds: ReadonlyArray<number>,
+): InboxItem | null {
+  if (item === null) return null
+  if (doneIds.includes(item.id)) {
+    return { ...item, readAt: Math.floor(Date.now() / 1000), archived: true }
+  }
+  if (reopenedIds.includes(item.id)) {
+    return { ...item, readAt: null, archived: false }
+  }
+  return item
+}
+
+function buildInboxViewData(
+  openPage: InboxPagePayload,
+  archiveResult: AsyncResult.AsyncResult<InboxPagePayload, DisplayableError>,
+  searchResult: AsyncResult.AsyncResult<InboxPagePayload, DisplayableError>,
+  remoteResult: AsyncResult.AsyncResult<{ readonly item: InboxItem | null }, DisplayableError>,
+  model: {
+    readonly olderItems: ReadonlyArray<InboxItem>
+    readonly olderHasMore: boolean | null
+    readonly loadingOlder: boolean
+    readonly optimisticDoneIds: ReadonlyArray<number>
+    readonly optimisticAllDone: boolean
+    readonly optimisticReopenedIds: ReadonlyArray<number>
+    readonly searchQuery: string
+    readonly filter: InboxFilter
+    readonly showArchive: boolean
+    readonly followUpText: string
+    readonly followUpSending: boolean
+    readonly followUpError: string | null
+    readonly lastRepliedId: number | null
+  },
+  selectedId: number | undefined,
+) {
+  const { items: openItems, hasMore } = applyOptimisticOpen(
+    openPage,
+    model.olderItems,
+    model.olderHasMore,
+    model.optimisticDoneIds,
+    model.optimisticAllDone,
+  )
+  const archiveItems = AsyncResult.isSuccess(archiveResult)
+    ? archiveResult.value.items.filter(i => !model.optimisticReopenedIds.includes(i.id))
+    : []
+  const searchItems = AsyncResult.isSuccess(searchResult) ? searchResult.value.items : []
+  const remoteItem = applyOptimisticItem(
+    AsyncResult.isSuccess(remoteResult) ? remoteResult.value.item : null,
+    model.optimisticDoneIds,
+    model.optimisticReopenedIds,
+  )
+  const selectedItem = resolveSelectedItem(
+    { openItems, archiveItems, searchItems, remoteId: selectedId ?? null, remoteItem },
+    selectedId,
+  )
+  const remoteStatus =
+    selectedId === undefined
+      ? ('idle' as const)
+      : selectedItem !== null || AsyncResult.isSuccess(remoteResult)
+        ? ('ready' as const)
+        : AsyncResult.isFailure(remoteResult)
+          ? ('error' as const)
+          : ('loading' as const)
+
+  return {
+    selectedItem,
+    sidebarModel: {
+      openItems,
+      archiveItems,
+      archiveLoading: model.showArchive && AsyncResult.isWaiting(archiveResult),
+      searchQuery: model.searchQuery,
+      searchItems,
+      searchLoading: model.searchQuery.trim() !== '' && AsyncResult.isWaiting(searchResult),
+      filter: model.filter,
+      showArchive: model.showArchive,
+      hasMore,
+      loadingOlder: model.loadingOlder,
+    },
+    detailModel: {
+      remoteStatus,
+      remoteError: AsyncResult.isFailure(remoteResult)
+        ? queryErrorMessage(remoteResult, 'Failed to load item')
+        : null,
+      followUpText: model.followUpText,
+      followUpSending: model.followUpSending,
+      followUpError: model.followUpError,
+      lastRepliedId: model.lastRepliedId,
+    },
+  }
+}
 
 function resolveSelectedItem(
   model: {
@@ -610,11 +583,7 @@ function renderInboxFeed(
     )
     .children(
       opts.feedLoading && opts.visibleItems.length === 0
-        ? h.div
-            .class(
-              'flex flex-1 flex-col items-center justify-center px-6 py-16 text-[13px] text-muted-foreground',
-            )
-            .children('Loading…')
+        ? null
         : opts.visibleItems.length === 0
           ? h.div
               .class(
@@ -894,7 +863,7 @@ function renderInboxDetailPane(
         ),
       )
   } else if (model.remoteStatus === 'loading') {
-    body = h.div.class('m-auto').children(EmptyLine(h, 'Loading…'))
+    body = null
   } else {
     body = h.div
       .class('m-auto px-6 text-sm text-muted-foreground')

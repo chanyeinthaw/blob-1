@@ -3,6 +3,8 @@ import { mockTransport } from '@blob-1/client/mock'
 import { sessionLive, sessionMock } from '@blob-1/client/session'
 import { wsTransport } from '@blob-1/client/ws'
 import { Effect, Layer, Predicate, Stream } from 'effect'
+import { FetchHttpClient } from 'effect/http'
+import { KeyValueStore } from 'effect/persistence'
 import { Subscription } from 'effect/ui'
 
 const isMock = import.meta.env.VITE_MOCK === '1'
@@ -11,20 +13,14 @@ export const sessionLayer = isMock ? sessionMock : sessionLive
 
 export const sharedApiLayer = apiLayer.pipe(Layer.provide(isMock ? mockTransport : wsTransport))
 
-export const AppServicesLayer = Layer.mergeAll(sharedApiLayer, sessionLayer)
+export const browserKvsLayer = KeyValueStore.layerStorage(() => window.localStorage)
 
-export function changeSubscription<M>(topic: string, message: M) {
-  return Subscription.make('api-change', topic, t =>
-    Stream.unwrap(
-      Effect.map(Api, api =>
-        api.changes.pipe(
-          Stream.filter(change => change.type === 'resync' || change.topic === t),
-          Stream.as(message),
-        ),
-      ),
-    ),
-  )
-}
+export const AppServicesLayer = Layer.mergeAll(
+  sharedApiLayer,
+  sessionLayer,
+  browserKvsLayer,
+  FetchHttpClient.layer,
+)
 
 export function unauthorizedSubscription<M>(message: M) {
   return Subscription.make(

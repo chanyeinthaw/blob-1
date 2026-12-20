@@ -141,6 +141,7 @@ button.switch {
   position: relative;
   display: inline-flex;
   align-items: center;
+  justify-content: flex-start;
   width: 30px;
   height: 16px;
   padding: 0;
