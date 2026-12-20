@@ -20,7 +20,8 @@ import {
   storeAttachments,
   type EncodedOutboundFile,
 } from './files.ts'
-import { sendWebPush } from './push.ts'
+import { Presence } from './presence.ts'
+import { readPushInactiveTimeout, sendWebPush } from './push.ts'
 
 const chatUi = Schema.decodeUnknownEffect(Schema.fromJsonString(ChatSurface))
 const storedAttachments = Schema.decodeUnknownEffect(
@@ -206,6 +207,9 @@ const notifyPush = Effect.fn('webMessage.push')(function* (
   home: boolean,
   threadId: number | null,
 ) {
+  const presence = yield* Presence
+  const timeoutSeconds = yield* readPushInactiveTimeout()
+  if (yield* presence.hasActiveClient(timeoutSeconds)) return
   const db = yield* MessengerStore
   const body = cleanPreview(text) || 'New message'
   if (home) {

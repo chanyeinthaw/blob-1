@@ -24,6 +24,7 @@ import {
   Stream,
 } from 'effect'
 import { sqliteLayer } from '@blob-1/storage/sqlite'
+import { PresenceLive } from '@blob-1/messenger/presence'
 import { Changes, Settings, problem } from '@blob-1/shared'
 import { Vault } from '@blob-1/secrets/vault'
 import { serve } from './http/server.ts'
@@ -90,6 +91,7 @@ const server = Command.make(
       LocalEnvironmentLive,
       database(dirs.dataDir),
       Layer.effect(Changes, PubSub.sliding<string>(256)),
+      PresenceLive,
     ).pipe(Layer.provideMerge(config))
     return yield* serve.pipe(
       Effect.scoped,

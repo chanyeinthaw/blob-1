@@ -132,10 +132,18 @@ jobs:
           (cd companions/browser && crates/browser/scripts/dist.sh --release "${RUNNER_TEMP}/browser-dist")
           tar -C "${RUNNER_TEMP}/browser-dist" -czf "blob-1-browser-${BLOB_1_VERSION}-${{ matrix.platform }}.tar.gz" .
 
+      - name: Build desktop macOS DMG
+        if: matrix.platform == 'darwin-arm64'
+        run: |
+          pnpm --filter @blob-1/desktop package:mac -- --skip-build
+          cp apps/desktop/release/Blob-1-*.dmg .
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.platform }}
-          path: blob-1-*.tar.gz
+          path: |
+            blob-1-*.tar.gz
+            Blob-1-*.dmg
           retention-days: 1
 
   release:
@@ -151,7 +159,7 @@ jobs:
 
       - name: Generate checksums
         working-directory: dist
-        run: sha256sum blob-1-*.tar.gz > SHA256SUMS
+        run: sha256sum blob-1-*.tar.gz Blob-1-*.dmg > SHA256SUMS
 
       - name: Create GitHub Release
         env:

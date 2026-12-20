@@ -1,6 +1,8 @@
 import type { AuthState } from '@blob-1/contracts'
 import { Context, Effect, Layer, Option, Schema } from 'effect'
 
+import { getDesktopBridge, serverUrl } from './serverUrl.ts'
+
 export class AuthFailure extends Schema.TaggedError<AuthFailure>()('AuthFailure', {
   message: Schema.String,
 }) {}
@@ -11,6 +13,11 @@ const SessionReply = Schema.Struct({
   state: Schema.Literals(['setup', 'locked', 'unauthenticated', 'authenticated']),
 })
 const decodeSessionReply = Schema.decodeUnknownOption(SessionReply)
+
+const TokenReply = Schema.Struct({
+  token: Schema.String,
+})
+const decodeTokenReply = Schema.decodeUnknownOption(TokenReply)
 
 const ErrorBody = Schema.Struct({ error: Schema.String })
 const decodeErrorBody = Schema.decodeUnknownOption(ErrorBody)
@@ -28,11 +35,40 @@ export interface SessionService {
 
 export class Session extends Context.Service<Session, SessionService>()('@blob-1/client/session') {}
 
-const fetchEffect = (input: string, init: RequestInit = {}) =>
+const fetchEffect = (path: string, init: RequestInit = {}) =>
   Effect.tryPromise({
-    try: signal => fetch(input, { ...init, signal }),
+    try: signal => fetch(serverUrl(path), { ...init, signal }),
     catch: () => new SessionError(),
   })
+
+const persistDesktopToken = (response: Response) => {
+  const bridge = getDesktopBridge()
+  if (!bridge) return Effect.void
+  return Effect.tryPromise({
+    try: () => response.json(),
+    catch: () => new SessionError(),
+  }).pipe(
+    Effect.flatMap(body =>
+      Option.match(decodeTokenReply(body), {
+        onNone: () => Effect.void,
+        onSome: ({ token }) =>
+          Effect.tryPromise({
+            try: () => bridge.saveToken(token),
+            catch: () => new SessionError(),
+          }),
+      }),
+    ),
+  )
+}
+
+const clearDesktopToken = () => {
+  const bridge = getDesktopBridge()
+  if (!bridge) return Effect.void
+  return Effect.tryPromise({
+    try: () => bridge.saveToken(null),
+    catch: () => new SessionError(),
+  })
+}
 
 const readError = (response: Response, fallback: string) =>
   Effect.tryPromise({ try: () => response.json(), catch: () => new SessionError() }).pipe(
@@ -70,8 +106,8 @@ export const sessionLive: Layer.Layer<Session> = Layer.succeed(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password, appKey }),
       }).pipe(
-        Effect.flatMap(response =>
-          response.ok ? Effect.void : readError(response, 'Setup failed.'),
+        Effect.flatMap((response): Effect.Effect<void, AuthFailure | SessionError> =>
+          response.ok ? persistDesktopToken(response) : readError(response, 'Setup failed.'),
         ),
       ),
     unlock: appKey =>
@@ -101,12 +137,16 @@ export const sessionLive: Layer.Layer<Session> = Layer.succeed(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       }).pipe(
-        Effect.flatMap(response =>
-          response.ok ? Effect.void : readError(response, 'Wrong password. Try again.'),
+        Effect.flatMap((response): Effect.Effect<void, AuthFailure | SessionError> =>
+          response.ok
+            ? persistDesktopToken(response)
+            : readError(response, 'Wrong password. Try again.'),
         ),
       ),
     signOut: fetchEffect('/api/logout', { method: 'POST' }).pipe(
-      Effect.flatMap(response => (response.ok ? Effect.void : Effect.fail(new SessionError()))),
+      Effect.flatMap(response =>
+        response.ok ? clearDesktopToken() : Effect.fail(new SessionError()),
+      ),
     ),
   }),
 )

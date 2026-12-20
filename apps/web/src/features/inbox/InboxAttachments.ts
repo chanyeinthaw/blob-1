@@ -1,3 +1,4 @@
+import { serverUrl } from '@blob-1/client/serverUrl'
 import { WebAttachment } from '@blob-1/contracts'
 import { Schema } from 'effect'
 import { UiSchema } from 'effect/ui'
@@ -20,9 +21,9 @@ const codePattern = /\.(?:ts|tsx|js|jsx|json|yaml|yml|toml|sql|sh|py|rs|go|css|h
 const docPattern = /\.(?:pdf|md|txt|csv|log|doc|docx)$/i
 
 const isImageAttachment = (file: WebAttachment) => imageIdPattern.test(file.id)
-const previewUrl = (file: WebAttachment) => `/api/files/${file.id}`
+const previewUrl = (file: WebAttachment) => serverUrl(`/api/files/${file.id}`)
 const downloadUrl = (file: WebAttachment) =>
-  `/api/files/${file.id}?download=1&name=${encodeURIComponent(file.name)}`
+  serverUrl(`/api/files/${file.id}?download=1&name=${encodeURIComponent(file.name)}`)
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`

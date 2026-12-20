@@ -1,4 +1,5 @@
 import { Api } from '@blob-1/client/api'
+import { serverUrl } from '@blob-1/client/serverUrl'
 import { McpListPayload, McpServerStatus } from '@blob-1/contracts'
 import { Effect, Schema, Stream } from 'effect'
 import { Command, Subscription, UiSchema } from 'effect/ui'
@@ -192,7 +193,7 @@ const NavigateOauthCommand = Command.make(
   { args: { id: Schema.String } },
   ({ id }) =>
     Effect.sync(() => {
-      window.location.href = `/api/mcp/login?server=${encodeURIComponent(id)}`
+      window.location.href = serverUrl(`/api/mcp/login?server=${encodeURIComponent(id)}`)
     }),
 )
 

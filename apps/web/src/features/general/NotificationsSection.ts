@@ -1,9 +1,12 @@
 import { Api } from '@blob-1/client/api'
+import { getDesktopBridge } from '@blob-1/client/serverUrl'
+import { PushInactiveTimeout } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import { BellIcon, BellOffIcon, SendIcon } from '~/components/icons'
+import { BellIcon, BellOffIcon, ClockIcon, SendIcon } from '~/components/icons'
+import { Select } from '~/components/ui/Select'
 import { Switch } from '~/components/ui/Switch'
 import { buttonClass } from '~/components/ui/styles'
 import {
@@ -15,7 +18,17 @@ import {
   showLocalNotification,
   unregisterWebPush,
 } from '~/lib/notifications'
-import { formatApiError } from '~/lib/runtime'
+import { changeSubscription, formatApiError } from '~/lib/runtime'
+
+const DEFAULT_INACTIVE_TIMEOUT: PushInactiveTimeout = 60
+const isPushInactiveTimeout = Schema.is(PushInactiveTimeout)
+
+const INACTIVE_TIMEOUT_OPTIONS = [
+  { value: '60', label: '1 minute' },
+  { value: '120', label: '2 minutes' },
+  { value: '300', label: '5 minutes' },
+  { value: '600', label: '10 minutes' },
+] as const
 
 class PushClientError extends Schema.TaggedError<
   PushClientError,
@@ -49,10 +62,12 @@ function statusSummary(
 }
 
 const NotifMessage = UiSchema.TaggedEnum({
+  RefreshRequested: {},
   LoadedPush: {
     publicKey: Schema.NullOr(Schema.String),
     subscriptionCount: Schema.Finite,
     pushSubscribed: Schema.Boolean,
+    inactiveTimeoutSeconds: PushInactiveTimeout,
   },
   Toggled: { enable: Schema.Boolean },
   ToggleDone: {
@@ -69,6 +84,11 @@ const NotifMessage = UiSchema.TaggedEnum({
     subscriptionCount: Schema.optional(Schema.Finite),
     error: Schema.NullOr(Schema.String),
   },
+  ChangedInactiveTimeout: { seconds: PushInactiveTimeout },
+  InactiveTimeoutSaved: {
+    seconds: Schema.NullOr(PushInactiveTimeout),
+    error: Schema.NullOr(Schema.String),
+  },
 })
 
 export class LoadPushStatus extends Command.Service<LoadPushStatus>()('general/LoadPushStatus', {
@@ -80,15 +100,22 @@ export class LoadPushStatus extends Command.Service<LoadPushStatus>()('general/L
       return () =>
         Effect.gen(function* () {
           const [status, sub] = yield* Effect.all([
-            api
-              .request('push.status', {})
-              .pipe(Effect.orElseSucceed(() => ({ publicKey: '', subscriptionCount: 0 }))),
-            Effect.promise(() => getActivePushSubscription().catch(() => null)),
+            api.request('push.status', {}).pipe(
+              Effect.orElseSucceed(() => ({
+                publicKey: '',
+                subscriptionCount: 0,
+                inactiveTimeoutSeconds: DEFAULT_INACTIVE_TIMEOUT,
+              })),
+            ),
+            getDesktopBridge() !== null
+              ? Effect.succeed(null)
+              : Effect.promise(() => getActivePushSubscription().catch(() => null)),
           ])
           return NotifMessage.LoadedPush({
             publicKey: status.publicKey.length > 0 ? status.publicKey : null,
             subscriptionCount: status.subscriptionCount,
             pushSubscribed: sub !== null,
+            inactiveTimeoutSeconds: status.inactiveTimeoutSeconds,
           })
         })
     }),
@@ -160,9 +187,13 @@ export class ToggleDesktopNotifications extends Command.Service<ToggleDesktopNot
               )
               pushSubscribed = registered
               if (registered) {
-                const refreshed = yield* api
-                  .request('push.status', {})
-                  .pipe(Effect.orElseSucceed(() => ({ publicKey: '', subscriptionCount: 0 })))
+                const refreshed = yield* api.request('push.status', {}).pipe(
+                  Effect.orElseSucceed(() => ({
+                    publicKey: '',
+                    subscriptionCount: 0,
+                    inactiveTimeoutSeconds: DEFAULT_INACTIVE_TIMEOUT,
+                  })),
+                )
                 subscriptionCount = refreshed.subscriptionCount
               }
             }
@@ -180,9 +211,13 @@ export class ToggleDesktopNotifications extends Command.Service<ToggleDesktopNot
           if (endpoint) {
             yield* api.request('push.unsubscribe', { endpoint }).pipe(Effect.ignore)
           }
-          const refreshed = yield* api
-            .request('push.status', {})
-            .pipe(Effect.orElseSucceed(() => ({ publicKey: '', subscriptionCount: 0 })))
+          const refreshed = yield* api.request('push.status', {}).pipe(
+            Effect.orElseSucceed(() => ({
+              publicKey: '',
+              subscriptionCount: 0,
+              inactiveTimeoutSeconds: DEFAULT_INACTIVE_TIMEOUT,
+            })),
+          )
           return NotifMessage.ToggleDone({
             enabled: false,
             permission: readPermission(),
@@ -209,11 +244,13 @@ export class SendTestPush extends Command.Service<SendTestPush>()('general/SendT
           }
 
           if (isPushSupported()) {
-            const status = yield* api
-              .request('push.status', {})
-              .pipe(
-                Effect.orElseSucceed(() => ({ publicKey: publicKey ?? '', subscriptionCount: 0 })),
-              )
+            const status = yield* api.request('push.status', {}).pipe(
+              Effect.orElseSucceed(() => ({
+                publicKey: publicKey ?? '',
+                subscriptionCount: 0,
+                inactiveTimeoutSeconds: DEFAULT_INACTIVE_TIMEOUT,
+              })),
+            )
             const vapidKey = status.publicKey.length > 0 ? status.publicKey : publicKey
             if (vapidKey) {
               const registered = yield* Effect.tryPromise({
@@ -260,6 +297,28 @@ export class SendTestPush extends Command.Service<SendTestPush>()('general/SendT
   )
 }
 
+export class SetPushInactiveTimeout extends Command.Service<SetPushInactiveTimeout>()(
+  'general/SetPushInactiveTimeout',
+  {
+    args: { seconds: PushInactiveTimeout },
+    success: NotifMessage,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      return ({ seconds }) =>
+        api.request('push.setInactiveTimeout', { seconds }).pipe(
+          Effect.match({
+            onSuccess: () => NotifMessage.InactiveTimeoutSaved({ seconds, error: null }),
+            onFailure: err =>
+              NotifMessage.InactiveTimeoutSaved({ seconds: null, error: formatApiError(err) }),
+          }),
+        )
+    }),
+  )
+}
+
 export const NotificationsRow = Html.component({
   name: 'NotificationsRow',
   model: Schema.Struct({
@@ -268,6 +327,7 @@ export const NotificationsRow = Html.component({
     publicKey: Schema.NullOr(Schema.String),
     pushSubscribed: Schema.Boolean,
     subscriptionCount: Schema.Finite,
+    inactiveTimeoutSeconds: PushInactiveTimeout,
     busy: Schema.Boolean,
     error: Schema.NullOr(Schema.String),
   }),
@@ -280,12 +340,15 @@ export const NotificationsRow = Html.component({
       publicKey: null,
       pushSubscribed: false,
       subscriptionCount: 0,
+      inactiveTimeoutSeconds: DEFAULT_INACTIVE_TIMEOUT,
       busy: false,
       error: null,
     }).run(LoadPushStatus.make()),
+  subscriptions: () => [changeSubscription('push', NotifMessage.RefreshRequested())],
   update: {
-    LoadedPush: ($, { publicKey, subscriptionCount, pushSubscribed }) =>
-      $.evolve({ publicKey, subscriptionCount, pushSubscribed }),
+    RefreshRequested: $ => $.run(LoadPushStatus.make()),
+    LoadedPush: ($, { publicKey, subscriptionCount, pushSubscribed, inactiveTimeoutSeconds }) =>
+      $.evolve({ publicKey, subscriptionCount, pushSubscribed, inactiveTimeoutSeconds }),
     Toggled: ($, { enable }) =>
       $.evolve({ busy: true, error: null }).run(
         ToggleDesktopNotifications.make({ enable, publicKey: $.model.publicKey }),
@@ -304,65 +367,127 @@ export const NotificationsRow = Html.component({
         subscriptionCount: subscriptionCount ?? $.model.subscriptionCount,
         error,
       }),
+    ChangedInactiveTimeout: ($, { seconds }) =>
+      $.evolve({ busy: true, error: null, inactiveTimeoutSeconds: seconds }).run(
+        SetPushInactiveTimeout.make({ seconds }),
+      ),
+    InactiveTimeoutSaved: ($, { seconds, error }) =>
+      $.evolve({
+        busy: false,
+        inactiveTimeoutSeconds: seconds ?? $.model.inactiveTimeoutSeconds,
+        error,
+      }),
   },
-  view: (h, model) =>
-    h.div.class('flex items-center justify-between gap-4 px-4 py-3').children(
+  view: (h, model) => {
+    const isDesktop = getDesktopBridge() !== null
+    return h.div.class('divide-y divide-border').children(
+      isDesktop
+        ? null
+        : h.div.class('flex items-center justify-between gap-4 px-4 py-3').children(
+            h.div
+              .class('flex min-w-0 items-center gap-3')
+              .children(
+                h.div
+                  .class(
+                    'grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground',
+                  )
+                  .children(
+                    model.enabled
+                      ? BellIcon(h, { className: 'size-4 text-foreground' })
+                      : BellOffIcon(h, { className: 'size-4' }),
+                  ),
+                h.div
+                  .class('min-w-0')
+                  .children(
+                    h.p.class('text-[13px] font-medium text-foreground').children('Notifications'),
+                    h.p
+                      .class(
+                        model.error ? 'text-xs text-destructive' : 'text-xs text-muted-foreground',
+                      )
+                      .children(
+                        model.error ??
+                          statusSummary(
+                            model.permission,
+                            model.enabled,
+                            model.pushSubscribed,
+                            model.subscriptionCount,
+                          ),
+                      ),
+                  ),
+              ),
+            h.div.class('flex shrink-0 items-center gap-2').children(
+              model.enabled && model.permission === 'granted'
+                ? h.button
+                    .attrs({ type: 'button' })
+                    .disabled(model.busy)
+                    .class(
+                      buttonClass({
+                        variant: 'ghost',
+                        size: 'xs',
+                        className: 'gap-1.5 text-muted-foreground',
+                      }),
+                    )
+                    .on('click', NotifMessage.ClickedTest())
+                    .children(SendIcon(h, { className: 'size-3' }), 'Test')
+                : null,
+              Switch(h, {
+                key: 'notifications-switch',
+                props: {
+                  ariaLabel: 'Enable notifications',
+                  checked: model.enabled && model.permission === 'granted',
+                  disabled:
+                    model.busy ||
+                    model.permission === 'unsupported' ||
+                    model.permission === 'denied',
+                },
+                onEmit: {
+                  CheckedChanged: ({ checked }) => NotifMessage.Toggled({ enable: checked }),
+                },
+              }),
+            ),
+          ),
       h.div
-        .class('flex min-w-0 items-center gap-3')
+        .class('flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between')
         .children(
           h.div
-            .class(
-              'grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground',
-            )
+            .class('flex min-w-0 items-center gap-3')
             .children(
-              model.enabled
-                ? BellIcon(h, { className: 'size-4 text-foreground' })
-                : BellOffIcon(h, { className: 'size-4' }),
-            ),
-          h.div
-            .class('min-w-0')
-            .children(
-              h.p.class('text-[13px] font-medium text-foreground').children('Notifications'),
-              h.p
-                .class(model.error ? 'text-xs text-destructive' : 'text-xs text-muted-foreground')
+              h.div
+                .class(
+                  'grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground',
+                )
+                .children(ClockIcon(h, { className: 'size-4' })),
+              h.div
+                .class('min-w-0')
                 .children(
-                  model.error ??
-                    statusSummary(
-                      model.permission,
-                      model.enabled,
-                      model.pushSubscribed,
-                      model.subscriptionCount,
-                    ),
+                  h.p
+                    .attrs({ id: 'general-push-timeout-label' })
+                    .class('text-[13px] font-medium text-foreground')
+                    .children('Push inactive timeout'),
                 ),
             ),
+          h.div.class('w-full sm:w-40').children(
+            Select(h, {
+              key: 'general-push-timeout',
+              props: {
+                value: String(model.inactiveTimeoutSeconds),
+                items: INACTIVE_TIMEOUT_OPTIONS,
+                ariaLabelledby: 'general-push-timeout-label',
+                disabled: model.busy,
+                size: 'sm',
+                triggerClassName: 'h-10 text-[14px] md:h-8 md:text-xs',
+              },
+              onEmit: {
+                Changed: ({ value }) => {
+                  const parsed = Number(value)
+                  return isPushInactiveTimeout(parsed)
+                    ? NotifMessage.ChangedInactiveTimeout({ seconds: parsed })
+                    : NotifMessage.RefreshRequested()
+                },
+              },
+            }),
+          ),
         ),
-      h.div.class('flex shrink-0 items-center gap-2').children(
-        model.enabled && model.permission === 'granted'
-          ? h.button
-              .attrs({ type: 'button' })
-              .disabled(model.busy)
-              .class(
-                buttonClass({
-                  variant: 'ghost',
-                  size: 'xs',
-                  className: 'gap-1.5 text-muted-foreground',
-                }),
-              )
-              .on('click', NotifMessage.ClickedTest())
-              .children(SendIcon(h, { className: 'size-3' }), 'Test')
-          : null,
-        Switch(h, {
-          key: 'notifications-switch',
-          props: {
-            ariaLabel: 'Enable notifications',
-            checked: model.enabled && model.permission === 'granted',
-            disabled:
-              model.busy || model.permission === 'unsupported' || model.permission === 'denied',
-          },
-          onEmit: {
-            CheckedChanged: ({ checked }) => NotifMessage.Toggled({ enable: checked }),
-          },
-        }),
-      ),
-    ),
+    )
+  },
 })

@@ -1,4 +1,5 @@
 import { Api } from '@blob-1/client/api'
+import { getDesktopBridge } from '@blob-1/client/serverUrl'
 import { Session } from '@blob-1/client/session'
 import { AuthState } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
@@ -16,6 +17,7 @@ type SignInViewState = typeof SignInViewState.Type
 
 export const SignInEvents = UiSchema.TaggedEnum({
   Authenticated: {},
+  RequestedSwitchServer: {},
 })
 
 function generateEncryptionKey(): string {
@@ -33,6 +35,7 @@ function headingFor(state: SignInViewState): string {
 const SignInMessage = UiSchema.TaggedEnum({
   LoadedAuth: { state: SignInViewState },
   ClickedRetry: {},
+  ClickedSwitchServer: {},
   UpdatedAppKey: { value: Schema.String },
   UpdatedPassword: { value: Schema.String },
   UpdatedConfirm: { value: Schema.String },
@@ -173,6 +176,7 @@ export const SignInScreen = Html.component({
       return $.evolve({ authState: state, error: null, submitting: false })
     },
     ClickedRetry: $ => $.evolve({ authState: 'loading', error: null }).run(LoadAuthState.make()),
+    ClickedSwitchServer: $ => $.emit(SignInEvents.RequestedSwitchServer()),
     UpdatedAppKey: ($, { value }) => $.evolve({ appKey: value }),
     UpdatedPassword: ($, { value }) => $.evolve({ password: value }),
     UpdatedConfirm: ($, { value }) => $.evolve({ confirmPassword: value }),
@@ -249,9 +253,28 @@ export const SignInScreen = Html.component({
                   : model.authState === 'locked'
                     ? renderUnlockForm(h, model)
                     : renderLoginForm(h, model),
+            renderDesktopServerFooter(h),
           ),
       ),
 })
+
+function renderDesktopServerFooter(h: Html.H<typeof SignInMessage.Type>) {
+  const desktop = getDesktopBridge()
+  if (!desktop) return null
+  const current = desktop.getServerUrlSync()
+  return h.div
+    .class('flex items-center justify-between gap-2 border-t border-border pt-3 text-[12px]')
+    .children(
+      h.span.class('truncate text-muted-foreground').children(current ?? ''),
+      h.button
+        .attrs({ type: 'button' })
+        .class(
+          'shrink-0 text-muted-foreground underline-offset-4 hover:text-foreground hover:underline',
+        )
+        .on('click', SignInMessage.ClickedSwitchServer())
+        .children('Switch server'),
+    )
+}
 
 function renderSetupForm(
   h: Html.H<typeof SignInMessage.Type>,

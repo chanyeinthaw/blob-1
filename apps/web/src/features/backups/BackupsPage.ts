@@ -1,4 +1,5 @@
 import { Api } from '@blob-1/client/api'
+import { serverUrl } from '@blob-1/client/serverUrl'
 import { BackupObject, BackupsPayload } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
@@ -426,7 +427,7 @@ export const BackupsPage = Html.component({
       {
         title: 'Backups & Security',
         actions: h.a
-          .attrs({ href: '/api/backup/download' })
+          .attrs({ href: serverUrl('/api/backup/download') })
           .class(buttonClass({ variant: 'outline', size: 'sm' }))
           .children(DownloadIcon(h, { className: 'size-3.5' }), 'Download snapshot'),
       },

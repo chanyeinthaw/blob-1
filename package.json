@@ -12,7 +12,10 @@
     "fmt:check": "vp fmt --check",
     "check": "vp fmt --check && vp lint --deny-warnings --report-unused-disable-directives && vp run -r typecheck",
     "server": "pnpm --filter @blob-1/server start",
-    "core": "pnpm server"
+    "core": "pnpm server",
+    "desktop": "pnpm --filter @blob-1/desktop start",
+    "dev:desktop": "pnpm --filter @blob-1/desktop dev",
+    "desktop:dmg": "pnpm --filter @blob-1/desktop package:mac"
   },
   "devDependencies": {
     "@effect/tsgo": "catalog:",

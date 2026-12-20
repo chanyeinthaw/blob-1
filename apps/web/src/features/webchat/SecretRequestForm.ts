@@ -1,3 +1,4 @@
+import { serverUrl } from '@blob-1/client/serverUrl'
 import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
@@ -64,7 +65,7 @@ export const SecretRequestForm = Html.component({
 }).make({
   init: $ =>
     $.set({ status: 'checking', value: '' }).run(
-      CheckSecretRequest.make({ url: '/secret/' + $.props.request }),
+      CheckSecretRequest.make({ url: serverUrl('/secret/' + $.props.request) }),
     ),
   update: {
     Checked: ($, { status }) => $.evolve({ status }),
@@ -72,7 +73,7 @@ export const SecretRequestForm = Html.component({
     Submitted: $ =>
       $.evolve({ status: 'saving' }).run(
         SubmitSecretRequest.make({
-          url: '/secret/' + $.props.request,
+          url: serverUrl('/secret/' + $.props.request),
           value: $.model.value,
         }),
       ),

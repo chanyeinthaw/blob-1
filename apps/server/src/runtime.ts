@@ -11,6 +11,7 @@ import {
   webUnreadSummary,
 } from '@blob-1/messenger/web'
 import {
+  setWebPushInactiveTimeout,
   subscribeWebPush,
   testWebPush,
   unsubscribeWebPush,
@@ -176,6 +177,7 @@ export const runtime = Effect.gen(function* () {
       rpc('push.subscribe', p => subscribeWebPush(p)),
       rpc('push.unsubscribe', p => unsubscribeWebPush(p.endpoint)),
       rpc('push.test', () => testWebPush()),
+      rpc('push.setInactiveTimeout', p => setWebPushInactiveTimeout(p.seconds)),
     ] as const,
   }
 })

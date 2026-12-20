@@ -97,6 +97,28 @@
   height: var(--visual-viewport-height, 100dvh);
 }
 
+.desktop-titlebar {
+  height: 36px;
+  flex-shrink: 0;
+  background-color: var(--shelf);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+[data-desktop-macos='true'] main > *,
+[data-desktop-macos='true'] .linear-canvas {
+  margin-top: 0;
+}
+
+[data-desktop-macos='true'] .desktop-rail {
+  padding-top: 0.25rem;
+}
+
+[data-desktop-macos='true'] .auth-page {
+  min-height: 0;
+  flex: 1 1 0%;
+}
+
 @media (max-width: 1023px), (any-pointer: coarse) {
   input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
   textarea,

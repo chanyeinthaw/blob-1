@@ -1,6 +1,7 @@
 import { Effect, Schema } from 'effect'
 import { changed } from '@blob-1/shared'
 import {
+  PresenceFrame,
   requests,
   type RequestType,
   type RequestPayload,
@@ -41,12 +42,11 @@ export const rpc = <K extends RequestType, E, R>(
       ),
   ] as const
 }
-const Message = Schema.fromJsonString(
-  Schema.Struct({
-    id: Schema.String,
-    type: Schema.String,
-    payload: Schema.optional(Schema.Json),
-    params: Schema.optional(Schema.Json),
-  }),
-)
+const RpcFrame = Schema.Struct({
+  id: Schema.String,
+  type: Schema.String,
+  payload: Schema.optional(Schema.Json),
+  params: Schema.optional(Schema.Json),
+})
+const Message = Schema.fromJsonString(Schema.Union([PresenceFrame, RpcFrame]))
 export const decodeMessage = Schema.decodeUnknownEffect(Message)

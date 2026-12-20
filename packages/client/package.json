@@ -18,6 +18,10 @@
     "./session": {
       "types": "./src/session.ts",
       "default": "./src/session.ts"
+    },
+    "./serverUrl": {
+      "types": "./src/serverUrl.ts",
+      "default": "./src/serverUrl.ts"
     }
   },
   "scripts": {

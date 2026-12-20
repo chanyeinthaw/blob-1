@@ -1,3 +1,4 @@
+import { getDesktopBridge } from '@blob-1/client/serverUrl'
 import type { NotificationPreview } from '@blob-1/contracts'
 
 const BLOB_PATH =
@@ -15,6 +16,7 @@ const BADGE_FAVICON = makeFaviconUri(true)
 
 export function syncTabBadge(totalUnread: number) {
   document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) Blob-1` : 'Blob-1'
+  void getDesktopBridge()?.setUnreadCount(totalUnread)
   const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
   if (!link) return
   const desired = totalUnread > 0 ? BADGE_FAVICON : CLEAN_FAVICON
@@ -34,6 +36,7 @@ export function setDesktopNotificationsPreference(enabled: boolean) {
 }
 
 export function isPushSupported(): boolean {
+  if (getDesktopBridge() !== null) return false
   return 'serviceWorker' in navigator && 'PushManager' in globalThis && 'Notification' in globalThis
 }
 
@@ -151,6 +154,19 @@ export function showBrowserNotification(
   preview: NotificationPreview,
   onNavigate: (url: string) => void,
 ) {
+  const desktop = getDesktopBridge()
+  if (desktop) {
+    if (document.hasFocus()) return
+    void desktop
+      .showNotification({
+        title: preview.title,
+        body: preview.body,
+        url: preview.url,
+        tag: `blob-1-${preview.id}`,
+      })
+      .catch(() => undefined)
+    return
+  }
   if (!isDesktopNotificationsEnabled()) return
   if (document.visibilityState === 'visible') return
   void showLocalNotification(preview.title, preview.body, {

@@ -184,6 +184,12 @@ const repository = Effect.gen(function* () {
       sql`insert into push_subscriptions(endpoint, p256dh, auth, created_at) values(${endpoint}, ${p256dh}, ${auth}, ${createdAt}) on conflict(endpoint) do update set p256dh=excluded.p256dh, auth=excluded.auth, created_at=excluded.created_at`,
     deletePushSubscription: (endpoint: string) =>
       sql`delete from push_subscriptions where endpoint=${endpoint}`,
+    getPushInactiveTimeout: () =>
+      sql<{
+        readonly seconds: number
+      }>`select inactive_timeout_seconds seconds from push_settings where id=1`,
+    setPushInactiveTimeout: (seconds: number) =>
+      sql`insert into push_settings(id, inactive_timeout_seconds) values(1, ${seconds}) on conflict(id) do update set inactive_timeout_seconds=excluded.inactive_timeout_seconds`,
     inbox: (before: number, limit: number) =>
       sql<InboxMessageRow>`select m.id,m.bot,m.title,m.text,m.created_at createdAt,m.read_at readAt,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) replyCount from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and m.read_at is null and m.id<${before} order by m.id desc limit ${limit}`,
     doneInbox: (before: number, limit: number) =>

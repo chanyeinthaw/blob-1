@@ -1,7 +1,11 @@
+import { PushInactiveTimeout } from '@blob-1/contracts'
 import { MessengerStore, type PushSubscriptionRow } from '@blob-1/storage/messenger'
 import { now, ok, Settings } from '@blob-1/shared'
 import { Clock, Effect, Schema } from 'effect'
 import { HttpBody, HttpClient, HttpClientRequest } from 'effect/http'
+
+const isPushInactiveTimeout = Schema.is(PushInactiveTimeout)
+export const defaultPushInactiveTimeout: PushInactiveTimeout = 60
 
 export interface PushPayload {
   readonly title: string
@@ -263,14 +267,30 @@ export const sendWebPush = Effect.fn('WebPush.send')(function* (payload: PushPay
   return { sent: results.filter(Boolean).length }
 })
 
+export const readPushInactiveTimeout = Effect.fn('WebPush.readInactiveTimeout')(function* () {
+  const db = yield* MessengerStore
+  const [row] = yield* db.getPushInactiveTimeout()
+  return row && isPushInactiveTimeout(row.seconds) ? row.seconds : defaultPushInactiveTimeout
+})
+
 export const webPushStatus = Effect.fn('WebPush.status')(function* () {
   const db = yield* MessengerStore
   const vapid = yield* ensureVapid()
   const subscriptions = yield* db.listPushSubscriptions()
+  const inactiveTimeoutSeconds = yield* readPushInactiveTimeout()
   return {
     publicKey: vapid.publicKey,
     subscriptionCount: subscriptions.length,
+    inactiveTimeoutSeconds,
   }
+})
+
+export const setWebPushInactiveTimeout = Effect.fn('WebPush.setInactiveTimeout')(function* (
+  seconds: PushInactiveTimeout,
+) {
+  const db = yield* MessengerStore
+  yield* db.setPushInactiveTimeout(seconds)
+  return ok
 })
 
 export const subscribeWebPush = Effect.fn('WebPush.subscribe')(function* (args: {

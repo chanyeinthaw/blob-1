@@ -30,6 +30,9 @@ export {
   InboxPage,
   NotificationPreview,
   UnreadSummary,
+  PushInactiveTimeout,
+  PresenceState,
+  PresenceFrame,
   PushStatus,
   OpenUISurface,
   Surface,
@@ -95,6 +98,11 @@ export {
   BackupObject,
 } from './backups.ts'
 export { AuthState, RekeyReply } from './security.ts'
+export type {
+  BlobDesktopBridge,
+  DesktopConnectResult,
+  DesktopNotificationInput,
+} from './desktop.ts'
 
 export const requests = {
   ...chatRequests,

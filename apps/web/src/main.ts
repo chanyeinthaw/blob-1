@@ -6,7 +6,13 @@ import { Effect, Layer } from 'effect'
 import { Router } from 'effect/ui'
 import { BrowserHost, BrowserRouter } from 'effect/ui/html'
 
-import { App, CheckAppSession, FetchMainModelStatus, FetchUnreadSummary } from '~/App'
+import {
+  App,
+  CheckAppSession,
+  DisconnectAppApi,
+  FetchMainModelStatus,
+  FetchUnreadSummary,
+} from '~/App'
 import { PerformSignOut } from '~/components/layout/Shell'
 import {
   DisableS3Backup,
@@ -37,6 +43,7 @@ import { FetchGeneral, MutateGeneral } from '~/features/general/GeneralPage'
 import {
   LoadPushStatus,
   SendTestPush,
+  SetPushInactiveTimeout,
   ToggleDesktopNotifications,
 } from '~/features/general/NotificationsSection'
 import { FetchUsage } from '~/features/general/UsageSection'
@@ -91,6 +98,7 @@ import { AppRoute } from '~/routes'
 
 const AllCommandsLayer = Layer.mergeAll(
   CheckAppSession.layer,
+  DisconnectAppApi.layer,
   FetchMainModelStatus.layer,
   FetchUnreadSummary.layer,
   PerformSignOut.layer,
@@ -120,6 +128,7 @@ const AllCommandsLayer = Layer.mergeAll(
   LoadPushStatus.layer,
   ToggleDesktopNotifications.layer,
   SendTestPush.layer,
+  SetPushInactiveTimeout.layer,
   FetchUsage.layer,
   FetchSecrets.layer,
   SaveSecret.layer,

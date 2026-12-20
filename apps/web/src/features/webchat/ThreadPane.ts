@@ -1,4 +1,5 @@
 import { Api, ApiError } from '@blob-1/client/api'
+import { serverUrl } from '@blob-1/client/serverUrl'
 import { ChatImage, ChatMessage, ThreadPage } from '@blob-1/contracts'
 import { Duration, Effect, Schema } from 'effect'
 import { Command, Mount, UiSchema } from 'effect/ui'
@@ -38,7 +39,7 @@ const decodeImage = Schema.decodeUnknownEffect(ChatImage)
 export const uploadChatImage = Effect.fn('Chat.uploadImage')(function* (file: File) {
   const name = yield* Effect.tryPromise({
     try: async signal => {
-      const response = await fetch('/api/images', { method: 'POST', body: file, signal })
+      const response = await fetch(serverUrl('/api/images'), { method: 'POST', body: file, signal })
       if (!response.ok) throw new ApiError({ message: 'Image upload failed' })
       return response.text()
     },

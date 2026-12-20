@@ -4,4 +4,7 @@ target
 node_modules
 **/node_modules
 **/dist
+**/dist-electron
+apps/desktop/stage
+apps/desktop/release
 .vite-hooks

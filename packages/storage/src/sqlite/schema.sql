@@ -346,3 +346,10 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     auth TEXT NOT NULL,
     created_at INTEGER NOT NULL
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS push_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    inactive_timeout_seconds INTEGER NOT NULL DEFAULT 60
+) STRICT;
+
+INSERT OR IGNORE INTO push_settings (id) VALUES (1);

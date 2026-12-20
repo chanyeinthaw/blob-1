@@ -128,9 +128,22 @@ export const UnreadSummary = Schema.Struct({
 })
 export type UnreadSummary = typeof UnreadSummary.Type
 
+export const PushInactiveTimeout = Schema.Literals([60, 120, 300, 600])
+export type PushInactiveTimeout = typeof PushInactiveTimeout.Type
+
+export const PresenceState = Schema.Literals(['active', 'idle'])
+export type PresenceState = typeof PresenceState.Type
+
+export const PresenceFrame = Schema.Struct({
+  type: Schema.Literal('presence'),
+  state: PresenceState,
+})
+export type PresenceFrame = typeof PresenceFrame.Type
+
 export const PushStatus = Schema.Struct({
   publicKey: Schema.String,
   subscriptionCount: Schema.Finite,
+  inactiveTimeoutSeconds: PushInactiveTimeout,
 })
 export type PushStatus = typeof PushStatus.Type
 
@@ -229,5 +242,11 @@ export const chatRequests = {
   'push.test': {
     request: EmptyPayload,
     reply: Schema.Struct({ sent: Schema.Finite }),
+  },
+  'push.setInactiveTimeout': {
+    request: Schema.Struct({
+      seconds: PushInactiveTimeout,
+    }),
+    reply: OkReply,
   },
 } as const

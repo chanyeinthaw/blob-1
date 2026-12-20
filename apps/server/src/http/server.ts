@@ -3,6 +3,7 @@ import { loadMiniApp } from '@blob-1/extensions'
 import { problem, Changes, Settings, ok } from '@blob-1/shared'
 import { fileRoute } from '@blob-1/messenger/files'
 import { imageRoute } from '@blob-1/messenger/images'
+import { Presence } from '@blob-1/messenger/presence'
 import { dashboardFile } from '../assets.ts'
 import type { RequestType } from '@blob-1/contracts'
 import { snapshot } from '@blob-1/backup/snapshot'
@@ -69,6 +70,20 @@ const staticFile = Effect.fn('assets')(function* (url: string) {
     headers: encoding ? { ...caching, 'content-encoding': encoding } : caching,
   })
 })
+const DESKTOP_ORIGINS = new Set(['blob1://app', 'blob1-dev://app'])
+const bearerToken = (header: string | undefined) => {
+  if (!header) return ''
+  return /^Bearer\s+(\S+)$/i.exec(header.trim())?.[1] ?? ''
+}
+const withDesktopCors = (origin: string | undefined, res: Response.HttpServerResponse) =>
+  origin && DESKTOP_ORIGINS.has(origin)
+    ? Response.setHeaders(res, {
+        'access-control-allow-origin': origin,
+        'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        'access-control-allow-headers': 'authorization, content-type',
+        vary: 'origin',
+      })
+    : res
 const auth = Effect.fn('auth')(function* (route: string, session: string) {
   const vault = yield* Vault
   const secure = (yield* Settings).publicUrl?.startsWith('https:') ?? false
@@ -82,7 +97,7 @@ const auth = Effect.fn('auth')(function* (route: string, session: string) {
     })
   const login = Effect.fn('login')(function* (pass: string) {
     const key = yield* vault.login(pass)
-    return Response.jsonUnsafe({ ...ok, state: 'authenticated' }).pipe(cookie(key))
+    return Response.jsonUnsafe({ ...ok, state: 'authenticated', token: key }).pipe(cookie(key))
   })
   switch (route) {
     case 'GET /api/session': {
@@ -117,11 +132,16 @@ const dashboard = Effect.gen(function* () {
   )
 
   const changes = yield* Changes
+  const presence = yield* Presence
   const vault = yield* Vault
+  let nextConnectionId = 0
   const ws = Effect.fn('dashboard')(function* (session: string, url: URL) {
     const req = yield* Request.HttpServerRequest
     const socket = yield* req.upgrade
     const writer = yield* socket.writer
+    const connectionId = String(++nextConnectionId)
+    yield* presence.connect(connectionId)
+    yield* Effect.addFinalizer(() => presence.disconnect(connectionId))
     const send = <A>(data: A) => json(data).pipe(Effect.flatMap(writer.write))
     if (url.searchParams.has('changes')) {
       yield* Stream.fromPubSub(changes).pipe(
@@ -130,7 +150,15 @@ const dashboard = Effect.gen(function* () {
       )
     }
     const receive = Effect.fn('receive')(function* (chunk: Uint8Array) {
-      const { type, id, payload, params } = yield* decodeMessage(text(chunk))
+      const frame = yield* decodeMessage(text(chunk))
+      if ('state' in frame) {
+        yield* presence.report(connectionId, frame.state)
+        return
+      }
+      const { type, id, payload, params } = frame
+      if (type === 'chat.send' || type === 'chat.markRead') {
+        yield* presence.touch(connectionId)
+      }
       const route = handlers.get(type)
       if (!route) return yield* send({ id, ok: false, error: 'Unknown method ' + type })
       if ((yield* vault.state(session)) !== 'authenticated')
@@ -189,10 +217,11 @@ const http = Effect.gen(function* () {
     if (path === '/ws') return yield* (yield* ready).ws(session, url)
     return Response.empty({ status: 404 })
   })
-  const handle = Effect.gen(function* () {
-    const req = yield* Request.HttpServerRequest
-    const url = new URL(req.url, 'http://localhost')
-    const session = req.cookies.blob_session ?? ''
+  const dispatch = Effect.fn('dispatch')(function* (
+    req: Request.HttpServerRequest,
+    url: URL,
+    session: string,
+  ) {
     const path = url.pathname
     const response = yield* auth(req.method + ' ' + path, session)
     if (response) {
@@ -208,16 +237,26 @@ const http = Effect.gen(function* () {
       return yield* secretPage(path.slice(8), path.startsWith('/reveal/'))
     if (path.startsWith('/api/') || path === '/ws') return yield* privateRoute(url, session)
     return yield* staticFile(path)
-  }).pipe(
-    Effect.catch(e =>
-      Effect.succeed(
-        Response.jsonUnsafe(
-          { error: e.message },
-          { status: e._tag === 'Problem' ? e.status : 400 },
+  })
+  const handle = Effect.gen(function* () {
+    const req = yield* Request.HttpServerRequest
+    const origin = req.headers.origin
+    if (req.method === 'OPTIONS' && origin && DESKTOP_ORIGINS.has(origin))
+      return withDesktopCors(origin, Response.empty({ status: 204 }))
+    const url = new URL(req.url, 'http://localhost')
+    const session = bearerToken(req.headers.authorization) || (req.cookies.blob_session ?? '')
+    const res = yield* dispatch(req, url, session).pipe(
+      Effect.catch(e =>
+        Effect.succeed(
+          Response.jsonUnsafe(
+            { error: e.message },
+            { status: e._tag === 'Problem' ? e.status : 400 },
+          ),
         ),
       ),
-    ),
-  )
+    )
+    return withDesktopCors(origin, res)
+  })
   yield* HttpServer.serveEffect(handle)
   yield* HttpServer.logAddress
   const readyFile = yield* Config.String('BLOB_1_READY_FILE').pipe(Config.withDefault(''))

@@ -1,9 +1,11 @@
 import { Effect, Layer, PubSub, Schema, Stream, SubscriptionRef } from 'effect'
 
 import { ApiError, type DataChange, Transport } from './api.ts'
-import { ChangeFrame, ReplyFrame, type RequestFrame } from '@blob-1/contracts'
+import { getDesktopBridge, serverUrl, wsServerUrl } from './serverUrl.ts'
+import { ChangeFrame, type PresenceState, ReplyFrame, type RequestFrame } from '@blob-1/contracts'
 
 const decodeServerFrame = Schema.decodeUnknownSync(Schema.Union([ChangeFrame, ReplyFrame]))
+const PRESENCE_THROTTLE_MS = 15_000
 
 const functionTimeout = Schema.is(
   Schema.Struct({
@@ -35,6 +37,7 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
     let attempts = 0
     let stopped = true
     let everOpened = false
+    let lastActiveSentAt = 0
 
     const setConnected = (value: boolean) => Effect.runSync(SubscriptionRef.set(connected, value))
     const setUnauthorized = (value: boolean) =>
@@ -46,9 +49,41 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
       }
     }
 
+    const sendPresence = (state: PresenceState) => {
+      if (socket?.readyState !== WebSocket.OPEN) return
+      if (state === 'active') lastActiveSentAt = Date.now()
+      socket.send(JSON.stringify({ type: 'presence', state }))
+    }
+
+    const reportActivity = () => {
+      if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastActiveSentAt < PRESENCE_THROTTLE_MS) return
+      sendPresence('active')
+    }
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        sendPresence('active')
+      }
+    }
+
+    const onPageHide = () => {
+      sendPresence('idle')
+    }
+
+    const desktop = getDesktopBridge()
+    const unsubscribeDesktopPresence = desktop?.onPresenceChange(state => sendPresence(state))
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('pointerdown', reportActivity, { passive: true })
+    window.addEventListener('keydown', reportActivity, { passive: true })
+    window.addEventListener('touchstart', reportActivity, { passive: true })
+    window.addEventListener('wheel', reportActivity, { passive: true })
+
     const connect = () => {
-      const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const current = new WebSocket(`${protocol}//${location.host}/ws?changes=1`)
+      const current = new WebSocket(wsServerUrl('/ws?changes=1'))
       socket = current
       let opened = false
 
@@ -65,6 +100,14 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
         attempts = 0
         setUnauthorized(false)
         setConnected(true)
+        if (desktop) {
+          void desktop
+            .getPresence()
+            .then(state => sendPresence(state))
+            .catch(() => sendPresence(document.visibilityState === 'visible' ? 'active' : 'idle'))
+        } else {
+          sendPresence(document.visibilityState === 'visible' ? 'active' : 'idle')
+        }
         for (const { frame } of pending.values()) {
           sendFrame(frame)
         }
@@ -96,7 +139,7 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
           }
           pending.clear()
         }
-        void fetch('/api/session')
+        void fetch(serverUrl('/api/session'))
           .then(res => res.json())
           .then((body: { state?: string }) => {
             if (!stopped && socket === current) {
@@ -145,7 +188,18 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
 
     const disconnect = Effect.sync(stop)
 
-    yield* Effect.addFinalizer(() => Effect.sync(stop))
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        unsubscribeDesktopPresence?.()
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+        window.removeEventListener('pagehide', onPageHide)
+        window.removeEventListener('pointerdown', reportActivity)
+        window.removeEventListener('keydown', reportActivity)
+        window.removeEventListener('touchstart', reportActivity)
+        window.removeEventListener('wheel', reportActivity)
+        stop()
+      }),
+    )
 
     const ensureConnected = () => {
       if (stopped) {
