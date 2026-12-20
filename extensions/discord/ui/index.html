@@ -48,21 +48,36 @@
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .card .list:empty {
+      .person-list:empty {
         display: none;
       }
-      .card .list > li {
+      .person-list {
+        margin-bottom: 10px;
+      }
+      .person-list > li {
         min-height: 48px;
         padding: 8px 14px;
       }
-      .card .list > li:first-child {
+      .person-list > li:first-child {
         border-top-left-radius: 10px;
         border-top-right-radius: 10px;
       }
-      .empty-row {
-        padding: 12px 14px;
+      .person-list > li:last-child {
+        border-bottom-left-radius: 10px;
+        border-bottom-right-radius: 10px;
+      }
+      .empty-note {
+        margin-bottom: 10px;
         color: var(--muted-foreground);
         font-size: 13px;
+      }
+      .combobox input {
+        height: 32px;
+        border-color: var(--border);
+        box-shadow: var(--shadow-card);
+      }
+      .row > button:not(.icon):not(.sm):not(.switch) {
+        height: 32px;
       }
       [role='option'] .mono {
         margin-left: auto;
@@ -103,56 +118,50 @@
 
       <section class="section">
         <h2>Your account</h2>
-        <div class="card">
-          <ul id="owner-view" class="list"></ul>
-          <form id="owner-form" class="card-footer row">
-            <div class="combobox grow">
-              <input
-                id="owner-input"
-                aria-label="Your Discord account"
-                placeholder="Search members or paste a user ID"
-              />
-              <div class="popover" role="listbox" aria-label="Members" hidden></div>
-            </div>
-            <button id="owner-save" class="primary" type="submit" disabled>Save</button>
-          </form>
-        </div>
+        <ul id="owner-view" class="list card person-list"></ul>
+        <form id="owner-form" class="row">
+          <div class="combobox grow">
+            <input
+              id="owner-input"
+              aria-label="Your Discord account"
+              placeholder="Search members or paste a user ID"
+            />
+            <div class="popover" role="listbox" aria-label="Members" hidden></div>
+          </div>
+          <button id="owner-save" class="primary" type="submit" disabled>Save</button>
+        </form>
       </section>
 
       <section class="section">
         <h2>Home</h2>
-        <div class="card">
-          <form id="home-form" class="card-body row">
-            <div class="combobox grow">
-              <input
-                id="home-input"
-                aria-label="Home destination"
-                placeholder="Search servers and channels"
-              />
-              <div class="popover" role="listbox" aria-label="Home destination" hidden></div>
-            </div>
-            <button id="home-save" class="primary" type="submit" disabled>Save</button>
-          </form>
-        </div>
+        <form id="home-form" class="row">
+          <div class="combobox grow">
+            <input
+              id="home-input"
+              aria-label="Home destination"
+              placeholder="Search servers and channels"
+            />
+            <div class="popover" role="listbox" aria-label="Home destination" hidden></div>
+          </div>
+          <button id="home-save" class="primary" type="submit" disabled>Save</button>
+        </form>
       </section>
 
       <section class="section">
         <h2>Allowed users</h2>
-        <div class="card">
-          <ul id="allowlist" class="list"></ul>
-          <p id="allow-empty" class="empty-row" hidden>No additional users allowed.</p>
-          <form id="allow-form" class="card-footer row">
-            <div class="combobox grow">
-              <input
-                id="allow-input"
-                aria-label="Add allowed user"
-                placeholder="Search members or paste a user ID"
-              />
-              <div class="popover" role="listbox" aria-label="Members" hidden></div>
-            </div>
-            <button id="allow-save" class="primary" type="submit" disabled>Add</button>
-          </form>
-        </div>
+        <ul id="allowlist" class="list card person-list"></ul>
+        <p id="allow-empty" class="empty-note" hidden>No additional users allowed.</p>
+        <form id="allow-form" class="row">
+          <div class="combobox grow">
+            <input
+              id="allow-input"
+              aria-label="Add allowed user"
+              placeholder="Search members or paste a user ID"
+            />
+            <div class="popover" role="listbox" aria-label="Members" hidden></div>
+          </div>
+          <button id="allow-save" class="primary" type="submit" disabled>Add</button>
+        </form>
       </section>
     </main>
 
@@ -381,7 +390,6 @@
             ? [personItem(s.ownerUserId, map, () => saveOwner(null), 'Clear')]
             : []),
         )
-        $('owner-form').className = s.ownerUserId ? 'card-footer row' : 'card-body row'
         $('owner-input').placeholder = s.ownerUserId
           ? 'Change account'
           : 'Search members or paste a user ID'

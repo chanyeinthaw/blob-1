@@ -21,6 +21,8 @@ export type ApiClient = Readonly<{
     type: K,
     payload: RequestPayload<K>,
   ) => Effect.Effect<ReplyPayload<K>, ApiError>
+  reconnect: Effect.Effect<void>
+  disconnect: Effect.Effect<void>
   status: Stream.Stream<boolean>
   unauthorized: Stream.Stream<boolean>
   changes: Stream.Stream<DataChange>
@@ -30,6 +32,8 @@ export class Api extends Context.Service<Api, ApiClient>()('@blob-1/client/api')
 
 export type TransportService = Readonly<{
   send: (frame: RequestFrame) => Effect.Effect<ReplyFrame, ApiError>
+  reconnect: Effect.Effect<void>
+  disconnect: Effect.Effect<void>
   status: Stream.Stream<boolean>
   unauthorized: Stream.Stream<boolean>
   changes: Stream.Stream<DataChange>
@@ -65,6 +69,8 @@ const makeApi = Effect.gen(function* () {
 
   return Api.of({
     request,
+    reconnect: transport.reconnect,
+    disconnect: transport.disconnect,
     status: transport.status,
     unauthorized: transport.unauthorized,
     changes: transport.changes,

@@ -1,0 +1,63 @@
+import { Schema } from 'effect'
+import { Route, Router } from 'effect/ui'
+
+export const AppRoute = Route.union({
+  Login: Route.make('/login'),
+  Chat: Route.make('/'),
+  Thread: Route.make('/t/:threadId', {
+    params: { threadId: Schema.String },
+  }),
+  Inbox: Route.make('/inbox'),
+  InboxItem: Route.make('/inbox/:id', {
+    params: { id: Schema.String },
+  }),
+  Schedules: Route.make('/schedules'),
+  Settings: Route.make('/settings'),
+  SettingsGeneral: Route.make('/settings/general'),
+  SettingsModels: Route.make('/settings/models', {
+    search: {
+      enabled: Schema.optional(Schema.Literals(['true', 'false'])),
+    },
+  }),
+  SettingsProviders: Route.make('/settings/providers'),
+  SettingsSkills: Route.make('/settings/skills'),
+  SettingsSecrets: Route.make('/settings/secrets'),
+  SettingsMcp: Route.make('/settings/mcp'),
+  SettingsBackups: Route.make('/settings/backups'),
+  SettingsExtensions: Route.make('/settings/extensions'),
+  SettingsExt: Route.make('/settings/ext/:id', {
+    params: { id: Schema.String },
+  }),
+  NotFound: Route.make('/*'),
+})
+
+export type AppRoute = typeof AppRoute.Type
+
+export const AppNavigation = Router.navigable(AppRoute)
+
+export function isSettingsRoute(route: AppRoute): boolean {
+  return (
+    route._tag === 'Settings' ||
+    route._tag === 'SettingsGeneral' ||
+    route._tag === 'SettingsModels' ||
+    route._tag === 'SettingsProviders' ||
+    route._tag === 'SettingsSkills' ||
+    route._tag === 'SettingsSecrets' ||
+    route._tag === 'SettingsMcp' ||
+    route._tag === 'SettingsBackups' ||
+    route._tag === 'SettingsExtensions' ||
+    route._tag === 'SettingsExt'
+  )
+}
+
+export function isChatRoute(route: AppRoute): boolean {
+  return route._tag === 'Chat' || route._tag === 'Thread'
+}
+
+export function isInboxRoute(route: AppRoute): boolean {
+  return route._tag === 'Inbox' || route._tag === 'InboxItem'
+}
+
+export function isSchedulesRoute(route: AppRoute): boolean {
+  return route._tag === 'Schedules'
+}

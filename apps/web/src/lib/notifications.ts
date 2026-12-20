@@ -1,57 +1,4 @@
-import { request } from '@blob-1/client/api'
 import type { NotificationPreview } from '@blob-1/contracts'
-import { Effect } from 'effect'
-import { Atom } from 'effect/reactivity'
-
-import { Notify } from './notify'
-import { AppRuntime } from './runtime'
-
-export const unreadSummaryAtom = AppRuntime.atom(request('chat.unread', {})).pipe(Atom.keepAlive)
-
-export const pushStatusAtom = AppRuntime.atom(request('push.status', {})).pipe(Atom.keepAlive)
-
-export const markChatReadAtom = AppRuntime.fn(
-  Effect.fnUntraced(function* (input: {
-    readonly threadId: number | null
-    readonly upToId: number
-    readonly dismiss?: boolean
-  }) {
-    yield* request('chat.markRead', input).pipe(Effect.ignore)
-  }),
-)
-
-export const pushSubscribeAtom = AppRuntime.fn(
-  Effect.fn('Notifications.pushSubscribe')(function* (args: {
-    readonly endpoint: string
-    readonly p256dh: string
-    readonly auth: string
-    readonly userAgent?: string
-  }) {
-    return yield* request('push.subscribe', args)
-  }),
-)
-
-export const pushUnsubscribeAtom = AppRuntime.fn(
-  Effect.fn('Notifications.pushUnsubscribe')(function* (args: { readonly endpoint: string }) {
-    return yield* request('push.unsubscribe', args)
-  }),
-)
-
-export const pushTestAtom = AppRuntime.fn(
-  Effect.fn('Notifications.pushTest')(function* () {
-    return yield* request('push.test', {})
-  }),
-)
-
-export const notifyMessageAtom = AppRuntime.fn(
-  Effect.fn('Notifications.toast')(function* (args: {
-    readonly kind: 'success' | 'error'
-    readonly message: string
-  }) {
-    const notify = yield* Notify
-    yield* args.kind === 'error' ? notify.error(args.message) : notify.success(args.message)
-  }),
-)
 
 const BLOB_PATH =
   'M43.6,-58.9C55.7,-49.6,64,-35.5,68.6,-20.1C73.3,-4.7,74.2,12,67.9,25.3C61.6,38.6,48,48.6,33.2,56.4C18.4,64.2,2.3,69.8,-14.4,69.4C-31.1,68.9,-48.3,62.3,-58.6,49.8C-68.9,37.3,-72.2,18.6,-70.8,1.4C-69.4,-15.8,-63.3,-31.6,-52.6,-41.4C-41.9,-51.2,-26.6,-55,-11.9,-61.8C2.8,-68.6,31.5,-68.2,43.6,-58.9Z'
@@ -66,7 +13,6 @@ function makeFaviconUri(hasUnread: boolean): string {
 const CLEAN_FAVICON = makeFaviconUri(false)
 const BADGE_FAVICON = makeFaviconUri(true)
 
-/** Updates the browser tab title and favicon dot to reflect total unread messages and notifications. */
 export function syncTabBadge(totalUnread: number) {
   document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) Blob-1` : 'Blob-1'
   const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
@@ -149,7 +95,6 @@ export async function unregisterWebPush(): Promise<string | null> {
   return endpoint
 }
 
-/** Shows a browser desktop notification when the tab is unfocused, deduplicated by message tag. */
 export function showBrowserNotification(
   preview: NotificationPreview,
   onNavigate: (url: string) => void,

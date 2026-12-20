@@ -1,0 +1,658 @@
+import { Api } from '@blob-1/client/api'
+import { ChatMessage, ChatPage } from '@blob-1/contracts'
+import { Duration, Effect, Schema } from 'effect'
+import { Command, Mount, UiSchema } from 'effect/ui'
+import { Html } from 'effect/ui/html'
+import { Toaster } from 'effect/ui/kit'
+
+import { BlobTile } from '~/components/BlobMark'
+import { ChevronRightIcon, MessageSquareIcon } from '~/components/icons'
+import { EmptyLine, PageError, focusRingClassName } from '~/components/layout/Page'
+import { changeSubscription, formatApiError, notifyError } from '~/lib/runtime'
+import { cn } from '~/lib/utils'
+import { AppNavigation, AppRoute } from '~/routes'
+
+import { chatImageFileKey, isAcceptedChatImage } from './ChatImages'
+import {
+  AttachChatScroller,
+  AttachImageDropZone,
+  AttachSplitResize,
+  type ChatScrollEvent,
+  type ComposerInputEvent,
+  DEFAULT_CHAT_RATIO,
+  type DropZoneEvent,
+  type SplitResizeEvent,
+} from './chatMounts'
+import {
+  ChatComposerView,
+  MessageBubble,
+  NewDivider,
+  floatingComposerPaddingClass,
+  formatShortTime,
+  latestBotId,
+} from './ChatParts'
+import { MarkChatRead, ThreadPane, uploadChatImage } from './ThreadPane'
+
+const taskCount = (page: ChatPage): number => page.workingTasks ?? (page.working ? 1 : 0)
+
+const pendingMessage = (seq: number, text: string): ChatMessage => ({
+  id: -(seq + 1),
+  bot: false,
+  text,
+  createdAt: Math.floor(Date.now() / 1000),
+})
+
+function mergeFiles(existing: ReadonlyArray<File>, incoming: ReadonlyArray<File>) {
+  const seen = new Set(existing.map(chatImageFileKey))
+  const next = [...existing]
+  for (const file of incoming) {
+    if (!isAcceptedChatImage(file)) continue
+    const key = chatImageFileKey(file)
+    if (!seen.has(key)) {
+      seen.add(key)
+      next.push(file)
+    }
+  }
+  return next
+}
+
+const WebChatMessage = UiSchema.TaggedEnum({
+  Loaded: { page: ChatPage },
+  LoadFailed: { error: Schema.String },
+  RefreshRequested: {},
+  LoadedOlder: { page: ChatPage },
+  LoadOlderFailed: {},
+  Scrolled: { scrolledUp: Schema.Boolean },
+  ReachedTop: {},
+  ClickedScrollToEnd: {},
+  ViewedLatest: { upToId: Schema.Int },
+  UpdatedText: { value: Schema.String },
+  AddedFiles: { files: Schema.Array(Schema.instanceOf(File)) },
+  RemovedFile: { index: Schema.Int },
+  SetDragging: { active: Schema.Boolean },
+  StartedReply: { message: ChatMessage },
+  CancelledReply: {},
+  Submitted: {},
+  SentChat: { page: ChatPage },
+  SendFailed: { error: Schema.String },
+  TypingExpired: {},
+  OpenedThread: { id: Schema.Int },
+  ClosedThread: {},
+  ChangedChatRatio: { ratio: Schema.Finite },
+  ChangedResizing: { resizing: Schema.Boolean },
+})
+
+export class FetchWebChat extends Command.Service<FetchWebChat>()('webchat/FetchWebChat', {
+  success: WebChatMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      return () =>
+        api.request('chat.history', { limit: 60 }).pipe(
+          Effect.match({
+            onSuccess: page => WebChatMessage.Loaded({ page }),
+            onFailure: err => WebChatMessage.LoadFailed({ error: formatApiError(err) }),
+          }),
+        )
+    }),
+  )
+}
+
+export class FetchOlderWebChat extends Command.Service<FetchOlderWebChat>()(
+  'webchat/FetchOlderWebChat',
+  {
+    args: { before: Schema.Int },
+    success: WebChatMessage,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      const toaster = yield* Toaster
+      return ({ before }) =>
+        api.request('chat.history', { before, limit: 60 }).pipe(
+          Effect.matchEffect({
+            onSuccess: page => Effect.succeed(WebChatMessage.LoadedOlder({ page })),
+            onFailure: err =>
+              notifyError(toaster, formatApiError(err)).pipe(
+                Effect.as(WebChatMessage.LoadOlderFailed()),
+              ),
+          }),
+        )
+    }),
+  )
+}
+
+export class SendWebChat extends Command.Service<SendWebChat>()('webchat/SendWebChat', {
+  args: {
+    text: Schema.String,
+    files: Schema.Array(Schema.instanceOf(File)),
+    quoteId: Schema.optional(Schema.Int),
+  },
+  success: WebChatMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      return ({ text, files, quoteId }) =>
+        Effect.gen(function* () {
+          const images = [
+            ...new Set(yield* Effect.forEach(files, uploadChatImage, { concurrency: 2 })),
+          ]
+          const request = quoteId === undefined ? { text, images } : { text, images, quoteId }
+          yield* api.request('chat.send', request)
+          const page = yield* api.request('chat.history', { limit: 60 })
+          return WebChatMessage.SentChat({ page })
+        }).pipe(
+          Effect.catch(err =>
+            Effect.succeed(WebChatMessage.SendFailed({ error: formatApiError(err) })),
+          ),
+        )
+    }),
+  )
+}
+
+const ChatTypingTimeout = Command.make(
+  'webchat/ChatTypingTimeout',
+  { args: { waitMs: Schema.Finite }, mode: 'switch' },
+  ({ waitMs }) =>
+    Effect.sleep(Duration.millis(Math.max(50, waitMs + 50))).pipe(
+      Effect.as(WebChatMessage.TypingExpired()),
+    ),
+)
+
+export const WebChatPage = Html.component({
+  name: 'WebChatPage',
+  props: Schema.Struct({
+    threadId: Schema.optional(Schema.Int),
+  }),
+  model: Schema.Struct({
+    status: Schema.Literals(['loading', 'ready', 'error']),
+    loadError: Schema.NullOr(Schema.String),
+    messages: Schema.Array(ChatMessage),
+    hasMore: Schema.Boolean,
+    loadingOlder: Schema.Boolean,
+    lastReadId: Schema.Int,
+    initialBoundary: Schema.NullOr(Schema.Int),
+    workingTasks: Schema.Int,
+    typingUntil: Schema.NullOr(Schema.Finite),
+    typingNow: Schema.Finite,
+    scrolledUp: Schema.Boolean,
+    scrollToEndSeq: Schema.Int,
+    text: Schema.String,
+    files: Schema.Array(Schema.instanceOf(File)),
+    dragging: Schema.Boolean,
+    replyTo: Schema.NullOr(ChatMessage),
+    focusSeq: Schema.Int,
+    sending: Schema.Boolean,
+    sentSeq: Schema.Int,
+    lastSubmittedText: Schema.String,
+    sendError: Schema.NullOr(Schema.String),
+    chatRatio: Schema.Finite,
+    resizing: Schema.Boolean,
+  }),
+  message: WebChatMessage,
+}).make({
+  init: $ =>
+    $.set({
+      status: 'loading',
+      loadError: null,
+      messages: [],
+      hasMore: false,
+      loadingOlder: false,
+      lastReadId: 0,
+      initialBoundary: null,
+      workingTasks: 0,
+      typingUntil: null,
+      typingNow: Date.now() / 1000,
+      scrolledUp: false,
+      scrollToEndSeq: 0,
+      text: '',
+      files: [],
+      dragging: false,
+      replyTo: null,
+      focusSeq: 0,
+      sending: false,
+      sentSeq: 0,
+      lastSubmittedText: '',
+      sendError: null,
+      chatRatio: DEFAULT_CHAT_RATIO,
+      resizing: false,
+    }).run(FetchWebChat.make()),
+  subscriptions: () => [changeSubscription('chat', WebChatMessage.RefreshRequested())],
+  update: {
+    Loaded: ($, { page }) => {
+      const typingUntil = (page.typingThreadId ?? null) === null ? page.typingUntil : null
+      const now = Date.now() / 1000
+      const lastRead = page.lastReadId ?? 0
+      const next = $.evolve({
+        status: 'ready',
+        loadError: null,
+        messages: page.messages,
+        hasMore: page.hasMore,
+        lastReadId: lastRead,
+        initialBoundary: b => (b === null ? lastRead : b),
+        workingTasks: taskCount(page),
+        typingUntil,
+        typingNow: now,
+      })
+      if (typingUntil !== null && typingUntil > now) {
+        return next.run(ChatTypingTimeout.make({ waitMs: (typingUntil - now) * 1000 }))
+      }
+      return next
+    },
+    LoadFailed: ($, { error }) =>
+      $.model.status === 'ready' ? $.model : $.evolve({ status: 'error', loadError: error }),
+    RefreshRequested: $ => $.run(FetchWebChat.make()),
+    ReachedTop: $ => {
+      if ($.model.loadingOlder || !$.model.hasMore || $.model.messages.length === 0) return $.model
+      const before = $.model.messages[0]?.id ?? 0
+      return $.evolve({ loadingOlder: true }).run(FetchOlderWebChat.make({ before }))
+    },
+    LoadedOlder: ($, { page }) =>
+      $.evolve({
+        loadingOlder: false,
+        messages: [...page.messages, ...$.model.messages],
+        hasMore: page.hasMore,
+      }),
+    LoadOlderFailed: $ => $.evolve({ loadingOlder: false }),
+    Scrolled: ($, { scrolledUp }) => $.evolve({ scrolledUp }),
+    ClickedScrollToEnd: $ => $.evolve({ scrollToEndSeq: s => s + 1 }),
+    ViewedLatest: ($, { upToId }) => $.run(MarkChatRead.make({ threadId: null, upToId })),
+    UpdatedText: ($, { value }) =>
+      $.evolve({ text: value, sendError: $.model.sendError !== null ? null : $.model.sendError }),
+    AddedFiles: ($, { files }) => $.evolve({ files: current => mergeFiles(current, files) }),
+    RemovedFile: ($, { index }) =>
+      $.evolve({ files: current => current.filter((_, i) => i !== index) }),
+    SetDragging: ($, { active }) => $.evolve({ dragging: active }),
+    StartedReply: ($, { message }) => $.evolve({ replyTo: message, focusSeq: s => s + 1 }),
+    CancelledReply: $ => $.evolve({ replyTo: null }),
+    Submitted: $ => {
+      const text = $.model.text
+      const files = $.model.files
+      if ($.model.sending || (text.trim() === '' && files.length === 0)) return $.model
+      const quoteId = $.model.replyTo?.id
+      const optimistic =
+        files.length === 0
+          ? [...$.model.messages, pendingMessage($.model.sentSeq, text)]
+          : $.model.messages
+      return $.evolve({
+        messages: optimistic,
+        text: '',
+        files: [],
+        replyTo: null,
+        sending: true,
+        sentSeq: s => s + 1,
+        lastSubmittedText: text,
+        sendError: null,
+      }).run(SendWebChat.make(quoteId !== undefined ? { text, files, quoteId } : { text, files }))
+    },
+    SentChat: ($, { page }) => {
+      const typingUntil = (page.typingThreadId ?? null) === null ? page.typingUntil : null
+      const now = Date.now() / 1000
+      const next = $.evolve({
+        messages: page.messages,
+        hasMore: page.hasMore,
+        lastReadId: page.lastReadId ?? $.model.lastReadId,
+        workingTasks: taskCount(page),
+        typingUntil,
+        typingNow: now,
+        sending: false,
+        lastSubmittedText: '',
+        sendError: null,
+      })
+      if (typingUntil !== null && typingUntil > now) {
+        return next.run(ChatTypingTimeout.make({ waitMs: (typingUntil - now) * 1000 }))
+      }
+      return next
+    },
+    SendFailed: ($, { error }) =>
+      $.evolve({
+        sending: false,
+        messages: $.model.messages.filter(m => m.id >= 0),
+        text: $.model.text === '' ? $.model.lastSubmittedText : $.model.text,
+        lastSubmittedText: '',
+        sendError: error,
+      }),
+    TypingExpired: $ => $.evolve({ typingNow: Date.now() / 1000 }),
+    OpenedThread: ($, { id }) =>
+      $.run(AppNavigation.Thread.push({ params: { threadId: String(id) } }).pipe(Command.asNoop)),
+    ClosedThread: $ => $.run(AppNavigation.Chat.push().pipe(Command.asNoop)),
+    ChangedChatRatio: ($, { ratio }) => $.evolve({ chatRatio: ratio }),
+    ChangedResizing: ($, { resizing }) => $.evolve({ resizing }),
+  },
+  view: (h, model) => {
+    if (model.status === 'loading') {
+      return h.div.class('m-auto').children(EmptyLine(h, 'Loading…'))
+    }
+    if (model.status === 'error') {
+      return h.div
+        .class('m-auto p-6')
+        .children(
+          PageError(h, model.loadError ?? 'Failed to load chat', WebChatMessage.RefreshRequested()),
+        )
+    }
+
+    const threadId = h.props.threadId
+    const hasThread = threadId !== undefined
+
+    return h.div
+      .class(
+        cn('relative flex min-h-0 min-w-0 flex-1 md:my-2 md:mr-2', model.resizing && 'select-none'),
+      )
+      .children(
+        renderChatPane(h, model, threadId),
+        hasThread ? renderSplitResizeHandle(h, model.chatRatio, model.resizing) : null,
+        hasThread
+          ? ThreadPane(h, {
+              key: `thread-${threadId}`,
+              props: { threadId, variant: 'split' },
+              onEmit: {
+                Closed: () => WebChatMessage.ClosedThread(),
+                OpenedInChat: () => undefined,
+                MarkedDone: () => undefined,
+                Reopened: () => undefined,
+              },
+            })
+          : null,
+      )
+  },
+})
+
+function renderSplitResizeHandle(
+  h: Html.H<typeof WebChatMessage.Type>,
+  chatRatio: number,
+  resizing: boolean,
+) {
+  return h.button
+    .key('split-resize')
+    .attrs({
+      type: 'button',
+      'aria-label': 'Resize chat and thread panels',
+    })
+    .class(
+      cn(
+        'group/resize relative hidden w-2 shrink-0 cursor-col-resize items-center justify-center rounded-full border-0 bg-transparent p-0 outline-none before:absolute before:-inset-x-1 before:inset-y-0 md:flex',
+        focusRingClassName,
+      ),
+    )
+    .onMount(AttachSplitResize({ ratio: chatRatio }).pipe(Mount.map(mapResizeEvent)))
+    .children(
+      h.span
+        .attrs({ 'aria-hidden': 'true' })
+        .class(
+          cn(
+            'h-10 w-[3px] rounded-full transition-colors',
+            resizing
+              ? 'bg-foreground/35'
+              : 'bg-transparent group-hover/resize:bg-border group-focus-visible/resize:bg-border',
+          ),
+        ),
+    )
+}
+
+function renderChatPane(
+  h: Html.H<typeof WebChatMessage.Type>,
+  model: {
+    readonly messages: ReadonlyArray<ChatMessage>
+    readonly hasMore: boolean
+    readonly lastReadId: number
+    readonly initialBoundary: number | null
+    readonly scrollToEndSeq: number
+    readonly scrolledUp: boolean
+    readonly typingUntil: number | null
+    readonly typingNow: number
+    readonly workingTasks: number
+    readonly dragging: boolean
+    readonly text: string
+    readonly files: ReadonlyArray<File>
+    readonly sending: boolean
+    readonly sendError: string | null
+    readonly replyTo: ChatMessage | null
+    readonly focusSeq: number
+    readonly chatRatio: number
+  },
+  threadId: number | undefined,
+) {
+  const hasThread = threadId !== undefined
+  const typing = model.typingUntil !== null && model.typingUntil > model.typingNow
+  const boundary = Math.min(model.initialBoundary ?? model.lastReadId, model.lastReadId)
+  const firstUnreadId = model.messages.find(m => m.bot && m.id > 0 && m.id > boundary)?.id ?? null
+
+  return h.div
+    .class(
+      cn(
+        'linear-canvas relative flex min-h-0 min-w-0 flex-col overflow-hidden',
+        hasThread ? 'hidden md:flex md:flex-none' : 'flex-1',
+      ),
+    )
+    .attrs(hasThread ? { style: `width: calc((100% - 8px) * ${model.chatRatio})` } : {})
+    .children(
+      renderChatMobileHeader(h, model.workingTasks),
+      h.div
+        .class('relative flex min-h-0 flex-1 flex-col')
+        .onMount(AttachImageDropZone().pipe(Mount.map(mapDropEvent)))
+        .children(
+          model.dragging
+            ? h.div
+                .class(
+                  'pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-primary bg-background/90 text-sm font-medium',
+                )
+                .children('Drop images to attach')
+            : null,
+          renderChatTimeline(h, {
+            messages: model.messages,
+            hasMore: model.hasMore,
+            lastReadId: model.lastReadId,
+            scrollToEndSeq: model.scrollToEndSeq,
+            typing,
+            firstUnreadId,
+            threadId,
+            hasReply: model.replyTo !== null,
+            hasFiles: model.files.length > 0,
+          }),
+          ChatComposerView(h, {
+            composerName: 'chat',
+            placeholder: 'Message Blob-1…',
+            text: model.text,
+            files: model.files,
+            sending: model.sending,
+            typing,
+            workingTasks: model.workingTasks,
+            error: model.sendError,
+            replyTo: model.replyTo,
+            focusSeq: model.focusSeq,
+            scrolledUp: model.scrolledUp,
+            scrollToEndLabel: 'Scroll to the newest message',
+            onScrollToEnd: WebChatMessage.ClickedScrollToEnd(),
+            onInput: value => WebChatMessage.UpdatedText({ value }),
+            onFilesChosen: files => WebChatMessage.AddedFiles({ files }),
+            onRemoveFile: index => WebChatMessage.RemovedFile({ index }),
+            onCancelReply: WebChatMessage.CancelledReply(),
+            onSubmit: WebChatMessage.Submitted(),
+            onComposerEvent: mapComposerEvent,
+          }),
+        ),
+    )
+}
+
+function mapScrollEvent(event: ChatScrollEvent) {
+  switch (event._tag) {
+    case 'Scrolled':
+      return WebChatMessage.Scrolled({ scrolledUp: event.scrolledUp })
+    case 'ReachedTop':
+      return WebChatMessage.ReachedTop()
+    case 'ViewedLatest':
+      return WebChatMessage.ViewedLatest({ upToId: event.upToId })
+  }
+}
+
+function mapDropEvent(event: DropZoneEvent) {
+  return event._tag === 'Dragging'
+    ? WebChatMessage.SetDragging({ active: event.active })
+    : WebChatMessage.AddedFiles({ files: event.files })
+}
+
+function mapComposerEvent(event: ComposerInputEvent) {
+  switch (event._tag) {
+    case 'Submitted':
+      return WebChatMessage.Submitted()
+    case 'CancelledReply':
+      return WebChatMessage.CancelledReply()
+    case 'PastedFiles':
+      return WebChatMessage.AddedFiles({ files: event.files })
+  }
+}
+
+function mapResizeEvent(event: SplitResizeEvent) {
+  return event._tag === 'ChangedRatio'
+    ? WebChatMessage.ChangedChatRatio({ ratio: event.ratio })
+    : WebChatMessage.ChangedResizing({ resizing: event.resizing })
+}
+
+function renderChatMobileHeader(h: Html.H<typeof WebChatMessage.Type>, workingTasks: number) {
+  return h.header
+    .class(
+      'flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border/70 bg-background px-4 md:hidden',
+    )
+    .children(
+      BlobTile(h, 'size-6 rounded-[6px]'),
+      h.h1
+        .class('mr-auto text-[17px] font-semibold tracking-[-0.01em] text-foreground')
+        .children('Chat'),
+      workingTasks > 0
+        ? h.a
+            .attrs({ href: AppRoute.SettingsExtensions.href() })
+            .class(
+              cn(
+                'inline-flex h-8 items-center rounded-full bg-secondary px-3 text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground',
+                focusRingClassName,
+              ),
+            )
+            .children(workingTasks === 1 ? '1 task' : `${workingTasks} tasks`)
+        : null,
+    )
+}
+
+function renderChatTimeline(
+  h: Html.H<typeof WebChatMessage.Type>,
+  opts: {
+    readonly messages: ReadonlyArray<ChatMessage>
+    readonly hasMore: boolean
+    readonly lastReadId: number
+    readonly scrollToEndSeq: number
+    readonly typing: boolean
+    readonly firstUnreadId: number | null
+    readonly threadId: number | undefined
+    readonly hasReply: boolean
+    readonly hasFiles: boolean
+  },
+) {
+  return h.div
+    .class(
+      'scrollbar-gutter-both scrollbar-hide flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain',
+    )
+    .onMount(
+      AttachChatScroller({
+        firstId: opts.messages[0]?.id ?? null,
+        messageCount: opts.messages.length,
+        latestBotId: latestBotId(opts.messages),
+        lastReadId: opts.lastReadId,
+        hasMore: opts.hasMore,
+        dismiss: false,
+        scrollToEndSeq: opts.scrollToEndSeq,
+      }).pipe(Mount.map(mapScrollEvent)),
+    )
+    .children(
+      h.ol
+        .attrs({ 'aria-label': 'Messages', 'aria-live': 'polite' })
+        .class(
+          cn(
+            'mx-auto mt-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-6',
+            floatingComposerPaddingClass(opts.hasReply, opts.hasFiles),
+          ),
+        )
+        .children(
+          opts.messages.length === 0 && !opts.typing
+            ? h.li
+                .class('flex flex-col items-center gap-3 pb-4')
+                .children(
+                  BlobTile(h, 'size-9 rounded-[10px] shadow-[var(--shadow-card)]'),
+                  h.h1
+                    .class('text-[20px] font-medium tracking-[-0.015em] text-foreground')
+                    .children('What’s on your mind?'),
+                )
+            : null,
+          ...opts.messages.flatMap((message, index, items) => {
+            const showNew = opts.firstUnreadId === message.id
+            const grouped = items[index - 1]?.bot === message.bot && !showNew
+            const hasReplies = message.id > 0 && (message.replyCount ?? 0) > 0
+            const row = h.li
+              .key(String(message.id))
+              .class(
+                cn(
+                  'group/msg flex max-w-[92%] flex-col gap-1 first:mt-0 md:max-w-[85%]',
+                  grouped ? 'mt-1.5' : 'mt-5',
+                  message.bot ? 'self-start items-start' : 'self-end items-end',
+                ),
+              )
+              .children(
+                MessageBubble(h, {
+                  message,
+                  onReply: m => WebChatMessage.StartedReply({ message: m }),
+                  onOpenThread: id => WebChatMessage.OpenedThread({ id }),
+                }),
+                hasReplies ? renderThreadPill(h, message, opts.threadId === message.id) : null,
+              )
+            return showNew ? [NewDivider(h), row] : [row]
+          }),
+        ),
+    )
+}
+
+function renderThreadPill(
+  h: Html.H<typeof WebChatMessage.Type>,
+  message: ChatMessage,
+  active: boolean,
+) {
+  const replyCount = message.replyCount ?? 0
+  const unreadCount = message.unreadCount ?? 0
+  const lastReplyAt = message.lastReplyAt ?? null
+  const hasUnread = unreadCount > 0
+  return h.button
+    .attrs({ type: 'button' })
+    .class(
+      cn(
+        'inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-[13px] transition-colors md:min-h-0 md:rounded-[8px] md:px-2.5 md:py-1 md:text-xs',
+        focusRingClassName,
+        active
+          ? 'border-primary/40 bg-accent text-foreground'
+          : hasUnread
+            ? 'border-destructive/35 bg-destructive/5 text-foreground hover:border-destructive/50 hover:bg-destructive/10'
+            : 'border-border/70 bg-card/80 text-muted-foreground hover:border-border hover:bg-accent/70 hover:text-foreground',
+      ),
+    )
+    .on('click', WebChatMessage.OpenedThread({ id: message.id }))
+    .children(
+      hasUnread
+        ? h.span
+            .attrs({ 'aria-hidden': 'true' })
+            .class('size-1.5 shrink-0 rounded-full bg-destructive')
+        : MessageSquareIcon(h, { className: 'size-3.5 shrink-0 text-primary' }),
+      hasUnread
+        ? h.span.class('font-semibold text-destructive tabular-nums').children(`${unreadCount} new`)
+        : null,
+      h.span
+        .class('font-medium text-foreground tabular-nums')
+        .children(
+          `${hasUnread ? '· ' : ''}${replyCount === 1 ? '1 reply' : `${replyCount} replies`}`,
+        ),
+      lastReplyAt !== null
+        ? h.span
+            .class('truncate text-muted-foreground')
+            .children(`· ${formatShortTime(lastReplyAt)}`)
+        : null,
+      ChevronRightIcon(h, { className: 'size-3.5 shrink-0 text-muted-foreground' }),
+    )
+}

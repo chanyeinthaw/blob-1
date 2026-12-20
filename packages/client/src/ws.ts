@@ -99,8 +99,12 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
         void fetch('/api/session')
           .then(res => res.json())
           .then((body: { state?: string }) => {
-            if (!stopped && socket === current && body.state !== 'authenticated') {
-              setUnauthorized(true)
+            if (!stopped && socket === current) {
+              if (body.state !== 'authenticated') {
+                setUnauthorized(true)
+              } else {
+                setUnauthorized(false)
+              }
             }
           })
           .catch(() => {})
@@ -112,9 +116,22 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
       })
     }
 
+    const reconnect = Effect.sync(() => {
+      setUnauthorized(false)
+      attempts = 0
+      clearTimeout(reconnectTimer)
+      reconnectTimer = undefined
+      const prev = socket
+      socket = undefined
+      prev?.close()
+      stopped = false
+      connect()
+    })
+
     const stop = () => {
       stopped = true
       clearTimeout(reconnectTimer)
+      reconnectTimer = undefined
       const current = socket
       socket = undefined
       current?.close()
@@ -125,6 +142,8 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
       }
       pending.clear()
     }
+
+    const disconnect = Effect.sync(stop)
 
     yield* Effect.addFinalizer(() => Effect.sync(stop))
 
@@ -160,6 +179,8 @@ export const wsTransport: Layer.Layer<Transport> = Layer.effect(
 
     return Transport.of({
       send,
+      reconnect,
+      disconnect,
       status: Stream.suspend(() => {
         ensureConnected()
         return SubscriptionRef.changes(connected)

@@ -8,6 +8,8 @@ export const mockTransport: Layer.Layer<Transport> = Layer.succeed(
   Transport.of({
     send: (frame: RequestFrame): Effect.Effect<ReplyFrame, ApiError> =>
       Effect.fail(new ApiError({ message: `Mock transport does not handle ${frame.type}` })),
+    reconnect: Effect.void,
+    disconnect: Effect.void,
     status: Stream.make(true),
     unauthorized: Stream.empty,
     changes: Stream.empty,

@@ -32,7 +32,8 @@
           "schemaSyncInEffect": "error",
           "unknownInEffectCatch": "error",
           "unsafeEffectTypeAssertion": "error",
-          "unstableApiUsage": "off"
+          "unstableApiUsage": "off",
+          "experimentalApiUsage": "off"
         }
       }
     ]
