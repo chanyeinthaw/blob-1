@@ -9,13 +9,13 @@ Read `references/protocol.md` for the messages, RPCs, limits, and timeouts. Use 
 
 ## Mini Apps
 
-Each extension can expose one sandboxed Mini App. Use `kind="ui"` for a UI with no backend. A thread, local process or remote extension can ship the same UI alongside its backend. Build the UI on the core host for every kind.
+Each thread, local process or remote extension can expose one sandboxed Mini App alongside its backend. Build the UI on the core host for every kind.
 
 1. Find `$BLOB_EXTENSIONS_DIR` in bash. Keep editable files in `<id>/source/` and built browser files in `<id>/ui/`.
 2. Put `manifest.json` at the extension root. An example is `{"id":"notes","name":"Notes","protocol":1,"version":"1","ui":{"entry":"ui/index.html","icon":"ui/icon.svg","iconBackground":"#2563eb"}}`. Only entry is required inside ui. For a transparent icon, set `iconBackground` to a solid hex color (`#RGB` or `#RRGGBB`) for the app launcher. An extension can provide one Mini App.
 3. Use any browser framework or plain HTML. From source, run `BUN_BE_BUN=1 "$BLOB_EXECUTABLE" build main.tsx --target=browser --outfile=../ui/main.js` for a bundled script. HTML can reference local scripts, stylesheets and images. Bundle dependencies into one script and inline assets inside CSS and JS. An entry ending in .js or .mjs receives a root div with id `root`.
-4. Use the built-in `window.blob1` SDK. Read `references/protocol.md` for the method signatures. App KV uses the extension ID as its namespace. For network requests and privileged work call extension functions. Keep credentials out of all UI files and launch parameters.
-5. Register once with `extension(action="register",id="notes",kind="ui")`, substituting the backend kind for a combined extension. Check `extension(action="list")` for the registered app and errors. After rebuilding UI files use `extension(action="reload",id="notes")`. Enabled extensions with a UI appear in the dashboard under Settings -> Extensions.
+4. Use the built-in `window.blob1` SDK (`window.blob1.functions.list`, `window.blob1.functions.call`, `window.blob1.onChange`, `window.blob1.window`). Read `references/protocol.md` for the method signatures. Call extension functions for data, network requests, and privileged work. Keep credentials out of all UI files and launch parameters.
+5. Register once with `extension(action="register",id="notes",kind="thread")` (or `"local"` / `"remote"`). Check `extension(action="list")` for the registered app and errors. After rebuilding UI files use `extension(action="reload",id="notes")`. Enabled extensions with a UI appear in the dashboard under Settings -> Extensions.
 
 ### Dashboard styling
 
@@ -66,18 +66,18 @@ Choose any language or runtime that supports WebSocket and JSON. Keep source und
 
 ## Protocol and operations
 
-- On `welcome`, send `tools.register`, `prompts.register`, `functions.register` and `secrets.declare` as needed. Use `prompts.register` for guidance the agent needs on every turn; keep it short because it is sent with every request. Register the action name alone. Core exposes `ext_<id>_<action>` with ID hyphens converted to underscores.
+- On `welcome`, send `tools.register`, `prompts.register`, `functions.register` and `secrets.declare` as needed. Use `prompts.register` for guidance the agent needs on every turn; keep it short because it is sent with every request. Register the action name alone; the agent discovers registered extension tools with `ext_search` and invokes them with `ext_execute`.
 - Use `event.emit` for immediate events and `inbox.push` for passive observations to review during check-ins. If check-ins or inbox processing are disabled, core discards passive observations and returns `queued: false`.
 - For two-way messaging, call `messenger.register` after each welcome. Submit admitted messages with `messenger.receive` and answer `messenger.send` requests after delivery. Handle `messenger.message`, `messenger.history`, `messenger.search`, `messenger.participants` and `messenger.channels` for task lookups. See the protocol for native IDs, URL origins and result shapes.
 - To forward home updates, call `home.register` after each welcome once a destination is configured. Forward `home.message` text to that destination. Call `home.unregister` to stop.
 - Reply to `tool.call`, `function.call` and `http.request` with `{"type":"response","id":"...","ok":true,"result":...}`. Handle `tool.cancel`, `function.cancel` and `secrets.updated`.
-- Use `request_secret` for missing credentials, `extension(action="grant_secret", id="...", secret="...")` to authorize access, and `secrets.get` at runtime.
-- Use private `kv.*` for extension state. Use `app.kv.*` for shared JSON data accessible to the agent, other extensions and windows in the matching namespace. Use dedicated files or a database for larger state. Use `llm.decide` and `llm.generate` for model access.
-- Inspect `extension(action="list")` and `extension(action="logs", id="...")`. Exercise registered tools and any enabled HTTP endpoints under `/e/<id>/`.
+- Use `secret(action="request", ...)` for missing credentials, `extension(action="grant_secret", id="...", secret="...")` to authorize access, and `secrets.get` at runtime.
+- Use private `kv.*` for extension state. Use dedicated files or a database for larger state. Use `llm.decide` and `llm.generate` for model access.
+- Inspect `extension(action="list")` and `extension(action="logs", id="...")`. Exercise registered tools via `ext_search`/`ext_execute` and any enabled HTTP endpoints under `/e/<id>/`.
 - Removing an extension deletes its registration and KV store and leaves its files on disk.
 
 ## Functions
 
-Register named queries for repeatable reads and mutations for writes. Include `description`, `kind`, `input_schema` and `output_schema`. Every registered function is callable from core, extensions, the agent and generated UIs. Keep secrets and private helpers internal. Only register a separate tool if its schema should always be in the model context.
+Register named queries for repeatable reads and mutations for writes. Include `description`, `kind`, `input_schema` and `output_schema`. Every registered function is callable from core, extensions, tasks and Mini Apps. Keep secrets and private helpers internal.
 
-Discover live functions with `functions.list`, then use `functions.call` with `extension`, `name` and `arguments`. Process incoming requests and responses concurrently. The agent uses `extension(action="functions", id="...")` and `extension(action="call", id="...", name="...", arguments={})`. For UI bindings, load `workspace-ui`.
+Discover live functions with `functions.list`, then use `functions.call` with `extension`, `name` and `arguments`. Process incoming requests and responses concurrently. Tasks can call `extension(action="functions", id="...")` and `extension(action="call", id="...", name="...", arguments={})`.

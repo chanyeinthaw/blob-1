@@ -34,8 +34,6 @@ export {
   PresenceState,
   PresenceFrame,
   PushStatus,
-  OpenUISurface,
-  Surface,
   ChatSurface,
 } from './chat.ts'
 export {

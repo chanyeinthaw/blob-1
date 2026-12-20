@@ -1,21 +1,40 @@
 import { MessengerRegistry, isLookup } from '@blob-1/messenger'
+import { secretForm } from '@blob-1/messenger/web'
 import { Actions, problem } from '@blob-1/shared'
 import { Mcp } from '@blob-1/mcp'
 import { Memory } from '@blob-1/memory'
 import { Extensions } from '@blob-1/extensions'
 import { Effect, FileSystem, Predicate, Schema } from 'effect'
 import { inboxBatch } from '@blob-1/storage/events'
-import { appKv } from '@blob-1/storage/appKv'
 import { Environment } from '@blob-1/environment'
 import { json } from '@blob-1/shared/encoding'
 import { taskTranscript } from './history.ts'
 import { GithubSkillsPreview } from '@blob-1/contracts'
 import { saveDirectory } from '@blob-1/skills'
 import { link, secret, secretList, share } from '@blob-1/secrets'
-import { num, str } from '@blob-1/shared/arguments'
+import { num, params, str } from '@blob-1/shared/arguments'
 import { read } from '@blob-1/memory/store'
 import { loadImages } from '@blob-1/messenger/images'
+import type { Generation } from '@blob-1/llm'
+import { toolDecoders } from './catalog.ts'
 import { context } from './context.ts'
+
+const isJsonObject = Schema.is(Schema.JsonObject)
+
+type ToolCall = Generation['output']['toolCalls'][number]
+
+export const validateToolParams = Effect.fn('Tools.validate')(function* (
+  ctx: Effect.Success<ReturnType<typeof context>>,
+  call: ToolCall,
+) {
+  if (!ctx.tools.some(t => t.name === call.name)) return yield* problem('Unknown tool ' + call.name)
+  const decode = toolDecoders[ctx.kind].get(call.name)
+  if (!decode) return yield* problem('Unknown tool ' + call.name)
+  yield* decode(call.params).pipe(
+    Effect.mapError(e => problem('Invalid arguments for ' + call.name + ': ' + e.message)),
+  )
+  return yield* params(call.params)
+})
 const extensionMethod = (action: string) =>
   action === 'rotate_token' ? 'rotateToken' : action === 'set_http' ? 'setHttp' : action
 const extension = Effect.fn('Tools.extension')(function* (p: Schema.JsonObject) {
@@ -110,48 +129,99 @@ const privateFile = Effect.fn('Tools.privateFile')(function* (p: Schema.JsonObje
   )
   return file
 })
-export const shared = Effect.fn('Tools.shared')(function* (
-  ctx: Effect.Success<ReturnType<typeof context>>,
-  name: string,
+const secretTool = Effect.fn('Tools.secret')(function* (
   p: Schema.JsonObject,
   task: boolean,
+  web: boolean,
+  threadId: number | null,
 ) {
-  const tool = ctx.dynamic.find(d => d.spec.name === name)
-  if (tool) return yield* tool.invoke(p)
-  switch (name) {
-    case 'kv':
-      return yield* json(yield* appKv(p))
-    case 'extension':
-      return yield* extension(p)
-    case 'zoom':
-      return yield* zoom(p)
-    case 'date':
-      return yield* (yield* Memory).date(num(p, 'id'))
-    case 'request_secret':
-      return yield* json(yield* link(str(p, 'name'), str(p, 'label')))
-    case 'secrets':
+  switch (p.action) {
+    case 'list':
       return yield* json(yield* secretList)
-    case 'share_secret':
+    case 'request':
+      return web && !task
+        ? yield* secretForm(str(p, 'name'), str(p, 'label'), threadId)
+        : yield* json(yield* link(str(p, 'name'), str(p, 'label')))
+    case 'share':
       return yield* share(
         str(p, 'name'),
         task ? str(p, 'path') : '',
         str(p, 'label'),
         num(p, 'ttl_minutes', 5),
       )
+    case 'read':
+      if (!task) return yield* problem('Reading secrets is only allowed in tasks')
+      return yield* privateFile(p)
+    default:
+      return yield* problem('Unsupported secret action')
+  }
+})
+const extSearch = Effect.fn('Tools.extSearch')(function* (
+  ctx: Effect.Success<ReturnType<typeof context>>,
+  p: Schema.JsonObject,
+) {
+  return yield* (yield* Extensions).searchTools(ctx.kind, {
+    extension: Predicate.isString(p.extension) ? p.extension : undefined,
+    query: Predicate.isString(p.query) ? p.query : undefined,
+    offset: Predicate.isNumber(p.offset) ? p.offset : undefined,
+  })
+})
+const extExecute = Effect.fn('Tools.extExecute')(function* (
+  ctx: Effect.Success<ReturnType<typeof context>>,
+  p: Schema.JsonObject,
+) {
+  return yield* (yield* Extensions).executeTool(
+    ctx.kind,
+    {
+      extension: str(p, 'extension'),
+      tool: str(p, 'tool'),
+      arguments: isJsonObject(p.arguments) ? p.arguments : undefined,
+      timeout: Predicate.isNumber(p.timeout) ? p.timeout : undefined,
+    },
+    ctx.taskId,
+  )
+})
+export const shared = Effect.fn('Tools.shared')(function* (
+  ctx: Effect.Success<ReturnType<typeof context>>,
+  name: string,
+  p: Schema.JsonObject,
+  task: boolean,
+  web = false,
+  threadId: number | null = null,
+) {
+  switch (name) {
+    case 'zoom':
+      return yield* zoom(p)
+    case 'date':
+      return yield* (yield* Memory).date(num(p, 'id'))
+    case 'secret':
+      return yield* secretTool(p, task, web, threadId)
+    case 'ext_search':
+      return yield* extSearch(ctx, p)
+    case 'ext_execute':
+      return yield* extExecute(ctx, p)
     default:
       return yield* problem('Unknown tool ' + name)
   }
 })
+const messengerLookup = Effect.fn('Tools.messenger')(function* (p: Schema.JsonObject) {
+  const action = str(p, 'action')
+  if (!isLookup(action)) return yield* problem('Unsupported messenger action ' + action)
+  return yield* (yield* MessengerRegistry).lookup(action, p)
+})
+type EnvTool = 'read' | 'write' | 'edit' | 'bash'
+const isEnvTool = (name: string): name is EnvTool =>
+  name === 'read' || name === 'write' || name === 'edit' || name === 'bash'
+
 export const taskTool = Effect.fn('Tools.task')(function* (
   ctx: Effect.Success<ReturnType<typeof context>>,
   name: string,
   p: Schema.JsonObject,
 ) {
-  if (name === 'read' || name === 'write' || name === 'edit' || name === 'bash')
-    return yield* (yield* Environment)[name](p)
-  if (name.startsWith('mcp_')) return yield* (yield* Mcp).execute(name, p)
+  if (isEnvTool(name)) return yield* (yield* Environment)[name](p)
+  if (name === 'mcp_search' || name === 'mcp_execute') return yield* (yield* Mcp).execute(name, p)
   if (name === 'manage_skills') return yield* manage(p)
-  if (name === 'secret') return yield* privateFile(p)
-  if (isLookup(name)) return yield* (yield* MessengerRegistry).lookup(name, p)
+  if (name === 'extension') return yield* extension(p)
+  if (name === 'messenger') return yield* messengerLookup(p)
   return yield* shared(ctx, name, p, true)
 })

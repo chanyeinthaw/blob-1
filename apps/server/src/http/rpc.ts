@@ -16,7 +16,7 @@ const api: {
 } = requests
 const mutationTopic = (key: RequestType) => {
   if (
-    /\.(get|list|history|thread|unread|status|surface|page|invoke|read|logs|occurrences|githubPreview|send|markRead)$/.test(
+    /\.(get|list|history|thread|unread|status|page|invoke|read|logs|occurrences|githubPreview|send|markRead)$/.test(
       key,
     )
   )

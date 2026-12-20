@@ -25,14 +25,7 @@ export const MiniAppSurface = Schema.Struct({
 export type MiniAppSurface = typeof MiniAppSurface.Type
 
 export const MiniAppCall = Schema.Struct({
-  method: Schema.Literals([
-    'kv.get',
-    'kv.list',
-    'kv.set',
-    'kv.delete',
-    'functions.call',
-    'functions.list',
-  ]),
+  method: Schema.Literals(['functions.call', 'functions.list']),
   args: Schema.JsonObject,
 })
 export const miniAppRequests = {

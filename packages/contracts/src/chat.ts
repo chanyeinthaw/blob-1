@@ -1,20 +1,13 @@
 import { Schema } from 'effect'
 import { EmptyPayload, OkReply } from './shared.ts'
 
-export const OpenUISurface = Schema.Struct({
-  component: Schema.Literal('OpenUI'),
-  title: Schema.NonEmptyString.check(Schema.isMaxLength(100)),
-  storage: Schema.optional(Schema.NonEmptyString),
-})
-export const Surface = OpenUISurface
-export type Surface = typeof Surface.Type
 export const SecretRequestSurface = Schema.Struct({
   component: Schema.Literal('SecretRequest'),
   request: Schema.String,
   name: Schema.String,
   label: Schema.String,
 })
-export const ChatSurface = Schema.Union([Surface, SecretRequestSurface])
+export const ChatSurface = SecretRequestSurface
 export type ChatSurface = typeof ChatSurface.Type
 
 export const ChatImage = Schema.String.check(
@@ -162,18 +155,6 @@ export const chatRequests = {
       limit: Schema.optional(Schema.Finite),
     }),
     reply: ThreadPage,
-  },
-  'chat.surface': {
-    request: Schema.Struct({ id: Schema.Int }),
-    reply: Schema.Struct({ content: Schema.String, storage: Schema.NonEmptyString }),
-  },
-  'chat.invoke': {
-    request: Schema.Struct({
-      id: Schema.Int,
-      method: Schema.Literals(['kv.get', 'kv.list', 'kv.set', 'kv.delete', 'query', 'mutation']),
-      args: Schema.JsonObject,
-    }),
-    reply: Schema.Json,
   },
   'chat.send': {
     request: Schema.Struct({

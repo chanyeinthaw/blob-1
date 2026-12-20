@@ -96,48 +96,57 @@ const isUnauthorized = (error: InvokeError) =>
 const isRetryable = (error: InvokeError) =>
   isUnauthorized(error) ||
   (McpClientError.isMcpClientError(error) && error.reason._tag === 'ClosedError')
-const invoke = Effect.fn('Mcp.invoke')(function* (
-  { client, tools }: Connection,
-  method: string,
+const invokeKind = (p: Schema.JsonObject) => p.kind ?? (p.uri !== undefined ? 'resource' : 'tool')
+
+const invokePrompt = Effect.fn('Mcp.invokePrompt')(function* (
+  client: Connection['client'],
   p: Schema.JsonObject,
 ) {
-  if (method === 'mcp_execute') {
-    const tool = tools.find(t => t.name === p.tool)
-    if (!tool) return yield* problem('Unknown MCP tool')
-    return yield* json(
-      yield* client.callTool({ tool, arguments: yield* object(p.arguments ?? {}) }),
-    )
-  }
-  if (method === 'mcp_read')
-    return yield* json(yield* client.readResource({ uri: String(p.uri ?? '') }))
   const prompt = (yield* client.listPrompts()).find(t => t.name === p.name)
   if (!prompt) return yield* problem('Unknown MCP prompt')
   return yield* json(yield* client.getPrompt({ prompt, arguments: yield* args(p.arguments ?? {}) }))
 })
+const invokeTool = Effect.fn('Mcp.invokeTool')(function* (
+  { client, tools }: Connection,
+  p: Schema.JsonObject,
+) {
+  const tool = tools.find(t => t.name === (p.name ?? p.tool))
+  if (!tool) return yield* problem('Unknown MCP tool')
+  return yield* json(yield* client.callTool({ tool, arguments: yield* object(p.arguments ?? {}) }))
+})
+const invoke = Effect.fn('Mcp.invoke')(function* (conn: Connection, p: Schema.JsonObject) {
+  const kind = invokeKind(p)
+  if (kind === 'resource')
+    return yield* json(yield* conn.client.readResource({ uri: String(p.uri ?? '') }))
+  if (kind === 'prompt') return yield* invokePrompt(conn.client, p)
+  return yield* invokeTool(conn, p)
+})
+const listKindEntries = Effect.fn('Mcp.listKindEntries')(function* (
+  { client, tools }: Connection,
+  kind: Schema.Json | undefined,
+) {
+  if (kind === 'resources') return yield* client.listResources()
+  if (kind === 'prompts') return yield* client.listPrompts()
+  return tools
+})
 const search = Effect.fn('Mcp.search')(function* (
   connections: Map<string, Connection>,
-  method: string,
   p: Schema.JsonObject,
 ) {
   const matches: string[] = []
   const terms = String(p.query ?? '')
     .toLowerCase()
     .split(/\s+/)
-  for (const [server, { client, tools }] of connections) {
+    .filter(Boolean)
+  for (const [server, conn] of connections) {
     if (p.server && p.server !== server) continue
-    const entries =
-      method === 'mcp_resources'
-        ? yield* client.listResources()
-        : method === 'mcp_prompts'
-          ? yield* client.listPrompts()
-          : tools
-    for (const item of entries) {
+    for (const item of yield* listKindEntries(conn, p.kind)) {
       const line = yield* json({ server, ...item })
       if (terms.every(q => line.toLowerCase().includes(q))) matches.push(line)
     }
   }
   const offset = Predicate.isNumber(p.offset) ? p.offset : 0
-  return matches.slice(offset, offset + 10).join('\n')
+  return matches.slice(offset, offset + 10).join('\n') || 'No matching MCP entries.'
 })
 const serverStatus = (
   s: Server,
@@ -246,20 +255,19 @@ export const mcp = Effect.gen(function* () {
     Effect.provideService(McpStore, db),
   )
   const execute = Effect.fn('Mcp.execute')(function* (method: string, p: Schema.JsonObject) {
-    if (['mcp_search', 'mcp_resources', 'mcp_prompts'].includes(method))
-      return yield* search(live, method, p)
+    if (method === 'mcp_search') return yield* search(live, p)
     const id = String(p.server)
     const server = live.get(id)
     if (!server) return yield* problem('MCP server is not connected')
-    return yield* invoke(server, method, p).pipe(
+    return yield* invoke(server, p).pipe(
       Effect.catchIf(isRetryable, error =>
         Effect.gen(function* () {
           const shared = renewing.get(id)
           if (!isUnauthorized(error) && shared) yield* Deferred.await(shared)
           const current = live.get(id)
-          if (current && current !== server) return yield* invoke(current, method, p)
+          if (current && current !== server) return yield* invoke(current, p)
           if (!isUnauthorized(error)) return yield* error
-          return yield* invoke(yield* renew(id), method, p)
+          return yield* invoke(yield* renew(id), p)
         }),
       ),
     )

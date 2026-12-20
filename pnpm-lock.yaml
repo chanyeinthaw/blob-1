@@ -622,9 +622,6 @@ importers:
       '@blob-1/storage':
         specifier: workspace:*
         version: link:../storage
-      '@blob-1/workspace':
-        specifier: workspace:*
-        version: link:../workspace
       effect:
         specifier: 4.2.1
         version: 4.2.1
@@ -737,9 +734,6 @@ importers:
       '@blob-1/storage':
         specifier: workspace:*
         version: link:../storage
-      '@blob-1/workspace':
-        specifier: workspace:*
-        version: link:../workspace
       effect:
         specifier: 4.2.1
         version: 4.2.1
@@ -838,9 +832,6 @@ importers:
       '@blob-1/shared':
         specifier: workspace:*
         version: link:../shared
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../storage
       effect:
         specifier: 4.2.1
         version: 4.2.1

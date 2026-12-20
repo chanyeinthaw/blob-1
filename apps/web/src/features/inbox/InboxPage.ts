@@ -48,8 +48,7 @@ const filterOptions: ReadonlyArray<{ readonly id: InboxFilter; readonly label: s
 ]
 
 function itemUiLabel(item: InboxItem): string | null {
-  if (!item.ui) return null
-  return item.ui.component === 'OpenUI' ? item.ui.title : item.ui.label
+  return item.ui ? item.ui.label : null
 }
 
 function itemParts(item: InboxItem) {

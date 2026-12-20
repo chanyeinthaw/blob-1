@@ -7,7 +7,6 @@ import type { Peer } from './dispatcher.ts'
 import { bytes, json } from '@blob-1/shared/encoding'
 import { problem, type Problem } from '@blob-1/shared'
 import { token } from '@blob-1/shared/crypto'
-import type { Spec } from '@blob-1/llm'
 
 const imageReply = Schema.is(
   Schema.Struct({
@@ -79,45 +78,77 @@ export function prompts(peers: ReadonlyMap<string, Peer>, scope: 'chat' | 'task'
         .map(p => ({ extension: peer.id, text: p.text })),
     )
 }
-export function dynamic(peers: Map<string, Peer>, scope: 'chat' | 'task', task?: string) {
-  return Array.from(peers.values()).flatMap(peer =>
-    peer.tools
-      .filter(t => !t.scope || t.scope === 'both' || t.scope === scope)
-      .map(t => {
-        const properties = object(t.input_schema.properties) ? t.input_schema.properties : {}
-        const injected = !Object.hasOwn(properties, 'timeout')
-        const name = 'ext_' + peer.id.replaceAll('-', '_') + '_' + t.name
-        const spec: Spec = {
-          name,
-          description: t.description,
-          input_schema: injected
-            ? {
-                ...t.input_schema,
-                properties: {
-                  ...properties,
-                  timeout: {
-                    type: 'number',
-                    default: 300,
-                    exclusiveMinimum: 0,
-                    maximum: 86400,
-                    description: 'Timeout in seconds',
-                  },
-                },
-              }
-            : t.input_schema,
-        }
-        const invoke = Effect.fn('Extension.invoke')(function* (args: Schema.JsonObject) {
-          const { timeout = 300, ...rest } = args
-          if (!Predicate.isNumber(timeout) || timeout <= 0 || timeout > 86400)
-            return yield* problem('Invalid timeout')
-          const frame = { type: 'tool.call', name: t.name, arguments: injected ? rest : args }
-          const result = yield* call(peer, task ? { ...frame, task } : frame, timeout)
-          return yield* toolResult(result)
-        })
-        return { spec, invoke }
-      }),
-  )
+const toolVisible = (toolScope: string | undefined, scope: 'chat' | 'task') =>
+  !toolScope || toolScope === 'both' || toolScope === scope
+
+export function toolExtensions(peers: ReadonlyMap<string, Peer>, scope: 'chat' | 'task') {
+  return [...peers.values()]
+    .filter(peer => peer.tools.some(t => toolVisible(t.scope, scope)))
+    .map(peer => peer.id)
+    .toSorted((a, b) => a.localeCompare(b))
 }
+
+export const searchTools = Effect.fn('Extension.searchTools')(function* (
+  peers: ReadonlyMap<string, Peer>,
+  scope: 'chat' | 'task',
+  p: {
+    readonly extension?: string | undefined
+    readonly query?: string | undefined
+    readonly offset?: number | undefined
+  },
+) {
+  const matches: string[] = []
+  const terms = (p.query ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+  for (const peer of [...peers.values()].toSorted((a, b) => a.id.localeCompare(b.id))) {
+    if (p.extension && peer.id !== p.extension) continue
+    for (const t of peer.tools) {
+      if (!toolVisible(t.scope, scope)) continue
+      const line = yield* json({
+        extension: peer.id,
+        tool: t.name,
+        description: t.description,
+        input_schema: t.input_schema,
+      })
+      if (terms.every(q => line.toLowerCase().includes(q))) matches.push(line)
+    }
+  }
+  const offset = p.offset ?? 0
+  return matches.slice(offset, offset + 10).join('\n') || 'No matching extension tools.'
+})
+
+const resolveToolTimeout = (
+  schema: Schema.JsonObject,
+  args: Schema.JsonObject,
+  requested: number | undefined,
+) => {
+  if (requested !== undefined) return requested
+  const declared = object(schema.properties) && Object.hasOwn(schema.properties, 'timeout')
+  return declared && Predicate.isNumber(args.timeout) ? args.timeout : 300
+}
+
+export const executeTool = Effect.fn('Extension.executeTool')(function* (
+  peers: ReadonlyMap<string, Peer>,
+  scope: 'chat' | 'task',
+  p: {
+    readonly extension: string
+    readonly tool: string
+    readonly arguments?: Schema.JsonObject | undefined
+    readonly timeout?: number | undefined
+  },
+  task?: string,
+) {
+  const peer = peers.get(p.extension)
+  if (!peer) return yield* problem('Extension offline: ' + p.extension)
+  const spec = peer.tools.find(t => t.name === p.tool && toolVisible(t.scope, scope))
+  if (!spec) return yield* problem('Unknown extension tool: ' + p.extension + '.' + p.tool)
+  const args = p.arguments ?? {}
+  const timeout = resolveToolTimeout(spec.input_schema, args, p.timeout)
+  if (!Predicate.isNumber(timeout) || timeout <= 0 || timeout > 86400)
+    return yield* problem('Invalid timeout')
+  const frame = { type: 'tool.call', name: spec.name, arguments: args }
+  const result = yield* call(peer, task ? { ...frame, task } : frame, timeout)
+  return yield* toolResult(result)
+})
 const headers = (input: Readonly<Record<string, string | undefined>>) =>
   Object.fromEntries(
     Object.entries(input)

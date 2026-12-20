@@ -1,12 +1,12 @@
 # Blob-1 Extension Protocol
 
-Extensions add tools, callable functions, HTTP endpoints, events, inbox feeds, scoped key/value storage, secret access, and model calls. Thread, local and remote backends share the same messages. A UI-only extension has no backend connection.
+Extensions add tools, callable functions, HTTP endpoints, events, inbox feeds, scoped key/value storage, secret access, and model calls. Thread, local and remote backends share the same messages.
 
 ## 1. Extension kinds
 
 ### Mini Apps
 
-A registered extension can ship a browser UI, with or without a backend. Use kind `ui` to skip backend startup. Place the files under `<data-dir>/extensions/<id>/` on the core host. Backups include editable source and built UI files.
+A registered thread, local or remote extension can ship a browser UI alongside its backend. Place the files under `<data-dir>/extensions/<id>/` on the core host. Backups include editable source and built UI files.
 
 ```json
 {
@@ -18,7 +18,7 @@ A registered extension can ship a browser UI, with or without a backend. Use kin
 }
 ```
 
-Each extension can provide one Mini App. Opening it reuses its tab. Chat can pass a JSON `params` object. Stopping or removing an extension closes its tab. Removing it deletes its registration and private KV, preserving files and App KV.
+Each extension can provide one Mini App. Opening it reuses its tab. Stopping or removing an extension closes its tab. Removing it deletes its registration and private KV, preserving files.
 
 Set `iconBackground` on a UI entry to a solid hex color (`#RGB` or `#RRGGBB`). The app launcher uses it behind the icon. A transparent SVG or PNG lets the color show through.
 
@@ -36,16 +36,12 @@ The SDK is available immediately as `window.blob1`. Calls return promises except
 | Member | Behavior |
 |---|---|
 | `params` | Launch parameters, defaulting to an empty object |
-| `kv.get(key)` | Returns `{found, value}` |
-| `kv.list(prefix?)` | Returns `{entries}` with key, value and updated_at |
-| `kv.set(key, value)` | Writes a JSON value to App KV in the extension ID namespace |
-| `kv.delete(key)` | Returns `{deleted}` |
 | `functions.list(extension?)` | Returns `{functions}` for connected extensions |
 | `functions.call(extension, name, args?, timeout?)` | Calls any registered function and returns its JSON result |
-| `onChange(listener)` | Listener receives `kv` or `functions` when data changes. Returns an unsubscribe function |
+| `onChange(listener)` | Listener receives `functions` when data changes. Returns an unsubscribe function |
 | `window.setTitle(title)`, `window.minimize()`, `window.close()` | Rename the tab or close it (minimize also closes it) |
 
-App KV uses the extension ID as its namespace. Refresh reads when notified. Use functions for service calls and keep credentials in the backend.
+Refresh reads when notified. Use functions for service calls and keep credentials in the backend.
 
 ### Thread
 
@@ -153,7 +149,7 @@ Core forwards a registered function invocation with a new request ID and the aut
 {"type":"response","id":"c_1","ok":true,"result":{"hours":20}}
 ```
 
-Caller types are `core`, `agent`, `extension` with the calling extension ID, `ui` with the numeric OpenUI message ID, and `app` with the extension `id`. Core sets the identity. All registered functions are callable from these sources. Keep private operations internal and never return secrets.
+Caller types are `core`, `agent`, `extension` with the calling extension ID, and `app` with the extension `id`. Core sets the identity. All registered functions are callable from these sources. Keep private operations internal and never return secrets.
 
 On timeout or interruption, core sends `{"type":"function.cancel","id":"c_1"}`. Stop the corresponding operation if possible. A cancellation cannot undo a completed side effect. Keep processing incoming frames while awaiting other extensions.
 
@@ -468,22 +464,6 @@ All keys are isolated per `extension_id` in core's SQLite database.
 - **`kv.set`**: `{ "type": "kv.set", "id": "5", "key": "cursor", "value": "12345" }` -> `{ "ok": true }` (non-string JSON values are stored as their JSON string)
 - **`kv.delete`**: `{ "type": "kv.delete", "id": "6", "key": "cursor" }` -> `{ "deleted": true }`
 - **`kv.list`**: `{ "type": "kv.list", "id": "7", "prefix": "ch:" }` (`prefix` optional) -> `{ "entries": [{ "key": "...", "value": "...", "updated_at": 1700000000 }] }`
-
-### Shared App KV (`app.kv.*`)
-
-App KV stores JSON in the agent database and travels with backups. The agent and every extension can access all namespaces. A generated UI uses its stored `ui.storage` namespace, defaulting to `surface:<message_id>`. A write refreshes matching open UI queries. Removing an extension leaves shared data intact. Keep credentials out of App KV.
-
-| Request type | Fields | Result |
-|---|---|---|
-| `app.kv.namespaces` | None | `{"namespaces":["goals"]}` |
-| `app.kv.list` | `namespace`, optional `prefix` | `{"entries":[{"key":"daily","value":3,"updated_at":1700000000}]}` |
-| `app.kv.get` | `namespace`, `key` | `{"found":true,"value":3}` or `{"found":false,"value":null}` |
-| `app.kv.set` | `namespace`, `key`, `value` | `{"ok":true}` |
-| `app.kv.delete` | `namespace`, `key` | `{"deleted":true}` if the key existed |
-
-```json
-{"type":"app.kv.set","id":"k1","namespace":"goals","key":"daily","value":{"hours":3,"active":true}}
-```
 
 ### Secrets (`secrets.declare`, `secrets.get`)
 

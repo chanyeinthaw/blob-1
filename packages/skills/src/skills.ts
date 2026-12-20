@@ -79,7 +79,6 @@ const stored = Effect.fn('skills.stored')(function* (name: string) {
   return yield* db.files(name)
 })
 export const seed = Effect.fn('Skills.seed')(function* (builtins: {
-  workspace: Uint8Array
   skill: Uint8Array
   protocol: Uint8Array
 }) {
@@ -90,14 +89,18 @@ export const seed = Effect.fn('Skills.seed')(function* (builtins: {
   yield* fs.makeDirectory(directory, { recursive: true })
   const legacy = yield* db.removeOldCanvas()
   if (legacy.length) {
-    yield* db.renameCanvas()
+    yield* db.clearMode('canvas-ui')
     yield* fs.remove(path.join(directory, 'canvas-ui'), { recursive: true, force: true })
+  }
+  const retiredWorkspace = yield* db.removeOldWorkspaceUi()
+  if (retiredWorkspace.length) {
+    yield* db.clearMode('workspace-ui')
+    yield* fs.remove(path.join(directory, 'workspace-ui'), { recursive: true, force: true })
   }
   const retired = yield* db.removeOldWorker()
   if (retired.length)
     yield* fs.remove(path.join(directory, 'worker-dev'), { recursive: true, force: true })
   for (const { name } of yield* db.managed()) yield* write(name, yield* stored(name))
-  yield* putSkill([{ path: 'SKILL.md', mode: 420, content: builtins.workspace }])
   yield* putSkill([
     {
       path: 'SKILL.md',

@@ -24,15 +24,16 @@ const repository = Effect.gen(function* () {
     removeOldCanvas: () => sql`delete from skills where name='canvas-ui'
     and description like 'Launch extension Mini Apps and send interactive windows%'
     returning name`,
-    renameCanvas: () =>
-      sql`update or replace bot_skill_modes set name='workspace-ui' where name='canvas-ui'`,
+    removeOldWorkspaceUi: () => sql`delete from skills where name='workspace-ui'
+    and description like 'Send interactive OpenUI cards%'
+    returning name`,
     removeOldWorker: () => sql`delete from skills where name='worker-dev'
     and description like 'Develop, register, supervise, and debug Blob-1 workers over /ws/worker%'
     returning name`,
     managed: () =>
       sql<{
         name: string
-      }>`select name from skills where name not in ('extension-dev','workspace-ui')`,
+      }>`select name from skills where name != 'extension-dev'`,
     modes: () =>
       sql<{
         name: string

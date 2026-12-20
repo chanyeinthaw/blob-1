@@ -14,7 +14,6 @@ import {
   type FunctionRouter,
   type RegisteredFunction,
 } from '../capabilities/functions.ts'
-import { appKv } from '@blob-1/storage/appKv'
 import { event } from '@blob-1/storage/events'
 import { secret } from '@blob-1/secrets'
 import { decide } from '@blob-1/llm/decision'
@@ -150,7 +149,6 @@ const dispatch = Effect.fn('Extension.dispatch')(function* (
   if (method.startsWith('kv.')) return yield* kv(id, p)
   if (method === 'llm.decide' || method === 'llm.generate') return yield* llm(p)
   if (['inbox.push', 'event.emit'].includes(method)) return yield* activity(peer, p)
-  if (method.startsWith('app.kv.')) return yield* appKv({ ...p, action: method.slice(7) })
   if (method === 'functions.register') return yield* registerFunctions(peer, p)
   if (method === 'functions.list')
     return functions.list(p.extension === undefined ? undefined : yield* getString(p.extension))

@@ -54,13 +54,12 @@ import { cn } from '~/lib/utils'
 const gridClassName = '@2xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_118px_48px_156px]'
 
 function extensionDotClass(state: ExtensionItem['state']): string {
-  if (state === 'ready' || state === 'online') return 'bg-ok'
+  if (state === 'online') return 'bg-ok'
   if (state === 'waiting_for_secrets') return 'bg-destructive'
   return 'bg-ring'
 }
 
 function extensionStateLabel(extension: ExtensionItem): string {
-  if (extension.state === 'ready') return 'Ready'
   if (extension.state === 'waiting_for_secrets') return 'Needs secrets'
   if (extension.state === 'online') {
     return extension.tools.length > 0 ? `Online · ${extension.tools.length} tools` : 'Online'
@@ -72,13 +71,11 @@ function extensionStateLabel(extension: ExtensionItem): string {
 }
 
 function runtimeLabel(extension: ExtensionItem) {
-  return extension.kind === 'ui'
-    ? 'Mini App'
-    : extension.kind === 'local'
-      ? `${extension.command ?? ''} ${extension.args.join(' ')}`.trim()
-      : extension.kind === 'thread'
-        ? 'Thread · extension.mjs'
-        : 'Remote (/ws/extension)'
+  return extension.kind === 'local'
+    ? `${extension.command ?? ''} ${extension.args.join(' ')}`.trim()
+    : extension.kind === 'thread'
+      ? 'Thread · extension.mjs'
+      : 'Remote (/ws/extension)'
 }
 
 const ExtensionRegisterDraft = Schema.Struct({
@@ -368,8 +365,8 @@ export const ExtensionsPage = Html.component({
       const draft: RegisterExtensionDraft = {
         id: d.id.trim(),
         kind: d.kind,
-        httpEnabled: d.kind !== 'ui' && d.httpEnabled,
-        allowedSecrets: d.kind === 'ui' ? [] : allowedSecrets,
+        httpEnabled: d.httpEnabled,
+        allowedSecrets,
       }
       if (d.kind === 'local') {
         draft.command = d.command.trim()
@@ -745,85 +742,69 @@ function renderExtensionRow(
             .children(`${extensionStateLabel(extension)}${extension.home ? ' · Home' : ''}`),
         ),
       h.div.class('flex items-center gap-2 @2xl:justify-end').children(
-        extension.kind !== 'ui'
-          ? h.div.class('contents').children(
-              h.span.class('text-xs text-muted-foreground @2xl:hidden').children('HTTP'),
-              Switch(h, {
-                key: `ext-http-${extension.id}`,
-                props: {
-                  checked: extension.httpEnabled,
-                  disabled,
-                  ariaLabel: `HTTP proxy for ${extension.id}`,
-                },
-                onEmit: {
-                  CheckedChanged: ({ checked }) =>
-                    ExtensionsMessage.RunAction({
-                      action: { kind: 'setHttp', id: extension.id, enabled: checked },
-                    }),
-                },
-              }),
-            )
-          : null,
+        h.div.class('contents').children(
+          h.span.class('text-xs text-muted-foreground @2xl:hidden').children('HTTP'),
+          Switch(h, {
+            key: `ext-http-${extension.id}`,
+            props: {
+              checked: extension.httpEnabled,
+              disabled,
+              ariaLabel: `HTTP proxy for ${extension.id}`,
+            },
+            onEmit: {
+              CheckedChanged: ({ checked }) =>
+                ExtensionsMessage.RunAction({
+                  action: { kind: 'setHttp', id: extension.id, enabled: checked },
+                }),
+            },
+          }),
+        ),
       ),
       h.div.class('flex items-center justify-end gap-1').children(
-        extension.kind === 'ui'
-          ? h.button
-              .attrs({ type: 'button' })
-              .disabled(disabled)
-              .class(buttonClass({ variant: 'ghost', size: 'xs' }))
-              .on(
-                'click',
-                ExtensionsMessage.RunAction({
-                  action: { kind: extension.enabled ? 'stop' : 'start', id: extension.id },
-                }),
-              )
-              .children(extension.enabled ? 'Disable' : 'Enable')
-          : extension.kind !== 'remote'
-            ? h.div.class('contents').children(
-                renderExtensionLocalControls(h, extension, disabled),
-                TipButton(h, {
-                  key: `ext-logs-${extension.id}`,
-                  props: {
-                    tip: 'Logs',
-                    ariaLabel: `Logs for ${extension.id}`,
-                    icon: 'terminal',
-                    variant: 'ghost',
-                    size: 'icon-xs',
-                  },
-                  onEmit: { Clicked: () => ExtensionsMessage.OpenedLogs({ id: extension.id }) },
-                }),
-              )
-            : TipButton(h, {
-                key: `ext-rot-${extension.id}`,
+        extension.kind !== 'remote'
+          ? h.div.class('contents').children(
+              renderExtensionLocalControls(h, extension, disabled),
+              TipButton(h, {
+                key: `ext-logs-${extension.id}`,
                 props: {
-                  tip: 'Rotate token',
-                  ariaLabel: `Rotate token for ${extension.id}`,
-                  icon: 'refresh-cw',
+                  tip: 'Logs',
+                  ariaLabel: `Logs for ${extension.id}`,
+                  icon: 'terminal',
                   variant: 'ghost',
                   size: 'icon-xs',
-                  disabled,
                 },
-                onEmit: {
-                  Clicked: () =>
-                    ExtensionsMessage.RunAction({
-                      action: { kind: 'rotateToken', id: extension.id },
-                    }),
-                },
+                onEmit: { Clicked: () => ExtensionsMessage.OpenedLogs({ id: extension.id }) },
               }),
-        extension.kind !== 'ui'
-          ? TipButton(h, {
-              key: `ext-sec-${extension.id}`,
+            )
+          : TipButton(h, {
+              key: `ext-rot-${extension.id}`,
               props: {
-                tip: 'Allowed secrets',
-                ariaLabel: `Secrets for ${extension.id}`,
-                icon: 'key-round',
+                tip: 'Rotate token',
+                ariaLabel: `Rotate token for ${extension.id}`,
+                icon: 'refresh-cw',
                 variant: 'ghost',
                 size: 'icon-xs',
                 disabled,
               },
-              onEmit: { Clicked: () => ExtensionsMessage.OpenedSecrets({ extension }) },
-            })
-          : null,
+              onEmit: {
+                Clicked: () =>
+                  ExtensionsMessage.RunAction({
+                    action: { kind: 'rotateToken', id: extension.id },
+                  }),
+              },
+            }),
+        TipButton(h, {
+          key: `ext-sec-${extension.id}`,
+          props: {
+            tip: 'Allowed secrets',
+            ariaLabel: `Secrets for ${extension.id}`,
+            icon: 'key-round',
+            variant: 'ghost',
+            size: 'icon-xs',
+            disabled,
+          },
+          onEmit: { Clicked: () => ExtensionsMessage.OpenedSecrets({ extension }) },
+        }),
         extension.origin !== 'builtin'
           ? ConfirmDialog(h, {
               key: `ext-rm-${extension.id}`,
@@ -903,7 +884,6 @@ function renderAddExtensionFormFields(
   error: string | null,
 ) {
   const kinds: ReadonlyArray<{ readonly id: ExtensionKind; readonly label: string }> = [
-    { id: 'ui', label: 'UI only' },
     { id: 'thread', label: 'Thread' },
     { id: 'local', label: 'Local' },
     { id: 'remote', label: 'Remote' },
@@ -951,46 +931,41 @@ function renderAddExtensionFormFields(
           ),
       ),
       d.kind === 'local' ? renderAddExtensionLocalFields(h, d, saving) : null,
-      d.kind !== 'ui'
-        ? h.div.class('contents').children(
-            FieldRow(
-              h,
-              { id: 'ext-secrets', label: 'Secrets' },
-              h.input
-                .attrs({
-                  id: 'ext-secrets',
-                  placeholder: 'Optional comma-separated names',
-                })
-                .value(d.secretsText)
-                .disabled(saving)
-                .class(inputClass('font-mono'))
-                .on('input', ({ value }) =>
-                  ExtensionsMessage.SetAddField({ field: 'secretsText', value }),
-                ),
-            ),
-            FieldRow(
-              h,
-              { labelId: 'ext-http-label', label: 'HTTP proxy' },
-              h.div.class('flex items-center gap-2.5').children(
-                Switch(h, {
-                  key: 'ext-add-http',
-                  props: {
-                    checked: d.httpEnabled,
-                    disabled: saving,
-                    ariaLabelledby: 'ext-http-label',
-                  },
-                  onEmit: {
-                    CheckedChanged: ({ checked }) =>
-                      ExtensionsMessage.SetAddHttp({ enabled: checked }),
-                  },
-                }),
-                h.span
-                  .class('font-mono text-xs text-muted-foreground')
-                  .children(`/e/${d.id.trim() || '<id>'}/`),
-              ),
-            ),
-          )
-        : null,
+      FieldRow(
+        h,
+        { id: 'ext-secrets', label: 'Secrets' },
+        h.input
+          .attrs({
+            id: 'ext-secrets',
+            placeholder: 'Optional comma-separated names',
+          })
+          .value(d.secretsText)
+          .disabled(saving)
+          .class(inputClass('font-mono'))
+          .on('input', ({ value }) =>
+            ExtensionsMessage.SetAddField({ field: 'secretsText', value }),
+          ),
+      ),
+      FieldRow(
+        h,
+        { labelId: 'ext-http-label', label: 'HTTP proxy' },
+        h.div.class('flex items-center gap-2.5').children(
+          Switch(h, {
+            key: 'ext-add-http',
+            props: {
+              checked: d.httpEnabled,
+              disabled: saving,
+              ariaLabelledby: 'ext-http-label',
+            },
+            onEmit: {
+              CheckedChanged: ({ checked }) => ExtensionsMessage.SetAddHttp({ enabled: checked }),
+            },
+          }),
+          h.span
+            .class('font-mono text-xs text-muted-foreground')
+            .children(`/e/${d.id.trim() || '<id>'}/`),
+        ),
+      ),
       error ? FieldError(h, error) : null,
       h.div.class(`${dialogFooterClass} mt-4`).children(
         h.button

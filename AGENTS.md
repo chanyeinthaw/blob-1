@@ -15,7 +15,7 @@
 - Keep the CLI, service setup, HTTP endpoints, RPC bindings and Effect composition in `apps/server`. Domain packages depend on public package exports and never import from apps.
 - Keep SQL, storage contracts and SQLite implementations together in `packages/storage`. Keep memory tree logic and task checkpoints in `packages/memory`.
 - The harness consumes Effect services. Wire concrete layers in the server. `packages/environment` owns execution and `packages/llm` owns generation.
-- Keep tab management, OpenUI surfaces and Mini App presentation in `packages/workspace`. The server provides `MiniAppHost` using the extension registry and manifest reader.
+- Keep Mini App presentation in `packages/workspace`. The server provides `MiniAppHost` using the extension registry and manifest reader.
 - Web and extension messengers share the registry in `packages/messenger`. Import wire schemas from `@blob-1/extensions/protocol` without loading the extension runtime.
 - Keep backend compiler settings in `tsconfig.backend.json` and package-specific settings in the package tsconfig.
 
@@ -25,8 +25,6 @@
 - Preserve UTF-8 byte accounting in chat memory and UTF-16 token estimates in task checkpoints.
 
 ## Web conventions
-
-- Render built-in and OpenUI surfaces from chat. Keep OpenUI content in web_surfaces and out of agent memory.
 
 - Keep dashboard payloads and RPCs together in the feature files under `packages/contracts/src`. Compose the request registry in `protocol.ts` and bind handlers with `rpc` in `apps/server/src/runtime.ts`.
 - Routes in `apps/web/src/routes` stay thin; features live in `apps/web/src/features/<feature>` with `<name>Machine.ts` (React-free effect-machine) and `<name>State.ts`.

@@ -279,7 +279,7 @@ INSERT OR IGNORE INTO settings (id) VALUES (1);
 CREATE TABLE IF NOT EXISTS extensions (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('local', 'remote', 'thread', 'ui')),
+    kind TEXT NOT NULL CHECK (kind IN ('local', 'remote', 'thread')),
     origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('builtin', 'agent')),
     builtin_hash TEXT,
     command TEXT,
@@ -292,14 +292,6 @@ CREATE TABLE IF NOT EXISTS extensions (
     allowed_secrets TEXT NOT NULL DEFAULT '[]',
     last_seen INTEGER,
     created_at INTEGER NOT NULL
-) STRICT;
-
-CREATE TABLE IF NOT EXISTS app_kv (
-    namespace TEXT NOT NULL,
-    key TEXT NOT NULL,
-    value TEXT NOT NULL CHECK (json_valid(value)),
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY (namespace, key)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS extension_kv (

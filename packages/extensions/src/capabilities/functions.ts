@@ -20,7 +20,6 @@ const compile = (spec: typeof descriptor.Type) => ({
 export type RegisteredFunction = ReturnType<typeof compile>
 type Caller =
   | { type: 'extension'; id: string }
-  | { type: 'ui'; id: number }
   | { type: 'app'; id: string }
   | { type: 'core' | 'agent' }
 

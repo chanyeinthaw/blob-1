@@ -1,4 +1,3 @@
-import { prepareSurface, type PreparedSurface } from '@blob-1/workspace/surfaces'
 import { ChatSurface, WebAttachment } from '@blob-1/contracts'
 import { Effect, Option, Schema } from 'effect'
 import { WorkspaceStore } from '@blob-1/storage/workspace'
@@ -143,7 +142,7 @@ const toNotificationPreview = Effect.fn('WebChat.notificationPreview')(function*
   row: LatestNotificationRow,
 ) {
   const ui = yield* decodeStoredUi(row.descriptor)
-  const uiFallback = ui ? (ui.component === 'OpenUI' ? ui.title : ui.label) : ''
+  const uiFallback = ui ? ui.label : ''
   const body = cleanPreview(row.text) || uiFallback || 'New message'
   return {
     id: row.id,
@@ -162,13 +161,19 @@ const validateTitle = (title: string | null) => {
 }
 const validateMessage = (body: string, hasUi: boolean, hasImages: boolean, hasFiles: boolean) =>
   (!body.trim() && !hasUi && !hasImages && !hasFiles) || Array.from(body).length > 20000
-    ? Effect.fail(problem('Supply text up to 20000 characters, files, images or a UI'))
+    ? Effect.fail(problem('Supply text up to 20000 characters, files, or images'))
     : Effect.void
+
+type AttachError = Effect.Error<ReturnType<WorkspaceStore['Service']['attachSurface']>>
+
+interface AttachedSurface {
+  readonly attach: (id: number) => Effect.Effect<void, AttachError, WorkspaceStore>
+}
 
 interface WebMessageOptions {
   readonly bot?: boolean
   readonly title?: string | null
-  readonly ui?: PreparedSurface | undefined
+  readonly ui?: AttachedSurface | undefined
   readonly images?: readonly string[]
   readonly files?: readonly WebAttachment[]
   readonly home?: boolean
@@ -179,7 +184,7 @@ const attachExtras = Effect.fn('webMessage.attach')(function* (
   id: number,
   images: readonly string[],
   files: readonly WebAttachment[],
-  ui: PreparedSurface | undefined,
+  ui: AttachedSurface | undefined,
 ) {
   const db = yield* MessengerStore
   if (images.length) yield* db.attachImages(id, yield* json(images))
@@ -309,9 +314,7 @@ export const sendMessage = Effect.fn('WebChat.send')(function* (
 ) {
   const text = str(p, 'text')
   if (hasFiles(p.files)) return yield* problem('Web chat cannot send files')
-  const ui = p.ui === undefined ? undefined : yield* prepareSurface(p.ui)
   return yield* webMessage(text, {
-    ui,
     home: false,
     threadId,
   })
@@ -329,11 +332,9 @@ export const notifyMessage = Effect.fn('WebChat.notify')(function* (
   const filePaths = yield* decodeOptionalStrings(p.files, 'files')
   const read = yield* readOutboundFiles(filePaths)
   const files = yield* storeAttachments(read)
-  const ui = p.ui === undefined ? undefined : yield* prepareSurface(p.ui)
   const title = p.title === undefined ? null : str(p, 'title')
   const id = yield* webMessage(text, {
     title,
-    ui,
     files,
     home: true,
   })

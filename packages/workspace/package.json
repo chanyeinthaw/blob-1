@@ -4,8 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./miniApps": "./src/miniApps.ts",
-    "./surfaces": "./src/surfaces.ts"
+    "./miniApps": "./src/miniApps.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit"
@@ -13,7 +12,6 @@
   "dependencies": {
     "@blob-1/contracts": "workspace:*",
     "@blob-1/shared": "workspace:*",
-    "@blob-1/storage": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

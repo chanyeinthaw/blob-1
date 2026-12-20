@@ -33,12 +33,6 @@
   }
   window.blob1 = {
     params: window.blob1Params,
-    kv: {
-      get: key => call('kv.get', { key }),
-      list: (prefix = '') => call('kv.list', { prefix }),
-      set: (key, value) => call('kv.set', { key, value }),
-      delete: key => call('kv.delete', { key }),
-    },
     functions: {
       list: (extension = '') => call('functions.list', { extension }),
       call: (extension, name, args = {}, timeout = 300) =>

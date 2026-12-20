@@ -243,7 +243,7 @@ const packageExtension = Effect.fn('Package.extension')(function* (
   if (meta.id !== id) return yield* fail('Manifest ID mismatch in extensions/' + id)
   const entryTs = path.join(srcDir, 'src/index.ts')
   const hasBackend = yield* fs.exists(entryTs)
-  const kind = meta.kind ?? (hasBackend ? 'thread' : 'ui')
+  const kind = meta.kind ?? 'thread'
   const dest = path.join(outDir, 'extensions', id)
   const bundleDir = path.join(dest, 'bundle')
   const sourceDir = path.join(dest, 'source')

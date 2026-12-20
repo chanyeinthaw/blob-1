@@ -17,7 +17,7 @@ const functionTimeout = Schema.is(
   }),
 )
 const timeoutFor = ({ type, payload }: RequestFrame): number => {
-  if (type === 'chat.invoke' || type === 'extensions.invoke') {
+  if (type === 'extensions.invoke') {
     const seconds = functionTimeout(payload) ? payload.args.timeout : 300
     return seconds * 1000 + 5000
   }

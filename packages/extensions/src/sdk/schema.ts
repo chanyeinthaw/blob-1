@@ -46,7 +46,6 @@ export type HomeMessage = typeof HomeMessage.Type
 
 export const FunctionCaller = Schema.Union([
   Schema.Struct({ type: Schema.Literal('extension'), id: Schema.NonEmptyString }),
-  Schema.Struct({ type: Schema.Literal('ui'), id: Schema.Int }),
   Schema.Struct({ type: Schema.Literal('app'), id: Schema.NonEmptyString }),
   Schema.Struct({ type: Schema.Literals(['core', 'agent']) }),
 ])
@@ -86,18 +85,6 @@ export type KvEntry = typeof KvEntry.Type
 export const KvGetResult = Schema.Struct({ value: Schema.NullOr(Schema.String) })
 export const KvDeleteResult = Schema.Struct({ deleted: Schema.Boolean })
 export const KvListResult = Schema.Struct({ entries: Schema.Array(KvEntry) })
-
-export const AppKvEntry = Schema.Struct({
-  key: Schema.String,
-  value: Schema.Json,
-  updated_at: Schema.Finite,
-})
-export type AppKvEntry = typeof AppKvEntry.Type
-
-export const AppKvNamespacesResult = Schema.Struct({ namespaces: Schema.Array(Schema.String) })
-export const AppKvListResult = Schema.Struct({ entries: Schema.Array(AppKvEntry) })
-export const AppKvGetResult = Schema.Struct({ found: Schema.Boolean, value: Schema.Json })
-export const AppKvDeleteResult = Schema.Struct({ deleted: Schema.Boolean })
 
 export const EventEmitResult = Schema.Struct({ event_id: Schema.Int })
 export const InboxPushResult = Schema.Struct({ queued: Schema.Boolean })

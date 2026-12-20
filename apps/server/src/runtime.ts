@@ -1,4 +1,4 @@
-import { invokeSurface, miniAppOperations, surfaceContent } from '@blob-1/workspace'
+import { miniAppOperations } from '@blob-1/workspace'
 import {
   markAllInboxRead,
   markChatRead,
@@ -38,7 +38,6 @@ import { secretOperations } from '@blob-1/secrets'
 export const runtime = Effect.gen(function* () {
   const builtins = yield* builtinsPath
   yield* seed({
-    workspace: yield* coreFile('workspace'),
     skill: yield* coreFile('skill'),
     protocol: yield* coreFile('protocol'),
   })
@@ -150,8 +149,6 @@ export const runtime = Effect.gen(function* () {
     servers,
     routes: [
       ...routes,
-      rpc('chat.invoke', p => invokeSurface(extension.functions, p)),
-      rpc('chat.surface', p => surfaceContent(p.id)),
       rpc('chat.history', p =>
         Effect.gen(function* () {
           return { ...(yield* webHistory(p.before, p.limit)), ...(yield* conversation.status) }

@@ -8,10 +8,6 @@ import {
   type ToolDescriptor,
 } from '../protocol/index.ts'
 import {
-  AppKvDeleteResult,
-  AppKvGetResult,
-  AppKvListResult,
-  AppKvNamespacesResult,
   DecisionResult,
   EventEmitResult,
   FunctionListResult,
@@ -42,10 +38,6 @@ const decodeTarget = Schema.decodeUnknownEffect(
 const decodeKvGet = Schema.decodeUnknownEffect(KvGetResult)
 const decodeKvDelete = Schema.decodeUnknownEffect(KvDeleteResult)
 const decodeKvList = Schema.decodeUnknownEffect(KvListResult)
-const decodeAppKvNamespaces = Schema.decodeUnknownEffect(AppKvNamespacesResult)
-const decodeAppKvList = Schema.decodeUnknownEffect(AppKvListResult)
-const decodeAppKvGet = Schema.decodeUnknownEffect(AppKvGetResult)
-const decodeAppKvDelete = Schema.decodeUnknownEffect(AppKvDeleteResult)
 const decodeSecretsState = Schema.decodeUnknownEffect(SecretsState)
 const decodeSecretGet = Schema.decodeUnknownEffect(SecretGetResult)
 const decodeInstructions = Schema.decodeUnknownEffect(InstructionsResult)
@@ -186,27 +178,6 @@ export const extensionClient = (state: SessionState) => {
         request('kv.list', prefix === undefined ? {} : { prefix }).pipe(
           decodeWith(decodeKvList),
           Effect.map(r => r.entries),
-        ),
-    },
-    appKv: {
-      namespaces: () =>
-        request('app.kv.namespaces').pipe(
-          decodeWith(decodeAppKvNamespaces),
-          Effect.map(r => r.namespaces),
-        ),
-      list: (namespace: string, prefix?: string) =>
-        request('app.kv.list', prefix === undefined ? { namespace } : { namespace, prefix }).pipe(
-          decodeWith(decodeAppKvList),
-          Effect.map(r => r.entries),
-        ),
-      get: (namespace: string, key: string) =>
-        request('app.kv.get', { namespace, key }).pipe(decodeWith(decodeAppKvGet)),
-      set: (namespace: string, key: string, value: Schema.Json) =>
-        request('app.kv.set', { namespace, key, value }).pipe(Effect.asVoid),
-      delete: (namespace: string, key: string) =>
-        request('app.kv.delete', { namespace, key }).pipe(
-          decodeWith(decodeAppKvDelete),
-          Effect.map(r => r.deleted),
         ),
     },
     instructions: request('instructions.get', {}).pipe(

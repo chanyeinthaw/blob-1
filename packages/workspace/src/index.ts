@@ -1,3 +1,2 @@
 export { MiniAppHost } from './miniAppHost.ts'
-export { miniAppOperations, invokeSurface } from './actions.ts'
-export { surfaceContent, messageSummary } from './surfaces.ts'
+export { miniAppOperations } from './actions.ts'

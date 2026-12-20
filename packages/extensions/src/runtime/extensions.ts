@@ -8,7 +8,7 @@ import { openThread } from '../transports/thread.ts'
 import { readExtension, mint, register, view } from './store.ts'
 import { Changes, Settings, changed, problem, ok } from '@blob-1/shared'
 import { json, stringList } from '@blob-1/shared/encoding'
-import { dynamic, notifyHome, prompts, proxy } from './calls.ts'
+import { executeTool, notifyHome, prompts, proxy, searchTools, toolExtensions } from './calls.ts'
 import { availability } from './dispatcher.ts'
 
 export const extensions = Effect.gen(function* () {
@@ -23,7 +23,6 @@ export const extensions = Effect.gen(function* () {
     if (row.kind === 'remote') return yield* problem('Remote extensions run on their own host')
     yield* FiberMap.remove(processes, id)
     yield* db.enable(id)
-    if (row.kind === 'ui') return ok
     const args = yield* stringList(row.args)
     const cwd = path.resolve(settings.workspace, row.cwd ?? '.')
     yield* logs.open(id)
@@ -153,7 +152,25 @@ export const extensions = Effect.gen(function* () {
     notifyHome: (message: number, text: string, mention: readonly string[]) =>
       notifyHome(peers, message, text, mention),
     proxy: (url: URL) => proxy(peers, url),
-    dynamic: (scope: 'chat' | 'task', task?: string) => dynamic(peers, scope, task),
+    toolExtensions: (scope: 'chat' | 'task') => toolExtensions(peers, scope),
+    searchTools: (
+      scope: 'chat' | 'task',
+      p: {
+        readonly extension?: string | undefined
+        readonly query?: string | undefined
+        readonly offset?: number | undefined
+      },
+    ) => searchTools(peers, scope, p),
+    executeTool: (
+      scope: 'chat' | 'task',
+      p: {
+        readonly extension: string
+        readonly tool: string
+        readonly arguments?: Parameters<typeof executeTool>[2]['arguments']
+        readonly timeout?: number | undefined
+      },
+      task?: string,
+    ) => executeTool(peers, scope, p, task),
     prompts: (scope: 'chat' | 'task') => prompts(peers, scope),
     endTask: (task: string) =>
       Effect.forEach(
@@ -170,6 +187,13 @@ export class Extensions extends Context.Service<
   Extensions,
   Pick<
     Effect.Success<typeof extensions>,
-    'functions' | 'list' | 'notifyHome' | 'dynamic' | 'prompts' | 'endTask'
+    | 'functions'
+    | 'list'
+    | 'notifyHome'
+    | 'toolExtensions'
+    | 'searchTools'
+    | 'executeTool'
+    | 'prompts'
+    | 'endTask'
   >
 >()('@blob-1/extensions/runtime/extensions') {}

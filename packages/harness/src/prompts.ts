@@ -16,6 +16,7 @@ interface ExtensionPrompt {
 interface PromptContext {
   readonly workspace: string
   readonly extensionPrompts: readonly ExtensionPrompt[]
+  readonly toolExtensions: readonly string[]
   readonly servers: readonly string[]
   readonly taskSkills: readonly Skill[]
 }
@@ -50,6 +51,7 @@ export function systemPrompt(input: PromptInput) {
       workspace: input.workspace,
       chatSkills: input.kind === 'chat' ? skillList(input.chatSkills, false) : '',
       taskSkills: skillList(input.taskSkills, input.kind === 'task'),
+      extensions: input.toolExtensions.join(', '),
       servers: input.servers.join(', '),
     }),
   )

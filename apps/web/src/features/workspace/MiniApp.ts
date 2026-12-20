@@ -111,9 +111,6 @@ const AttachMiniAppFrame = Mount.make(
         Stream.runForEach(change =>
           Effect.sync(() => {
             if (!port) return
-            if (change.type === 'resync' || change.topic === 'app-kv:' + currentId) {
-              port.postMessage({ change: 'kv' })
-            }
             if (change.type === 'resync' || change.topic === 'functions') {
               port.postMessage({ change: 'functions' })
             }

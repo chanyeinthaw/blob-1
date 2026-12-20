@@ -1,16 +1,20 @@
-import { Context, Effect, type Schema } from 'effect'
-import { Tool, type LanguageModel, type Prompt } from 'effect/ai'
+import { Context, Effect, Schema } from 'effect'
+import type { LanguageModel, Prompt, Tool } from 'effect/ai'
 import type { Slot, UsageKind } from '@blob-1/contracts'
 import type { Problem } from '@blob-1/shared'
-export interface Spec {
-  name: string
-  description: string
-  input_schema: Schema.JsonObject
-}
 
-export const dynamicTool = (s: Spec) =>
-  Tool.dynamic(s.name, { description: s.description, parameters: s.input_schema })
-type Output = LanguageModel.GenerateTextResponse<Record<string, ReturnType<typeof dynamicTool>>>
+export type AnyTool = Tool.Tool<
+  string,
+  {
+    readonly parameters: Schema.Codec<unknown, unknown, never, never>
+    readonly success: Schema.Codec<unknown, unknown, never, never>
+    readonly failure: Schema.Codec<unknown, unknown, never, never>
+    readonly failureMode: Tool.FailureMode
+  },
+  never
+>
+
+type Output = LanguageModel.GenerateTextResponse<Record<string, AnyTool>>
 export interface Generation {
   readonly output: Pick<Output, 'text' | 'content' | 'toolCalls'>
   readonly usage: { inputTokens: number; outputTokens: number; cachedTokens: number }
@@ -20,7 +24,7 @@ export class Language extends Context.Service<
   (
     kind: UsageKind,
     prompt: Prompt.Prompt,
-    specs?: readonly Spec[],
+    tools?: readonly AnyTool[],
     choice?: Slot,
     cacheKey?: string,
   ) => Effect.Effect<Generation, Problem>

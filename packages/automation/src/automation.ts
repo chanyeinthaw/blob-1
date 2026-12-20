@@ -51,8 +51,18 @@ const settings = Effect.fn('Automation.settings')(function* (p: Schema.JsonObjec
       return yield* (yield* Actions)('general.setAutoRespond', p)
     case 'show':
       return yield* json(yield* general)
+    case 'checkin_show': {
+      const c = yield* calendar
+      return yield* json({ timezone: c.timezone, checkin: c.checkin })
+    }
+    case 'checkin_set':
+      return yield* checkin({ ...p, action: 'set' })
+    case 'checkin_off':
+      return yield* checkin({ action: 'off' })
+    case 'status':
+      return yield* json(yield* usage(Math.ceil(num(p, 'since_hours', 24) / 24)))
     default:
-      return yield* problem('Unsupported web chat setting')
+      return yield* problem('Unsupported settings action')
   }
 })
 const scheduleArgs = (p: Schema.JsonObject) => ({
@@ -61,30 +71,50 @@ const scheduleArgs = (p: Schema.JsonObject) => ({
   when: p.cron ?? p.at ?? '',
   timezone: p.tz ?? null,
 })
+const scheduleTool = Effect.fn('Automation.schedule')(function* (p: Schema.JsonObject) {
+  switch (p.action) {
+    case 'add':
+      return yield* (yield* Actions)('schedules.add', scheduleArgs(p))
+    case 'remove':
+      return yield* (yield* Actions)('schedules.remove', p)
+    case 'list': {
+      const c = yield* calendar
+      return yield* json({ timezone: c.timezone, schedules: c.schedules })
+    }
+    default:
+      return yield* problem('Unsupported schedule action')
+  }
+})
+const watchTool = Effect.fn('Automation.watch')(function* (p: Schema.JsonObject) {
+  switch (p.action) {
+    case 'add':
+      return yield* (yield* Actions)('watches.add', {
+        text: str(p, 'text'),
+        until: p.until ?? null,
+      })
+    case 'remove':
+      return yield* (yield* Actions)('watches.remove', p)
+    case 'list': {
+      const c = yield* calendar
+      return yield* json({ watches: c.watches })
+    }
+    default:
+      return yield* problem('Unsupported watch action')
+  }
+})
 export const automation = Effect.fn('Automation.execute')(function* (
   name: string,
   p: Schema.JsonObject,
 ) {
   switch (name) {
-    case 'checkin':
-      return yield* checkin(p)
     case 'settings':
       return yield* settings(p)
-    case 'status':
-      return yield* json(yield* usage(Math.ceil(num(p, 'since_hours', 24) / 24)))
     case 'schedule':
-      return yield* (yield* Actions)('schedules.add', scheduleArgs(p))
-    case 'unschedule':
-      return yield* (yield* Actions)('schedules.remove', p)
+      return yield* scheduleTool(p)
     case 'watch':
-      return yield* (yield* Actions)('watches.add', {
-        text: str(p, 'text'),
-        until: p.until ?? null,
-      })
-    case 'unwatch':
-      return yield* (yield* Actions)('watches.remove', p)
+      return yield* watchTool(p)
     default:
-      return yield* json(yield* calendar)
+      return yield* problem('Unknown automation tool ' + name)
   }
 })
 const flushInbox = Effect.gen(function* () {

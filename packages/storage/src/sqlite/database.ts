@@ -79,6 +79,8 @@ const upgrade = Effect.fn('Database.upgrade')(function* (tables: Set<string>) {
   if (!columns.has('origin'))
     yield* sql`alter table extensions add column origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('builtin', 'agent'))`
   if (!columns.has('builtin_hash')) yield* sql`alter table extensions add column builtin_hash TEXT`
+  if (tables.has('app_kv')) yield* sql`drop table app_kv`
+  yield* sql`delete from extensions where kind='ui'`
   yield* upgradeWebMessages
   if (!tables.has('web_reads')) {
     yield* sql`insert or ignore into web_reads(thread_id, last_read_id, dismissed_id)
@@ -107,25 +109,11 @@ export const init = Effect.gen(function* () {
         ),
       )
       if (tables.has('workers')) yield* migrateExtensions
-      const [existing] = yield* sql<{
-        sql: string
-      }>`select sql from sqlite_schema where name='extensions' and type='table'`
-      const rebuild = existing && !existing.sql.includes("'ui'")
-      if (rebuild) {
-        yield* sql`alter table extension_kv rename to previous_extension_kv`
-        yield* sql`alter table extensions rename to previous_extensions`
-      }
       for (const statement of ddl
         .split(';')
         .map(s => s.trim())
         .filter(Boolean))
         yield* sql.unsafe(statement)
-      if (rebuild) {
-        yield* sql`insert into extensions(id,name,kind,command,args,cwd,token_hash,enabled,auto_restart,http_enabled,allowed_secrets,last_seen,created_at) select id,name,kind,command,args,cwd,token_hash,enabled,auto_restart,http_enabled,allowed_secrets,last_seen,created_at from previous_extensions`
-        yield* sql`insert into extension_kv select extension_id,key,value,updated_at from previous_extension_kv`
-        yield* sql`drop table previous_extension_kv`
-        yield* sql`drop table previous_extensions`
-      }
       yield* upgrade(tables)
       yield* discardDisabledInbox
     }),

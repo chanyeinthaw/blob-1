@@ -36,8 +36,7 @@ export const register = Effect.fn('register')(function* (p: RequestPayload<'exte
     return yield* problem('Local extensions require a command')
   const db = yield* ExtensionStore
   const bundle = p.kind === 'thread' ? yield* threadBundle(p.id) : yield* readManifest(p.id)
-  const app = yield* miniApp(bundle, p.id)
-  if (p.kind === 'ui' && !app) return yield* problem('A UI extension needs a Mini App')
+  yield* miniApp(bundle, p.id)
   const key = p.kind === 'remote' ? 'ext_' + (yield* token).slice(0, 48) : null
   const defaults = extensionDefaults(p, bundle.name)
   yield* db.insert({
@@ -57,7 +56,6 @@ export const register = Effect.fn('register')(function* (p: RequestPayload<'exte
 })
 const status = (extension: ExtensionRow, ready: boolean, connected: boolean, running: boolean) => {
   if (!extension.enabled) return 'disabled'
-  if (extension.kind === 'ui') return 'ready'
   if (!ready) return 'waiting_for_secrets'
   if (connected) return 'online'
   if (running) return 'starting'

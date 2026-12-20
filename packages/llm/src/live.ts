@@ -1,4 +1,4 @@
-import { Language, dynamicTool, type Spec } from './language.ts'
+import { Language, type AnyTool } from './language.ts'
 import { Effect, Duration, Schedule, Ref, Context, Layer } from 'effect'
 import { ModelStore } from '@blob-1/storage/llm'
 import { HttpClient, HttpClientRequest } from 'effect/http'
@@ -59,13 +59,13 @@ const selectModel = Effect.fn('selectModel')(function* (slot: Slot, cacheKey?: s
 const request = Effect.fn('Language.request')(function* (
   kind: UsageKind,
   prompt: Prompt.Prompt,
-  specs: readonly Spec[],
+  tools: readonly AnyTool[],
   choice: Slot,
   cacheKey?: string,
 ) {
   const db = yield* ModelStore
   const { client, slot } = yield* selectModel(choice, cacheKey)
-  const toolkit = Toolkit.make(...specs.map(dynamicTool))
+  const toolkit = Toolkit.make(...tools)
   const output = yield* LanguageModel.generateText({
     prompt,
     toolkit,
@@ -97,7 +97,7 @@ const role = { chat: 'main', task: 'main', utility: 'utility', compaction: 'comp
 const generateText = Effect.fn('Language.generate')(function* (
   kind: UsageKind,
   prompt: Prompt.Prompt,
-  specs: readonly Spec[] = [],
+  tools: readonly AnyTool[] = [],
   choice?: Slot,
   cacheKey?: string,
 ) {
@@ -105,7 +105,7 @@ const generateText = Effect.fn('Language.generate')(function* (
   const selected = choice ?? s[role[kind]] ?? s.main
   if (!selected) return yield* problem('Configure a main model first')
   const main = s.main
-  const call = (model: Slot) => request(kind, prompt, specs, model, cacheKey)
+  const call = (model: Slot) => request(kind, prompt, tools, model, cacheKey)
   if (kind !== 'compaction' || !main || !s.compaction) return yield* call(selected)
   const fallback = yield* Fallback
   const key = [selected.provider, selected.model, main.provider, main.model].join('\0')

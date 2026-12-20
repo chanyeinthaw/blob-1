@@ -2,14 +2,13 @@ import { Schema } from 'effect'
 import { MiniApp } from './miniApps.ts'
 import { OkReply } from './shared.ts'
 
-export const ExtensionKind = Schema.Literals(['local', 'remote', 'thread', 'ui'])
+export const ExtensionKind = Schema.Literals(['local', 'remote', 'thread'])
 export type ExtensionKind = typeof ExtensionKind.Type
 
 export const ExtensionOrigin = Schema.Literals(['builtin', 'agent'])
 export type ExtensionOrigin = typeof ExtensionOrigin.Type
 
 export const ExtensionState = Schema.Literals([
-  'ready',
   'disabled',
   'waiting_for_secrets',
   'online',

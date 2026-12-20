@@ -2,15 +2,14 @@ import { MessengerRegistry, type Input } from '@blob-1/messenger'
 import { Memory } from '@blob-1/memory'
 import { maxChatImages } from '@blob-1/contracts'
 import { loadImages, acceptsImages } from '@blob-1/messenger/images'
-import { messageSummary } from '@blob-1/workspace'
 import { DateTime, Effect, Fiber, Predicate, Queue, Schedule, Schema, Stream } from 'effect'
 import { pendingEvents, consumeEvent, type EventRow } from '@blob-1/storage/events'
 import { MessengerStore } from '@blob-1/storage/messenger'
 import { Prompt } from 'effect/ai'
 import { Changes, changed, now, problem } from '@blob-1/shared'
 import { json } from '@blob-1/shared/encoding'
-import { str, params, num } from '@blob-1/shared/arguments'
-import { secretForm, webMessage } from '@blob-1/messenger/web'
+import { str, num } from '@blob-1/shared/arguments'
+import { webMessage } from '@blob-1/messenger/web'
 import { pin, pinnedContext } from './pinned.ts'
 import { context } from './context.ts'
 import { tasks, jobs } from './tasks.ts'
@@ -21,7 +20,7 @@ import { generate, type Generation } from '@blob-1/llm'
 import { localDate, renderInput } from '@blob-1/memory/inputs'
 import { timezone } from '@blob-1/storage'
 import { readSkill } from '@blob-1/skills'
-import { shared } from './tools.ts'
+import { shared, validateToolParams } from './tools.ts'
 import { clipTool } from '@blob-1/memory/tree'
 
 const due = Schema.decodeUnknownEffect(
@@ -82,22 +81,58 @@ const takePending = Effect.fn('Chat.takePending')(function* (inbox: Queue.Queue<
 })
 const toolText = (name: string, body: string) =>
   name === 'zoom' || name === 'skill' ? body : clipTool(body)
+const listModels = Effect.fn('Chat.models')(function* (search: string) {
+  const all = yield* models
+  const needle = search.trim().toLowerCase()
+  if (!needle) return yield* json(all)
+  const providers = all.providers
+    .map(provider => ({
+      ...provider,
+      models: provider.models.filter(
+        m => provider.id.toLowerCase().includes(needle) || m.id.toLowerCase().includes(needle),
+      ),
+    }))
+    .filter(provider => provider.models.length > 0)
+  return yield* json({ ...all, providers })
+})
 const controls = Effect.fn('Chat.controls')(function* () {
   const registry = yield* MessengerRegistry
   const task = yield* tasks()
   const job = yield* jobs
+  const taskAction = Effect.fn('Chat.taskAction')(function* (p: Schema.JsonObject) {
+    switch (p.action) {
+      case 'spawn':
+        return yield* task.spawn(p)
+      case 'list':
+        return yield* task.list
+      case 'tell':
+        return yield* task.tell(p)
+      case 'stop':
+        return yield* task.stop(p)
+      case 'models':
+        return yield* listModels(str(p, 'search'))
+      default:
+        return yield* problem('Unsupported task action')
+    }
+  })
+  const jobAction = Effect.fn('Chat.jobAction')(function* (p: Schema.JsonObject) {
+    switch (p.action) {
+      case 'start':
+        return yield* job.start(p)
+      case 'list':
+        return yield* json([...job.running])
+      case 'stop':
+        return yield* job.stop(str(p, 'id'))
+      default:
+        return yield* problem('Unsupported job action')
+    }
+  })
   const operations = {
-    spawn: task.spawn,
-    tell: task.tell,
-    stop: task.stop,
-    tasks: () => task.list,
-    job: job.start,
-    jobs: () => json([...job.running]),
-    stop_job: (p: Schema.JsonObject) => job.stop(str(p, 'id')),
+    task: taskAction,
+    job: jobAction,
     send: (p: Schema.JsonObject) => registry.send(p),
     notify: (p: Schema.JsonObject) => registry.notify(p),
     pin,
-    models: () => models.pipe(Effect.flatMap(json)),
     skill: (p: Schema.JsonObject) => readChatSkill(str(p, 'name'), num(p, 'offset', 1)),
   }
   const isControl = (name: string): name is keyof typeof operations =>
@@ -110,23 +145,9 @@ const controls = Effect.fn('Chat.controls')(function* () {
     threadId: number | null,
   ) {
     if (isControl(name)) return yield* operations[name](p)
-    if (name === 'request_secret' && web)
-      return yield* secretForm(str(p, 'name'), str(p, 'label'), threadId)
-    if (
-      [
-        'schedule',
-        'schedules',
-        'unschedule',
-        'watch',
-        'watches',
-        'unwatch',
-        'checkin',
-        'settings',
-        'status',
-      ].includes(name)
-    )
+    if (name === 'schedule' || name === 'watch' || name === 'settings')
       return yield* automation(name, p)
-    return yield* shared(ctx, name, p, false)
+    return yield* shared(ctx, name, p, false, web, threadId)
   })
   return { execute, active: task.active }
 })
@@ -177,11 +198,8 @@ export const chat = Effect.fn('Chat.open')(function* () {
     threadId: number | null,
   ) {
     if (call.name !== 'pin')
-      yield* memory.append(
-        'tool',
-        call.name + ' ' + (yield* json(messageSummary(call.name, call.params))),
-      )
-    const result = yield* params(call.params).pipe(
+      yield* memory.append('tool', call.name + ' ' + (yield* json(call.params)))
+    const result = yield* validateToolParams(ctx, call).pipe(
       Effect.flatMap(p => execute(ctx, call.name, p, web, threadId)),
       Effect.catch(e => Effect.succeed('error: ' + e.message)),
     )
@@ -211,7 +229,7 @@ export const chat = Effect.fn('Chat.open')(function* () {
       const { output } = yield* generate(
         'chat',
         Prompt.concat(prefix, prompt),
-        ctx.specs,
+        ctx.tools,
         undefined,
         'chat',
       )

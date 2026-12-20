@@ -8,10 +8,9 @@ import { now, problem } from '@blob-1/shared'
 import { appendEntry, history, toPrompt } from './history.ts'
 import { models } from '@blob-1/llm/models'
 import { generate } from '@blob-1/llm'
-import { params } from '@blob-1/shared/arguments'
 import { context } from './context.ts'
 import { overflow } from '@blob-1/memory/summarize'
-import { taskTool } from './tools.ts'
+import { taskTool, validateToolParams } from './tools.ts'
 
 const limits = Effect.fn('Session.limits')(function* (choice: Slot) {
   const all = yield* models
@@ -61,7 +60,7 @@ const next = Effect.fn('Session.next')(function* (
     return yield* generate(
       'task',
       yield* toPrompt(ctx.system, messages, images),
-      ctx.specs,
+      ctx.tools,
       choice,
       'task:' + name,
     )
@@ -116,7 +115,7 @@ export const runTask = Effect.fn('Session.run')(function* (task: Task) {
     for (const call of output.toolCalls) {
       task.step = call.name
       task.activity = yield* now
-      const content = yield* params(call.params).pipe(
+      const content = yield* validateToolParams(ctx, call).pipe(
         Effect.flatMap(p => taskTool(ctx, call.name, p)),
         Effect.catch(e => Effect.succeed('error: ' + e.message)),
       )

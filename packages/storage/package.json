@@ -7,7 +7,6 @@
     "./memory": "./src/memory.ts",
     "./preferences": "./src/preferences.ts",
     ".": "./src/settings.ts",
-    "./appKv": "./src/appKv.ts",
     "./events": "./src/events.ts",
     "./pinned": "./src/pinned.ts",
     "./sqlite": "./src/sqlite/database.ts",

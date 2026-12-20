@@ -15,7 +15,6 @@ export {
   type MessengerDefinition,
 } from './handlers.ts'
 export {
-  AppKvEntry,
   DecisionCriterion,
   DecisionRequest,
   DecisionResult,
