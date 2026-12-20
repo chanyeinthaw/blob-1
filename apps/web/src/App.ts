@@ -12,7 +12,7 @@ import { Tooltip } from 'effect/ui/kit'
 import { BlobTile } from '~/components/BlobMark'
 import { CalendarClockIcon, InboxIcon, MessageSquareIcon, SettingsIcon } from '~/components/icons'
 import { PageError, focusRingClassName } from '~/components/layout/Page'
-import { AttachViewportShell, SignOutButton } from '~/components/layout/Shell'
+import { AttachViewportShell, DesktopUpdateButton, SignOutButton } from '~/components/layout/Shell'
 import { tooltipPopupClass, topLayerResetClass } from '~/components/ui/styles'
 import { InboxPage } from '~/features/inbox/InboxPage'
 import { ModelsPage } from '~/features/models/ModelsPage'
@@ -750,6 +750,7 @@ function renderIconRail(
         }),
       ),
       h.div.class('mt-auto flex flex-col items-center gap-1.5').children(
+        DesktopUpdateButton(h, { key: 'rail-update', props: {} }),
         RailLink(h, {
           key: 'rail-settings',
           props: {

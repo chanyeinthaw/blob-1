@@ -5,6 +5,7 @@ import { Effect, Layer } from 'effect'
 import * as DesktopApp from './app/DesktopApp.ts'
 import { DesktopPresence } from './app/DesktopPresence.ts'
 import { ServerConfigStore } from './app/ServerConfigStore.ts'
+import { WebBundleUpdater } from './app/WebBundleUpdater.ts'
 import { ElectronApp } from './electron/ElectronApp.ts'
 import { ElectronNotification } from './electron/ElectronNotification.ts'
 import { ElectronPowerMonitor } from './electron/ElectronPowerMonitor.ts'
@@ -24,10 +25,12 @@ const ElectronBaseLayer = Layer.mergeAll(
   DesktopIpc.layer,
 )
 
-const AppLayer = Layer.mergeAll(
+const StoreLayer = Layer.mergeAll(
   ElectronProtocol.layer,
   ServerConfigStore.layer,
   DesktopPresence.layer,
 ).pipe(Layer.provideMerge(ElectronBaseLayer))
+
+const AppLayer = WebBundleUpdater.layer.pipe(Layer.provideMerge(StoreLayer))
 
 NodeRuntime.runMain(DesktopApp.run.pipe(Effect.provide(AppLayer)))

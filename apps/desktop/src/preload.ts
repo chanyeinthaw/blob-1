@@ -2,20 +2,25 @@ import type {
   BlobDesktopBridge,
   DesktopConnectResult,
   DesktopNotificationInput,
+  DesktopWebUpdateState,
   PresenceState,
 } from '@blob-1/contracts'
 import { contextBridge, ipcRenderer } from 'electron'
 
 import {
+  DESKTOP_APPLY_WEB_UPDATE,
+  DESKTOP_CHECK_WEB_UPDATE,
   DESKTOP_CONNECT_SERVER,
   DESKTOP_GET_PRESENCE,
   DESKTOP_GET_SERVER_URL_SYNC,
+  DESKTOP_GET_WEB_UPDATE_STATE,
   DESKTOP_NAVIGATE,
   DESKTOP_PRESENCE_CHANGED,
   DESKTOP_SAVE_TOKEN,
   DESKTOP_SET_UNREAD_COUNT,
   DESKTOP_SHOW_NOTIFICATION,
   DESKTOP_SWITCH_SERVER,
+  DESKTOP_WEB_UPDATE_STATE,
 } from './ipc/channels.ts'
 
 const bridge: BlobDesktopBridge = {
@@ -49,6 +54,18 @@ const bridge: BlobDesktopBridge = {
       ipcRenderer.removeListener(DESKTOP_NAVIGATE, wrapped)
     }
   },
+  getWebUpdateState: (): Promise<DesktopWebUpdateState> =>
+    ipcRenderer.invoke(DESKTOP_GET_WEB_UPDATE_STATE),
+  onWebUpdateState: (listener: (state: DesktopWebUpdateState) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, state: DesktopWebUpdateState) =>
+      listener(state)
+    ipcRenderer.on(DESKTOP_WEB_UPDATE_STATE, wrapped)
+    return () => {
+      ipcRenderer.removeListener(DESKTOP_WEB_UPDATE_STATE, wrapped)
+    }
+  },
+  checkWebUpdate: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHECK_WEB_UPDATE),
+  applyWebUpdate: (): Promise<void> => ipcRenderer.invoke(DESKTOP_APPLY_WEB_UPDATE),
 }
 
 contextBridge.exposeInMainWorld('blobDesktop', bridge)

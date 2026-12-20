@@ -1,5 +1,5 @@
 import type { DesktopConnectResult } from '@blob-1/contracts'
-import { Config, Deferred, Effect, Option, Path, Schema } from 'effect'
+import { Config, Deferred, Effect, Option, Path, Schedule, Schema } from 'effect'
 import * as Electron from 'electron'
 
 import { ElectronApp } from '../electron/ElectronApp.ts'
@@ -8,9 +8,12 @@ import { ElectronProtocol, getDesktopScheme, getDesktopUrl } from '../electron/E
 import { ElectronWindow } from '../electron/ElectronWindow.ts'
 import { DesktopIpc } from '../ipc/DesktopIpc.ts'
 import {
+  DESKTOP_APPLY_WEB_UPDATE,
+  DESKTOP_CHECK_WEB_UPDATE,
   DESKTOP_CONNECT_SERVER,
   DESKTOP_GET_PRESENCE,
   DESKTOP_GET_SERVER_URL_SYNC,
+  DESKTOP_GET_WEB_UPDATE_STATE,
   DESKTOP_NAVIGATE,
   DESKTOP_SAVE_TOKEN,
   DESKTOP_SET_UNREAD_COUNT,
@@ -19,6 +22,7 @@ import {
 } from '../ipc/channels.ts'
 import { DesktopPresence } from './DesktopPresence.ts'
 import { ServerConfigStore } from './ServerConfigStore.ts'
+import { WebBundleUpdater } from './WebBundleUpdater.ts'
 
 const SessionProbeSchema = Schema.Struct({
   state: Schema.Literals(['setup', 'locked', 'unauthenticated', 'authenticated']),
@@ -117,6 +121,7 @@ export const run = Effect.scoped(
     const ipc = yield* DesktopIpc
     const configStore = yield* ServerConfigStore
     const presence = yield* DesktopPresence
+    const webUpdater = yield* WebBundleUpdater
     const path = yield* Path.Path
 
     const gotLock = yield* app.requestSingleInstanceLock
@@ -137,14 +142,14 @@ export const run = Effect.scoped(
     const appUrl = getDesktopUrl(isDevelopment)
     const preloadPath = path.join(meta.appPath, 'dist-electron', 'preload.cjs')
 
+    yield* webUpdater.init(isDevelopment)
+
     yield* protocol.registerDesktopProtocol(
       isDevelopment
         ? { scheme, targetOrigin: new URL(devServerUrl) }
         : {
             scheme,
-            assetDirectory: meta.isPackaged
-              ? path.join(meta.resourcesPath, 'web')
-              : path.resolve(meta.appPath, '../web/dist'),
+            assetDirectory: webUpdater.assetDirectoryRef,
           },
     )
 
@@ -156,7 +161,9 @@ export const run = Effect.scoped(
 
     yield* syncAuthContext
 
-    const services = yield* Effect.context<ElectronApp | ElectronWindow | ServerConfigStore>()
+    const services = yield* Effect.context<
+      ElectronApp | ElectronWindow | ServerConfigStore | WebBundleUpdater
+    >()
     const runFork = Effect.runForkWith(services)
 
     const openMainWindow = Effect.gen(function* () {
@@ -167,6 +174,9 @@ export const run = Effect.scoped(
         isMacOS: meta.isMacOS,
         onBoundsChange: (bounds: NonNullable<typeof cfg.bounds>) => {
           runFork(configStore.setBounds(bounds))
+        },
+        onFocus: () => {
+          runFork(webUpdater.check({ throttled: true }))
         },
       }
       yield* electronWindow.openOrFocus(
@@ -189,6 +199,7 @@ export const run = Effect.scoped(
         if (!result.ok) return result
         yield* configStore.setServerUrl(origin)
         yield* syncAuthContext
+        runFork(webUpdater.syncForServer(origin))
         return result
       }),
     )
@@ -214,6 +225,10 @@ export const run = Effect.scoped(
 
     yield* ipc.handle(DESKTOP_SET_UNREAD_COUNT, Schema.Finite, count => app.setBadgeCount(count))
 
+    yield* ipc.handleVoid(DESKTOP_GET_WEB_UPDATE_STATE, () => webUpdater.getState)
+    yield* ipc.handleVoid(DESKTOP_CHECK_WEB_UPDATE, () => webUpdater.check())
+    yield* ipc.handleVoid(DESKTOP_APPLY_WEB_UPDATE, () => webUpdater.apply)
+
     const menu = buildMenu(meta.isMacOS, () => {
       runFork(openMainWindow.pipe(Effect.andThen(electronWindow.send(DESKTOP_SWITCH_SERVER))))
     })
@@ -238,6 +253,7 @@ export const run = Effect.scoped(
 
     yield* presence.start
     yield* openMainWindow
+    yield* webUpdater.check().pipe(Effect.repeat(Schedule.spaced('5 minutes')), Effect.forkScoped)
     yield* Deferred.await(quitDeferred)
   }),
 )

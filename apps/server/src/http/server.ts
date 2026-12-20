@@ -32,12 +32,14 @@ const contentTypes = new Map([
   ['.js', 'text/javascript'],
   ['.css', 'text/css'],
   ['.svg', 'image/svg+xml'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.txt', 'text/plain; charset=utf-8'],
   ['.webmanifest', 'application/manifest+json'],
   ['.png', 'image/png'],
   ['.woff2', 'font/woff2'],
   ['.ico', 'image/x-icon'],
 ])
-const compressible = new Set(['.html', '.js', '.css', '.svg'])
+const compressible = new Set(['.html', '.js', '.css', '.svg', '.json'])
 const compressed = new Map<string, Uint8Array>()
 const compress = (key: string, content: Uint8Array, encoding: 'br' | 'gzip') => {
   const cached = compressed.get(key)

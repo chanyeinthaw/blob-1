@@ -133,6 +133,7 @@ const makeWsTransport = Effect.gen(function* () {
           .getPresence()
           .then(state => sendPresence(state))
           .catch(() => sendPresence(document.visibilityState === 'visible' ? 'active' : 'idle'))
+        void desktop.checkWebUpdate().catch(() => {})
       } else {
         sendPresence(document.visibilityState === 'visible' ? 'active' : 'idle')
       }

@@ -1,11 +1,14 @@
 import { Api } from '@blob-1/client/api'
+import { getDesktopBridge } from '@blob-1/client/serverUrl'
 import { Session } from '@blob-1/client/session'
-import { Effect, Schema, Stream } from 'effect'
+import { DesktopWebUpdateState } from '@blob-1/contracts'
+import { Effect, Queue, Schema, Stream } from 'effect'
 import { KeyValueStore } from 'effect/persistence'
-import { Command, Mount, UiSchema } from 'effect/ui'
+import { Command, Mount, Subscription, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
+import { TipButton } from '~/components/ui/TipButton'
 import { clearPersistedQueries } from '~/lib/queries'
 import { clearSignedIn } from '~/lib/session'
 import { AppNavigation } from '~/routes'
@@ -309,4 +312,98 @@ export const SignOutButton = Html.component({
           },
           onEmit: { Confirmed: () => SignOutMessage.Confirmed() },
         }),
+})
+
+const DesktopUpdateMessage = UiSchema.TaggedEnum({
+  StateChanged: { state: DesktopWebUpdateState },
+  Clicked: {},
+})
+
+const ApplyDesktopWebUpdate = Command.make('desktop/ApplyWebUpdate', {}, () =>
+  Effect.sync(() => {
+    void getDesktopBridge()?.applyWebUpdate()
+  }),
+)
+
+const desktopWebUpdateSubscription = Subscription.make(
+  'desktop-web-update',
+  Stream.callback<typeof DesktopUpdateMessage.Type>(
+    Effect.fnUntraced(function* (queue) {
+      const desktop = getDesktopBridge()
+      if (!desktop) return
+      const unsub = desktop.onWebUpdateState(state => {
+        Queue.offerUnsafe(queue, DesktopUpdateMessage.StateChanged({ state }))
+      })
+      void desktop
+        .getWebUpdateState()
+        .then(state => {
+          Queue.offerUnsafe(queue, DesktopUpdateMessage.StateChanged({ state }))
+        })
+        .catch(() => {})
+      yield* Effect.addFinalizer(() => Effect.sync(unsub))
+    }),
+  ),
+)
+
+function updateTooltip(state: DesktopWebUpdateState): string {
+  switch (state.status) {
+    case 'available':
+      return state.version && state.version !== '0.0.0'
+        ? `Update available (v${state.version})`
+        : 'Update available'
+    case 'updating':
+      return 'Updating…'
+    case 'desktop-required':
+      return state.version && state.version !== '0.0.0'
+        ? `Desktop update required (v${state.version})`
+        : 'Desktop update required'
+    case 'error':
+      return 'Update failed — click to retry'
+    case 'idle':
+      return ''
+  }
+}
+
+function updateButtonClass(status: DesktopWebUpdateState['status']): string {
+  if (status === 'updating') {
+    return 'size-8 rounded-[8px] text-muted-foreground opacity-60 md:size-8'
+  }
+  if (status === 'error') {
+    return 'size-8 rounded-[8px] text-destructive hover:bg-accent md:size-8'
+  }
+  return 'size-8 rounded-[8px] bg-primary/12 text-primary hover:bg-primary/20 hover:text-primary md:size-8'
+}
+
+export const DesktopUpdateButton = Html.component({
+  name: 'DesktopUpdateButton',
+  props: Schema.Struct({}),
+  model: DesktopWebUpdateState,
+  message: DesktopUpdateMessage,
+}).make({
+  init: (): DesktopWebUpdateState => ({ status: 'idle' }),
+  subscriptions: () => (getDesktopBridge() !== null ? [desktopWebUpdateSubscription] : []),
+  update: {
+    StateChanged: (_$, { state }) => state,
+    Clicked: $ => $.run(ApplyDesktopWebUpdate.make().pipe(Command.asNoop)),
+  },
+  view: (h, model) => {
+    if (model.status === 'idle') return h.div.class('hidden')
+    const tip = updateTooltip(model)
+    return TipButton(h, {
+      key: 'desktop-update-btn',
+      props: {
+        tip,
+        ariaLabel: tip,
+        icon: 'download',
+        variant: 'ghost',
+        size: 'icon',
+        iconClassName: 'size-3.5',
+        className: updateButtonClass(model.status),
+        disabled: model.status === 'updating',
+        side: 'right',
+        sideOffset: 12,
+      },
+      onEmit: { Clicked: () => DesktopUpdateMessage.Clicked() },
+    })
+  },
 })

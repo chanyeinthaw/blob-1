@@ -16,6 +16,7 @@ export interface WindowOpenOptions {
   readonly isMacOS: boolean
   readonly bounds?: WindowBounds
   readonly onBoundsChange: (bounds: WindowBounds) => void
+  readonly onFocus?: () => void
 }
 
 interface ActiveAuthContext {
@@ -59,6 +60,7 @@ export class ElectronWindow extends Context.Service<
   {
     readonly openOrFocus: (options: WindowOpenOptions) => Effect.Effect<void>
     readonly focus: Effect.Effect<void>
+    readonly reload: Effect.Effect<void>
     readonly send: <A>(channel: string, payload?: A) => Effect.Effect<void>
     readonly setAuthContext: (origin: string | null, token: string | null) => Effect.Effect<void>
   }
@@ -139,6 +141,9 @@ export class ElectronWindow extends Context.Service<
 
         win.on('resize', scheduleBoundsSave)
         win.on('move', scheduleBoundsSave)
+        win.on('focus', () => {
+          options.onFocus?.()
+        })
         win.once('ready-to-show', () => {
           if (!win.isDestroyed()) win.show()
         })
@@ -179,6 +184,11 @@ export class ElectronWindow extends Context.Service<
         if (win && !win.isDestroyed()) focusWindow(win)
       })
 
+      const reload = Effect.gen(function* () {
+        const win = yield* Ref.get(windowRef)
+        if (win && !win.isDestroyed()) win.webContents.reloadIgnoringCache()
+      })
+
       const send = <A>(channel: string, payload?: A) =>
         Effect.gen(function* () {
           const win = yield* Ref.get(windowRef)
@@ -203,7 +213,7 @@ export class ElectronWindow extends Context.Service<
           authContext = { origin, host, token }
         })
 
-      return ElectronWindow.of({ openOrFocus, focus, send, setAuthContext })
+      return ElectronWindow.of({ openOrFocus, focus, reload, send, setAuthContext })
     }),
   )
 }

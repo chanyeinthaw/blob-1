@@ -14,6 +14,7 @@ const WindowBoundsSchema = Schema.Struct({
 const DesktopConfigSchema = Schema.Struct({
   serverUrl: Schema.NullOr(Schema.String),
   tokens: Schema.Record(Schema.String, Schema.String),
+  bundles: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   bounds: Schema.optional(WindowBoundsSchema),
 })
 
@@ -36,6 +37,9 @@ export class ServerConfigStore extends Context.Service<
     readonly setServerUrl: (url: string | null) => Effect.Effect<void>
     readonly getToken: (origin: string) => Effect.Effect<string | null>
     readonly setToken: (origin: string, token: string | null) => Effect.Effect<void>
+    readonly getBundleHash: (origin: string) => Effect.Effect<string | null>
+    readonly setBundleHash: (origin: string, hash: string | null) => Effect.Effect<void>
+    readonly referencedBundleHashes: Effect.Effect<ReadonlySet<string>>
     readonly setBounds: (bounds: WindowBounds) => Effect.Effect<void>
   }
 >()('@blob-1/desktop/app/ServerConfigStore') {
@@ -92,6 +96,31 @@ export class ServerConfigStore extends Context.Service<
         yield* persist({ ...current, tokens: nextTokens })
       })
 
+      const getBundleHash = Effect.fn('desktop.config.getBundleHash')(function* (origin: string) {
+        const current = yield* Ref.get(stateRef)
+        return current.bundles?.[origin] ?? null
+      })
+
+      const setBundleHash = Effect.fn('desktop.config.setBundleHash')(function* (
+        origin: string,
+        hash: string | null,
+      ) {
+        const current = yield* Ref.get(stateRef)
+        const nextBundles: Record<string, string> = {}
+        for (const [key, value] of Object.entries(current.bundles ?? {})) {
+          if (key !== origin) nextBundles[key] = value
+        }
+        if (hash !== null && hash.length > 0) {
+          nextBundles[origin] = hash
+        }
+        yield* persist({ ...current, bundles: nextBundles })
+      })
+
+      const referencedBundleHashes = Effect.map(
+        get,
+        config => new Set(Object.values(config.bundles ?? {})),
+      )
+
       const setBounds = Effect.fn('desktop.config.setBounds')(function* (bounds: WindowBounds) {
         const current = yield* Ref.get(stateRef)
         yield* persist({ ...current, bounds })
@@ -103,6 +132,9 @@ export class ServerConfigStore extends Context.Service<
         setServerUrl,
         getToken,
         setToken,
+        getBundleHash,
+        setBundleHash,
+        referencedBundleHashes,
         setBounds,
       })
     }),

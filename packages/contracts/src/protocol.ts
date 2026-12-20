@@ -96,6 +96,14 @@ export {
   BackupObject,
 } from './backups.ts'
 export { AuthState, RekeyReply } from './security.ts'
+export {
+  DESKTOP_BRIDGE_VERSION,
+  WEB_PROTOCOL_VERSION,
+  WEB_BUNDLE_MANIFEST_FILE,
+  WebBundleFile,
+  WebBundleManifest,
+  DesktopWebUpdateState,
+} from './desktop.ts'
 export type {
   BlobDesktopBridge,
   DesktopConnectResult,

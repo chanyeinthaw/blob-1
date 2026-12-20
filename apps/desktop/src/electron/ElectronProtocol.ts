@@ -41,7 +41,7 @@ export function getDesktopUrl(isDevelopment: boolean): string {
 
 export type DesktopProtocolRegistrationInput = {
   readonly scheme: DesktopScheme
-} & ({ readonly targetOrigin: URL } | { readonly assetDirectory: string })
+} & ({ readonly targetOrigin: URL } | { readonly assetDirectory: Ref.Ref<string> })
 
 export class ElectronProtocolRegistrationError extends Schema.TaggedError<ElectronProtocolRegistrationError>()(
   'ElectronProtocolRegistrationError',
@@ -256,7 +256,11 @@ export class ElectronProtocol extends Context.Service<
               Electron.protocol.handle(input.scheme, async request => {
                 if ('assetDirectory' in input) {
                   return withContentSecurityPolicy(
-                    await runPromise(serveBundledAsset(request, input.assetDirectory)),
+                    await runPromise(
+                      Ref.get(input.assetDirectory).pipe(
+                        Effect.flatMap(dir => serveBundledAsset(request, dir)),
+                      ),
+                    ),
                     csp,
                   )
                 }
