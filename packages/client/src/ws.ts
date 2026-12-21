@@ -114,6 +114,7 @@ const makeWsTransport = Effect.gen(function* () {
 
   const checkSessionUnauthorized = (current: WebSocket) =>
     http.get(serverUrl('/api/session')).pipe(
+      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
       Effect.flatMap(HttpClientResponse.schemaBodyJson(SessionStateReply)),
       Effect.tap(body =>
         Effect.sync(() => {

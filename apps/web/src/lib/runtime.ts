@@ -3,7 +3,7 @@ import { mockTransport } from '@blob-1/client/mock'
 import { sessionLive, sessionMock } from '@blob-1/client/session'
 import { wsTransport } from '@blob-1/client/ws'
 import { Effect, Layer, Predicate, Stream } from 'effect'
-import { FetchHttpClient } from 'effect/http'
+import { FetchHttpClient, HttpClient } from 'effect/http'
 import { KeyValueStore } from 'effect/persistence'
 import { Subscription } from 'effect/ui'
 
@@ -20,6 +20,7 @@ export const AppServicesLayer = Layer.mergeAll(
   sessionLayer,
   browserKvsLayer,
   FetchHttpClient.layer,
+  Layer.succeed(HttpClient.TracerPropagationEnabled, false),
 )
 
 export function unauthorizedSubscription<M>(message: M) {

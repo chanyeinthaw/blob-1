@@ -71,7 +71,10 @@ const makeSessionLive = Effect.gen(function* () {
   const http = yield* HttpClient.HttpClient
 
   const execute = (request: HttpClientRequest.HttpClientRequest) =>
-    http.execute(request).pipe(Effect.mapError(() => new SessionError()))
+    http.execute(request).pipe(
+      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+      Effect.mapError(() => new SessionError()),
+    )
 
   const state: Effect.Effect<AuthState, SessionError> = Effect.gen(function* () {
     const response = yield* execute(HttpClientRequest.get(serverUrl('/api/session')))

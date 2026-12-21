@@ -82,7 +82,7 @@ const withDesktopCors = (origin: string | undefined, res: Response.HttpServerRes
     ? Response.setHeaders(res, {
         'access-control-allow-origin': origin,
         'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-        'access-control-allow-headers': 'authorization, content-type',
+        'access-control-allow-headers': 'authorization, content-type, b3, traceparent, tracestate',
         vary: 'origin',
       })
     : res
