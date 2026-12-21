@@ -12,6 +12,7 @@ import {
 
 export class ApiError extends Schema.TaggedError<ApiError>()('ApiError', {
   message: Schema.String,
+  connection: Schema.optional(Schema.Boolean),
 }) {}
 
 export type DataChange = ChangeFrame | { readonly type: 'resync' }

@@ -39,7 +39,13 @@ import {
   inputClass,
   sheetPopupClass,
 } from '~/components/ui/styles'
-import { InvalidateQueries, SkillDetailQuery, SkillsQuery, queryErrorMessage } from '~/lib/queries'
+import {
+  InvalidateQueries,
+  SkillDetailQuery,
+  SkillsQuery,
+  queryErrorMessage,
+  queryValue,
+} from '~/lib/queries'
 import { formatApiError, type DisplayableError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
@@ -317,22 +323,23 @@ export const SkillsPage = Html.component({
     )
 
     const skillsResult = h.queries.skills
-    if (AsyncResult.isInitial(skillsResult)) {
+    const skillsData = queryValue(skillsResult)
+    if (skillsData === undefined) {
+      if (AsyncResult.isFailure(skillsResult)) {
+        return Page(
+          h,
+          { title: 'Skills', width: 'full' },
+          PageError(
+            h,
+            queryErrorMessage(skillsResult, 'Failed to load skills'),
+            SkillsMessage.RefreshRequested(),
+          ),
+        )
+      }
       return Page(h, { title: 'Skills', width: 'full' })
     }
-    if (AsyncResult.isFailure(skillsResult)) {
-      return Page(
-        h,
-        { title: 'Skills', width: 'full' },
-        PageError(
-          h,
-          queryErrorMessage(skillsResult, 'Failed to load skills'),
-          SkillsMessage.RefreshRequested(),
-        ),
-      )
-    }
 
-    const skills = skillsResult.value.skills
+    const skills = skillsData.skills
     const needle = model.search.trim().toLowerCase()
     const filtered =
       needle === ''

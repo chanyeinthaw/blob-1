@@ -9,7 +9,13 @@ import { Html } from 'effect/ui/html'
 import { BlobTile } from '~/components/BlobMark'
 import { ChevronRightIcon, MessageSquareIcon } from '~/components/icons'
 import { PageError, focusRingClassName } from '~/components/layout/Page'
-import { ChatHistoryQuery, ChatUnreadQuery, InvalidateQueries } from '~/lib/queries'
+import {
+  ChatHistoryQuery,
+  ChatUnreadQuery,
+  InvalidateQueries,
+  queryErrorMessage,
+  queryValue,
+} from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 import { AppNavigation, AppRoute } from '~/routes'
@@ -303,18 +309,18 @@ export const WebChatPage = Html.component({
   },
   view: (h, model) => {
     const chatResult = h.queries.chat
-    if (AsyncResult.isInitial(chatResult)) {
+    const page = queryValue(chatResult)
+    if (page === undefined) {
+      if (AsyncResult.isFailure(chatResult)) {
+        const message = queryErrorMessage(chatResult, 'Failed to load chat')
+        return h.div
+          .class(
+            'linear-canvas flex min-h-0 min-w-0 flex-1 items-center justify-center p-6 md:my-2 md:mr-2',
+          )
+          .children(PageError(h, message, WebChatMessage.RefreshRequested()))
+      }
       return h.div.class('linear-canvas flex min-h-0 min-w-0 flex-1 md:my-2 md:mr-2')
     }
-    if (AsyncResult.isFailure(chatResult)) {
-      const err = AsyncResult.error(chatResult)
-      const message = err._tag === 'Some' ? formatApiError(err.value) : 'Failed to load chat'
-      return h.div
-        .class('m-auto p-6')
-        .children(PageError(h, message, WebChatMessage.RefreshRequested()))
-    }
-
-    const page = chatResult.value
     const lastReadId = page.lastReadId ?? 0
     const messages = mergeChatMessages(model.olderMessages, page.messages, model.pendingMessages)
     const hasMore = model.olderHasMore !== null ? model.olderHasMore : page.hasMore

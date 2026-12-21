@@ -26,7 +26,7 @@ import {
   dialogViewportClass,
   inputClass,
 } from '~/components/ui/styles'
-import { InvalidateQueries, SecretsQuery } from '~/lib/queries'
+import { InvalidateQueries, SecretsQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
@@ -212,20 +212,20 @@ export const SecretsPage = Html.component({
     )
 
     const result = h.queries.secrets
-    if (AsyncResult.isInitial(result)) {
+    const data = queryValue(result)
+    if (data === undefined) {
+      if (AsyncResult.isFailure(result)) {
+        const message = queryErrorMessage(result, 'Failed to load secrets')
+        return Page(
+          h,
+          { title: 'Secrets', width: 'full' },
+          PageError(h, message, SecretsMessage.RefreshRequested()),
+        )
+      }
       return Page(h, { title: 'Secrets', width: 'full' })
     }
-    if (AsyncResult.isFailure(result)) {
-      const error = AsyncResult.error(result)
-      const message = error._tag === 'Some' ? formatApiError(error.value) : 'Failed to load secrets'
-      return Page(
-        h,
-        { title: 'Secrets', width: 'full' },
-        PageError(h, message, SecretsMessage.RefreshRequested()),
-      )
-    }
 
-    const { publicUrl, secrets } = result.value
+    const { publicUrl, secrets } = data
     const trimmed = model.draftName.trim()
     const validName = trimmed !== '' && SECRET_NAME.test(trimmed)
 

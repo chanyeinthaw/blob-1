@@ -5,8 +5,7 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { EmptyLine, PageError, Section } from '~/components/layout/Page'
-import { InvalidateQueries, UsageQuery } from '~/lib/queries'
-import { formatApiError } from '~/lib/runtime'
+import { InvalidateQueries, UsageQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { cn } from '~/lib/utils'
 
 const RangeDays = Schema.Literals([1, 7, 30])
@@ -62,18 +61,17 @@ export const UsageSection = Html.component({
   },
   view: (h, model) => {
     const usage = h.queries.usage
-    const body = AsyncResult.isSuccess(usage)
-      ? renderUsageBody(h, usage.value)
-      : AsyncResult.isFailure(usage)
-        ? PageError(
-            h,
-            (() => {
-              const err = AsyncResult.error(usage)
-              return err._tag === 'Some' ? formatApiError(err.value) : 'Failed to load usage'
-            })(),
-            UsageMessage.RefreshRequested(),
-          )
-        : null
+    const usageData = queryValue(usage)
+    const body =
+      usageData !== undefined
+        ? renderUsageBody(h, usageData)
+        : AsyncResult.isFailure(usage)
+          ? PageError(
+              h,
+              queryErrorMessage(usage, 'Failed to load usage'),
+              UsageMessage.RefreshRequested(),
+            )
+          : null
 
     return Section(
       h,

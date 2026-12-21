@@ -45,6 +45,7 @@ const makeWsTransport = Effect.gen(function* () {
   let attempts = 0
   let stopped = true
   let everOpened = false
+  let needsResync = false
   let lastActiveSentAt = 0
 
   const setConnected = (value: boolean) => runSync(SubscriptionRef.set(connected, value))
@@ -77,10 +78,23 @@ const makeWsTransport = Effect.gen(function* () {
     sendPresence('active')
   }
 
+  const reconnectNowIfDisconnected = () => {
+    if (stopped) return
+    if (socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) return
+    attempts = 0
+    cancelReconnect()
+    connect()
+  }
+
   const onVisibilityChange = () => {
     if (document.visibilityState === 'visible') {
+      reconnectNowIfDisconnected()
       sendPresence('active')
     }
+  }
+
+  const onOnline = () => {
+    reconnectNowIfDisconnected()
   }
 
   const onPageHide = () => {
@@ -91,6 +105,7 @@ const makeWsTransport = Effect.gen(function* () {
   const unsubscribeDesktopPresence = desktop?.onPresenceChange(state => sendPresence(state))
 
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('online', onOnline)
   window.addEventListener('pagehide', onPageHide)
   window.addEventListener('pointerdown', reportActivity, { passive: true })
   window.addEventListener('keydown', reportActivity, { passive: true })
@@ -121,7 +136,8 @@ const makeWsTransport = Effect.gen(function* () {
         return
       }
       opened = true
-      if (everOpened) {
+      if (everOpened || needsResync) {
+        needsResync = false
         PubSub.publishUnsafe(changes, { type: 'resync' })
       }
       everOpened = true
@@ -162,9 +178,12 @@ const makeWsTransport = Effect.gen(function* () {
     current.addEventListener('close', () => {
       if (socket !== current) return
       setConnected(false)
+      needsResync = true
       if (opened) {
         for (const request of pending.values()) {
-          request.resume(Effect.fail(new ApiError({ message: 'Connection lost' })))
+          request.resume(
+            Effect.fail(new ApiError({ message: 'Connection lost', connection: true })),
+          )
         }
         pending.clear()
       }
@@ -208,7 +227,7 @@ const makeWsTransport = Effect.gen(function* () {
     setConnected(false)
     setUnauthorized(false)
     for (const request of pending.values()) {
-      request.resume(Effect.fail(new ApiError({ message: 'Connection closed' })))
+      request.resume(Effect.fail(new ApiError({ message: 'Connection closed', connection: true })))
     }
     pending.clear()
   }
@@ -219,6 +238,7 @@ const makeWsTransport = Effect.gen(function* () {
     Effect.sync(() => {
       unsubscribeDesktopPresence?.()
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('online', onOnline)
       window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('pointerdown', reportActivity)
       window.removeEventListener('keydown', reportActivity)
@@ -246,7 +266,12 @@ const makeWsTransport = Effect.gen(function* () {
     }).pipe(
       Effect.timeoutOrElse({
         duration: Duration.millis(timeoutFor(frame)),
-        orElse: () => Effect.fail(new ApiError({ message: `Request timed out: ${frame.type}` })),
+        orElse: () => {
+          needsResync = true
+          return Effect.fail(
+            new ApiError({ message: `Request timed out: ${frame.type}`, connection: true }),
+          )
+        },
       }),
     )
 

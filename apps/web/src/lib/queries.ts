@@ -1,7 +1,7 @@
 import { Api, ApiError } from '@blob-1/client/api'
 import { serverUrl } from '@blob-1/client/serverUrl'
 import { requests, type RequestPayload, type RequestType } from '@blob-1/contracts'
-import { Effect, Layer, Schema, Stream } from 'effect'
+import { Effect, Layer, Option, Schema, Stream } from 'effect'
 import { KeyValueStore } from 'effect/persistence'
 import { AsyncResult, Reactivity } from 'effect/reactivity'
 import { Command, Query, QueryPersistence } from 'effect/ui'
@@ -13,6 +13,10 @@ const IDLE_TTL = '10 minutes'
 const PERSIST_VERSION = '1'
 
 const encodeStringArrayJson = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)))
+
+export function queryValue<A, E>(result: AsyncResult.AsyncResult<A, E>): A | undefined {
+  return Option.getOrUndefined(AsyncResult.value(result))
+}
 
 export function queryErrorMessage<A, E extends DisplayableError>(
   result: AsyncResult.AsyncResult<A, E>,

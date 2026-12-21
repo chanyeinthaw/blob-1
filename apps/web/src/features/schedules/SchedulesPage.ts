@@ -44,8 +44,9 @@ import {
   InvalidateQueries,
   ScheduleOccurrencesQuery,
   SchedulesQuery,
+  queryErrorMessage,
+  queryValue,
 } from '~/lib/queries'
-import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 import {
@@ -451,21 +452,17 @@ export const SchedulesPage = Html.component({
   },
   view: (h, model) => {
     const schedulesResult = h.queries.schedules
-    if (AsyncResult.isInitial(schedulesResult)) {
+    const data = queryValue(schedulesResult)
+    if (data === undefined) {
+      if (AsyncResult.isFailure(schedulesResult)) {
+        const message = queryErrorMessage(schedulesResult, 'Failed to load schedules')
+        return h.div
+          .class(cn(panelClassName, 'items-center justify-center p-6'))
+          .children(PageError(h, message, SchedulesMessage.RefreshRequested()))
+      }
       return h.div.class(panelClassName)
     }
-    if (AsyncResult.isFailure(schedulesResult)) {
-      const err = AsyncResult.error(schedulesResult)
-      const message = err._tag === 'Some' ? formatApiError(err.value) : 'Failed to load schedules'
-      return h.div
-        .class(cn(panelClassName, 'items-center justify-center p-6'))
-        .children(PageError(h, message, SchedulesMessage.RefreshRequested()))
-    }
-
-    const data = schedulesResult.value
-    const occurrences = AsyncResult.isSuccess(h.queries.occurrences)
-      ? h.queries.occurrences.value.occurrences
-      : []
+    const occurrences = queryValue(h.queries.occurrences)?.occurrences ?? []
     const today = toZonedDate(model.nowSeconds, data.timezone)
     const anchor = model.anchor ?? { year: today.year, month: today.month, day: today.day }
     const { cells, title } = visibleGrid(model.view, anchor, today.key)

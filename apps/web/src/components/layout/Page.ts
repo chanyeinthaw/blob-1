@@ -1,7 +1,9 @@
 import type { View } from 'effect/ui'
 import type { Html } from 'effect/ui/html'
 
+import { BlobTile } from '~/components/BlobMark'
 import { buttonClass } from '~/components/ui/styles'
+import { isConnectionError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 export const focusRingClassName =
@@ -143,7 +145,44 @@ export function Empty<M>(h: Html.H<M>, text: string) {
     .children(h.p.class('text-[15px] text-muted-foreground md:text-[13px]').children(text))
 }
 
+export function ConnectingState<M>(h: Html.H<M>, label = 'Connecting…') {
+  return h.div
+    .attrs({ role: 'status', 'aria-live': 'polite' })
+    .class('flex flex-1 items-center justify-center px-6 py-12')
+    .children(
+      h.div
+        .class(
+          'flex items-center gap-2.5 rounded-full border border-border bg-card px-4 py-2 shadow-[var(--shadow-card)]',
+        )
+        .children(
+          BlobTile(h, 'size-5 rounded-[5px]'),
+          h.span.class('text-[13px] font-medium text-foreground').children(label),
+        ),
+    )
+}
+
+export function ReconnectingBanner<M>(h: Html.H<M>) {
+  return h.div
+    .attrs({ role: 'status', 'aria-live': 'polite' })
+    .class('pointer-events-none absolute inset-x-0 top-3 z-30 flex justify-center px-4')
+    .children(
+      h.div
+        .class(
+          'pointer-events-auto flex items-center gap-2 rounded-full border border-border bg-card/95 px-3 py-1.5 text-[12px] font-medium text-muted-foreground shadow-[var(--shadow-popover)] backdrop-blur-sm',
+        )
+        .children(
+          h.span
+            .attrs({ 'aria-hidden': 'true' })
+            .class('size-2 shrink-0 rounded-full bg-primary/70'),
+          'Reconnecting…',
+        ),
+    )
+}
+
 export function PageError<M>(h: Html.H<M>, message: string, onRetry: M) {
+  if (isConnectionError(message)) {
+    return ConnectingState(h)
+  }
   return h.div.class('flex flex-col items-start gap-3 py-2').children(
     h.p
       .attrs({ role: 'alert' })

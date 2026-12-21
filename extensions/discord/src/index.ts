@@ -418,7 +418,7 @@ const program = Effect.gen(function* () {
           '- Skip it if they already know: they posted after it (`messages_since="0"`) or were recently active in that conversation (`last_active`).',
           "- Report only what's new since they last saw it, and only once.",
           '- Report requests, questions, decisions, deadlines and incidents that involve them. Skip chatter, messages between other people and routine bot notices.',
-          "- Say who, what and what's needed, with the message link, and mention the owner using the ID in `<owner>`.",
+          "- Say who, what and what's needed, with the message link, and pass the owner's ID from `<owner>` in `mention` (not as `<@id>` in `text`).",
         ].join('\n'),
         scope: 'chat',
       },

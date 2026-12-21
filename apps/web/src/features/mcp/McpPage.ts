@@ -30,7 +30,7 @@ import {
   inputClass,
   textareaClass,
 } from '~/components/ui/styles'
-import { InvalidateQueries, McpQuery } from '~/lib/queries'
+import { InvalidateQueries, McpQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
@@ -325,21 +325,20 @@ export const McpPage = Html.component({
     )
 
     const result = h.queries.mcp
-    if (AsyncResult.isInitial(result)) {
+    const data = queryValue(result)
+    if (data === undefined) {
+      if (AsyncResult.isFailure(result)) {
+        const message = queryErrorMessage(result, 'Failed to load MCP servers')
+        return Page(
+          h,
+          { title: 'MCP', width: 'full' },
+          PageError(h, message, McpMessage.RefreshRequested()),
+        )
+      }
       return Page(h, { title: 'MCP', width: 'full' })
     }
-    if (AsyncResult.isFailure(result)) {
-      const error = AsyncResult.error(result)
-      const message =
-        error._tag === 'Some' ? formatApiError(error.value) : 'Failed to load MCP servers'
-      return Page(
-        h,
-        { title: 'MCP', width: 'full' },
-        PageError(h, message, McpMessage.RefreshRequested()),
-      )
-    }
 
-    const servers = result.value.servers
+    const servers = data.servers
     const d = model.draft
     const canSubmitAdd =
       !model.addSaving &&

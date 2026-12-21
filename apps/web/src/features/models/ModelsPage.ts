@@ -47,8 +47,14 @@ import {
   dialogViewportClass,
   inputClass,
 } from '~/components/ui/styles'
-import { InvalidateQueries, ModelsQuery, ProvidersQuery, queryErrorMessage } from '~/lib/queries'
-import { formatApiError } from '~/lib/runtime'
+import {
+  InvalidateQueries,
+  ModelsQuery,
+  ProvidersQuery,
+  queryErrorMessage,
+  queryValue,
+} from '~/lib/queries'
+import { formatApiError, type DisplayableError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 const ModelsTab = Schema.Literals(['providers', 'models', 'roles'])
@@ -514,23 +520,19 @@ export const ModelsPage = Html.component({
   view: (h, model) => {
     const modelsResult = h.queries.models
     const providersResult = h.queries.providers
-    if (AsyncResult.isInitial(modelsResult) || AsyncResult.isInitial(providersResult)) {
-      return Page(h, { title: 'Models', width: 'wide' })
-    }
-    if (AsyncResult.isFailure(modelsResult) || AsyncResult.isFailure(providersResult)) {
-      const message = AsyncResult.isFailure(modelsResult)
-        ? queryErrorMessage(modelsResult, 'Failed to load models')
-        : queryErrorMessage(providersResult, 'Failed to load models')
+    const models = queryValue(modelsResult)
+    const providersData = queryValue(providersResult)
+    if (models === undefined || providersData === undefined) {
+      const message = modelsPageError(modelsResult, providersResult)
       return Page(
         h,
         { title: 'Models', width: 'wide' },
-        PageError(h, message, ModelsMessage.RefreshRequested()),
+        message !== null ? PageError(h, message, ModelsMessage.RefreshRequested()) : undefined,
       )
     }
 
     const setup = h.props.setupMode === true
-    const models = modelsResult.value
-    const providers = providersResult.value.providers
+    const providers = providersData.providers
     const choices = models.providers.filter(p => p.api !== 'decision').flatMap(p => p.models)
     if (setup && providers.length === 0) {
       return renderFirstSetupCard(h, model.providerDraft, model.addSaving, model.addError)
@@ -683,6 +685,19 @@ function renderModelsBody(
     return renderRolesSection(h, models, model.busy)
   }
   return renderModelsCatalog(h, models, model)
+}
+
+function modelsPageError(
+  modelsResult: AsyncResult.AsyncResult<unknown, DisplayableError>,
+  providersResult: AsyncResult.AsyncResult<unknown, DisplayableError>,
+): string | null {
+  if (queryValue(modelsResult) === undefined && AsyncResult.isFailure(modelsResult)) {
+    return queryErrorMessage(modelsResult, 'Failed to load models')
+  }
+  if (queryValue(providersResult) === undefined && AsyncResult.isFailure(providersResult)) {
+    return queryErrorMessage(providersResult, 'Failed to load models')
+  }
+  return null
 }
 
 function resolveModelsTab(

@@ -9,8 +9,7 @@ import { Page, PageError, Section } from '~/components/layout/Page'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { buttonClass } from '~/components/ui/styles'
 import { Picker } from '~/components/Picker'
-import { GeneralQuery, InvalidateQueries } from '~/lib/queries'
-import { formatApiError } from '~/lib/runtime'
+import { GeneralQuery, InvalidateQueries, queryErrorMessage, queryValue } from '~/lib/queries'
 
 import { NotificationsRow } from './NotificationsSection'
 import { UsageSection } from './UsageSection'
@@ -114,17 +113,18 @@ export const GeneralPage = Html.component({
   },
   view: (h, model) => {
     const general = h.queries.general
-    if (AsyncResult.isInitial(general)) {
+    const data = queryValue(general)
+    if (data === undefined) {
+      if (AsyncResult.isFailure(general)) {
+        const message = queryErrorMessage(general, 'Failed to load settings')
+        return Page(
+          h,
+          { title: 'General' },
+          PageError(h, message, GeneralMessage.RefreshRequested()),
+        )
+      }
       return Page(h, { title: 'General' })
     }
-    if (AsyncResult.isFailure(general)) {
-      const error = AsyncResult.error(general)
-      const message =
-        error._tag === 'Some' ? formatApiError(error.value) : 'Failed to load settings'
-      return Page(h, { title: 'General' }, PageError(h, message, GeneralMessage.RefreshRequested()))
-    }
-
-    const data = general.value
     const draftValue = model.draft ?? data.instructions.text
     const changed = draftValue !== data.instructions.text
 

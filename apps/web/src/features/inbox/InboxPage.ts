@@ -31,6 +31,7 @@ import {
   InboxListQuery,
   InvalidateQueries,
   queryErrorMessage,
+  queryValue,
 } from '~/lib/queries'
 import { formatApiError, type DisplayableError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
@@ -414,25 +415,28 @@ export const InboxPage = Html.component({
   },
   view: (h, model) => {
     const openResult = h.queries.open
-    if (AsyncResult.isInitial(openResult)) {
+    const openData = queryValue(openResult)
+    if (openData === undefined) {
+      if (AsyncResult.isFailure(openResult)) {
+        return h.div
+          .class(
+            'linear-canvas flex min-h-0 min-w-0 flex-1 items-center justify-center p-6 md:my-2 md:mr-2',
+          )
+          .children(
+            PageError(
+              h,
+              queryErrorMessage(openResult, 'Failed to load inbox'),
+              InboxMessage.RefreshRequested(),
+            ),
+          )
+      }
       return h.div.class(
         'linear-canvas flex min-h-0 min-w-0 flex-1 overflow-hidden md:my-2 md:mr-2',
       )
     }
-    if (AsyncResult.isFailure(openResult)) {
-      return h.div
-        .class('m-auto p-6')
-        .children(
-          PageError(
-            h,
-            queryErrorMessage(openResult, 'Failed to load inbox'),
-            InboxMessage.RefreshRequested(),
-          ),
-        )
-    }
 
     const { sidebarModel, detailModel, selectedItem } = buildInboxViewData(
-      openResult.value,
+      openData,
       h.queries.archive,
       h.queries.search,
       h.queries.remoteItem,

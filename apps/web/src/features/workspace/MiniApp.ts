@@ -8,7 +8,7 @@ import { Command, Component, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { PageError } from '~/components/layout/Page'
-import { InvalidateQueries, MiniAppPageQuery } from '~/lib/queries'
+import { InvalidateQueries, MiniAppPageQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import theme from '~/theme.css?raw'
 
@@ -159,14 +159,15 @@ export const MiniApp = Html.component({
   },
   view: h => {
     const page = h.queries.page
-    if (AsyncResult.isInitial(page)) {
+    const pageData = queryValue(page)
+    if (pageData === undefined) {
+      if (AsyncResult.isFailure(page)) {
+        const message = queryErrorMessage(page, 'Failed to load extension UI')
+        return h.div
+          .class('flex min-h-0 flex-1 items-center justify-center p-5')
+          .children(PageError(h, message, MiniAppMessage.ReloadRequested()))
+      }
       return h.div.class('flex min-h-0 flex-1')
-    }
-    if (AsyncResult.isFailure(page)) {
-      const error = AsyncResult.error(page)
-      const message =
-        error._tag === 'Some' ? formatApiError(error.value) : 'Failed to load extension UI'
-      return h.div.class('p-5').children(PageError(h, message, MiniAppMessage.ReloadRequested()))
     }
     return h.iframe
       .attrs({
@@ -175,6 +176,6 @@ export const MiniApp = Html.component({
         referrerpolicy: 'no-referrer',
       })
       .class('mini-app min-h-0 w-full flex-1 transform-gpu border-0')
-      .onMount(AttachMiniAppFrame({ id: h.props.id, html: page.value.html }))
+      .onMount(AttachMiniAppFrame({ id: h.props.id, html: pageData.html }))
   },
 })

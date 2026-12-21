@@ -47,6 +47,7 @@ import {
   InvalidateQueries,
   SecretsQuery,
   queryErrorMessage,
+  queryValue,
 } from '~/lib/queries'
 import { formatApiError, type DisplayableError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
@@ -427,22 +428,23 @@ export const ExtensionsPage = Html.component({
   },
   view: (h, model) => {
     const extResult = h.queries.extensions
-    if (AsyncResult.isInitial(extResult)) {
+    const extData = queryValue(extResult)
+    if (extData === undefined) {
+      if (AsyncResult.isFailure(extResult)) {
+        return Page(
+          h,
+          { title: 'Extensions', width: 'full' },
+          PageError(
+            h,
+            queryErrorMessage(extResult, 'Failed to load extensions'),
+            ExtensionsMessage.RefreshRequested(),
+          ),
+        )
+      }
       return Page(h, { title: 'Extensions', width: 'full' })
     }
-    if (AsyncResult.isFailure(extResult)) {
-      return Page(
-        h,
-        { title: 'Extensions', width: 'full' },
-        PageError(
-          h,
-          queryErrorMessage(extResult, 'Failed to load extensions'),
-          ExtensionsMessage.RefreshRequested(),
-        ),
-      )
-    }
 
-    const extensions = extResult.value.extensions
+    const extensions = extData.extensions
     const live = extensions.filter(e => e.processRunning || e.connected)
     const visible = (model.runningOnly ? live : extensions).filter(e =>
       (e.id + ' ' + e.name).toLowerCase().includes(model.query.trim().toLowerCase()),

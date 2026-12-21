@@ -39,7 +39,7 @@ export const skillTool = Tool.make('skill', {
 
 export const sendTool = Tool.make('send', {
   description:
-    'Send a short chat message (up to 300 characters) and/or workspace files. Supply exactly one of reply (m-token) or to (d-token). Use notify for Inbox notifications. Use thread: true to escalate an inline reply into a thread. Use mention for messenger user IDs.',
+    'Send a short chat message (up to 300 characters) and/or workspace files. Supply exactly one of reply (m-token) or to (d-token). Use notify for Inbox notifications. Use thread: true to escalate an inline reply into a thread. Pass messenger user IDs in mention instead of writing <@id> in text.',
   parameters: Schema.Struct({
     text: Schema.optional(Schema.String.check(Schema.isMaxLength(300))).annotate({
       description: 'Message text (at most 300 characters; optional when files are attached)',
@@ -49,7 +49,8 @@ export const sendTool = Tool.make('send', {
     }),
     to: Schema.optional(Schema.String).annotate({ description: 'A d-token destination' }),
     mention: Schema.optional(Schema.Array(Schema.String)).annotate({
-      description: 'Messenger user IDs to mention',
+      description:
+        'Messenger user IDs to mention (pass raw IDs here; do not write <@id> tags in text)',
     }),
     thread: Schema.optional(Schema.Boolean).annotate({
       description: 'Move an inline reply into a thread started from the replied message',
@@ -70,10 +71,11 @@ export const notifyTool = Tool.make('notify', {
     }),
     text: Schema.optional(Schema.String.check(Schema.isMaxLength(20000))).annotate({
       description:
-        'Notification body in Markdown (up to 20,000 characters; include text for registered home extensions)',
+        'Notification body in Markdown (up to 20,000 characters; include text for registered home extensions; do not write <@id> mentions in text)',
     }),
     mention: Schema.optional(Schema.Array(Schema.String)).annotate({
-      description: 'Messenger user IDs to mention in registered home extensions',
+      description:
+        'Messenger user IDs to mention in registered home extensions (pass raw IDs here; do not write <@id> in text — extensions format mentions automatically)',
     }),
     files: Schema.optional(Schema.Array(Schema.String).check(Schema.isMaxLength(10))).annotate({
       description:

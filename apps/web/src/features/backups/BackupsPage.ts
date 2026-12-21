@@ -17,6 +17,7 @@ import {
   BackupsQuery,
   InvalidateQueries,
   queryErrorMessage,
+  queryValue,
 } from '~/lib/queries'
 import type { DisplayableError } from '~/lib/runtime'
 
@@ -362,23 +363,24 @@ export const BackupsPage = Html.component({
   },
   view: (h, model) => {
     const backups = h.queries.backups
-    if (AsyncResult.isInitial(backups)) {
+    const backupsData = queryValue(backups)
+    if (backupsData === undefined) {
+      if (AsyncResult.isFailure(backups)) {
+        return Page(
+          h,
+          { title: 'Backups & Security' },
+          PageError(
+            h,
+            queryErrorMessage(backups, 'Failed to load backups'),
+            BackupsMessage.RefreshRequested(),
+          ),
+        )
+      }
       return Page(h, { title: 'Backups & Security' })
     }
-    if (AsyncResult.isFailure(backups)) {
-      return Page(
-        h,
-        { title: 'Backups & Security' },
-        PageError(
-          h,
-          queryErrorMessage(backups, 'Failed to load backups'),
-          BackupsMessage.RefreshRequested(),
-        ),
-      )
-    }
 
-    const cfg = backups.value.config
-    const status = backups.value.status
+    const cfg = backupsData.config
+    const status = backupsData.status
     const form = model.s3Form ?? formFromConfig(cfg)
     const intervalOptions = resolveIntervalOptions(form.everySeconds)
     const remoteView = buildRemoteView(h.queries.remote, model.remoteRequested, model.s3Action)

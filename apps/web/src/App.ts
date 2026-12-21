@@ -11,7 +11,7 @@ import { Tooltip } from 'effect/ui/kit'
 
 import { BlobTile } from '~/components/BlobMark'
 import { CalendarClockIcon, InboxIcon, MessageSquareIcon, SettingsIcon } from '~/components/icons'
-import { PageError, focusRingClassName } from '~/components/layout/Page'
+import { PageError, ReconnectingBanner, focusRingClassName } from '~/components/layout/Page'
 import { AttachViewportShell, DesktopUpdateButton, SignOutButton } from '~/components/layout/Shell'
 import { tooltipPopupClass, topLayerResetClass } from '~/components/ui/styles'
 import { InboxPage } from '~/features/inbox/InboxPage'
@@ -34,8 +34,10 @@ import {
   ModelsQuery,
   clearPersistedQueries,
   prefetchAllQueries,
+  queryErrorMessage,
+  queryValue,
 } from '~/lib/queries'
-import { formatApiError, unauthorizedSubscription } from '~/lib/runtime'
+import { connectionStatusSubscription, unauthorizedSubscription } from '~/lib/runtime'
 import { clearSignedIn, isConfirmedSignedIn, markSignedIn } from '~/lib/session'
 import { cn } from '~/lib/utils'
 import {
@@ -195,6 +197,7 @@ const WorkspaceMessage = UiSchema.TaggedEnum({
   RetryModels: {},
   FinishedSetup: {},
   UnreadUpdated: { summary: UnreadSummary },
+  ConnectionChanged: { connected: Schema.Boolean },
 })
 
 class PrefetchWorkspaceQueries extends Command.Service<PrefetchWorkspaceQueries>()(
@@ -294,6 +297,8 @@ const AuthenticatedWorkspaceInner = Html.component({
     needsSetup: Schema.Boolean,
     prefetched: Schema.Boolean,
     lastSeenNotifId: Schema.NullOr(Schema.Int),
+    connected: Schema.Boolean,
+    everConnected: Schema.Boolean,
   }),
   message: WorkspaceMessage,
   queries: {
@@ -320,11 +325,15 @@ const AuthenticatedWorkspaceInner = Html.component({
     needsSetup: false,
     prefetched: false,
     lastSeenNotifId: null,
+    connected: false,
+    everConnected: false,
   }),
+  subscriptions: () => [
+    connectionStatusSubscription(connected => WorkspaceMessage.ConnectionChanged({ connected })),
+  ],
   head: ({ queries }) => {
-    const totalUnread = AsyncResult.isSuccess(queries.unread)
-      ? queries.unread.value.mainUnread + queries.unread.value.inboxUnread
-      : 0
+    const unread = queryValue(queries.unread)
+    const totalUnread = unread !== undefined ? unread.mainUnread + unread.inboxUnread : 0
     return [
       Head.title(formatTabTitle(totalUnread)),
       HtmlHead.link({
@@ -367,30 +376,35 @@ const AuthenticatedWorkspaceInner = Html.component({
           )
         : next.run(SyncDesktopBadgeCommand.make({ count: total }).pipe(Command.asNoop))
     },
+    ConnectionChanged: ($, { connected }) =>
+      $.evolve({
+        connected,
+        everConnected: $.model.everConnected || connected,
+      }),
   },
   view: (h, model) => {
     const modelsResult = h.queries.models
-    if (AsyncResult.isInitial(modelsResult)) {
+    const modelsData = queryValue(modelsResult)
+    if (modelsData === undefined) {
+      if (AsyncResult.isFailure(modelsResult)) {
+        const message = queryErrorMessage(modelsResult, 'Failed to connect')
+        return h.div
+          .class('flex min-h-0 flex-1 items-center justify-center bg-shelf')
+          .children(PageError(h, message, WorkspaceMessage.RetryModels()))
+      }
       return h.div.class('flex min-h-0 flex-1')
     }
-    if (AsyncResult.isFailure(modelsResult)) {
-      const error = AsyncResult.error(modelsResult)
-      const message = error._tag === 'Some' ? formatApiError(error.value) : 'Failed to connect'
-      return h.div.class('m-auto').children(PageError(h, message, WorkspaceMessage.RetryModels()))
-    }
 
-    const needsSetup = model.setupChecked ? model.needsSetup : modelsResult.value.main === null
+    const needsSetup = model.setupChecked ? model.needsSetup : modelsData.main === null
     if (needsSetup) {
       return renderNeedsSetup(h)
     }
 
-    const chatUnread = AsyncResult.isSuccess(h.queries.unread)
-      ? h.queries.unread.value.mainUnread
-      : 0
-    const inboxUnread = AsyncResult.isSuccess(h.queries.unread)
-      ? h.queries.unread.value.inboxUnread
-      : 0
-    return renderAppShell(h, h.props.route, chatUnread, inboxUnread)
+    const unreadData = queryValue(h.queries.unread)
+    const chatUnread = unreadData?.mainUnread ?? 0
+    const inboxUnread = unreadData?.inboxUnread ?? 0
+    const reconnecting = model.everConnected && !model.connected
+    return renderAppShell(h, h.props.route, chatUnread, inboxUnread, reconnecting)
   },
 })
 
@@ -605,6 +619,7 @@ function renderAppShell(
   route: AppRoute,
   chatUnread: number,
   inboxUnread: number,
+  reconnecting: boolean,
 ) {
   const showFloatingNav = !isSettingsRoute(route) || route._tag === 'Settings'
   return h.div
@@ -613,8 +628,8 @@ function renderAppShell(
     .children(
       renderIconRail(h, route, chatUnread, inboxUnread),
       h.main
-        .class('flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden')
-        .children(renderRouteView(h, route)),
+        .class('relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden')
+        .children(reconnecting ? ReconnectingBanner(h) : null, renderRouteView(h, route)),
       showFloatingNav ? renderBottomNav(h, route, chatUnread, inboxUnread) : null,
     )
 }
