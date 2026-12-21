@@ -14,7 +14,7 @@ export type AnyTool = Tool.Tool<
   never
 >
 
-type Output = LanguageModel.GenerateTextResponse<Record<string, AnyTool>>
+type Output = LanguageModel.GenerateTextResponse<Record<string, AnyTool>, 'deferred'>
 export interface Generation {
   readonly output: Pick<Output, 'text' | 'content' | 'toolCalls'>
   readonly usage: { inputTokens: number; outputTokens: number; cachedTokens: number }

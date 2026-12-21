@@ -1,10 +1,10 @@
 import { Language, type AnyTool } from './language.ts'
-import { Effect, Duration, Schedule, Ref, Context, Layer } from 'effect'
+import { Effect, Duration, Result, Schedule, Ref, Context, Layer } from 'effect'
 import { ModelStore } from '@blob-1/storage/llm'
 import { HttpClient, HttpClientRequest } from 'effect/http'
 import { OpenAiClient, OpenAiLanguageModel } from '@effect/ai-openai'
 import * as Compat from '@effect/ai-openai-compat'
-import { LanguageModel, Toolkit, type Prompt, type AiError } from 'effect/ai'
+import { LanguageModel, Prompt, Toolkit, type AiError } from 'effect/ai'
 import type { Slot, UsageKind } from '@blob-1/contracts'
 import { credentials, providers, slots } from './models.ts'
 import { changed, now, problem } from '@blob-1/shared'
@@ -40,7 +40,10 @@ const selectModel = Effect.fn('selectModel')(function* (slot: Slot, cacheKey?: s
             reasoning: { effort },
           },
         }).pipe(Layer.provide(OpenAiClient.layer(options)))
-      : Compat.OpenAiLanguageModel.layer({ model, config: { reasoning_effort: effort } }).pipe(
+      : Compat.OpenAiLanguageModel.layer({
+          model,
+          config: { strictJsonSchema: false, reasoning_effort: effort },
+        }).pipe(
           Layer.provide(
             Compat.OpenAiClient.layer(
               p.api === 'opencode-go' && cacheKey
@@ -66,14 +69,38 @@ const request = Effect.fn('Language.request')(function* (
   const db = yield* ModelStore
   const { client, slot } = yield* selectModel(choice, cacheKey)
   const toolkit = Toolkit.make(...tools)
-  const output = yield* LanguageModel.generateText({
-    prompt,
-    toolkit,
-    disableToolCallResolution: true,
-  }).pipe(
-    Effect.provide(client),
-    Effect.retry({ times: 7, schedule: retry, while: e => e.reason._tag === 'RateLimitError' }),
-  )
+  const callModel = (currentPrompt: Prompt.Prompt) =>
+    LanguageModel.generateText({
+      prompt: currentPrompt,
+      toolkit,
+      disableToolCallResolution: true,
+      toolCallValidation: 'deferred',
+    }).pipe(
+      Effect.provide(client),
+      Effect.retry({ times: 7, schedule: retry, while: e => e.reason._tag === 'RateLimitError' }),
+    )
+  const generateWithParseRetry = Effect.fn('Language.generateWithParseRetry')(function* (
+    initialPrompt: Prompt.Prompt,
+  ) {
+    let currentPrompt = initialPrompt
+    for (let attempt = 0; ; attempt++) {
+      const res = yield* Effect.result(callModel(currentPrompt))
+      if (Result.isSuccess(res)) return res.success
+      if (res.failure.reason._tag !== 'ToolParameterValidationError' || attempt >= 2)
+        return yield* res.failure
+      const { toolName, description } = res.failure.reason
+      currentPrompt = Prompt.concat(
+        currentPrompt,
+        Prompt.make([
+          {
+            role: 'user',
+            content: `Your previous tool call for "${toolName}" had invalid JSON arguments: ${description}. Retry with valid JSON.`,
+          },
+        ]),
+      )
+    }
+  })
+  const output = yield* generateWithParseRetry(prompt)
   const u = output.usage
   const usage = {
     inputTokens: u.inputTokens.total ?? 0,
