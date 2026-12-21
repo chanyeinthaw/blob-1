@@ -1185,7 +1185,9 @@ function renderScheduleDetailDialog(
                       h.div
                         .class('space-y-2 text-sm')
                         .children(
-                          h.p.class('text-foreground whitespace-pre-wrap').children(schedule.text),
+                          h.p
+                            .class('text-foreground whitespace-pre-wrap [overflow-wrap:anywhere]')
+                            .children(schedule.text),
                           h.p
                             .class('font-mono text-xs text-muted-foreground')
                             .children(schedule.when),

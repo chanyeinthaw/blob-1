@@ -91,10 +91,10 @@ export const dialogBackdropClass =
   'fixed inset-0 m-0 size-full max-h-none max-w-none border-0 bg-black/25 p-0 backdrop-blur-[1px] transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0'
 
 export const dialogViewportClass =
-  'fixed inset-0 z-50 m-0 grid size-full max-h-none max-w-none place-items-center overflow-y-auto border-0 bg-transparent p-4'
+  'fixed inset-0 z-50 m-0 grid size-full max-h-none max-w-none grid-cols-[minmax(0,1fr)] place-items-center overflow-y-auto border-0 bg-transparent p-4'
 
 export const dialogPopupClass =
-  'relative grid w-full max-w-[calc(100%-2rem)] gap-4 rounded-[12px] border border-border bg-card p-5 text-[13px] text-card-foreground shadow-[var(--shadow-dialog)] outline-none transition-all duration-150 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 sm:max-w-md'
+  'relative grid w-full min-w-0 max-w-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] gap-4 rounded-[12px] border border-border bg-card p-5 text-[13px] text-card-foreground shadow-[var(--shadow-dialog)] outline-none transition-all duration-150 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 sm:max-w-md'
 
 export const dialogHeaderClass = 'flex flex-col gap-1.5 text-left'
 
