@@ -190,6 +190,10 @@ export const chatRequests = {
     request: Schema.Struct({ id: Schema.Int }),
     reply: Schema.Struct({ item: Schema.NullOr(InboxItem) }),
   },
+  'inbox.seen': {
+    request: Schema.Struct({ id: Schema.Int }),
+    reply: OkReply,
+  },
   'inbox.read': {
     request: Schema.Struct({ id: Schema.Int }),
     reply: OkReply,

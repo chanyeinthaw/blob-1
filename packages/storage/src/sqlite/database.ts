@@ -38,6 +38,10 @@ const upgradeWebMessages = Effect.gen(function* () {
   if (!columns.has('home'))
     yield* sql`alter table web_messages add column home INTEGER NOT NULL DEFAULT 0 CHECK (home IN (0, 1))`
   if (!columns.has('read_at')) yield* sql`alter table web_messages add column read_at INTEGER`
+  if (!columns.has('seen_at')) {
+    yield* sql`alter table web_messages add column seen_at INTEGER`
+    yield* sql`update web_messages set seen_at=read_at where read_at is not null`
+  }
   if (!columns.has('quote_id'))
     yield* sql`alter table web_messages add column quote_id INTEGER REFERENCES web_messages(id) ON DELETE SET NULL`
   if (!columns.has('title')) yield* sql`alter table web_messages add column title TEXT`

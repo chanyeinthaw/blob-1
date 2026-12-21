@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatQuote } from '@blob-1/contracts'
+import { ChatMessage, type ChatQuote } from '@blob-1/contracts'
 import { Duration, Effect, Schema, Stream } from 'effect'
 import { Command, Mount, Subscription, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
@@ -22,6 +22,32 @@ import { CHAT_IMAGE_FORMATS, ChatImageGallery, PendingFilesStrip } from './ChatI
 import { AttachComposerInput, type ComposerInputEvent } from './chatMounts'
 import { SecretRequestForm } from './SecretRequestForm'
 import { pickThinkingVerb } from './thinkingVerbs'
+
+export const PendingChatMessage = Schema.Struct({
+  ...ChatMessage.fields,
+  afterId: Schema.Finite,
+})
+export type PendingChatMessage = typeof PendingChatMessage.Type
+
+export function reconcilePendingMessages(
+  pending: ReadonlyArray<PendingChatMessage>,
+  saved: ReadonlyArray<ChatMessage>,
+): ReadonlyArray<PendingChatMessage> {
+  const matched = new Set<number>()
+  return pending.filter(message => {
+    const echo = saved.find(
+      candidate =>
+        candidate.id > message.afterId &&
+        !candidate.bot &&
+        candidate.text === message.text &&
+        (candidate.threadId ?? null) === (message.threadId ?? null) &&
+        !matched.has(candidate.id),
+    )
+    if (!echo) return true
+    matched.add(echo.id)
+    return false
+  })
+}
 
 export function formatShortTime(ts: number): string {
   const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - ts)

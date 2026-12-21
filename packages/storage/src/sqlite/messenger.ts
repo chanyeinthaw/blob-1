@@ -68,6 +68,7 @@ export interface InboxMessageRow {
   readonly text: string
   readonly createdAt: number
   readonly readAt: number | null
+  readonly seenAt: number | null
   readonly names: string | null
   readonly files: string | null
   readonly descriptor: string | null
@@ -171,7 +172,7 @@ const repository = Effect.gen(function* () {
     dismissAllThreads: () =>
       sql`insert into web_reads(thread_id, last_read_id, dismissed_id) select thread_id, max(id), max(id) from web_messages where home=0 and thread_id is not null group by thread_id on conflict(thread_id) do update set last_read_id=max(web_reads.last_read_id, excluded.last_read_id), dismissed_id=max(web_reads.dismissed_id, excluded.dismissed_id)`,
     latestBotNotification: () =>
-      sql<LatestNotificationRow>`select m.id,m.home,m.thread_id threadId,m.title,p.title threadTitle,m.text,s.descriptor from web_messages m left join web_messages p on p.id=m.thread_id left join web_surfaces s on s.message_id=m.id where m.bot=1 and ((m.home=1 and m.read_at is null) or (m.home=0 and m.thread_id is null and m.id>coalesce((select last_read_id from web_reads where thread_id=0),0)) or (m.home=0 and m.thread_id is not null and m.id>coalesce((select last_read_id from web_reads where thread_id=m.thread_id),0))) order by m.id desc limit 1`,
+      sql<LatestNotificationRow>`select m.id,m.home,m.thread_id threadId,m.title,p.title threadTitle,m.text,s.descriptor from web_messages m left join web_messages p on p.id=m.thread_id left join web_surfaces s on s.message_id=m.id where m.bot=1 and ((m.home=1 and m.read_at is null and m.seen_at is null) or (m.home=0 and m.thread_id is null and m.id>coalesce((select last_read_id from web_reads where thread_id=0),0)) or (m.home=0 and m.thread_id is not null and m.id>coalesce((select last_read_id from web_reads where thread_id=m.thread_id),0))) order by m.id desc limit 1`,
     threads: (limit: number) =>
       sql<WebThreadRow>`select m.id,m.title,m.text,count(r.id) replyCount,max(r.created_at) lastReplyAt from web_messages r join web_messages m on m.id=r.thread_id where m.home=0 group by r.thread_id order by lastReplyAt desc limit ${limit}`,
     getVapid: () =>
@@ -191,23 +192,25 @@ const repository = Effect.gen(function* () {
     setPushInactiveTimeout: (seconds: number) =>
       sql`insert into push_settings(id, inactive_timeout_seconds) values(1, ${seconds}) on conflict(id) do update set inactive_timeout_seconds=excluded.inactive_timeout_seconds`,
     inbox: (before: number, limit: number) =>
-      sql<InboxMessageRow>`select m.id,m.bot,m.title,m.text,m.created_at createdAt,m.read_at readAt,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) replyCount from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and m.read_at is null and m.id<${before} order by m.id desc limit ${limit}`,
+      sql<InboxMessageRow>`select m.id,m.bot,m.title,m.text,m.created_at createdAt,m.read_at readAt,m.seen_at seenAt,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) replyCount from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and m.read_at is null and m.id<${before} order by m.id desc limit ${limit}`,
     doneInbox: (before: number, limit: number) =>
-      sql<InboxMessageRow>`select m.id,m.bot,m.title,m.text,m.created_at createdAt,m.read_at readAt,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) replyCount from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and m.read_at is not null and m.id<${before} order by m.id desc limit ${limit}`,
+      sql<InboxMessageRow>`select m.id,m.bot,m.title,m.text,m.created_at createdAt,m.read_at readAt,m.seen_at seenAt,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) replyCount from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and m.read_at is not null and m.id<${before} order by m.id desc limit ${limit}`,
     searchInboxNotify: (query: string, limit: number) =>
-      sql<InboxMessageRow>`select m.id,m.bot,m.title,m.text,m.created_at createdAt,m.read_at readAt,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) replyCount from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and (instr(lower(coalesce(m.title,'')),${query})>0 or instr(lower(m.text),${query})>0) order by m.id desc limit ${limit}`,
+      sql<InboxMessageRow>`select m.id,m.bot,m.title,m.text,m.created_at createdAt,m.read_at readAt,m.seen_at seenAt,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) replyCount from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and (instr(lower(coalesce(m.title,'')),${query})>0 or instr(lower(m.text),${query})>0) order by m.id desc limit ${limit}`,
     inboxItem: (id: number) =>
-      sql<InboxMessageRow>`select m.id,m.bot,m.title,m.text,m.created_at createdAt,m.read_at readAt,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) replyCount from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and m.id=${id}`,
+      sql<InboxMessageRow>`select m.id,m.bot,m.title,m.text,m.created_at createdAt,m.read_at readAt,m.seen_at seenAt,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) replyCount from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and m.id=${id}`,
     unreadInboxCount: () =>
       sql<{
         count: number
-      }>`select count(*) count from web_messages where home=1 and read_at is null`,
+      }>`select count(*) count from web_messages where home=1 and read_at is null and seen_at is null`,
+    markInboxSeen: (id: number, at: number) =>
+      sql`update web_messages set seen_at=${at} where id=${id} and home=1 and seen_at is null`,
     markInboxRead: (id: number, at: number) =>
-      sql`update web_messages set read_at=${at} where id=${id} and home=1 and read_at is null`,
+      sql`update web_messages set read_at=${at}, seen_at=coalesce(seen_at,${at}) where id=${id} and home=1 and read_at is null`,
     reopenInbox: (id: number) =>
       sql`update web_messages set read_at=null where id=${id} and home=1`,
     markAllInboxRead: (at: number) =>
-      sql`update web_messages set read_at=${at} where home=1 and read_at is null`,
+      sql`update web_messages set read_at=${at}, seen_at=coalesce(seen_at,${at}) where home=1 and read_at is null`,
     search: (query: string, limit: number, threadId?: number | null) =>
       threadId === undefined
         ? sql<RawWebMessage>`select id,bot,title,text,created_at,thread_id,home,read_at,quote_id from web_messages where home=0 and instr(lower(text),${query})>0 order by id desc limit ${limit}`

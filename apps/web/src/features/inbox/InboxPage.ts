@@ -152,6 +152,31 @@ export class FetchInboxOlder extends Command.Service<FetchInboxOlder>()('inbox/F
   )
 }
 
+export class MarkInboxSeen extends Command.Service<MarkInboxSeen>()('inbox/MarkSeen', {
+  args: { id: Schema.Int, unread: Schema.Boolean },
+  invalidates: () => [InboxListQuery, InboxItemQuery, ChatUnreadQuery],
+  optimistic: ({ id, unread }) => [
+    InboxListQuery.patchAll(page => ({
+      ...page,
+      items: page.items.map(item =>
+        item.id === id ? { ...item, readAt: item.readAt ?? item.createdAt, unreadCount: 0 } : item,
+      ),
+      unreadCount: Math.max(0, page.unreadCount - (unread ? 1 : 0)),
+    })),
+    ChatUnreadQuery.patch({}, summary => ({
+      ...summary,
+      inboxUnread: Math.max(0, summary.inboxUnread - (unread ? 1 : 0)),
+    })),
+  ],
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      return ({ id }) => api.request('inbox.seen', { id }).pipe(Effect.ignore)
+    }),
+  )
+}
+
 export class MarkInboxRead extends Command.Service<MarkInboxRead>()('inbox/MarkRead', {
   args: { id: Schema.Int },
   invalidates: () => [InboxListQuery, InboxItemQuery, ChatUnreadQuery],
@@ -293,25 +318,40 @@ export const InboxPage = Html.component({
     },
   },
 }).make({
-  init: () => ({
-    olderItems: [],
-    olderHasMore: null,
-    loadingOlder: false,
-    optimisticDoneIds: [],
-    optimisticAllDone: false,
-    optimisticReopenedIds: [],
-    searchQuery: '',
-    filter: 'all' as const,
-    showArchive: false,
-    followUpText: '',
-    followUpSending: false,
-    followUpError: null,
-    lastRepliedId: null,
-  }),
+  init: $ => {
+    const initial = $.set({
+      olderItems: [],
+      olderHasMore: null,
+      loadingOlder: false,
+      optimisticDoneIds: [],
+      optimisticAllDone: false,
+      optimisticReopenedIds: [],
+      searchQuery: '',
+      filter: 'all' as const,
+      showArchive: false,
+      followUpText: '',
+      followUpSending: false,
+      followUpError: null,
+      lastRepliedId: null,
+    })
+    return $.props.selectedId === undefined
+      ? initial
+      : initial.run(
+          MarkInboxSeen.make({ id: $.props.selectedId, unread: false }).pipe(Command.asNoop),
+        )
+  },
   onPropsChange: (next, prev) =>
     prev.selectedId !== next.selectedId ? InboxMessage.SelectedIdChanged() : undefined,
   update: {
-    SelectedIdChanged: $ => $.evolve({ followUpText: '', followUpError: null }),
+    SelectedIdChanged: $ => {
+      const next = $.evolve({ followUpText: '', followUpError: null })
+      const id = $.props.selectedId
+      if (id === undefined) return next
+      const selected = queryValue($.queries.open)?.items.find(item => item.id === id)
+      return next.run(
+        MarkInboxSeen.make({ id, unread: selected?.readAt === null }).pipe(Command.asNoop),
+      )
+    },
     OpenSettled: $ =>
       $.model.optimisticDoneIds.length > 0 || $.model.optimisticAllDone
         ? $.evolve({ optimisticDoneIds: [], optimisticAllDone: false })
@@ -463,7 +503,7 @@ function applyOptimisticItem(
     return { ...item, readAt: Math.floor(Date.now() / 1000), archived: true }
   }
   if (reopenedIds.includes(item.id)) {
-    return { ...item, readAt: null, archived: false }
+    return { ...item, archived: false }
   }
   return item
 }
@@ -920,10 +960,10 @@ function renderInboxRow(
 ) {
   const { title, headline, subtitle } = itemParts(item)
   const isThread = item.kind === 'thread'
-  const isReadThread = isThread && (item.unreadCount ?? 0) === 0
+  const isRead = item.readAt !== null
   const isArchived = Boolean(item.archived)
-  const highlighted = isThread && !isReadThread
-  const mutedTitle = isReadThread || isArchived
+  const highlighted = !isRead
+  const mutedTitle = isRead || isArchived
 
   return h.li
     .key(String(item.id))
@@ -1087,7 +1127,7 @@ function renderNotificationHeader(h: Html.H<typeof InboxMessage.Type>, item: Inb
               h.span.class('sm:hidden').children('Chat'),
             )
         : null,
-      item.readAt === null
+      !item.archived
         ? h.button
             .attrs({ type: 'button' })
             .class(

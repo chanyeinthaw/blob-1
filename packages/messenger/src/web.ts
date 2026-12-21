@@ -92,7 +92,7 @@ const toInboxItem = Effect.fn('WebInbox.item')(function* (row: InboxMessageRow) 
     title: row.title,
     text: row.text,
     createdAt: row.createdAt,
-    readAt: row.readAt,
+    readAt: row.seenAt,
     replyCount: row.replyCount,
     archived: row.readAt !== null,
     bot: !!row.bot,
@@ -504,6 +504,20 @@ export const webInboxItem = Effect.fn('webInboxItem')(function* (id: number) {
       ? toThreadInboxItem(threadRow, threadRow.dismissedId >= threadRow.latestId)
       : null,
   }
+})
+export const markInboxSeen = Effect.fn('markInboxSeen')(function* (id: number) {
+  const db = yield* MessengerStore
+  const [msg] = yield* db.message(id)
+  if (!msg) return ok
+  if (msg.home) {
+    yield* db.markInboxSeen(id, yield* now)
+  } else {
+    const [latest] = yield* db.threadMaxId(id)
+    yield* db.markChatRead(id, Math.max(id, latest?.id ?? 0))
+    yield* changed('chat')
+  }
+  yield* changed('inbox')
+  return ok
 })
 export const markInboxRead = Effect.fn('markInboxRead')(function* (id: number) {
   const db = yield* MessengerStore

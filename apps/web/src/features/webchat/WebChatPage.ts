@@ -34,6 +34,8 @@ import {
 import {
   ChatComposerView,
   MessageBubble,
+  PendingChatMessage,
+  reconcilePendingMessages,
   NewDivider,
   floatingComposerPaddingClass,
   formatShortTime,
@@ -43,7 +45,8 @@ import { MarkChatRead, ThreadPane, uploadChatImage } from './ThreadPane'
 
 const taskCount = (page: ChatPage): number => page.workingTasks ?? (page.working ? 1 : 0)
 
-const pendingMessage = (seq: number, text: string): ChatMessage => ({
+const pendingMessage = (seq: number, text: string, afterId: number): PendingChatMessage => ({
+  afterId,
   id: -(seq + 1),
   bot: false,
   text,
@@ -67,12 +70,12 @@ function mergeFiles(existing: ReadonlyArray<File>, incoming: ReadonlyArray<File>
 function mergeChatMessages(
   older: ReadonlyArray<ChatMessage>,
   latest: ReadonlyArray<ChatMessage>,
-  pending: ReadonlyArray<ChatMessage>,
+  pending: ReadonlyArray<PendingChatMessage>,
 ): ReadonlyArray<ChatMessage> {
   if (older.length === 0 && pending.length === 0) return latest
   const latestIds = new Set(latest.map(m => m.id))
   const uniqueOlder = older.filter(m => !latestIds.has(m.id))
-  return [...uniqueOlder, ...latest, ...pending]
+  return [...uniqueOlder, ...latest, ...reconcilePendingMessages(pending, latest)]
 }
 
 const WebChatMessage = UiSchema.TaggedEnum({
@@ -173,7 +176,7 @@ export const WebChatPage = Html.component({
     olderMessages: Schema.Array(ChatMessage),
     olderHasMore: Schema.NullOr(Schema.Boolean),
     loadingOlder: Schema.Boolean,
-    pendingMessages: Schema.Array(ChatMessage),
+    pendingMessages: Schema.Array(PendingChatMessage),
     initialBoundary: Schema.NullOr(Schema.Int),
     typingNow: Schema.Finite,
     scrolledUp: Schema.Boolean,
@@ -224,14 +227,14 @@ export const WebChatPage = Html.component({
     resizing: false,
   }),
   update: {
-    ChatSynced: ($, { page, settled }) => {
+    ChatSynced: ($, { page }) => {
       const typingUntil = (page.typingThreadId ?? null) === null ? page.typingUntil : null
       const now = Date.now() / 1000
       const lastRead = page.lastReadId ?? 0
       const next = $.evolve({
         initialBoundary: b => (b === null ? lastRead : b),
         typingNow: now,
-        pendingMessages: prev => (settled && !$.model.sending ? [] : prev),
+        pendingMessages: prev => reconcilePendingMessages(prev, page.messages),
       })
       if (typingUntil !== null && typingUntil > now) {
         return next.run(ChatTypingTimeout.make({ waitMs: (typingUntil - now) * 1000 }))
@@ -273,7 +276,17 @@ export const WebChatPage = Html.component({
       const quoteId = $.model.replyTo?.id
       const pending =
         files.length === 0
-          ? [...$.model.pendingMessages, pendingMessage($.model.sentSeq, text)]
+          ? [
+              ...$.model.pendingMessages,
+              pendingMessage(
+                $.model.sentSeq,
+                text,
+                Math.max(
+                  0,
+                  ...(queryValue($.queries.chat)?.messages ?? []).map(message => message.id),
+                ),
+              ),
+            ]
           : $.model.pendingMessages
       return $.evolve({
         pendingMessages: pending,

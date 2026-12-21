@@ -37,6 +37,8 @@ import {
 import {
   ChatComposerView,
   MessageBubble,
+  PendingChatMessage,
+  reconcilePendingMessages,
   NewDivider,
   floatingComposerPaddingClass,
   formatShortTime,
@@ -66,7 +68,13 @@ export const uploadChatImage = Effect.fn('Chat.uploadImage')(function* (file: Fi
   return yield* decodeImage(name)
 })
 
-const pendingReply = (seq: number, text: string, threadId: number): ChatMessage => ({
+const pendingReply = (
+  seq: number,
+  text: string,
+  threadId: number,
+  afterId: number,
+): PendingChatMessage => ({
+  afterId,
   id: -(seq + 1),
   bot: false,
   text,
@@ -77,12 +85,12 @@ const pendingReply = (seq: number, text: string, threadId: number): ChatMessage 
 function mergeThreadMessages(
   older: ReadonlyArray<ChatMessage>,
   latest: ReadonlyArray<ChatMessage>,
-  pending: ReadonlyArray<ChatMessage>,
+  pending: ReadonlyArray<PendingChatMessage>,
 ): ReadonlyArray<ChatMessage> {
   if (older.length === 0 && pending.length === 0) return latest
   const latestIds = new Set(latest.map(m => m.id))
   const uniqueOlder = older.filter(m => !latestIds.has(m.id))
-  return [...uniqueOlder, ...latest, ...pending]
+  return [...uniqueOlder, ...latest, ...reconcilePendingMessages(pending, latest)]
 }
 
 const ThreadMessage = UiSchema.TaggedEnum({
@@ -240,7 +248,7 @@ export const ThreadPane = Html.component({
     olderMessages: Schema.Array(ChatMessage),
     olderHasMore: Schema.NullOr(Schema.Boolean),
     loadingOlder: Schema.Boolean,
-    pendingMessages: Schema.Array(ChatMessage),
+    pendingMessages: Schema.Array(PendingChatMessage),
     initialBoundary: Schema.NullOr(Schema.Int),
     typingNow: Schema.Finite,
     scrolledUp: Schema.Boolean,
@@ -288,14 +296,14 @@ export const ThreadPane = Html.component({
     sendError: null,
   }),
   update: {
-    ThreadSynced: ($, { page, settled }) => {
+    ThreadSynced: ($, { page }) => {
       const typingUntil = page.typingThreadId === page.starter.id ? page.typingUntil : null
       const now = Date.now() / 1000
       const lastRead = page.lastReadId ?? 0
       const next = $.evolve({
         initialBoundary: b => (b === null ? lastRead : b),
         typingNow: now,
-        pendingMessages: prev => (settled && !$.model.sending ? [] : prev),
+        pendingMessages: prev => reconcilePendingMessages(prev, page.messages),
       })
       if (typingUntil !== null && typingUntil > now) {
         return next.run(TypingTimeout.make({ waitMs: (typingUntil - now) * 1000 }))
@@ -323,16 +331,8 @@ export const ThreadPane = Html.component({
     LoadOlderFailed: $ => $.evolve({ loadingOlder: false }),
     Scrolled: ($, { scrolledUp }) => $.evolve({ scrolledUp }),
     ClickedScrollToEnd: $ => $.evolve({ scrollToEndSeq: s => s + 1 }),
-    ViewedLatest: ($, { upToId }) => {
-      const variant = $.props.variant ?? 'split'
-      return $.run(
-        MarkChatRead.make(
-          variant === 'split'
-            ? { threadId: $.props.threadId, upToId, dismiss: true }
-            : { threadId: $.props.threadId, upToId },
-        ),
-      )
-    },
+    ViewedLatest: ($, { upToId }) =>
+      $.run(MarkChatRead.make({ threadId: $.props.threadId, upToId })),
     UpdatedText: ($, { value }) =>
       $.evolve({ text: value, sendError: $.model.sendError !== null ? null : $.model.sendError }),
     AddedFiles: ($, { files }) => $.evolve({ files: current => mergeFiles(current, files) }),
@@ -348,7 +348,17 @@ export const ThreadPane = Html.component({
       const quoteId = $.model.replyTo?.id
       const pending =
         files.length === 0
-          ? [...$.model.pendingMessages, pendingReply($.model.sentSeq, text, $.props.threadId)]
+          ? [
+              ...$.model.pendingMessages,
+              pendingReply(
+                $.model.sentSeq,
+                text,
+                $.props.threadId,
+                AsyncResult.isSuccess($.queries.thread)
+                  ? Math.max(0, ...$.queries.thread.value.messages.map(message => message.id))
+                  : 0,
+              ),
+            ]
           : $.model.pendingMessages
       return $.evolve({
         pendingMessages: pending,
@@ -432,7 +442,7 @@ function extractThreadSummary(
   threadResult: AsyncResult.AsyncResult<ThreadPage, ApiError>,
   model: {
     readonly olderMessages: ReadonlyArray<ChatMessage>
-    readonly pendingMessages: ReadonlyArray<ChatMessage>
+    readonly pendingMessages: ReadonlyArray<PendingChatMessage>
   },
 ) {
   const page = AsyncResult.isSuccess(threadResult) ? threadResult.value : null
@@ -532,7 +542,7 @@ function renderThreadReadyAside(
     }
   },
 ) {
-  const { model, starter, variant } = opts
+  const { model, starter } = opts
   const typing = model.typingUntil !== null && model.typingUntil > model.typingNow
   const boundary = Math.min(model.initialBoundary ?? model.lastReadId, model.lastReadId)
   const firstUnreadId = model.messages.find(m => m.bot && m.id > 0 && m.id > boundary)?.id ?? null
@@ -562,7 +572,7 @@ function renderThreadReadyAside(
               scrollToEndSeq: model.scrollToEndSeq,
               firstUnreadId,
               replyCount: opts.replyCount,
-              dismiss: variant === 'split',
+              dismiss: false,
               hasReply: model.replyTo !== null,
               hasFiles: model.files.length > 0,
             }),

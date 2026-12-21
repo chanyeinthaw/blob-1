@@ -36,6 +36,7 @@ import {
   FetchInboxOlder,
   MarkAllInboxRead,
   MarkInboxRead,
+  MarkInboxSeen,
   ReopenInboxItem,
   SendInboxFollowUp,
 } from '~/features/inbox/InboxPage'
@@ -77,6 +78,7 @@ const AllCommandsLayer = Layer.mergeAll(
   MarkChatRead.layer,
   FetchInboxOlder.layer,
   MarkInboxRead.layer,
+  MarkInboxSeen.layer,
   MarkAllInboxRead.layer,
   ReopenInboxItem.layer,
   SendInboxFollowUp.layer,
