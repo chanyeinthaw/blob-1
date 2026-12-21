@@ -225,13 +225,38 @@ const decideBurst = (api: DiscordApi, cache: DiscordCache, inboxQueue: InboxQueu
       messages: [incoming(first), ...rest.map(incoming)],
     })
     if (!respond) {
-      for (const item of items)
-        yield* inboxQueue.store(item.msg.channel_id, item.info.where, toMessengerMessage(item.msg))
+      for (const item of items) {
+        if (item.msg.referenced_message?.author.id === item.config.ownerUserId) {
+          yield* enqueueObservation(inboxQueue, item.msg, item.info.where)
+        } else {
+          yield* inboxQueue.store(
+            item.msg.channel_id,
+            item.info.where,
+            toMessengerMessage(item.msg),
+          )
+        }
+      }
       return
     }
     const inline = yield* replyInline(cache, first, items.map(item => item.text).join('\n'))
     for (const item of items) yield* deliver(api, cache, item, false, inline)
   })
+
+const withReplyContext = Effect.fn('Discord.withReplyContext')(function* (
+  api: DiscordApi,
+  msg: DiscordMessage,
+) {
+  const referenceId = msg.message_reference?.message_id
+  if (msg.referenced_message || !referenceId) return msg
+  const quoted = yield* api
+    .getMessage(msg.message_reference?.channel_id ?? msg.channel_id, referenceId)
+    .pipe(
+      Effect.catch(error =>
+        Effect.logWarning('Discord reply lookup failed', error).pipe(Effect.as(null)),
+      ),
+    )
+  return quoted ? { ...msg, referenced_message: quoted } : msg
+})
 
 const handleInboundMessage = (
   configStore: ConfigStore,
@@ -242,6 +267,7 @@ const handleInboundMessage = (
 ) =>
   Effect.fn('Discord.onMessage')(function* (msg: DiscordMessage, botId: string, botName: string) {
     const config = yield* Ref.get(configStore.ref)
+    if (!isIgnorableMessage(msg, botId)) msg = yield* withReplyContext(api, msg)
     if (isConversationMessage(msg.type)) {
       yield* cache.recordGatewayMessage(msg, config.ownerUserId)
     }

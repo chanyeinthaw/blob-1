@@ -3,7 +3,7 @@ import { Extension } from '@blob-1/extensions/sdk'
 import type { DiscordCache } from './cache.ts'
 import type { ConfigStore } from './config.ts'
 import type { MessengerMessage } from '@blob-1/extensions/protocol'
-import { inboxXml } from './inboxXml.ts'
+import { inboxXml, inboxReplyXml } from './inboxXml.ts'
 import { summarizeInbox, triageInboxBatch } from './decisions.ts'
 import { mentionNames } from './mentions.ts'
 
@@ -53,7 +53,7 @@ const storeObservation = Effect.fn('Discord.storeObservation')(function* (
       channelName,
       author: msg.author.name,
       bot: msg.author.bot ?? false,
-      text: msg.text,
+      text: [msg.text, inboxReplyXml(msg)].filter(Boolean).join('\n'),
     })
     .pipe(Effect.catch(error => Effect.logWarning('Discord inbox storage failed', error)))
 })
@@ -61,7 +61,9 @@ const storeObservation = Effect.fn('Discord.storeObservation')(function* (
 const pingsOwner = (message: BufferedInboxMessage, owner: string | null) =>
   owner !== null &&
   message.author.id !== owner &&
-  (message.text.includes(`<@${owner}>`) || message.text.includes(`<@!${owner}>`))
+  (message.text.includes(`<@${owner}>`) ||
+    message.text.includes(`<@!${owner}>`) ||
+    message.quote?.author.id === owner)
 
 export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): InboxQueue => {
   const buffers = new Map<string, ChannelBuffer>()
@@ -112,7 +114,7 @@ export const makeInboxQueue = (configStore: ConfigStore, cache: DiscordCache): I
       channel: batch.where,
       messages: batch.messages.length,
       decision: shouldWake ? 'WAKE' : 'STORE',
-      reason: batch.pinged ? 'owner pinged' : 'model',
+      reason: batch.pinged ? 'owner mentioned or replied to' : 'model',
     })
     if (!shouldWake) {
       for (const msg of batch.messages) {

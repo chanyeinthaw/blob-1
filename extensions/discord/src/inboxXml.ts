@@ -5,6 +5,15 @@ import { mentionNames } from './mentions.ts'
 type Message = typeof MessengerMessage.Type
 const escape = Bun.escapeHTML
 
+export const inboxReplyXml = (message: Message, tag: (text: string) => string = text => text) => {
+  const quote = message.quote
+  if (!quote) return message.replyTo ? `<reply message_id="${escape(message.replyTo)}"/>` : ''
+  const attachments = (quote.attachments ?? [])
+    .map(file => `<attachment name="${escape(file.name)}" url="${escape(file.url)}"/>`)
+    .join('')
+  return `<quote message_id="${escape(quote.message)}" author="${escape(quote.author.name)}" author_id="${escape(quote.author.id)}">${escape(tag(quote.text))}${attachments}</quote>`
+}
+
 const elapsed = (ms: number) => {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   if (seconds < 60) return `${seconds}s ago`
@@ -44,21 +53,23 @@ export const inboxXml = (
     .filter(Boolean)
     .join('\n')
   const message = (m: Message) =>
-    `<message id="${escape(m.message)}" timestamp="${escape(m.date)}" author="${escape(m.author.name)}" author_id="${escape(m.author.id)}"${m.author.bot ? ' bot="true"' : ''}${ownerId === m.author.id ? ' owner="true"' : ''}>${escape(tag(m.text))}</message>`
+    `<message id="${escape(m.message)}" timestamp="${escape(m.date)}" author="${escape(m.author.name)}" author_id="${escape(m.author.id)}"${m.author.bot ? ' bot="true"' : ''}${ownerId === m.author.id ? ' owner="true"' : ''}${m.replyTo ? ` reply_to="${escape(m.replyTo)}"` : ''}>${inboxReplyXml(m, tag)}${escape(tag(m.text))}</message>`
   const raw = `<messages>\n${messages.map(message).join('\n')}\n</messages>`
   const render = (prior: readonly Message[], body: string) =>
     [header, '<context>', ...prior.map(message), '</context>', body, '</discord_inbox>'].join('\n')
-  const transcript = messages.map(m => `[${m.message}] ${m.author.name}: ${tag(m.text)}`).join('\n')
   return {
     decision: render(history, raw),
-    summaryInput:
-      Buffer.byteLength(transcript) > 2048 ? `${header}\n${raw}\n</discord_inbox>` : null,
+    summaryInput: Buffer.byteLength(raw) > 2048 ? `${header}\n${raw}\n</discord_inbox>` : null,
     alert: (summary: string) => {
       const last = messages.at(-1)
       const body = summary
         ? `<summary count="${messages.length}" first_id="${escape(messages[0]?.message ?? '')}" last_id="${escape(last?.message ?? '')}" from="${escape(messages[0]?.date ?? '')}" to="${escape(last?.date ?? '')}">${escape(summary)}</summary>`
         : raw
-      return render(history.slice(-5), body)
+      const replies = summary ? messages.filter(m => m.replyTo || m.quote) : []
+      const replyContext = replies.length
+        ? `<messages>\n${replies.map(message).join('\n')}\n</messages>`
+        : ''
+      return render(history.slice(-5), [body, replyContext].filter(Boolean).join('\n'))
     },
   }
 }

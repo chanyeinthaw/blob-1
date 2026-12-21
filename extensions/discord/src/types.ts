@@ -130,13 +130,29 @@ export const messageText = (msg: typeof DiscordReferencedMessage.Type) => {
 export const messageAuthor = (msg: typeof DiscordReferencedMessage.Type) =>
   toPerson(msg.webhook_id ? { ...msg.author, bot: true } : msg.author)
 
-export const toMessengerMessage = (msg: DiscordMessage): typeof MessengerMessage.Type => ({
-  message: msg.id,
-  author: messageAuthor(msg),
-  text: messageText(msg),
-  date: msg.timestamp,
-  attachments: toAttachments(msg.attachments),
-})
+export const toMessengerMessage = (msg: DiscordMessage): typeof MessengerMessage.Type => {
+  const message: typeof MessengerMessage.Type = {
+    message: msg.id,
+    author: messageAuthor(msg),
+    text: messageText(msg),
+    date: msg.timestamp,
+    attachments: toAttachments(msg.attachments),
+  }
+  const replyTo = msg.message_reference?.message_id ?? msg.referenced_message?.id
+  const referenced = replyTo ? { ...message, replyTo } : message
+  if (msg.referenced_message) {
+    return {
+      ...referenced,
+      quote: {
+        message: msg.referenced_message.id,
+        author: messageAuthor(msg.referenced_message),
+        text: messageText(msg.referenced_message),
+        attachments: toAttachments(msg.referenced_message.attachments),
+      },
+    }
+  }
+  return referenced
+}
 
 export const snowflakeBigInt = (id: string) => {
   try {

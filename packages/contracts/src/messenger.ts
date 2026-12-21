@@ -16,7 +16,12 @@ export const MessengerQuote = Schema.Struct({
   text: Schema.String,
   attachments: Schema.optionalKey(Schema.Array(MessengerAttachment)),
 })
-export const MessengerMessage = Schema.Struct({ ...MessengerQuote.fields, date: Schema.String })
+export const MessengerMessage = Schema.Struct({
+  ...MessengerQuote.fields,
+  date: Schema.String,
+  replyTo: Schema.optionalKey(Schema.String),
+  quote: Schema.optionalKey(MessengerQuote),
+})
 export const messageFields = {
   author: MessengerPerson,
   where: Schema.String,
