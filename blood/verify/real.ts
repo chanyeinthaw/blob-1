@@ -6,6 +6,13 @@ import { Database } from 'bun:sqlite'
 import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Clock, Effect, Layer } from 'effect'
+import { FetchHttpClient } from 'effect/http'
+import { BunCrypto, BunServices } from '@effect/platform-bun'
+import { calendar, scheduleOperations } from '@blob-1/automation/schedule'
+import { Settings } from '@blob-1/shared'
+import { skillOperations } from '@blob-1/skills'
+import { sqliteLayer } from '@blob-1/storage/sqlite'
 import { dropHalfEmoji, dump, show } from './common.ts'
 import { bloodSide, runBlood, runTypeScript, runTypeScriptMemory, typescript, type PlannedCall } from './sides.ts'
 
@@ -110,6 +117,36 @@ try {
   )
   console.log(`memory: ${total} messages, a ${shown[1].ok.length}-character view and ${memory.length - 2} zooms`)
   compareTables('after memory')
+
+  /** The calendar and every installed skill, at one fixed moment. */
+  const at = Math.floor(Date.now() / 1000)
+  const names = new Database(join(ts, 'agent.db'), { readonly: true }).query<{ name: string }, []>('select name from skills').all().map(x => x.name)
+  const page: PlannedCall[] = [
+    { fn: 'auto.clock', args: [at] },
+    { fn: 'auto.calendar', args: [] },
+    ...[0, 7, 30, 90].map(days => ({ fn: 'auto.occurrences', args: [at + days * 86400, at + (days + 30) * 86400] })),
+    ...names.map(name => ({ fn: 'skill.read', args: [name] })),
+  ]
+  const expected = await Effect.runPromise(
+    Effect.gen(function* () {
+      const [o, k] = [yield* scheduleOperations, yield* skillOperations]
+      const run: Record<string, (...a: any[]) => Effect.Effect<any, any, any>> = {
+        'auto.clock': () => Effect.succeed(null),
+        'auto.calendar': () => calendar,
+        'auto.occurrences': (from, to) => o.schedulesOccurrences({ from, to }),
+        'skill.read': name => k.read({ name }),
+      }
+      const clock = yield* Clock.Clock
+      const fixed = Object.assign(Object.create(clock), { currentTimeMillis: Effect.succeed(at * 1000), currentTimeMillisUnsafe: () => at * 1000 })
+      return yield* Effect.forEach(page, ({ fn, args }) => run[fn]!(...args).pipe(Effect.map(ok => ({ ok })), Effect.provideService(Clock.Clock, fixed)))
+    }).pipe(
+      Effect.provide(Layer.mergeAll(sqliteLayer(ts), BunServices.layer, BunCrypto.layer, FetchHttpClient.layer, Layer.succeed(Settings, { dataDir: ts, workspace: ts, skillsDir: join(ts, 'none'), publicUrl: null, extensionUrl: '' }))),
+      Effect.scoped,
+    ) as Effect.Effect<any[]>,
+  )
+  const got = await runBlood(blood, page, 'storage')
+  got.forEach((reply, i) => check(`${page[i]!.fn} (${i})`, show(reply).replaceAll(blood, 'DIR') === show(expected[i]).replaceAll(ts, 'DIR')))
+  console.log(`calendar: ${expected[1].ok.schedules.length} schedules, ${expected.slice(2, 6).reduce((n, x) => n + x.ok.occurrences.length, 0)} upcoming runs; skills: ${names.length}`)
 
   if (key) {
     const [a, b] = [typescript(ts), bloodSide(blood)]

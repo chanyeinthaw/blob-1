@@ -11,7 +11,7 @@ priv struct Fault { priv error: str, priv status: u32 }
 
 priv fn problem_line(message: str, status: u32) -> str { std.json.encode(Fault { error: message.clone(), status }) }
 
-priv fn answer(line: str) -> str needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks } {
+priv fn answer(line: str) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks } {
     let v = std.json.Value.parse(line) catch { _ => return problem_line("Invalid JSON", 400) }
     let .Some(name) = v.get_view("fn") else { return problem_line("Missing fn", 400) }
     let .Some(items) = v.get_view("args") else { return problem_line("Missing args", 400) }
@@ -29,7 +29,7 @@ priv fn write_line(line: str) needs { std.sys.Stdio } {
 }
 
 /// Answers calls as they arrive, so the other server can use the same database between two calls.
-priv fn serve() needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
+priv fn serve() needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
     let raw = std.bytes.Bytes.new()
     while (std.sys.Stdio.read_in(mut raw) ?? 0) > 0 {
         let text = std.text.from_utf8_lossy(raw)
@@ -40,7 +40,7 @@ priv fn serve() needs { sql.Db, native.Assets, native.Crypto, native.Http, nativ
 }
 
 /// Serves calls with memory's workers in the background.
-priv fn serve_memory(path: str, workers: u64) needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, shared.Changes, native.Ffi, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
+priv fn serve_memory(path: str, workers: u64) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
     scope {
         let workers: std.tasks.Task<(), std.tasks.NoError> = fork { memory.run(path, workers) }
         serve()
@@ -50,7 +50,7 @@ priv fn serve_memory(path: str, workers: u64) needs { sql.Db, native.Assets, nat
 }
 
 /// Serves calls with MCP connections in the background.
-priv fn serve_mcp(path: str) needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, shared.Changes, native.Ffi, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
+priv fn serve_mcp(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
     scope {
         let workers: std.tasks.Task<(), std.tasks.NoError> = fork { mcp.run(path, 4) }
         serve()

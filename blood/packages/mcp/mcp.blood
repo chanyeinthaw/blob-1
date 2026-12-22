@@ -243,14 +243,19 @@ priv fn search(p: std.json.Value) -> str needs { native.Http, native.Rpc, Links 
     if page.is_empty() { "No matching MCP entries." } else { std.text.join(page, "\n") }
 }
 
+priv fn needs_login(id: str, s: Status) -> shared.Problem { shared.problem("MCP server needs sign-in again: ${s.error ?? id}") }
+
 priv fn wait_until_renewed(id: str) needs { Links, std.tasks.Tasks } {
     while Links.is_renewing(id) { std.tasks.sleep(std.time.millis(20)) catch { _ => return } }
 }
 
-/// Connects again with a new token after a server refused the old one. Calls that arrive together share one attempt.
-priv fn renew(id: str) -> Connection needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+/// Connects again with a new token after a server refused the one of connection `old`. Calls that
+/// arrive together share one attempt.
+priv fn renew(id: str, old: i64) -> Connection needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     if Links.start_renewing(id) {
         defer Links.stop_renewing(id)
+        // Another call may have finished renewing just before this one began.
+        if Links.status(id).connection is .Some(c) && c.generation != old { return c.clone() }
         reconnect_as(.Some(id.clone()), true)?
         let timer = std.time.Timer.start()
         while Links.status(id).is_connecting && timer.elapsed_ms() < 30000 { std.tasks.sleep(std.time.millis(20)) catch { _ => break } }
@@ -258,8 +263,8 @@ priv fn renew(id: str) -> Connection needs { sql.Db, native.Http, native.Rpc, sh
         wait_until_renewed(id)
     }
     let now = Links.status(id)
-    let .Some(c) = now.connection else { fail shared.problem("MCP server needs sign-in again: ${now.error ?? id}") }
-    c
+    let .Some(c) = now.connection else { fail needs_login(id, now) }
+    c.clone()
 }
 
 /// Runs `mcp_search`, or calls what `args` names on a server.
@@ -267,7 +272,10 @@ pub fn run_tool(name: str, args: str) -> str needs { sql.Db, native.Http, native
     let p = std.json.Value.parse(args) catch { e => fail shared.bad_arguments(e) }
     if name == "mcp_search" { return search(p) catch { f => fail shared.problem(f.message) } }
     let id = text_field(p, "server")
-    let .Some(c) = Links.status(id).connection else { fail shared.problem("MCP server is not connected") }
+    let is_renewing = Links.is_renewing(id)
+    if is_renewing { wait_until_renewed(id) }
+    let now = Links.status(id)
+    let .Some(c) = now.connection else { fail if is_renewing { needs_login(id, now) } else { shared.problem("MCP server is not connected") } }
     let first = c.clone()
     invoke(mut first, p) catch {
         f => {
@@ -275,8 +283,8 @@ pub fn run_tool(name: str, args: str) -> str needs { sql.Db, native.Http, native
             if f.kind == .Closed { wait_until_renewed(id) }
             let current = Links.status(id).connection
             let next = match current {
-                .Some(other) => if other.generation != c.generation { other.clone() } else if f.kind == .Closed { fail shared.problem(f.message) } else { renew(id)? },
-                .None => if f.kind == .Closed { fail shared.problem(f.message) } else { renew(id)? },
+                .Some(other) => if other.generation != c.generation { other.clone() } else if f.kind == .Closed { fail shared.problem(f.message) } else { renew(id, c.generation)? },
+                .None => if f.kind == .Closed { fail shared.problem(f.message) } else { renew(id, c.generation)? },
             }
             invoke(mut next, p) catch { again => fail shared.problem(again.message) }
         },

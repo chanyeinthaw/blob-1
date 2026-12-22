@@ -11,20 +11,15 @@ seeds=${SEEDS:-24}
 many() {
   local name=$1 out="/tmp/blob-1-$1.txt"
   shift
-  seq 1 "$seeds" | xargs -P 4 -I{} bun "$@" --seed={} > "$out" || status=1
+  seq 1 "$seeds" | xargs -P 5 -I{} bun "$@" --seed={} > "$out" || status=1
   grep -v ' 0 differences' "$out" || true
   echo "$name: $(grep -c ' 0 differences' "$out" || true) of $seeds random runs match"
 }
 scripts/blood.sh test --release packages/native | tail -1 || status=1
-many storage verify/storage.ts --count=6000
-many memory verify/memory.ts
-many engine verify/engine.ts
-many parallel verify/engine.ts --parallel=1
-many llm verify/llm.ts
-many automation verify/automation.ts
-many environment verify/environment.ts
-many skills verify/skills.ts
-many mcp verify/mcp.ts
+(many storage verify/storage.ts --count=6000; many memory verify/memory.ts; many engine verify/engine.ts; many parallel verify/engine.ts --parallel=1; exit $status) & stores=$!
+(many llm verify/llm.ts; many environment verify/environment.ts; many skills verify/skills.ts; many mcp verify/mcp.ts; many automation verify/automation.ts; exit $status) & services=$!
+wait $stores || status=1
+wait $services || status=1
 wait $upgrade || status=1
 wait $vault || status=1
 exit $status

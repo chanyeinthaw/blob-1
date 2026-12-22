@@ -124,6 +124,24 @@ const input = (): [string, unknown] =>
     () => ['mcp_call', { server: id(), uri: r.pick(['file:///notes.txt', 'file:///none']) }],
     () => ['mcp_call', { server: id(), kind: 'resource' }],
   ])()
+/** Signing in, then tokens that are revoked, run out, or cannot be renewed. Calls made together share one renewal. */
+const signIn = () => {
+  const use = JSON.stringify({ server: 'http-auth', name: 'echo', arguments: { text: 'hi' } })
+  const step = (fn: string, ...a: any[]) => (add(fn, ...a), wait())
+  step('login', 'good')
+  for (let i = 0; i < 4; i++) {
+    r.pick<() => void>([
+      () => step('expire', 'revoke'),
+      () => (step('expire', 'lapse'), step('reconnect', 'http-auth')),
+      () => step('expire', 'gone'),
+      () => step('login', 'good'),
+    ])()
+    if (r.next() < 0.5) step('burst', 'mcp_call', use, 2 + r.below(6))
+    else step('tool', 'mcp_call', use)
+  }
+  add('list')
+}
+if (chosen.includes('http-auth')) signIn()
 for (let i = 0; i < Number(args.count ?? 50); i++) {
   if (r.next() < 0.7) add('tool', ...input().map((x, n) => (n ? JSON.stringify(x) : x)))
   else
@@ -193,6 +211,7 @@ const ts = (await Effect.runPromise(
       remove: id => o.remove({ id }).pipe(Effect.as(null)),
       logout: id => o.logout({ id }).pipe(Effect.as(null)),
       tool: (name, input) => live.execute(name, JSON.parse(input)),
+      burst: (name, input, count) => Effect.all(Array.from({ length: count }, () => reply(live.execute(name, JSON.parse(input)) as any).pipe(Effect.map((x: any) => x.ok ?? 'error ' + x.error))), { concurrency: 'unbounded' }),
       expire: what => Effect.promise(() => edit('ts', what)),
       login: kind =>
         Effect.gen(function* () {
@@ -244,8 +263,16 @@ const plain = (fn: string, side: Side, v: any) => {
   const clean = (s: string) => s.replaceAll(origin + '/' + side, 'SIDE').replace(/(sign-in again: )(?!MCP HTTP).*/, '$1…')
   if ('error' in v) return own.test(v.error) ? 'error ' + clean(v.error) : 'error'
   if (fn === 'tool') return v.ok.split('\n').map((l: string) => (l.startsWith('{') ? clean(show(JSON.parse(l, bytes))) : l)).join('\n')
+  /** When renewing fails, TypeScript cuts off the calls that wait for it, and Blood tells each the reason. */
+  if (fn === 'burst') return show(v.ok.map((x: string) => (x.startsWith('{') ? show(JSON.parse(x)) : x.replace(/^error MCP (client scope closed|server needs sign-in again: .*)$/s, 'error MCP renewal'))).sort())
   if (fn === 'list') return clean(show(v.ok.map((s: any) => ({ ...s, error: s.error === undefined ? undefined : own.test(s.error) ? clean(s.error) : 'error' }))))
   return show(v.ok)
+}
+/** Without the notes that TypeScript sends about calls it cut off. */
+const steady = (lines: string[] = [], mode: string) => {
+  const kept = lines.filter(l => !l.includes('notifications/cancelled'))
+  /** How many of several calls still use the old token depends on timing. The refreshes themselves are `idp` traffic. */
+  return (mode === 'auth' ? [...new Set(kept)] : kept).join('\n')
 }
 const failures: string[] = []
 const differ = (what: string, a: string, b: string, note = '') => {
@@ -256,7 +283,7 @@ const differ = (what: string, a: string, b: string, note = '') => {
   failures.push(`${what}\n    ts    ${a.slice(from, from + 260)}\n    blood ${b.slice(from, from + 260)} ${note}`)
 }
 list.forEach((c, i) => differ(`#${i} ${c.fn}(${JSON.stringify(c.args).slice(0, 170)})`, plain(c.fn, 'ts', ts[i]), plain(c.fn, 'blood', blood[i]), `| ${ts[i].error ?? ''} | ${blood[i].error ?? ''}`))
-for (const mode of new Set([...Object.keys(traffic.ts), ...Object.keys(traffic.blood)])) differ('traffic ' + mode, (traffic.ts[mode] ?? []).join('\n'), (traffic.blood[mode] ?? []).join('\n'))
+for (const mode of new Set([...Object.keys(traffic.ts), ...Object.keys(traffic.blood)])) differ('traffic ' + mode, steady(traffic.ts[mode], mode), steady(traffic.blood[mode], mode))
 for (const mode of local) {
   const [a, b] = (['ts', 'blood'] as const).map(side => {
     const file = join(work, side, `stdio-${mode}.log`)
@@ -268,7 +295,7 @@ const failed = ts.filter(x => 'error' in x).length
 if (args.coverage) {
   const all = Object.entries(traffic.blood).flatMap(([mode, lines]) => lines.map(l => mode + ' ' + l))
   const count = (what: RegExp) => all.filter(l => what.test(l)).length
-  console.log(`coverage registered=${count(/idp POST register/)} signed-in=${count(/authorization_code.*code_verifier/)} refreshed=${count(/"grant_type":"refresh_token"/)} closed=${count(/DELETE/)} pings-answered=${count(/"result":\{\}/)} expired=${blood.filter(x => x.error === 'MCP session expired').length} old-versions=${count(/2025-0[36]/)}`)
+  console.log(`coverage registered=${count(/idp POST register/)} signed-in=${count(/"grant_type":"authorization_code"/)} refreshed=${count(/"grant_type":"refresh_token"/)} closed=${count(/DELETE/)} pings-answered=${count(/"result":\{\}/)} expired=${blood.filter(x => x.error === 'MCP session expired').length} old-versions=${count(/2025-0[36]/)}`)
 }
 console.log(`mcp ${seed}: ${chosen.length} servers, ${list.length} calls, ${failed} expected errors, ${Object.values(traffic.ts).flat().length} requests, ${failures.length} differences`)
 for (const f of failures.slice(0, Number(args.show ?? 6))) console.log('  ' + f)
