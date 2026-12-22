@@ -1,0 +1,71 @@
+/// Child processes, run by Rust. Each has its own process group, which ends with it.
+namespace native
+
+/// `Exit.code` when the process ran out of time.
+pub const OUT_OF_TIME: i64 = -2
+
+pub struct Spawn {
+    pub program: str
+    pub args: Vec<str> = []
+    pub cwd: str
+    /// Changes to this process's environment. `None` removes a variable.
+    pub env: Vec<EnvChange> = []
+    pub timeout_ms: u64 = 0
+}
+
+pub struct EnvChange { pub name: str, pub value: Option<str> }
+
+@derive(Copy, Eq)
+pub struct Exit {
+    /// -1 after a signal, `OUT_OF_TIME` when time is up.
+    pub code: i64
+    pub signal: i64
+}
+
+pub shareable service Process {
+    /// Starts a program. Every handle needs a `kill`, also after it ended.
+    fn start(spec: Spawn) -> u64 fails { Failure }
+    /// The next output, stdout and stderr together. Empty at the end, or once time is up.
+    fn read(id: u64) -> Vec<u8> fails { Failure }
+    fn wait(id: u64) -> Exit fails { Failure }
+    /// Ends the process and everything it started, except what left its group.
+    fn kill(id: u64)
+}
+
+pub layer Process.Live: Process needs { Ffi, std.sys.Poll } {
+    fn start(spec: Spawn) -> u64 fails { Failure } { take_handle(Ffi.process_start(std.bytes.of_str(spec_json(spec, false))))? }
+    fn read(id: u64) -> Vec<u8> fails { Failure } {
+        let piece = wait_job(take_reply(Ffi.process_read(id))?)?
+        piece.view_of().to_vec()
+    }
+    fn wait(id: u64) -> Exit fails { Failure } {
+        let r = std.bytes.Reader.new(wait_job(take_reply(Ffi.process_wait(id))?)?)
+        Exit { code: (r.i32_le() ?? -1).to_i64(), signal: (r.i32_le() ?? 0).to_i64() }
+    }
+    fn kill(id: u64) { Ffi.process_kill(id) }
+}
+
+/// JSON-RPC over a child process's stdin and stdout.
+pub shareable service Rpc {
+    fn open(spec: Spawn) -> u64 fails { Failure }
+    /// Sends one JSON line and returns the answer to request `id`. A line with id 0 gets no answer.
+    fn send(link: u64, id: i64, line: str) -> str fails { Failure }
+    fn close(link: u64)
+}
+
+pub layer Rpc.Live: Rpc needs { Ffi, std.sys.Poll } {
+    fn open(spec: Spawn) -> u64 fails { Failure } { take_handle(Ffi.rpc_open(std.bytes.of_str(spec_json(spec, true))))? }
+    fn send(link: u64, id: i64, line: str) -> str fails { Failure } {
+        std.text.from_utf8_lossy(wait_job(take_reply(Ffi.rpc_send(link, id, std.bytes.of_str(line)))?)?)
+    }
+    fn close(link: u64) { Ffi.rpc_close(link) }
+}
+
+@derive(std.Json)
+priv struct SpawnJson { priv program: str, priv args: Vec<str>, priv cwd: str, @std.Json(raw: true) priv env: str, priv stdin: bool, priv timeout_ms: u64 }
+
+priv fn spec_json(s: Spawn, stdin: bool) -> str {
+    let env: Vec<str> = []
+    for e in s.env { env.push("[${std.json.encode(e.name)},${std.json.encode(e.value)}]") }
+    std.json.encode(SpawnJson { program: s.program.clone(), args: s.args.clone(), cwd: s.cwd.clone(), env: "[${std.text.join(env, ",")}]", stdin, timeout_ms: s.timeout_ms })
+}

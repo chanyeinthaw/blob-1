@@ -1,0 +1,196 @@
+/// The `read`, `write`, `edit` and `bash` tools. Arguments arrive as the JSON the model wrote.
+namespace environment
+
+priv const MAX_BYTES: u64 = 51200
+priv const MAX_LINES: u64 = 2000
+
+/// What a tool shows the model.
+pub struct Shown { pub text: str, pub images: Vec<storage.sessions.Image> = [] }
+
+pub shareable service Environment {
+    fn read(args: str) -> Shown fails { shared.Problem }
+    fn write(args: str) -> str fails { shared.Problem }
+    fn edit(args: str) -> str fails { shared.Problem }
+    fn bash(args: str) -> str fails { shared.Problem }
+    /// How a command runs here. The caller starts it.
+    fn command(line: str) -> native.Spawn
+}
+
+/// This machine. `executable` is the server's own path, and `temp` a folder for long outputs.
+pub layer Environment.Local(executable: str, temp: str): Environment needs { native.Process, shared.Settings, std.sys.Fs, std.sys.Random } {
+    fn read(args: str) -> Shown fails { shared.Problem } { read_file(args)? }
+    fn write(args: str) -> str fails { shared.Problem } { write_file(args)? }
+    fn edit(args: str) -> str fails { shared.Problem } { edit_file(args)? }
+    fn bash(args: str) -> str fails { shared.Problem } { run_bash(args, executable, temp)? }
+    fn command(line: str) -> native.Spawn { shell(line, executable, 0) }
+}
+
+@derive(std.Json)
+priv struct ReadArgs { priv path: str, priv offset: Option<i64>, priv limit: Option<i64> }
+@derive(std.Json)
+priv struct WriteArgs { priv path: str, priv content: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Edit { priv old_text: str, priv new_text: str }
+@derive(std.Json)
+priv struct EditArgs { priv path: str, priv edits: Vec<Edit> }
+@derive(std.Json)
+priv struct BashArgs { priv command: str, priv timeout: Option<f64> }
+
+priv fn locate(path: str) -> str needs { shared.Settings } { shared.resolve(shared.Settings.workspace(), path) }
+
+priv fn read_bytes(path: str) -> Vec<u8> needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    std.sys.Fs.read(locate(path)) catch { e => fail shared.problem("Cannot read $path: ${shared.io_reason(e)}") }
+}
+
+priv fn image_type(path: str) -> Option<str> {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1]
+    let dot = name.rfind(".") catch { _ => return .None }
+    if dot == 0 { return .None }
+    let kind = std.text.ascii_lower_str(name[dot + 1..].clone())
+    match kind {
+        "png" => .Some("image/png"),
+        "jpg" | "jpeg" => .Some("image/jpeg"),
+        "webp" => .Some("image/webp"),
+        "gif" => .Some("image/gif"),
+        _ => .None,
+    }
+}
+
+priv fn read_file(args: str) -> Shown needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    let a = std.json.decode<ReadArgs>(args) catch { e => fail shared.bad_arguments(e) }
+    let offset = a.offset ?? 1
+    let limit = a.limit ?? 2000
+    if offset < 1 || limit < 0 { fail shared.problem("Invalid arguments: offset starts at 1 and limit cannot be negative") }
+    let data = read_bytes(a.path)?
+    if image_type(a.path) is .Some(mime) {
+        return Shown { text: "Read image file [$mime]", images: [storage.sessions.Image { mime, data }] }
+    }
+    if data.contains(0) { fail shared.problem("Cannot read binary file as text") }
+    let lines = shared.text(data).split("\n")
+    let from = offset.to_u64() - 1
+    if from >= lines.len() { fail shared.problem("Offset exceeds file length") }
+    let to = std.num.min(lines.len(), from + std.num.min(MAX_LINES, limit.to_u64()))
+    let output = shared.clip_bytes(std.text.join(lines.slice(from, to), "\n"), MAX_BYTES)
+    let next = offset.to_u64() + output.count("\n") + 1
+    Shown { text: if next <= lines.len() { "$output\n[Continue with offset=$next]" } else { output } }
+}
+
+priv fn write_file(args: str) -> str needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    let a = std.json.decode<WriteArgs>(args) catch { e => fail shared.bad_arguments(e) }
+    let file = locate(a.path)
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/") catch { e => fail shared.problem("Cannot create the folder for ${a.path}: ${shared.io_reason(e)}") }
+    std.sys.Fs.write(file, shared.bytes(a.content)) catch { e => fail shared.problem("Cannot write ${a.path}: ${shared.io_reason(e)}") }
+    "Wrote ${a.content.len()} bytes to ${a.path}"
+}
+
+priv struct Match { priv from: u64, priv to: u64, priv replacement: str }
+
+/// Applies every edit to the original text. Line endings do not have to match, and stay as they were.
+priv fn edit_file(args: str) -> str needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    let a = std.json.decode<EditArgs>(args) catch { e => fail shared.bad_arguments(e) }
+    if a.edits.is_empty() { fail shared.problem("Invalid arguments: expected at least one edit") }
+    for e in a.edits { if e.old_text.is_empty() { fail shared.problem("Invalid arguments: oldText cannot be empty") } }
+    let original = shared.text(read_bytes(a.path)?)
+    let content = original.replace("\r\n", "\n")
+    let matches: Vec<Match> = []
+    for e in a.edits {
+        let before = e.old_text.replace("\r\n", "\n")
+        let from = content.find(before) catch { _ => fail shared.problem("Each edit must match exactly once") }
+        if from != (content.rfind(before) ?? from) { fail shared.problem("Each edit must match exactly once") }
+        matches.push(Match { from, to: from + before.len(), replacement: e.new_text.replace("\r\n", "\n") })
+    }
+    matches.sort_by { x, y => std.Ord.cmp(x.from, y.from) }
+    let result = ""
+    let end: u64 = 0
+    for m in matches {
+        if m.from < end { fail shared.problem("Overlapping edits") }
+        result.push(content[end..m.from])
+        result.push(m.replacement)
+        end = m.to
+    }
+    result.push(content[end..])
+    if content == result { fail shared.problem("No changes made") }
+    let saved = if original.contains("\r\n") { result.replace("\n", "\r\n") } else { result }
+    std.sys.Fs.write(locate(a.path), shared.bytes(saved)) catch { e => fail shared.problem("Cannot write ${a.path}: ${shared.io_reason(e)}") }
+    "Edited ${a.path}"
+}
+
+/// Commands never see the app key.
+priv fn shell(line: str, executable: str, timeout_ms: u64) -> native.Spawn needs { shared.Settings } {
+    native.Spawn {
+        program: "bash",
+        args: ["-c", line.clone()],
+        cwd: shared.Settings.workspace(),
+        env: [
+            native.EnvChange { name: "BLOB_1_APP_KEY", value: .None },
+            native.EnvChange { name: "BLOB_EXECUTABLE", value: .Some(executable.clone()) },
+            native.EnvChange { name: "BLOB_EXTENSIONS_DIR", value: .Some("${shared.Settings.data_dir()}/extensions") },
+        ],
+        timeout_ms,
+    }
+}
+
+/// The end of a command's output, and the file that holds all of it once that gets long.
+priv struct Captured { priv tail: Vec<u8>, priv file: str }
+
+priv fn append_file(file: str, data: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data)?
+}
+
+priv fn capture(id: u64, temp: str) -> Captured needs { native.Process, std.sys.Fs, std.sys.Random } fails { native.Failure, std.sys.IoError, shared.Problem } {
+    let tail: Vec<u8> = []
+    let file = ""
+    let size: u64 = 0
+    loop {
+        let chunk = native.Process.read(id)?
+        if chunk.is_empty() { return Captured { tail, file } }
+        size += chunk.len()
+        let next = tail.clone()
+        for b in chunk { next.push(b) }
+        if file.is_empty() && (size > MAX_BYTES || count_lines(next) > MAX_LINES) {
+            let folder = "$temp/blob-bash-${std.enc.hex_str(shared.random(8)?)}"
+            std.sys.Fs.create_dir_mode(folder, 448)?
+            file = "$folder/output"
+            append_file(file, tail)?
+        }
+        if !file.is_empty() { append_file(file, chunk)? }
+        tail = if next.len() > MAX_BYTES { next.slice(next.len() - MAX_BYTES, next.len()) } else { next }
+    }
+}
+
+priv fn count_lines(data: Vec<u8>) -> u64 {
+    let n: u64 = 1
+    for b in data { if b == '\n' { n += 1 } }
+    n
+}
+
+priv fn run_bash(args: str, executable: str, temp: str) -> str needs { native.Process, shared.Settings, std.sys.Fs, std.sys.Random } fails { shared.Problem } {
+    let a = std.json.decode<BashArgs>(args) catch { e => fail shared.bad_arguments(e) }
+    let seconds = a.timeout ?? 0.0
+    if a.timeout.is_some() && !(seconds > 0.0 && seconds <= 2147483.647) { fail shared.problem("Invalid arguments: timeout must be positive") }
+    let limit = std.num.max(1u64, (seconds * 1000.0).to_u64())
+    let id = native.Process.start(shell(a.command, executable, if a.timeout.is_some() { limit } else { 0 })) catch { e => fail shared.problem("Cannot run bash: ${e.message}") }
+    defer native.Process.kill(id)
+    let out = capture(id, temp) catch {
+        shared.Problem { message, status } => fail shared.Problem { message, status },
+        native.Failure { message, .. } => fail shared.problem(message),
+        _ => fail shared.problem("Cannot save the command's output"),
+    }
+    let end = native.Process.wait(id) catch { e => fail shared.problem(e.message) }
+    if end.signal != 0 { fail shared.problem("Process interrupted due to receipt of signal: ${end.signal}") }
+    let lines = std.text.from_utf8_lossy(out.tail).split("\n")
+    let shown = std.text.join(lines.slice(if lines.len() > MAX_LINES { lines.len() - MAX_LINES } else { 0 }, lines.len()), "\n")
+    let parts: Vec<str> = []
+    if !shown.is_empty() { parts.push(shown) }
+    if !out.file.is_empty() { parts.push("Full output: ${out.file}") }
+    if end.code == native.OUT_OF_TIME { parts.push("Command timed out after ${show_number(seconds)} seconds") }
+    else if end.code != 0 { parts.push("Command exited with code ${end.code}") }
+    std.text.join(parts, "\n")
+}
+
+/// `2`, not `2.0`, as JavaScript shows it.
+priv fn show_number(n: f64) -> str { std.json.Value.from_f64(n).encode() }

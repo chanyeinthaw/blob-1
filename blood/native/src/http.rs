@@ -1,12 +1,14 @@
 //! One HTTPS client for everything that calls out: models, messengers, MCP, backups and downloads.
 
-use crate::{ERR_NETWORK, ERR_TIMEOUT, Failure, Reply, job, reply, slice};
+use crate::{ERR_NETWORK, ERR_TIMEOUT, Failure, Reply, job, next_handle, reply, slice};
 use reqwest::redirect::Policy;
-use reqwest::{Client, Method};
+use reqwest::{Client, Method, Response};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::error::Error;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex as Lock};
 use std::time::Duration;
+use tokio::sync::Mutex;
 
 #[derive(Deserialize)]
 struct Request {
@@ -52,8 +54,8 @@ fn failure(e: reqwest::Error) -> Failure {
     Failure::new(code, message)
 }
 
-/// Answers `[head length: u32][head as JSON][body]`.
-async fn send(request: Request, body: Vec<u8>) -> Reply {
+/// Sends a request and waits for the start of the answer.
+async fn open(request: &Request, body: Vec<u8>) -> Result<(Vec<u8>, Response), Failure> {
     let method = Method::from_bytes(request.method.as_bytes())
         .map_err(|_| Failure::new(ERR_NETWORK, "invalid HTTP method"))?;
     let client = if request.follow { &*FOLLOWING } else { &*DIRECT };
@@ -67,7 +69,7 @@ async fn send(request: Request, body: Vec<u8>) -> Reply {
     if !body.is_empty() {
         builder = builder.body(body);
     }
-    let mut response = builder.send().await.map_err(failure)?;
+    let response = builder.send().await.map_err(failure)?;
     let head = Head {
         status: response.status().as_u16(),
         url: response.url().to_string(),
@@ -78,6 +80,12 @@ async fn send(request: Request, body: Vec<u8>) -> Reply {
             .collect(),
     };
     let head = serde_json::to_vec(&head).map_err(|e| Failure::new(ERR_NETWORK, e.to_string()))?;
+    Ok((head, response))
+}
+
+/// Answers `[head length: u32][head as JSON][body]`.
+async fn send(request: Request, body: Vec<u8>) -> Reply {
+    let (head, mut response) = open(&request, body).await?;
     let mut out = (head.len() as u32).to_le_bytes().to_vec();
     out.extend_from_slice(&head);
     let limit = out.len() + request.max_bytes;
@@ -88,6 +96,57 @@ async fn send(request: Request, body: Vec<u8>) -> Reply {
         out.extend_from_slice(&chunk);
     }
     Ok(out)
+}
+
+static STREAMS: LazyLock<Lock<HashMap<u64, Arc<Mutex<Response>>>>> = LazyLock::new(Default::default);
+
+fn streams() -> std::sync::MutexGuard<'static, HashMap<u64, Arc<Mutex<Response>>>> {
+    STREAMS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Job: sends a request and answers `[stream: u64][head as JSON]`, leaving the body to `blob_http_chunk`.
+///
+/// # Safety
+/// Both pointers must be readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blob_http_open(head: *const u8, head_len: usize, body: *const u8, body_len: usize) -> u64 {
+    let (head, body) = unsafe { (slice(head, head_len), slice(body, body_len)) };
+    reply(|| {
+        let request: Request =
+            serde_json::from_slice(head).map_err(|e| Failure::new(ERR_NETWORK, e.to_string()))?;
+        let body = body.to_vec();
+        job::start(async move {
+            let (head, response) = open(&request, body).await?;
+            let id = next_handle();
+            streams().insert(id, Arc::new(Mutex::new(response)));
+            let mut out = id.to_le_bytes().to_vec();
+            out.extend_from_slice(&head);
+            Ok(out)
+        })
+    })
+}
+
+/// Job: the next piece of a body. Empty at the end.
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_http_chunk(id: u64) -> u64 {
+    reply(|| {
+        let stream = streams().get(&id).cloned().ok_or_else(|| Failure::new(ERR_NETWORK, "closed stream"))?;
+        job::start(async move {
+            let mut response = stream.lock().await;
+            while let Some(chunk) = response.chunk().await.map_err(failure)? {
+                if !chunk.is_empty() {
+                    return Ok(chunk.to_vec());
+                }
+            }
+            Ok(Vec::new())
+        })
+    })
+}
+
+/// Drops a response, and its connection if the body was not finished.
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_http_close(id: u64) {
+    streams().remove(&id);
 }
 
 /// Starts a request described by JSON. See `job::start` for the answer.

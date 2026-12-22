@@ -70,8 +70,7 @@ pub fn source(m: Meta) -> str {
 /// `Tue 2026-12-22 09:30 Asia/Tokyo` for a UTC time.
 pub fn local_date(utc: str, zone: str) -> str needs { std.sys.Fs } fails { shared.Problem } {
     let at = std.time.parse_rfc3339(utc) catch { _ => fail shared.problem("Invalid date $utc") }
-    let tz = time.load_system(zone) catch { _ => fail shared.problem("Unknown time zone $zone") }
-    let local = tz.date_time_at(at)
+    let local = shared.zone(zone)?.date_time_at(at)
     "${std.time.weekday_short(std.time.weekday(local.date))} ${std.time.format_civil(local, "%Y-%m-%d %H:%M")} $zone"
 }
 

@@ -5,6 +5,8 @@ mod assets;
 mod crypto;
 mod http;
 mod job;
+mod process;
+mod rpc;
 mod sqlite;
 
 use std::collections::HashMap;
@@ -22,6 +24,7 @@ pub const ERR_INTERNAL: u8 = 1;
 pub const ERR_CRYPTO: u8 = 2;
 pub const ERR_NETWORK: u8 = 3;
 pub const ERR_TIMEOUT: u8 = 4;
+pub const ERR_PROCESS: u8 = 5;
 
 impl Failure {
     pub fn new(code: u8, message: impl Into<String>) -> Self {

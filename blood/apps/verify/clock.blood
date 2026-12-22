@@ -1,0 +1,29 @@
+/// A clock that calls can set, so both servers see the same time.
+namespace verify_app
+
+/// Seconds since 1970, or 0 for the real time.
+shareable service SetTime {
+    fn get() -> i64
+    fn set(seconds: i64)
+}
+
+layer SetTime.Live: SetTime {
+    let at: std.sync.Mutex<i64> = std.sync.Mutex.new(0)
+    fn get() -> i64 { at.with { v => v } }
+    fn set(seconds: i64) { at.with { v => v = seconds } }
+}
+
+layer TestClock: std.sys.Clock needs { std.sys.Clock, SetTime } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp {
+        let at = SetTime.get()
+        if at == 0 { std.sys.Clock.wall() } else { std.time.Timestamp { ns: at * 1_000_000_000 } }
+    }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}
+
+/// Answers every action with its own name and arguments.
+layer EchoActions: shared.Actions {
+    fn run(name: str, args: str) -> str fails { shared.Problem } { "{\"action\":${std.json.encode(name)},\"args\":$args}" }
+}

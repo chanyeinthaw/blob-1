@@ -6,12 +6,16 @@ pub struct PendingChannel { pub messenger: str, pub channel_id: str }
 @derive(sql.Row, std.Json)
 pub struct PendingMessage {
     pub rowid: i64
-    pub date: str
+    pub messenger: str
+    pub guild_id: str
+    pub channel_id: str
     pub location: str
     pub url: str
-    pub text: str
-    pub author: str
     pub message_id: str
+    pub author: str
+    pub date: str
+    pub text: str
+    pub attachments: str
 }
 
 pub struct Batch {
@@ -56,7 +60,7 @@ pub fn pending_channels() -> Vec<PendingChannel> needs { sql.Db } fails { sql.Er
 }
 
 pub fn pending_messages(messenger: str, channel: str) -> Vec<PendingMessage> needs { sql.Db } fails { sql.Error } {
-    sql"select rowid,date,location,url,text,author,message_id from inbox_pending where messenger=$messenger and channel_id=$channel order by rowid limit 100".query_as<PendingMessage>()?
+    sql"select rowid,messenger,guild_id,channel_id,location,url,message_id,author,date,text,attachments from inbox_pending where messenger=$messenger and channel_id=$channel order by rowid limit 100".query_as<PendingMessage>()?
 }
 
 pub fn save_batch(b: Batch) -> i64 needs { sql.Db } fails { sql.Error } {

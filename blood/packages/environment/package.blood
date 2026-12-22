@@ -1,0 +1,11 @@
+/// Where the agent's tools act: files and commands on this machine.
+Package {
+    name: "environment"
+    src: "."
+    caps: [.Clock, .Fs, .Random]
+    deps: [
+        Dep { name: "native", caps: [.Clock], allow_ffi: true }
+        Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
+        Dep { name: "storage", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+    ]
+}

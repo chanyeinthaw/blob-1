@@ -37,3 +37,9 @@ pub layer Log.Stderr: Log needs { std.sys.Stdio } {
     fn warn(message: str) { std.sys.Stdio.eprintln("WARN $message") }
     fn error(message: str) { std.sys.Stdio.eprintln("ERROR $message") }
 }
+
+/// The dashboard's own requests, for tools that change the same settings.
+pub shareable service Actions {
+    /// Runs a request such as `schedules.add` with JSON arguments, and answers with JSON.
+    fn run(name: str, args: str) -> str fails { Problem }
+}

@@ -1,0 +1,14 @@
+/// Schedules, watches and check-ins, and the tools that manage them.
+Package {
+    name: "automation"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Random]
+    deps: [
+        Dep { name: "llm", caps: [.Clock, .Env, .Fs, .Random], allow_ffi: true }
+        Dep { name: "native", caps: [.Clock], allow_ffi: true }
+        Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "storage", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+    ]
+}

@@ -387,9 +387,18 @@ importers:
 
   blood/verify:
     dependencies:
+      '@blob-1/automation':
+        specifier: workspace:*
+        version: link:../../packages/automation
+      '@blob-1/environment':
+        specifier: workspace:*
+        version: link:../../packages/environment
       '@blob-1/llm':
         specifier: workspace:*
         version: link:../../packages/llm
+      '@blob-1/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
       '@blob-1/memory':
         specifier: workspace:*
         version: link:../../packages/memory
@@ -399,6 +408,9 @@ importers:
       '@blob-1/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@blob-1/skills':
+        specifier: workspace:*
+        version: link:../../packages/skills
       '@blob-1/storage':
         specifier: workspace:*
         version: link:../../packages/storage

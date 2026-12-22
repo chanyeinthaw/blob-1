@@ -143,7 +143,7 @@ export const calls: Record<string, Call> = {
   'secrets.logout': { args: m => [m.bytes()], run: sec('logout', unit, raw) },
 
   'automation.pendingChannels': { args: () => [], run: aut('pendingChannels', all) },
-  'automation.pendingMessages': { args: m => [m.id(), m.id()], run: aut('pendingMessages', e => all(e).pipe(Effect.map((rows: any) => rows.map((r: any) => ({ rowid: r.rowid, date: r.date, location: r.location, url: r.url, text: r.text, author: r.author, message_id: r.message_id }))))) },
+  'automation.pendingMessages': { args: m => [m.id(), m.id()], run: aut('pendingMessages', all) },
   'automation.saveBatch': { args: m => [m.id(), m.id(), m.text(), m.text(), m.num(), m.text(), m.text(), m.text(), m.text(), m.time()], run: aut('saveBatch', field('id'), obj('messenger', 'channel', 'location', 'url', 'count', 'firstDate', 'lastDate', 'summary', 'data', 'now')) },
   'automation.clearBatch': { args: m => [m.id(), m.id(), m.num()], run: aut('clearBatch') },
   'automation.advance': { args: m => [m.time(), 's' + m.num(), m.time()], run: aut('advance', some) },

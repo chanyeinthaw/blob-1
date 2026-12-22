@@ -30,30 +30,58 @@ priv struct RequestHead { priv method: str, priv url: str, priv headers: Vec<Vec
 @derive(std.Json)
 priv struct ResponseHead { priv status: i64, priv url: str, priv headers: Vec<Vec<str>> }
 
+/// A response whose body is still arriving. The `body` of `response` is empty.
+pub struct HttpStream { pub id: u64, pub response: HttpResponse }
+
 pub shareable service Http {
     /// Any status is a success. Only a request that got no answer fails.
     fn send(request: HttpRequest) -> HttpResponse fails { Failure }
+    /// Like `send`, but leaves the body to `chunk`. Every `open` needs a `close`.
+    fn open(request: HttpRequest) -> HttpStream fails { Failure }
+    /// The next piece of a body. Empty at the end.
+    fn chunk(stream: u64) -> Vec<u8> fails { Failure }
+    fn close(stream: u64)
 }
 
 pub layer Http.Live: Http needs { Ffi, std.sys.Poll } {
     fn send(request: HttpRequest) -> HttpResponse fails { Failure } { exchange(request)? }
+    fn open(request: HttpRequest) -> HttpStream fails { Failure } { open_stream(request)? }
+    fn chunk(stream: u64) -> Vec<u8> fails { Failure } {
+        let piece = wait_job(take_reply(Ffi.http_chunk(stream))?)?
+        piece.view_of().to_vec()
+    }
+    fn close(stream: u64) { Ffi.http_close(stream) }
 }
 
-priv fn exchange(q: HttpRequest) -> HttpResponse needs { Ffi, std.sys.Poll } fails { Failure } {
+priv fn request_head(q: HttpRequest) -> str {
     let headers: Vec<Vec<str>> = []
     for h in q.headers {
         let (name, value) = h
         headers.push([name.clone(), value.clone()])
     }
-    let head = std.json.encode(RequestHead { method: q.method.clone(), url: q.url.clone(), headers, timeout_ms: q.timeout_ms, follow: q.follow, max_bytes: q.max_bytes })
-    let answer = wait_job(take_reply(Ffi.http_start(std.bytes.of_str(head), q.body))?)?
+    std.json.encode(RequestHead { method: q.method.clone(), url: q.url.clone(), headers, timeout_ms: q.timeout_ms, follow: q.follow, max_bytes: q.max_bytes })
+}
+
+priv fn read_head(raw: [u8], body: Vec<u8>) -> HttpResponse fails { Failure } {
+    let meta = std.json.decode<ResponseHead>(std.text.from_utf8_lossy(raw)) catch { _ => fail Failure { code: 1, message: "Bad reply from the network library" } }
+    let headers: Vec<(str, str)> = []
+    for h in meta.headers { headers.push((h[0].clone(), h[1].clone())) }
+    HttpResponse { status: meta.status, url: meta.url.clone(), headers, body: body.clone() }
+}
+
+priv fn exchange(q: HttpRequest) -> HttpResponse needs { Ffi, std.sys.Poll } fails { Failure } {
+    let answer = wait_job(take_reply(Ffi.http_start(std.bytes.of_str(request_head(q)), q.body))?)?
     let raw: [u8] = answer
     let r = std.bytes.Reader.new(answer)
     let size = (r.u32_le() ?? 0).to_u64()
-    let meta = std.json.decode<ResponseHead>(std.text.from_utf8_lossy(raw[4..4 + size])) catch { _ => fail Failure { code: 1, message: "Bad reply from the network library" } }
-    let out: Vec<(str, str)> = []
-    for h in meta.headers { out.push((h[0].clone(), h[1].clone())) }
-    HttpResponse { status: meta.status, url: meta.url.clone(), headers: out, body: raw[4 + size..].to_vec() }
+    read_head(raw[4..4 + size], raw[4 + size..].to_vec())?
+}
+
+priv fn open_stream(q: HttpRequest) -> HttpStream needs { Ffi, std.sys.Poll } fails { Failure } {
+    let answer = wait_job(take_reply(Ffi.http_open(std.bytes.of_str(request_head(q)), q.body))?)?
+    let raw: [u8] = answer
+    let r = std.bytes.Reader.new(answer)
+    HttpStream { id: r.u64_le() ?? 0, response: read_head(raw[8..], [])? }
 }
 
 /// The first value of a header, by its lowercase name.

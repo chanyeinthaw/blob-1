@@ -1,0 +1,181 @@
+/// Cron times. This follows the search in Effect's `Cron`, so both servers run jobs at the same moments.
+namespace automation
+
+/// The allowed values of a field, sorted. Empty allows any.
+priv struct Cron {
+    priv seconds: Vec<i64>
+    priv minutes: Vec<i64>
+    priv hours: Vec<i64>
+    priv days: Vec<i64>
+    priv months: Vec<i64>
+    priv weekdays: Vec<i64>
+    /// Whether a day must match both day fields. Otherwise either is enough.
+    priv both: bool
+}
+
+priv struct Field { priv values: Vec<i64>, priv is_wild: bool }
+
+/// The search ends in the year 2200, before Blood's clock runs out.
+priv const LAST: i64 = 7_258_118_400
+
+priv const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+priv const WEEKDAYS: [str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+priv fn number(text: str) -> i64 fails { shared.Problem } {
+    let bytes: [u8] = text
+    let digits = bytes.len() > 0
+    for b in bytes { digits = digits && b >= '0' && b <= '9' }
+    if !digits { fail shared.problem("Expected a positive integer") }
+    std.text.parse_i64(text) catch { _ => fail shared.problem("Expected a positive integer") }
+}
+
+/// A number, or a name counted from `base`.
+priv fn value_of(text: str, names: [str], base: i64) -> i64 fails { shared.Problem } {
+    let wanted = std.text.lower(text)
+    for i in 0..names.len() { if names[i] == wanted { return i.to_i64() + base } }
+    number(text)?
+}
+
+priv fn parse_field(input: str, min: i64, max: i64, names: [str]) -> Field fails { shared.Problem } {
+    let values: std.BTreeSet<i64> = std.BTreeSet.new()
+    let is_wild = false
+    let is_any = false
+    let parts = input.split(",")
+    for index in 0..parts.len() {
+        let raw = parts[index].clone()
+        let step: Option<i64> = .None
+        if raw.contains("/") {
+            let at = raw.find("/") ?? 0
+            let n = number(raw[at + 1..].clone()) catch { _ => fail shared.problem("Expected step value to be a positive integer") }
+            if n < 1 { fail shared.problem("Expected step value to be greater than 0") }
+            if n > max { fail shared.problem("Expected step value to be less than or equal to $max") }
+            step = .Some(n)
+            raw = raw[0..at].clone()
+        }
+        let from = min
+        let to = max
+        if raw == "*" {
+            if index == 0 {
+                is_wild = true
+                is_any = (step ?? 1) == 1
+                if is_any { continue }
+            }
+        } else {
+            let dash = raw.find("-") ?? raw.len()
+            from = value_of(raw[0..dash].clone(), names, min)?
+            if from < min || from > max { fail shared.problem("Expected a value between $min and $max") }
+            to = if step.is_some() { max } else { from }
+            if dash < raw.len() {
+                to = value_of(raw[dash + 1..].clone(), names, min)?
+                if to < min || to > max { fail shared.problem("Expected a value between $min and $max") }
+                if from > to { fail shared.problem("Invalid value range") }
+            }
+        }
+        let v = from
+        while v <= to {
+            let _ = values.insert(if max == 7 && v == 7 { 0 } else { v })
+            v += step ?? 1
+        }
+    }
+    Field { values: if is_any { [] } else { values.to_vec_cloned() }, is_wild }
+}
+
+priv fn parse_cron(text: str) -> Cron fails { shared.Problem } {
+    let f: Vec<str> = []
+    let word = ""
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) { word.push_char(c); continue }
+        if !word.is_empty() { f.push(word) }
+        word = ""
+    }
+    if !word.is_empty() { f.push(word) }
+    if f.len() == 5 { f.insert(0, "0") catch { _ => () } }
+    if f.len() != 6 { fail shared.problem("Invalid number of segments in cron expression") }
+    let days = parse_field(f[3], 1, 31, [])?
+    let weekdays = parse_field(f[5], 0, 7, WEEKDAYS)?
+    Cron {
+        seconds: parse_field(f[0], 0, 59, [])?.values,
+        minutes: parse_field(f[1], 0, 59, [])?.values,
+        hours: parse_field(f[2], 0, 23, [])?.values,
+        months: parse_field(f[4], 1, 12, MONTHS)?.values,
+        both: (days.is_wild || weekdays.is_wild) && !days.values.is_empty() && !weekdays.values.is_empty(),
+        days: days.values,
+        weekdays: weekdays.values,
+    }
+}
+
+/// The first allowed value from `at` on.
+priv fn next_in(values: Vec<i64>, at: i64) -> Option<i64> {
+    for v in values { if v >= at { return .Some(v) } }
+    .None
+}
+
+priv fn first_of(values: Vec<i64>, fallback: i64) -> i64 { if values.is_empty() { fallback } else { values[0] } }
+
+/// How far to move from a wall time that does not match, or nothing when it does.
+priv fn step_from(c: Cron, wall: i64) -> Option<i64> {
+    let p = parts_of(wall)
+    let hour = first_of(c.hours, 0)
+    let minute = first_of(c.minutes, 0)
+    let second = first_of(c.seconds, 0)
+    let start = hour * 3600 + minute * 60 + second
+    let day = midnight(wall)
+    if !c.seconds.is_empty() {
+        let .Some(s) = next_in(c.seconds, p.second) else { return .Some(wall - p.second + 60 + second) }
+        if s > p.second { return .Some(wall - p.second + s) }
+    }
+    if !c.minutes.is_empty() {
+        let .Some(m) = next_in(c.minutes, p.minute) else { return .Some(day + (p.hour + 1) * 3600 + minute * 60 + second) }
+        if m > p.minute { return .Some(day + p.hour * 3600 + m * 60 + second) }
+    }
+    if !c.hours.is_empty() {
+        let .Some(h) = next_in(c.hours, p.hour) else { return .Some(day + 86400 + start) }
+        if h > p.hour { return .Some(day + h * 3600 + minute * 60 + second) }
+    }
+    let skip = days_to_skip(c, p.day, weekday_of(wall), days_in_month(wall))
+    if skip > 0 { return .Some(day + skip * 86400 + start) }
+    if !c.months.is_empty() {
+        let next = next_in(c.months, p.month)
+        if next == .Some(p.month) { return .None }
+        let first = if !c.days.is_empty() && c.weekdays.is_empty() { c.days[0] } else { 1 }
+        let ahead = match next { .Some(m) => m - p.month, .None => 12 - p.month + c.months[0] }
+        return .Some(month_start(wall, ahead) + (first - 1) * 86400 + start)
+    }
+    .None
+}
+
+priv fn days_to_skip(c: Cron, day: i64, weekday: i64, month_days: i64) -> i64 {
+    if c.days.is_empty() && c.weekdays.is_empty() { return 0 }
+    if c.both { return if c.days.contains(day) && c.weekdays.contains(weekday) { 0 } else { 1 } }
+    let by_weekday: i64 = 1000
+    if !c.weekdays.is_empty() {
+        by_weekday = match next_in(c.weekdays, weekday) { .Some(w) => w - weekday, .None => 7 - weekday + c.weekdays[0] }
+    }
+    let by_day: i64 = 1000
+    if !c.days.is_empty() {
+        let next = next_in(c.days, day) ?? 99
+        by_day = if next > month_days { month_days - day + c.days[0] } else { next - day }
+    }
+    std.num.min(by_weekday, by_day)
+}
+
+/// The first time after `after`, in seconds. A time that a clock change skips runs just after the change.
+pub fn next_cron(when: str, zone: str, after: i64) -> i64 needs { std.sys.Fs } fails { shared.Problem } {
+    let c = parse_cron(when)?
+    let tz = shared.zone(zone)?
+    let wall = wall_at(tz, after) + 1
+    let tries: u64 = 0
+    while tries < 10000 && wall < LAST {
+        tries += 1
+        if step_from(c, wall) is .Some(next) {
+            wall = next
+            continue
+        }
+        let instant = instant_of(tz, wall, .Later)
+        if instant > after { return instant }
+        // Inside a repeated hour a later wall time can still be a past moment.
+        wall += 1
+        tries = 0
+    }
+    fail shared.problem("No upcoming occurrence")
+}

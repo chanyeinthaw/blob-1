@@ -2,10 +2,10 @@
 Package {
     name: "storage"
     src: "."
-    caps: [.Clock, .Random]
+    caps: [.Clock, .Fs, .Random]
     deps: [
         Dep { name: "native", caps: [.Clock], allow_ffi: true }
-        Dep { name: "shared", caps: [.Clock, .Random] }
+        Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
 }

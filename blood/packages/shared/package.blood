@@ -2,5 +2,6 @@
 Package {
     name: "shared"
     src: "."
-    caps: [.Clock, .Random]
+    caps: [.Clock, .Fs, .Random]
+    deps: [Dep { name: "time", source: .Blood, caps: [.Fs] }]
 }

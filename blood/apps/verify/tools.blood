@@ -1,0 +1,39 @@
+/// The file tools, commands and automation.
+namespace verify_app
+
+@derive(std.Json)
+priv struct ShownOut { priv text: str, priv images: Vec<str> }
+
+priv fn call_env(name: str, a: Args) -> str needs { environment.Environment } fails { shared.Problem } {
+    match name {
+        "read" => {
+            let s = environment.Environment.read(a.text(0)?)?
+            std.json.encode(ShownOut { text: s.text.clone(), images: ["${i.mime}:${std.enc.hex_str(i.data)}" for i in s.images] })
+        },
+        "write" => std.json.encode(environment.Environment.write(a.text(0)?)?),
+        "edit" => std.json.encode(environment.Environment.edit(a.text(0)?)?),
+        "bash" => std.json.encode(environment.Environment.bash(a.text(0)?)?),
+        _ => fail shared.problem("Unknown function $name"),
+    }
+}
+
+priv fn call_auto(name: str, a: Args) -> str needs { sql.Db, native.Assets, llm.Language, Seen, SetTime, shared.Actions, shared.Changes, std.sys.Clock, std.sys.Fs } fails { sql.Error, native.Failure, shared.Problem } {
+    match name {
+        "clock" => { SetTime.set(a.int(0)?); "null" },
+        "sql" => { let _ = sql.exec(a.text(0)?, [])?; "null" },
+        "nextCron" => std.json.encode(automation.next_cron(a.text(0)?, a.text(1)?, a.int(2)?)?),
+        "nextCheckin" => std.json.encode(automation.next_checkin(a.decode<automation.Checkin>(0)?, shared.zone(a.text(1)?)?, a.int(2)?)),
+        "calendar" => std.json.encode(automation.calendar()?),
+        "addSchedule" => { automation.add_schedule(a.text(0)?, a.text(1)?, a.text(2)?, a.opt_text(3)?)?; "null" },
+        "addWatch" => { automation.add_watch(a.text(0)?, a.opt_text(1)?)?; "null" },
+        "setCheckin" => { automation.set_checkin(a.decode<automation.Checkin>(0)?)?; "null" },
+        "occurrences" => std.json.encode(automation.occurrences(a.int(0)?, a.int(1)?)?),
+        "tool" => automation.run_tool(a.text(0)?, a.text(1)?)?,
+        "tick" => {
+            let _ = Seen.take()
+            automation.tick(a.int(0)?)?
+            std.json.encode(Seen.take())
+        },
+        _ => fail shared.problem("Unknown function $name"),
+    }
+}

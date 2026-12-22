@@ -21,6 +21,8 @@ many memory verify/memory.ts
 many engine verify/engine.ts
 many parallel verify/engine.ts --parallel=1
 many llm verify/llm.ts
+many automation verify/automation.ts
+many environment verify/environment.ts
 wait $upgrade || status=1
 wait $vault || status=1
 exit $status

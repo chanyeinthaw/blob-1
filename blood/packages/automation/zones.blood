@@ -1,0 +1,60 @@
+/// Wall clock times in a zone. A wall time is the seconds its date and time would have in UTC.
+namespace automation
+
+/// Which instant a wall time means when a clock change skips it.
+@derive(Copy, Eq)
+priv enum Gap { Earlier, Later }
+
+priv fn wall_at(tz: time.TimeZone, instant: i64) -> i64 { instant + tz.offset_at(instant).offset_secs.to_i64() }
+
+/// The instant of a wall time. One that happens twice means the first.
+priv fn instant_of(tz: time.TimeZone, wall: i64, gap: Gap) -> i64 {
+    match tz.resolve_local(wall) {
+        .Unique(z) => wall - z.offset_secs.to_i64(),
+        .Ambiguous { earlier, .. } => wall - earlier.offset_secs.to_i64(),
+        .Gap { before, after, .. } => wall - (if gap == .Later { before } else { after }).offset_secs.to_i64(),
+    }
+}
+
+/// The date and time a wall time shows.
+priv fn civil(wall: i64) -> std.time.DateTime { std.time.at_offset(std.time.Timestamp { ns: wall * 1_000_000_000 }, 0) }
+
+priv fn midnight(wall: i64) -> i64 { wall - std.i64.rem_floor(wall, 86400) }
+
+/// Midnight on the first day of the month `offset` months after this one.
+priv fn month_start(wall: i64, offset: i64) -> i64 {
+    let day = civil(wall).date.day.to_i64()
+    let first = civil(midnight(wall) - (day - 1) * 86400).date
+    std.time.days_from_civil(std.time.add_months(first, offset)) * 86400
+}
+
+priv fn days_in_month(wall: i64) -> i64 { (month_start(wall, 1) - month_start(wall, 0)) / 86400 }
+
+/// 0 is Sunday.
+priv fn weekday_of(wall: i64) -> i64 { std.i64.rem_floor(midnight(wall) / 86400 + 4, 7) }
+
+@derive(Copy)
+priv struct Parts { priv month: i64, priv day: i64, priv hour: i64, priv minute: i64, priv second: i64 }
+
+priv fn parts_of(wall: i64) -> Parts {
+    let d = civil(wall)
+    Parts {
+        month: d.date.month.to_i64(),
+        day: d.date.day.to_i64(),
+        hour: d.time.hour.to_i64(),
+        minute: d.time.minute.to_i64(),
+        second: d.time.second.to_i64(),
+    }
+}
+
+/// Reads `YYYY-MM-DDTHH:MM`, with optional seconds, as an instant in a zone.
+priv fn local_time(when: str, tz: time.TimeZone) -> i64 fails { shared.Problem } {
+    let full = if when.len() == 16 { "$when:00Z" } else { "${when}Z" }
+    let bad = shared.problem("Invalid local time")
+    if when.len() < 16 || when.byte(10) != 'T' { fail bad }
+    let at = std.time.parse_rfc3339(full) catch { _ => fail bad }
+    let wall = at.ns / 1_000_000_000
+    let instant = instant_of(tz, wall, .Earlier)
+    if wall_at(tz, instant) != wall { fail bad }
+    instant
+}

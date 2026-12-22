@@ -32,6 +32,52 @@ pub fn bytes(s: str) -> Vec<u8> {
     raw.to_vec()
 }
 
+/// Text from UTF-8 bytes. Like JavaScript's decoder, it drops a byte order mark and replaces what is invalid.
+pub fn text(raw: [u8]) -> str {
+    let marked = raw.len() >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf
+    std.text.from_utf8_lossy(if marked { raw[3..] } else { raw })
+}
+
+/// An absolute path for `path`, which may be relative to `base`.
+pub fn resolve(base: str, path: str) -> str {
+    std.path.normalize(if path.starts_with("/") { path.clone() } else { std.path.join(base, path) })
+}
+
+/// A time zone by its IANA name, from the system's own files. Many names there are links.
+pub fn zone(name: str) -> time.TimeZone needs { std.sys.Fs } fails { Problem } {
+    if name == "UTC" { return time.TimeZone.utc() }
+    if !time.is_valid_zone_name(name) { fail problem("Unknown time zone $name") }
+    let raw = std.sys.Fs.read("${time.DEFAULT_ZONEINFO_DIR}/$name") catch { _ => fail problem("Unknown time zone $name") }
+    time.TimeZone.parse(raw) catch { _ => fail problem("Unknown time zone $name") }
+}
+
+/// What went wrong with a file, in words.
+pub fn io_reason(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "no such file or folder",
+        .Denied => "permission denied",
+        .Exists => "it already exists",
+        .NotDir => "not a folder",
+        .IsDir => "it is a folder",
+        .NotEmpty => "the folder is not empty",
+        _ => "the system refused",
+    }
+}
+
+/// Why JSON arguments were refused, naming the field.
+pub fn bad_arguments(e: std.json.Bad) -> Problem {
+    let field = match e.field { .Some(name) => " in \"$name\"", .None => "" }
+    let wanted = match e.expected {
+        "str" => "text",
+        "Vec" => "a list",
+        "i64" => "a whole number",
+        "f64" => "a number",
+        "bool" => "true or false",
+        other => if other.ends_with("Args") { "an object" } else { other.clone() },
+    }
+    problem("Invalid arguments: expected $wanted$field")
+}
+
 /// Escapes text for the XML-style tags in prompts.
 pub fn escape(s: str) -> str {
     s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
