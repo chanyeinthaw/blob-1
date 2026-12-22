@@ -1,0 +1,9 @@
+/// Talking to language models.
+Package {
+    name: "llm"
+    src: "."
+    deps: [
+        Dep { name: "shared", caps: [.Clock, .Random] }
+        Dep { name: "storage", caps: [.Clock, .Random], allow_ffi: true }
+    ]
+}

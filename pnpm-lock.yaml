@@ -387,6 +387,12 @@ importers:
 
   blood/verify:
     dependencies:
+      '@blob-1/llm':
+        specifier: workspace:*
+        version: link:../../packages/llm
+      '@blob-1/memory':
+        specifier: workspace:*
+        version: link:../../packages/memory
       '@blob-1/secrets':
         specifier: workspace:*
         version: link:../../packages/secrets

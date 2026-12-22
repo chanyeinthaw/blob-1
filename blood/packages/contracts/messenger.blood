@@ -1,0 +1,38 @@
+/// Messages as a messenger hands them over.
+namespace contracts
+
+@derive(std.Json, Eq)
+pub struct Person {
+    pub name: str
+    pub id: str
+    @std.Json(omit_empty: true) pub bot: Option<bool> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct Attachment {
+    pub name: str
+    @std.Json(omit_empty: true) pub content_type: Option<str> = .None
+    @std.Json(omit_empty: true) pub size: Option<i64> = .None
+    pub url: str
+}
+
+@derive(std.Json, Eq)
+pub struct Quote {
+    pub author: Person
+    pub message: str
+    pub text: str
+    @std.Json(omit_empty: true) pub attachments: Vec<Attachment> = []
+}
+
+/// An earlier message the agent did not see.
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct Missed {
+    pub author: Person
+    pub message: str
+    pub text: str
+    @std.Json(omit_empty: true) pub attachments: Vec<Attachment> = []
+    pub date: str
+    @std.Json(omit_empty: true) pub reply_to: Option<str> = .None
+    @std.Json(omit_empty: true) pub quote: Option<Quote> = .None
+}

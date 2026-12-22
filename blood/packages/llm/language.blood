@@ -1,0 +1,49 @@
+/// The one way packages ask a model for text. `Language` is `shareable`, so parallel tasks can use it.
+namespace llm
+
+@derive(Eq)
+pub struct ToolCall { pub id: str, pub name: str, pub arguments: str }
+
+/// One turn of a prompt.
+@derive(Eq)
+pub enum Message {
+    System { text: str },
+    User { text: str, images: Vec<storage.sessions.Image> },
+    Assistant { text: str, calls: Vec<ToolCall> },
+    ToolResult { id: str, name: str, text: str, images: Vec<storage.sessions.Image> },
+}
+
+/// A tool the model may call. `parameters` is its JSON schema.
+pub struct Tool { pub name: str, pub description: str, pub parameters: str }
+
+pub struct Generation {
+    pub text: str
+    pub calls: Vec<ToolCall> = []
+    pub input_tokens: i64 = 0
+    pub cached_tokens: i64 = 0
+    pub output_tokens: i64 = 0
+}
+
+pub struct Request {
+    /// `chat`, `task`, `utility` or `compaction`: picks the model, and labels the usage.
+    pub kind: str
+    pub prompt: Vec<Message>
+    pub tools: Vec<Tool> = []
+    /// Overrides the model that `kind` would pick.
+    pub choice: Option<storage.sessions.Slot> = .None
+    /// Requests that share a key can reuse the provider's prompt cache.
+    pub cache_key: Option<str> = .None
+}
+
+pub shareable service Language {
+    fn generate(request: Request) -> Generation fails { shared.Problem }
+}
+
+/// A request made of instructions and one user message.
+pub fn ask(kind: str, system: str, user: str, choice: Option<storage.sessions.Slot>) -> Request {
+    Request {
+        kind: kind.clone(),
+        prompt: [Message.System { text: system.clone() }, Message.User { text: user.clone(), images: [] }],
+        choice: choice.clone(),
+    }
+}

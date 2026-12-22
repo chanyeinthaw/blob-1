@@ -1,0 +1,69 @@
+/// Memory's pure functions, and its model calls against `FakeLanguage`.
+namespace verify_app
+
+@derive(std.Json)
+priv struct Line { priv part: storage.memory.Part, priv text: str }
+
+@derive(std.Json)
+priv struct PlainEntry {
+    priv role: str
+    priv content: str
+    priv tool_name: Option<str>
+    priv details: Option<storage.sessions.Details>
+    priv position: i64
+}
+
+@derive(std.Json)
+priv struct Summary { priv content: str, priv details: storage.sessions.Details }
+
+/// A result together with the model requests it took.
+@derive(std.Json)
+priv struct Traced<T> { priv result: T, priv requests: Vec<str> }
+
+priv fn nodes_of(a: Args, i: u64) -> Map<storage.memory.Part, str> fails { shared.Problem } {
+    let out: Map<storage.memory.Part, str> = Map.new()
+    for line in a.decode<Vec<Line>>(i)? { out.insert(line.part, line.text.clone()) }
+    out
+}
+
+priv fn entries_of(a: Args, i: u64) -> Vec<storage.sessions.Entry> fails { shared.Problem } {
+    let out: Vec<storage.sessions.Entry> = []
+    for e in a.decode<Vec<PlainEntry>>(i)? {
+        out.push(storage.sessions.Entry { role: e.role.clone(), content: e.content.clone(), tool_name: e.tool_name.clone(), details: e.details.clone(), position: e.position })
+    }
+    out
+}
+
+priv fn call_mem(name: str, a: Args) -> str needs { llm.Language, Seen, shared.Log, std.tasks.Tasks, std.sys.Clock, std.sys.Fs } fails { shared.Problem } {
+    match name {
+        "flat" => std.json.encode(memory.flat(a.text(0)?)),
+        "redact" => std.json.encode(memory.redact(a.text(0)?)),
+        "clipTool" => std.json.encode(memory.clip_tool(a.text(0)?)),
+        "pages" => std.json.encode(memory.pages(a.text(0)?)),
+        "render" => std.json.encode(memory.render(a.decode<storage.memory.View>(0)?, nodes_of(a, 1)?, a.opt_int(2)?)),
+        "refit" => std.json.encode(memory.refit(a.decode<storage.memory.View>(0)?, nodes_of(a, 1)?, a.int(2)?, a.int(3)?, a.flag(4)?)),
+        "localDate" => std.json.encode(memory.local_date(a.text(0)?, a.text(1)?)?),
+        "input" => {
+            let meta = match a.opt_text(2)? { .Some(m) => Option.Some(memory.decode_meta(m)?), .None => Option<memory.Meta>.None }
+            let source = match meta { .Some(m) => memory.source(m), .None => "" }
+            let shown: Vec<str> = [source, memory.render_input(a.int(0)?, a.text(1)?, meta, a.opt_text(3)?)]
+            std.json.encode(shown)
+        },
+        "overflow" => std.json.encode(memory.is_overflow(a.text(0)?)),
+        "tokens" => std.json.encode(memory.tokens(entries_of(a, 0)?, a.text(1)?, a.opt_decode<storage.sessions.Usage>(2)?)),
+        "sessionView" => std.json.encode([e.position for e in memory.session_view(entries_of(a, 0)?)]),
+        "checkpoint" => {
+            let _ = Seen.take()
+            let slot = storage.sessions.Slot { provider: "p", model: "m", reasoning: "low" }
+            let made = memory.checkpoint(entries_of(a, 0)?, a.int(1)?, a.int(2)?, a.flag(3)?, slot) catch { e => fail shared.problem("${e.message} after ${Seen.take().len()} requests") }
+            let summary = match made { .Some(c) => Option.Some(Summary { content: c.content.clone(), details: c.details.clone() }), .None => Option<Summary>.None }
+            std.json.encode(Traced { result: summary, requests: Seen.take() })
+        },
+        "summarizeNode" => {
+            let _ = Seen.take()
+            let line = memory.summarize_node(a.decode<storage.memory.Part>(0)?, a.text(1)?, a.text(2)?, .None)?
+            std.json.encode(Traced { result: line, requests: Seen.take() })
+        },
+        _ => fail shared.problem("Unknown function $name"),
+    }
+}

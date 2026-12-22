@@ -1,0 +1,97 @@
+/// Writes one node of the memory tree.
+namespace memory
+
+/// The most bytes a line may take.
+priv const LIMIT: u64 = 512
+/// How long a new message waits for its model before the main model takes over.
+priv const PATIENCE_NS: u64 = 120_000_000_000
+
+/// Whether an error says the prompt was too long.
+pub fn is_overflow(message: str) -> bool {
+    let m = std.text.ascii_lower_str(message)
+    if m.contains("too many tokens") || m.contains("prompt is too long") { return true }
+    let from: u64 = 0
+    loop {
+        let at = m.find_from("context", from) catch { _ => return false }
+        let line = m[at + 7..]
+        line = line[0..line.find("\n") ?? line.len()]
+        for word in ["overflow", "exceed", "length", "window", "limit"] {
+            let gap = line.find(word) catch { _ => continue }
+            if shared.utf16_len(line[0..gap]) <= 20 { return true }
+        }
+        from = at + 7
+    }
+}
+
+/// An error that trying again cannot fix.
+priv fn is_terminal(message: str) -> bool {
+    let m = std.text.ascii_lower_str(message)
+    is_overflow(message) || m.contains("refus") || m.contains("content policy") || m.contains("contentpolicyerror")
+}
+
+priv fn memory_prompt(p: storage.memory.Part, source: str, view: str) -> str {
+    let ruler = "-".repeat(LIMIT)
+    let task = if p.l == 0 {
+        "Compaction: compress message ${p.i} into one line of at most $LIMIT bytes\n(about 70 words), the length of this ruler:\n$ruler"
+    } else {
+        let (a, b) = children(p)
+        "Compaction: merge lines ${ref(a)} and ${ref(b)}, adjacent, into one line of at most\n$LIMIT bytes (about 70 words), the length of this ruler:\n$ruler\n<chat> may hold their messages, ${start(p)} to ${end(p) - 1}, in more detail: take details\nof them from there too."
+    }
+    "$view\n\n$task\n<input>\n${shared.escape(source)}\n</input>"
+}
+
+/// Retries for two minutes, waiting 2, 4, 8 and then up to 30 seconds.
+priv fn patient(request: llm.Request) -> llm.Generation needs { llm.Language, std.tasks.Tasks, std.sys.Clock } fails { shared.Problem } {
+    let timer = std.time.Timer.start()
+    let wait: i64 = 2
+    loop {
+        return llm.Language.generate(request) catch {
+            e => {
+                if is_terminal(e.message) || timer.elapsed_ns() >= PATIENCE_NS { fail e }
+                std.tasks.sleep(std.time.seconds(wait)) catch { _ => fail e }
+                wait = std.num.min(wait * 2, 30)
+                continue
+            },
+        }
+    }
+}
+
+/// The first try. A new message must get a line, so it retries and then falls back to the main model.
+priv fn first_answer(p: storage.memory.Part, request: llm.Request, main: Option<storage.sessions.Slot>) -> llm.Generation needs { llm.Language, std.tasks.Tasks, std.sys.Clock, shared.Log } fails { shared.Problem } {
+    if p.l > 0 { return llm.Language.generate(request)? }
+    patient(request) catch {
+        e => {
+            if main.is_none() || is_terminal(e.message) { fail e }
+            shared.Log.warn("Compaction model unavailable, summarizing with the main model: ${ref(p)}: ${e.message}")
+            llm.Language.generate(llm.Request { choice: main.clone(), ..request.clone() })?
+        },
+    }
+}
+
+/// One line of at most `LIMIT` bytes for a node. A leaf always gets one, clipped if no model answers.
+pub fn summarize_node(p: storage.memory.Part, source: str, view: str, main: Option<storage.sessions.Slot>) -> str needs { llm.Language, std.tasks.Tasks, std.sys.Clock, shared.Log } fails { shared.Problem } {
+    let base = memory_prompt(p, source, view)
+    let prompt = base.clone()
+    let shortest: Option<str> = .None
+    for attempt in 0..5 {
+        let request = llm.ask("compaction", COMPACTION_PROMPT, prompt, .None)
+        let result = (if attempt == 0 { first_answer(p, request, main)? } else { llm.Language.generate(request)? }) catch {
+            e => {
+                if shortest.is_none() && !is_terminal(e.message) {
+                    if p.l > 0 { fail e }
+                    shared.Log.warn("Summary unavailable, clipping the message: ${ref(p)}: ${e.message}")
+                }
+                break
+            },
+        }
+        let answer = result.text.trim()
+        if answer.is_empty() { break }
+        let length = answer.len()
+        if (shortest is .Some(s) && length < s.len()) || shortest.is_none() { shortest = .Some(answer.clone()) }
+        if length <= LIMIT { break }
+        prompt = "$base\n\nToo long: your last line for this <input> was $length bytes,\nover the $LIMIT-byte limit. Write the whole line again, cutting just\nenough of the least valuable items to fit before this cut:\n${shared.escape(shared.clip_bytes(answer, LIMIT))}| ← LIMIT"
+    }
+    if shortest is .Some(line) { return line.clone() }
+    let whole = flat(source)
+    shared.clip_bytes(whole, LIMIT)
+}

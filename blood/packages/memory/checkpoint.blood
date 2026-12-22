@@ -1,0 +1,214 @@
+/// Task checkpoints: when a transcript outgrows its model, the old part becomes a summary.
+/// Sizes are estimates of four UTF-16 units a token, the same as JavaScript's `length / 4`.
+namespace memory
+
+/// Tokens kept free for the reply.
+pub const RESERVE: i64 = 16384
+
+priv const MARKER: str = "[Earlier messages omitted]\n\n"
+priv const CALLS: str = "[Assistant tool calls]: "
+
+pub struct Checkpoint { pub content: str, pub details: storage.sessions.Details }
+
+priv fn units(s: str) -> i64 { shared.utf16_len(s).to_i64() }
+priv fn div_up(n: i64, by: i64) -> i64 { (n + by - 1) / by }
+priv fn estimate(s: str) -> i64 { div_up(units(s), 4) }
+
+priv fn cost(m: storage.sessions.Entry) -> i64 {
+    let name = if m.role == "tool_call" { units(m.tool_name ?? "") } else { 0 }
+    div_up(units(m.content) + name, 4)
+}
+
+/// How many tokens a transcript takes. `usage` is what the provider last reported, up to its boundary.
+pub fn tokens(messages: [storage.sessions.Entry], system: str, usage: Option<storage.sessions.Usage>) -> i64 {
+    let (total, from) = match usage { .Some(u) => (u.tokens, u.boundary), .None => (estimate(system), 0i64) }
+    for i in from.to_u64()..messages.len() { total += cost(messages[i]) }
+    total
+}
+
+/// The part of a transcript a model still sees: the last checkpoint, then what came after its cut.
+pub fn session_view(rows: Vec<storage.sessions.Entry>) -> Vec<storage.sessions.Entry> {
+    let last: Option<u64> = .None
+    for i in 0..rows.len() { if rows[i].role == "summary" { last = .Some(i) } }
+    let .Some(at) = last else { return rows.clone() }
+    let .Some(details) = rows[at].details.clone() else { return rows.clone() }
+    let out: Vec<storage.sessions.Entry> = [rows[at].clone()]
+    for i in details.first_kept.to_u64()..rows.len() { if rows[i].role != "summary" { out.push(rows[i].clone()) } }
+    out
+}
+
+priv fn part(m: storage.sessions.Entry) -> Option<str> {
+    let s = m.content
+    match m.role {
+        "user" => if s.is_empty() { .None } else { .Some("[User]: $s") },
+        "assistant" => .Some("[Assistant]: $s"),
+        "summary" => .Some("[Summary]: $s"),
+        "tool_call" => .Some("${m.tool_name ?? "null"}($s)"),
+        _ => {
+            let n = char_count(s)
+            let more = if n > 2000 { "\n\n[... ${n - 2000} more characters truncated]" } else { "" }
+            .Some("[Tool result]: ${s[0..char_offset(s, 2000)]}$more")
+        },
+    }
+}
+
+priv fn render_parts(messages: [storage.sessions.Entry], from: u64) -> str {
+    let text = ""
+    let in_calls = false
+    for i in from..messages.len() {
+        let call = messages[i].role == "tool_call"
+        if part(messages[i]) is .Some(item) {
+            if call && in_calls {
+                text.push("; ")
+            } else {
+                if !text.is_empty() { text.push("\n\n") }
+                if call { text.push(CALLS) }
+            }
+            text.push(item)
+        }
+        in_calls = call
+    }
+    text
+}
+
+/// The earliest message from which the rest fits in `available` units.
+priv fn select(messages: [storage.sessions.Entry], from: u64, available: i64) -> u64 {
+    let length: i64 = 0
+    let selected = messages.len()
+    let next_call = false
+    let i = messages.len()
+    while i > from {
+        i -= 1
+        let call = messages[i].role == "tool_call"
+        if part(messages[i]) is .Some(item) {
+            if length > 0 { length += 2 }
+            if call && !next_call { length += units(CALLS) }
+            length += units(item)
+        }
+        next_call = call
+        if length + (if i > 0 { units(MARKER) } else { 0 }) <= available { selected = i }
+    }
+    selected
+}
+
+/// Summarizes messages. Drops the older half of what remains each time the model says it is too long.
+priv fn summarize(messages: [storage.sessions.Entry], prefix: str, suffix: str, window: i64, choice: storage.sessions.Slot) -> str needs { llm.Language } fails { shared.Problem } {
+    let from: u64 = 0
+    loop {
+        let available = (std.num.max(0i64, window - RESERVE) - estimate(SYSTEM)) * 4 - units(prefix) - units(suffix)
+        if available < 0 { fail shared.problem("Summarization instructions and previous summary exceed the summarizer context window") }
+        let selected = select(messages, from, available)
+        let omitted = if selected > 0 && units(MARKER) <= available { MARKER } else { "" }
+        let request = llm.ask("compaction", SYSTEM, "$prefix$omitted${render_parts(messages, selected)}$suffix", .Some(choice.clone()))
+        let output = llm.Language.generate(request) catch {
+            e => {
+                let remaining = messages.len() - selected
+                if !is_overflow(e.message) || remaining <= 1 { fail e }
+                from = selected + (remaining + 1) / 2
+                continue
+            },
+        }
+        if !output.calls.is_empty() { fail shared.problem("Summarization attempted to call a tool") }
+        if output.text.trim().is_empty() { fail shared.problem("Summarization returned empty text") }
+        return output.text
+    }
+}
+
+/// A checkpoint may start at a user or assistant message, or at the first of a group of tool calls.
+priv fn is_valid_cut(messages: [storage.sessions.Entry], i: u64) -> bool {
+    match messages[i].role {
+        "user" | "assistant" => true,
+        "tool_call" => i == 0 || messages[i - 1].role != "tool_call",
+        _ => false,
+    }
+}
+
+/// Where to cut so that about `keep` tokens stay.
+priv fn choose_boundary(messages: [storage.sessions.Entry], keep: i64) -> Option<u64> {
+    let valid: Vec<u64> = [i for i in 0..messages.len() if is_valid_cut(messages, i)]
+    if valid.is_empty() { return .None }
+    let total: i64 = 0
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        let size = cost(messages[i])
+        if messages[i].role == "summary" || size == 0 { continue }
+        total += size
+        if total >= keep {
+            for v in valid { if v >= i { return .Some(v) } }
+            return .Some(valid[valid.len() - 1])
+        }
+    }
+    .Some(valid[0])
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ReadArgs { priv path: str, priv offset: Option<i64>, priv limit: Option<i64> }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct WriteArgs { priv path: str, priv content: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct Edit { priv old_text: str, priv new_text: str }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct EditArgs { priv path: str, priv edits: Vec<Edit> }
+
+/// The file a tool call names, when its arguments are valid.
+priv fn file_path(m: storage.sessions.Entry) -> Option<str> {
+    match m.tool_name ?? "" {
+        "read" => { let a = std.json.decode<ReadArgs>(m.content) catch { _ => return .None }; .Some(a.path) },
+        "write" => { let a = std.json.decode<WriteArgs>(m.content) catch { _ => return .None }; .Some(a.path) },
+        "edit" => { let a = std.json.decode<EditArgs>(m.content) catch { _ => return .None }; .Some(a.path) },
+        _ => .None,
+    }
+}
+
+/// The files a stretch of a transcript read and changed, on top of the checkpoint it starts with.
+priv fn details(entries: [storage.sessions.Entry], first_kept: i64) -> storage.sessions.Details {
+    let read: std.BTreeSet<str> = std.BTreeSet.new()
+    let modified: std.BTreeSet<str> = std.BTreeSet.new()
+    if entries.len() > 0 && entries[0].details is .Some(d) {
+        for f in d.read_files { let _ = read.insert(f.clone()) }
+        for f in d.modified_files { let _ = modified.insert(f.clone()) }
+    }
+    for m in entries {
+        if m.role != "tool_call" { continue }
+        let .Some(path) = file_path(m) else { continue }
+        let _ = if m.tool_name == .Some("read") { read.insert(path) } else { modified.insert(path) }
+    }
+    storage.sessions.Details {
+        first_kept,
+        read_files: [f.clone() for f in read.to_vec_cloned() if !modified.contains(f)],
+        modified_files: modified.to_vec_cloned(),
+    }
+}
+
+priv fn summarize_history(first: storage.sessions.Entry, history: [storage.sessions.Entry], window: i64, choice: storage.sessions.Slot) -> str needs { llm.Language } fails { shared.Problem } {
+    let had = first.role == "summary"
+    if history.len() == 0 { return if had { first.content.clone() } else { "No prior history." } }
+    let instructions = if had { "<previous-summary>\n${first.content}\n</previous-summary>\n\n$UPDATE" } else { INITIAL }
+    summarize(history, "<conversation>\n", "\n</conversation>\n\n$instructions", window, choice)?
+}
+
+/// Summarizes the older part of a transcript, or returns nothing when that would not help.
+/// `forced` keeps at most half of it, for a provider that already refused the prompt.
+pub fn checkpoint(messages: [storage.sessions.Entry], window: i64, summary_window: i64, forced: bool, choice: storage.sessions.Slot) -> Option<Checkpoint> needs { llm.Language } fails { shared.Problem } {
+    let keep = std.num.max(1i64, std.num.min(20000i64, (window - RESERVE) / 2))
+    if forced { keep = std.num.max(1i64, std.num.min(keep, tokens(messages, "", .None) / 2)) }
+    let .Some(cut) = choose_boundary(messages, keep) else { return .None }
+    let boundary: u64 = if messages[0].role == "summary" { 1 } else { 0 }
+    if cut == boundary { return .None }
+    let history_end = cut
+    if messages[cut].role != "user" {
+        for i in boundary..cut { if messages[i].role == "user" { history_end = i } }
+    }
+    let content = summarize_history(messages[0], messages[boundary..history_end], summary_window, choice)?
+    if history_end < cut {
+        let turn = summarize(messages[history_end..cut], "# Conversation\n", "\n\n# Instructions\n$TURN_PREFIX", summary_window, choice)?
+        content.push("\n\n---\n\n**Turn Context (split turn):**\n\n$turn")
+    }
+    if forced && estimate(content) + tokens(messages[cut..], "", .None) >= tokens(messages, "", .None) { return .None }
+    .Some(Checkpoint { content, details: details(messages[0..cut], messages[cut].position) })
+}

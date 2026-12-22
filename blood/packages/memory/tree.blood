@@ -1,0 +1,191 @@
+/// The summary tree. Leaf `i` stands for message `i`; a node at level `l` covers `2^l` messages.
+namespace memory
+
+priv fn start(p: storage.memory.Part) -> i64 { p.i << p.l }
+priv fn end(p: storage.memory.Part) -> i64 { (p.i + 1) << p.l }
+
+/// How many messages must be summarized before this node can be: its own position for a leaf.
+priv fn context(p: storage.memory.Part) -> i64 { if p.l == 0 { p.i } else { end(p) } }
+
+/// Older context first, then the larger node.
+priv fn order(a: storage.memory.Part, b: storage.memory.Part) -> std.Ordering {
+    std.Ord.cmp((context(a), 0 - a.l, a.i), (context(b), 0 - b.l, b.i))
+}
+
+/// How prompts name a node: `first message+count`.
+pub fn ref(p: storage.memory.Part) -> str { "${start(p)}+${1i64 << p.l}" }
+
+priv fn children(p: storage.memory.Part) -> (storage.memory.Part, storage.memory.Part) {
+    (storage.memory.Part { l: p.l - 1, i: p.i * 2 }, storage.memory.Part { l: p.l - 1, i: p.i * 2 + 1 })
+}
+
+/// Turns every run of white space that holds a newline into one space.
+pub fn flat(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let run = ""
+    let has_newline = false
+    for c in s.chars() {
+        if std.text.is_whitespace(c) {
+            run.push_char(c)
+            has_newline = has_newline || c == 10
+            continue
+        }
+        if !run.is_empty() {
+            out.push(if has_newline { " " } else { run })
+            run = ""
+            has_newline = false
+        }
+        out.push_char(c)
+    }
+    out.push(if has_newline { " " } else { run })
+    out
+}
+
+priv fn is_token_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+/// The end of the run of token bytes that starts at `from`.
+priv fn token_end(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && is_token_byte(bytes[at]) { at += 1 }
+    at
+}
+
+/// Hides callback links and tokens, so memory never keeps them.
+pub fn redact(s: str) -> str {
+    let hook = "/hooks/cb/"
+    let bytes: [u8] = s
+    let out = std.text.with_capacity(s.len())
+    let kept: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        if s.matches_at(at, hook) {
+            let from = at + hook.len()
+            let to = token_end(bytes, from)
+            if to > from {
+                out.push(s[kept..from])
+                out.push("<redacted>")
+                kept = to
+            }
+            at = to
+        } else if is_token_byte(bytes[at]) {
+            let to = token_end(bytes, at)
+            if to - at == 47 && (s.matches_at(at, "cbk_") || s.matches_at(at, "sec_")) {
+                out.push(s[kept..at])
+                out.push("<redacted>")
+                kept = to
+            }
+            at = to
+        } else {
+            at += 1
+        }
+    }
+    out.push(s[kept..])
+    out
+}
+
+/// The byte offset of character `n`, or the length when there are fewer.
+priv fn char_offset(s: str, n: u64) -> u64 {
+    let bytes: [u8] = s
+    let seen: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] & 0xc0 != 0x80 {
+            if seen == n { return i }
+            seen += 1
+        }
+    }
+    bytes.len()
+}
+
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    let bytes: [u8] = s
+    for b in bytes { if b & 0xc0 != 0x80 { n += 1 } }
+    n
+}
+
+/// Cuts the middle out of tool output over 30,000 characters.
+pub fn clip_tool(s: str) -> str {
+    let n = char_count(s)
+    if n <= 30000 { return s.clone() }
+    let head = s[0..char_offset(s, 15000)]
+    let tail = s[char_offset(s, n - 14936)..]
+    "$head\n[... ${n - 29936} characters cut ...]\n$tail"
+}
+
+/// Splits a message into pages of at most 30,000 characters, at a newline where there is one.
+pub fn pages(text: str) -> Vec<str> {
+    let rest = redact(text)
+    let out: Vec<str> = []
+    loop {
+        let size = char_offset(rest, 30000)
+        if size == rest.len() { break }
+        size = try { rest[0..size].rfind("\n")? + 1 } catch { _ => size }
+        out.push(rest[0..size].clone())
+        rest = rest[size..].clone()
+    }
+    out.push(rest)
+    out
+}
+
+/// Shows a view as prompts carry it. `before` leaves out anything from that message on.
+pub fn render(view: storage.memory.View, nodes: Map<storage.memory.Part, str>, before: Option<i64>) -> str {
+    let lines: Vec<str> = []
+    for p in view.parts {
+        if before is .Some(limit) && end(p) > limit { break }
+        match nodes.get_view(p) {
+            .Some(text) => lines.push("${ref(p)}|${shared.escape(flat(text))}"),
+            .None => if before.is_some() { break },
+        }
+    }
+    "<chat>\n${std.text.join(lines, "\n")}\n</chat>"
+}
+
+priv fn view_end(parts: Vec<storage.memory.Part>) -> i64 { if parts.is_empty() { 0 } else { end(parts[parts.len() - 1]) } }
+
+/// The pair of neighbours whose shared parent saves the most for its age.
+priv fn best_pair(parts: Vec<storage.memory.Part>, nodes: Map<storage.memory.Part, str>, until: i64) -> Option<u64> {
+    let best: f64 = 0.0
+    let selected: Option<u64> = .None
+    for index in 0..parts.len() {
+        let p = parts[index]
+        if index + 1 == parts.len() || p.i % 2 != 0 || p.l >= 63 { continue }
+        let right = parts[index + 1]
+        if right.l != p.l || right.i != p.i + 1 || !nodes.contains(storage.memory.Part { l: p.l + 1, i: p.i / 2 }) { continue }
+        let score = (until + 1 - start(p)).to_f64() / (1i64 << p.l).to_f64()
+        if score > best {
+            best = score
+            selected = .Some(index)
+        }
+    }
+    selected
+}
+
+priv fn node_size(nodes: Map<storage.memory.Part, str>, p: storage.memory.Part) -> i64 {
+    match nodes.get_view(p) { .Some(text) => text.len().to_i64(), .None => 0 }
+}
+
+/// Grows a view to `until` messages. Once its text passes `high` bytes, it merges neighbours until
+/// half of that is left. Small gains wait for `next`, so a prompt's cached start changes rarely.
+pub fn refit(view: storage.memory.View, nodes: Map<storage.memory.Part, str>, until: i64, high: i64, next: bool) -> storage.memory.View {
+    let grown: Vec<storage.memory.Part> = [p for p in view.parts if end(p) <= until]
+    for i in view_end(grown)..until { grown.push(storage.memory.Part { l: 0, i }) }
+    let original: i64 = 0
+    for p in grown { original += node_size(nodes, p) }
+    if original <= high && !(next && view.batch) { return storage.memory.View { parts: grown, batch: view.batch } }
+    let half = high / 2
+    let parts = grown.clone()
+    let current = original
+    while current > half {
+        let .Some(index) = best_pair(parts, nodes, until) else { break }
+        let left = parts[index]
+        let right = parts[index + 1]
+        let parent = storage.memory.Part { l: left.l + 1, i: left.i / 2 }
+        current += node_size(nodes, parent) - node_size(nodes, left) - node_size(nodes, right)
+        parts[index] = parent
+        let _ = parts.remove(index + 1) ?? parent
+    }
+    let apply = next || current <= std.num.max(half, original - high)
+    storage.memory.View { batch: (if apply { current } else { original }) > half, parts: if apply { parts } else { grown } }
+}

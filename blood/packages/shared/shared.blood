@@ -34,7 +34,7 @@ pub fn escape(s: str) -> str {
 /// The longest prefix of `s` that fits in `limit` bytes without splitting a character.
 pub fn clip_bytes(s: str, limit: u64) -> str {
     if limit >= s.len() { return s.clone() }
-    s[0..s.floor_char_boundary(limit)]
+    s[0..s.floor_char_boundary(limit)].clone()
 }
 
 /// Length in UTF-16 units, which is how JavaScript and Discord count.
@@ -54,5 +54,5 @@ pub fn utf16_prefix(s: str, limit: u64) -> str {
         if units > limit { break }
         bytes += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
     }
-    s[0..bytes]
+    s[0..bytes].clone()
 }

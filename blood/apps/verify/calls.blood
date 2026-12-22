@@ -258,11 +258,12 @@ priv fn call_settings(name: str, a: Args) -> str needs { sql.Db, native.Assets }
     }
 }
 
-priv fn call(name: str, a: Args) -> str needs { sql.Db, native.Assets, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem, native.Failure } {
+priv fn call(name: str, a: Args) -> str needs { sql.Db, native.Assets, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, Seen, shared.Log, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
     let dot = name.find(".") catch { _ => fail shared.problem("Expected store.function") }
     let op = name[dot + 1..].clone()
     match name[0..dot] {
         "vault" => call_vault(op, a)?,
+        "mem" => call_mem(op, a)?,
         "secrets" => call_secrets(op, a)?,
         "automation" => call_automation(op, a)?,
         "extensions" => call_extensions(op, a)?,

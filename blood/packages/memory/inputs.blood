@@ -1,0 +1,129 @@
+/// Where a memory message came from, and how prompts show it.
+namespace memory
+
+/// Marks something sent to the home channel. Older databases stored the channel's number instead of `true`.
+@derive(Copy, Eq, Default)
+pub struct Home { pub on: bool }
+
+impl std.Json for Home {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.on, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Home fails { std.json.Bad } { from_value(std.Json.from_json<std.json.Value>(bytes, mut at)?) }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Home fails { std.json.Bad } { from_value(std.Json.from_json_at<std.json.Value>(bytes, mut at, depth)?) }
+    fn absent() -> Home fails { std.json.Bad } { Home { on: false } }
+}
+
+priv fn from_value(v: std.json.Value) -> Home { Home { on: v.is_number() || (v.as_bool() ?? false) } }
+
+@derive(std.Json, Eq)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Meta {
+    Message {
+        @std.Json(alias: "interface") messenger: str,
+        @std.Json(omit_empty: true) images: Option<Vec<str>>,
+        author: contracts.Person,
+        r#where: str,
+        @std.Json(omit_empty: true) earlier: Option<i64>,
+        @std.Json(omit_empty: true) r#inline: Option<bool>,
+        @std.Json(omit_empty: true) unaddressed: Option<bool>,
+        @std.Json(omit_empty: true) quote: Option<contracts.Quote>,
+        @std.Json(omit_empty: true) attachments: Vec<contracts.Attachment>,
+        @std.Json(omit_empty: true) ordered: Option<bool>,
+        @std.Json(omit_empty: true) missed: Option<Vec<contracts.Missed>>,
+        @std.Json(omit_empty: true) message: Option<str>,
+        to: i64,
+    },
+    Report { task: str, status: str, @std.Json(rename: "for", omit_empty: true) reply: Option<str> },
+    Reminder { task: str, running: str, last_activity: str, @std.Json(rename: "for", omit_empty: true) reply: Option<str> },
+    Event { source: str, name: str, @std.Json(rename: "for", omit_empty: true) reply: Option<str>, @std.Json(default: true) home: Home },
+    Scheduled {
+        id: str,
+        due: str,
+        timezone: str,
+        @std.Json(omit_empty: true) late: Option<str>,
+        @std.Json(omit_empty: true) to: Option<i64>,
+        @std.Json(default: true) home: Home,
+        @std.Json(rename: "for", omit_empty: true) reply: Option<str>,
+    },
+    Checkin { time: str, @std.Json(default: true) home: Home },
+}
+
+pub fn decode_meta(encoded: str) -> Meta fails { shared.Problem } {
+    std.json.decode<Meta>(encoded) catch { _ => fail shared.problem("Invalid message details") }
+}
+
+/// A short name for the source, for summaries.
+pub fn source(m: Meta) -> str {
+    match m {
+        .Message { messenger, author, r#where, .. } => "$messenger @${author.name} in ${r#where}",
+        .Report { task, status, .. } => "task $task, $status",
+        .Reminder { task, .. } => "reminder for task $task",
+        .Event { source, name, .. } => "$source $name",
+        .Scheduled { id, .. } => "scheduled $id",
+        .Checkin { .. } => "checkin",
+    }
+}
+
+/// `Tue 2026-12-22 09:30 Asia/Tokyo` for a UTC time.
+pub fn local_date(utc: str, zone: str) -> str needs { std.sys.Fs } fails { shared.Problem } {
+    let at = std.time.parse_rfc3339(utc) catch { _ => fail shared.problem("Invalid date $utc") }
+    let tz = time.load_system(zone) catch { _ => fail shared.problem("Unknown time zone $zone") }
+    let local = tz.date_time_at(at)
+    "${std.time.weekday_short(std.time.weekday(local.date))} ${std.time.format_civil(local, "%Y-%m-%d %H:%M")} $zone"
+}
+
+priv fn attr(name: str, value: str) -> str { " $name=\"${shared.escape(value).replace("\"", "&quot;")}\"" }
+priv fn opt_attr(name: str, value: Option<str>) -> str { match value { .Some(v) => attr(name, v), .None => "" } }
+priv fn opt_int(name: str, value: Option<i64>) -> str { match value { .Some(v) => attr(name, "$v"), .None => "" } }
+priv fn flag(name: str, on: Option<bool>) -> str { if on ?? false { attr(name, "true") } else { "" } }
+
+priv fn show_attachments(items: Vec<contracts.Attachment>) -> str {
+    let out = ""
+    for a in items {
+        out.push("<attachment${attr("name", a.name)}${opt_attr("type", a.content_type)}${opt_int("size", a.size)}${attr("url", a.url)}/>\n")
+    }
+    out
+}
+
+priv fn show_quote(q: contracts.Quote) -> str {
+    let head = "<quote${attr("author", q.author.id)}${attr("author_name", q.author.name)}${attr("message", q.message)}${flag("bot", q.author.bot)}>"
+    "$head\n${show_attachments(q.attachments)}${shared.escape(q.text)}\n</quote>\n"
+}
+
+priv fn show_missed(items: Vec<contracts.Missed>) -> str {
+    if items.is_empty() { return "" }
+    let out = "<missed>\n"
+    for q in items {
+        let head = "<message${attr("author", q.author.id)}${attr("author_name", q.author.name)}${attr("message", q.message)}${attr("date", q.date)}${flag("bot", q.author.bot)}>"
+        out.push("$head\n${show_attachments(q.attachments)}${shared.escape(q.text)}\n</message>\n")
+    }
+    out.push("</missed>\n")
+    out
+}
+
+/// One memory message as the agent reads it. `id` is its number, which replies refer to.
+pub fn render_input(id: i64, body: str, meta: Option<Meta>, time: Option<str>) -> str {
+    let t = opt_attr("time", time)
+    let input = shared.escape(body)
+    let .Some(m) = meta else { return "<message$t>\n$input\n</message>" }
+    match m {
+        .Message { messenger, author, r#where, earlier, r#inline, unaddressed, quote, attachments, missed, to, .. } => {
+            let who = "${attr("author", author.id)}${attr("author_name", author.name)}${attr("where", r#where)}"
+            let mode = "${opt_int("earlier", earlier)}${if r#inline ?? false { " mode=\"inline\"" } else { "" }}${flag("unaddressed", unaddressed)}${flag("bot", author.bot)}"
+            let before = "${match missed { .Some(items) => show_missed(items), .None => "" }}${match quote { .Some(q) => show_quote(q), .None => "" }}"
+            "<message${attr("messenger", messenger)} reply=\"m$id\" to=\"d$to\"$who$t$mode>\n$before${show_attachments(attachments)}$input\n</message>"
+        },
+        .Report { task, status, reply } => "<report${attr("task", task)}${attr("status", status)}${opt_attr("for", reply)}>\n$input\n</report>",
+        .Event { source, name, reply, home } => {
+            let key = if source == "job" { "id" } else { "name" }
+            "<event${attr("source", source)}${attr(key, name)}${opt_attr("for", reply)}${home_attr(home)}$t>\n$input\n</event>"
+        },
+        .Reminder { task, running, last_activity, reply } => "<reminder${attr("task", task)}${attr("running", running)}${attr("last_activity", last_activity)}${opt_attr("for", reply)}>\n$input\n</reminder>",
+        .Scheduled { id: job, due, timezone, late, to, home, reply } => {
+            let target = match to { .Some(d) => attr("to", "d$d"), .None => "" }
+            "<scheduled${attr("id", job)}${attr("due", "$due $timezone")}${opt_attr("late", late)}$target${opt_attr("for", reply)}${home_attr(home)}>\n$input\n</scheduled>"
+        },
+        .Checkin { time: at, home } => "<checkin${attr("time", at)}${home_attr(home)}>\n$body\n</checkin>",
+    }
+}
+
+priv fn home_attr(home: Home) -> str { if home.on { " home=\"home\"" } else { "" } }
