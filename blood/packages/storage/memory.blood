@@ -72,3 +72,8 @@ pub fn insert_node(p: Part, text: str, size: i64) needs { sql.Db } fails { sql.E
 pub fn insert_message(m: MemoryRow) needs { sql.Db } fails { sql.Error } {
     let _ = sql"insert into memory_messages values(${m.i},${m.kind},${m.text},${m.size},${m.date},${m.more},${m.meta})".exec()?
 }
+
+/// The summary at a node, once there is one.
+pub fn node(p: Part) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select text from memory_nodes where l=${p.l} and i=${p.i}".scalar_opt<str>()?
+}

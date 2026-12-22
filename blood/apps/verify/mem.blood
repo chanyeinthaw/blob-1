@@ -34,7 +34,7 @@ priv fn entries_of(a: Args, i: u64) -> Vec<storage.sessions.Entry> fails { share
     out
 }
 
-priv fn call_mem(name: str, a: Args) -> str needs { llm.Language, Seen, shared.Log, std.tasks.Tasks, std.sys.Clock, std.sys.Fs } fails { shared.Problem } {
+priv fn call_mem(name: str, a: Args) -> str needs { sql.Db, memory.Memory, llm.Language, Seen, shared.Log, std.tasks.Tasks, std.sys.Clock, std.sys.Fs } fails { shared.Problem } {
     match name {
         "flat" => std.json.encode(memory.flat(a.text(0)?)),
         "redact" => std.json.encode(memory.redact(a.text(0)?)),
@@ -59,6 +59,19 @@ priv fn call_mem(name: str, a: Args) -> str needs { llm.Language, Seen, shared.L
             let summary = match made { .Some(c) => Option.Some(Summary { content: c.content.clone(), details: c.details.clone() }), .None => Option<Summary>.None }
             std.json.encode(Traced { result: summary, requests: Seen.take() })
         },
+        "open" => { memory.open()?; "null" },
+        "append" => {
+            let meta = match a.opt_text(2)? { .Some(m) => Option.Some(memory.decode_meta(m)?), .None => Option<memory.Meta>.None }
+            let added = memory.append(a.text(0)?, a.text(1)?, meta)?
+            let missed = match added.meta { .Some(.Message { from }) => match from.missed { .Some(items) => items.len().to_i64(), .None => -1 }, _ => -1i64 }
+            std.json.encode([added.first, missed].to_vec())
+        },
+        "idle" => {
+            while !memory.is_idle()? { std.tasks.sleep(std.time.millis(1)) catch { _ => break } }
+            "null"
+        },
+        "settle" => std.json.encode(memory.settle()?),
+        "zoom" => std.json.encode(memory.zoom(a.int(0)?, a.int(1)?, a.int(2)?)?),
         "summarizeNode" => {
             let _ = Seen.take()
             let line = memory.summarize_node(a.decode<storage.memory.Part>(0)?, a.text(1)?, a.text(2)?, .None)?

@@ -7,7 +7,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dropHalfEmoji, dump, show } from './common.ts'
-import { bloodSide, runBlood, runTypeScript, typescript, type PlannedCall } from './sides.ts'
+import { bloodSide, runBlood, runTypeScript, runTypeScriptMemory, typescript, type PlannedCall } from './sides.ts'
 
 const source = process.argv.find(a => a.startsWith('--db='))?.slice(5)
 if (!source) throw new Error('Usage: bun verify/real.ts --db=COPY < app key')
@@ -98,6 +98,17 @@ try {
   })
   for (const [fn, n] of bad) check(`${fn}: ${n} replies`, false)
   console.log(`reads: ${list.length} calls to ${new Set(list.map(c => c.fn)).size} functions, ${empty} empty replies`)
+
+  /** What the agent reads, and every summary opened down to its messages. */
+  const total = new Database(join(ts, 'agent.db'), { readonly: true }).query<{ n: number }, []>('select count(*) n from memory_messages').get()!.n
+  const memory: PlannedCall[] = ['open', 'settle'].map(fn => ({ fn, args: [] }))
+  for (let n = 1; n <= total; n *= 2) for (let i = 0; i + n <= total; i += n * Math.max(1, Math.floor(total / n / 1500))) memory.push({ fn: 'zoom', args: [i, n, 0] })
+  const shown = await runTypeScriptMemory(ts, memory, 0)
+  runBlood(blood, memory.map(c => ({ fn: 'mem.' + c.fn, args: c.args })), 'memory').forEach((reply, i) =>
+    check(`memory.${memory[i]!.fn}(${memory[i]!.args})`, 'ok' in reply && show(reply) === dropHalfEmoji(show(shown[i]))),
+  )
+  console.log(`memory: ${total} messages, a ${shown[1].ok.length}-character view and ${memory.length - 2} zooms`)
+  compareTables('after memory')
 
   if (key) {
     const [a, b] = [typescript(ts), bloodSide(blood)]

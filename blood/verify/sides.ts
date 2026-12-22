@@ -4,10 +4,14 @@ import { Clock, ConfigProvider, Effect, Layer, ManagedRuntime, PubSub } from 'ef
 import { BunCrypto, BunServices } from '@effect/platform-bun'
 import { Changes, Settings } from '@blob-1/shared'
 import { expandShares, secret, secretOperations, share } from '@blob-1/secrets'
+import { Language } from '@blob-1/llm'
+import { openMemory } from '@blob-1/memory'
+import { decodeMeta } from '@blob-1/memory/inputs'
 import { Vault } from '@blob-1/secrets/vault'
 import { sqliteLayer } from '@blob-1/storage/sqlite'
 import { calls } from './calls.ts'
 import { blood } from './common.ts'
+import { fakeAnswer } from './fake.ts'
 
 export interface PlannedCall {
   fn: string
@@ -33,8 +37,8 @@ export const runTypeScript = (dir: string, list: PlannedCall[]): Promise<any[]> 
     Effect.scoped,
   ) as Effect.Effect<any[]>)
 
-export const runBlood = (dir: string, list: PlannedCall[]) => {
-  const p = Bun.spawnSync([blood, 'storage', join(dir, 'agent.db')], {
+export const runBlood = (dir: string, list: PlannedCall[], command = 'storage', option = '') => {
+  const p = Bun.spawnSync([blood, command, join(dir, 'agent.db'), option], {
     stdin: Buffer.from(list.map(c => JSON.stringify(c)).join('\n') + '\n'),
     stdout: 'pipe',
     stderr: 'pipe',
@@ -42,6 +46,42 @@ export const runBlood = (dir: string, list: PlannedCall[]) => {
   if (p.exitCode !== 0) throw new Error('Blood exited with ' + p.exitCode + ': ' + p.stderr.toString().slice(-600))
   return p.stdout.toString().trimEnd().split('\n').map(line => JSON.parse(line))
 }
+
+/** Live memory with the fake model. `tick` is how long `idle` waits, in milliseconds: the fake answers at once. */
+export const runTypeScriptMemory = (dir: string, list: PlannedCall[], tick: number): Promise<any[]> =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const memory = yield* openMemory
+      const run: Record<string, (...a: any[]) => Effect.Effect<any, any, any>> = {
+        open: () => Effect.succeed(null),
+        append: (kind, body, m) =>
+          (m ? decodeMeta(m) : Effect.succeed(undefined)).pipe(
+            Effect.flatMap(x => memory.append(kind, body, x)),
+            Effect.map((a: any) => [a.first, a.meta?.missed?.length ?? -1]),
+          ),
+        settle: () => memory.settle,
+        idle: () => Effect.sleep(tick).pipe(Effect.as(null)),
+        zoom: (id, n, at) => memory.zoom(id, n, at),
+      }
+      return yield* Effect.forEach(list, ({ fn, args }) =>
+        run[fn]!(...args).pipe(
+          Effect.map(ok => ({ ok })),
+          Effect.catch((e: any) => Effect.succeed({ error: e.message, status: e.status ?? 0 })),
+        ),
+      )
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          sqliteLayer(dir),
+          BunServices.layer,
+          BunCrypto.layer,
+          Layer.succeed(Language, fakeAnswer),
+          Layer.effect(Changes, PubSub.sliding<string>(16)),
+        ),
+      ),
+    ) as Effect.Effect<any[]>,
+  )
 
 /** The vault keeps its key in memory, so each side stays open and answers one call at a time. */
 type Reply = { ok: any } | { error: string; status: number }

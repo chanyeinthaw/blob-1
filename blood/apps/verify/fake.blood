@@ -19,11 +19,12 @@ layer Seen.Log: Seen {
     }
 }
 
-layer FakeLanguage: llm.Language needs { Seen } {
-    fn generate(request: llm.Request) -> llm.Generation fails { shared.Problem } { fake_answer(request)? }
+/// `blind` ignores the memory view in a prompt, so answers do not depend on the order jobs finish in.
+layer FakeLanguage(blind: bool): llm.Language needs { Seen } {
+    fn generate(request: llm.Request) -> llm.Generation fails { shared.Problem } { fake_answer(request, blind)? }
 }
 
-priv fn fake_answer(request: llm.Request) -> llm.Generation needs { Seen } fails { shared.Problem } {
+priv fn fake_answer(request: llm.Request, blind: bool) -> llm.Generation needs { Seen } fails { shared.Problem } {
     let system = ""
     let user = ""
     for m in request.prompt {
@@ -33,6 +34,7 @@ priv fn fake_answer(request: llm.Request) -> llm.Generation needs { Seen } fails
             _ => (),
         }
     }
+    if blind { user = user[user.find("\n\nCompaction:") ?? 0..].clone() }
     let slot = match request.choice { .Some(c) => "${c.provider}/${c.model}/${c.reasoning}", .None => "-" }
     let digest = shared.sha(std.bytes.of_str("${request.kind}\n$slot\n$system\n$user"))
     let hex = std.enc.hex_str(digest)

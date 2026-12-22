@@ -1,5 +1,6 @@
 /// Usage: `verify storage DB`, `verify init DB` or `verify vault DB WORKSPACE`. Calls arrive on stdin as one
 /// JSON object per line, and each answers with one line: `{"ok":…}` or `{"error":…,"status":…}`.
+/// `memory` runs one summary at a time, so the order is fixed, or sixteen when the third argument is `parallel`.
 /// `init` only creates or upgrades the database. `vault` takes the server's workspace as a third argument.
 namespace verify_app
 
@@ -8,7 +9,7 @@ priv struct Fault { priv error: str, priv status: u32 }
 
 priv fn problem_line(message: str, status: u32) -> str { std.json.encode(Fault { error: message.clone(), status }) }
 
-priv fn answer(line: str) -> str needs { sql.Db, native.Assets, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, Seen, shared.Log, std.tasks.Tasks } {
+priv fn answer(line: str) -> str needs { sql.Db, native.Assets, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, shared.Log, std.tasks.Tasks } {
     let v = std.json.Value.parse(line) catch { _ => return problem_line("Invalid JSON", 400) }
     let .Some(name) = v.get_view("fn") else { return problem_line("Missing fn", 400) }
     let .Some(items) = v.get_view("args") else { return problem_line("Missing args", 400) }
@@ -26,7 +27,7 @@ priv fn write_line(line: str) needs { std.sys.Stdio } {
 }
 
 /// Answers calls as they arrive, so the other server can use the same database between two calls.
-priv fn serve() needs { sql.Db, native.Assets, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, Seen, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
+priv fn serve() needs { sql.Db, native.Assets, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
     let raw = std.bytes.Bytes.new()
     while (std.sys.Stdio.read_in(mut raw) ?? 0) > 0 {
         let text = std.text.from_utf8_lossy(raw)
@@ -36,11 +37,21 @@ priv fn serve() needs { sql.Db, native.Assets, native.Crypto, secrets.Keyring, s
     }
 }
 
+/// Serves calls with memory's workers in the background.
+priv fn serve_memory(path: str, workers: u64) needs { sql.Db, native.Assets, native.Crypto, native.Ffi, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
+    scope {
+        let workers: std.tasks.Task<(), std.tasks.NoError> = fork { memory.run(path, workers) }
+        serve()
+        memory.Memory.close()
+        std.tasks.Task.join_ok<()>(move workers)
+    }
+}
+
 priv fn run(command: str, path: str, workspace: str) needs { std.sys.Host, std.tasks.Tasks, native.Ffi } fails { sql.Error, native.Failure } {
-    provide { FakeLanguage, Seen.Log, shared.Log.Stderr, native.Assets.Embedded, native.Crypto.Live, secrets.Keyring.Memory, shared.Settings.Fixed("", workspace, "", .Some("https://blob.test")) } {
+    provide { FakeLanguage(workspace == "parallel"), memory.Memory.Live, Seen.Log, shared.Log.Stderr, native.Assets.Embedded, native.Crypto.Live, secrets.Keyring.Memory, shared.Settings.Fixed("", workspace, "", .Some("https://blob.test")) } {
         provide { native.Sqlite(path, false) } {
             storage.database.init()?
-            if command != "init" { serve() }
+            if command == "memory" { serve_memory(path, if workspace == "parallel" { 16 } else { 1 }) } else if command != "init" { serve() }
         }
     }
 }

@@ -4,6 +4,8 @@ import { Effect } from 'effect'
 import { problem } from '@blob-1/shared'
 
 const seen: string[] = []
+/** Ignores the memory view in a prompt, so answers do not depend on the order jobs finish in. */
+export const fake = { blind: false }
 export const takeRequests = () => seen.splice(0)
 export const fakeAnswer = (kind: string, prompt: any, _tools?: unknown, choice?: any): Effect.Effect<any, any> => {
   let system = ''
@@ -13,6 +15,7 @@ export const fakeAnswer = (kind: string, prompt: any, _tools?: unknown, choice?:
     if (m.role === 'system') system += text
     else if (m.role === 'user') user += text
   }
+  if (fake.blind) user = user.slice(Math.max(0, user.indexOf('\n\nCompaction:')))
   const slot = choice ? `${choice.provider}/${choice.model}/${choice.reasoning}` : '-'
   const digest = createHash('sha256').update(`${kind}\n${slot}\n${system}\n${user}`).digest()
   const hex = digest.toString('hex')
