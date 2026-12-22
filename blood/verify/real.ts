@@ -83,12 +83,12 @@ const reads = (): PlannedCall[] => {
 }
 
 try {
-  await Promise.all([runTypeScript(ts, []), Promise.resolve(runBlood(blood, []))])
+  await Promise.all([runTypeScript(ts, []), runBlood(blood, [])])
   compareTables('after startup')
 
   const list = reads()
   const left = await runTypeScript(ts, list)
-  const right = runBlood(blood, list)
+  const right = await runBlood(blood, list)
   const bad = new Map<string, number>()
   let empty = 0
   list.forEach((c, i) => {
@@ -104,7 +104,8 @@ try {
   const memory: PlannedCall[] = ['open', 'settle'].map(fn => ({ fn, args: [] }))
   for (let n = 1; n <= total; n *= 2) for (let i = 0; i + n <= total; i += n * Math.max(1, Math.floor(total / n / 1500))) memory.push({ fn: 'zoom', args: [i, n, 0] })
   const shown = await runTypeScriptMemory(ts, memory, 0)
-  runBlood(blood, memory.map(c => ({ fn: 'mem.' + c.fn, args: c.args })), 'memory').forEach((reply, i) =>
+  const opened = await runBlood(blood, memory.map(c => ({ fn: 'mem.' + c.fn, args: c.args })), 'memory')
+  opened.forEach((reply, i) =>
     check(`memory.${memory[i]!.fn}(${memory[i]!.args})`, 'ok' in reply && show(reply) === dropHalfEmoji(show(shown[i]))),
   )
   console.log(`memory: ${total} messages, a ${shown[1].ok.length}-character view and ${memory.length - 2} zooms`)

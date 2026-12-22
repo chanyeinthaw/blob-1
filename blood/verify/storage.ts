@@ -28,7 +28,7 @@ for (const side of ['ts', 'blood']) {
 }
 const list = plan()
 const ts = await runTypeScript(join(work, 'ts'), list)
-const other = runBlood(join(work, 'blood'), list)
+const other = await runBlood(join(work, 'blood'), list)
 
 const failures: string[] = []
 const seen = new Map<string, { ok: number; error: number }>()

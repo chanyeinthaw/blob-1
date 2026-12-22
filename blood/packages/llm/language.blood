@@ -2,26 +2,57 @@
 namespace llm
 
 @derive(Eq)
-pub struct ToolCall { pub id: str, pub name: str, pub arguments: str }
+pub struct ToolCall {
+    pub id: str
+    pub name: str
+    /// JSON.
+    pub arguments: str
+    /// The provider's own id for this item, sent back with it.
+    pub item_id: Option<str> = .None
+    /// JSON some providers want back with the call, such as Gemini's thought signatures.
+    pub extra: Option<str> = .None
+}
+
+/// A piece of a reply, in the order the model wrote it.
+@derive(Eq)
+pub enum Part {
+    Text { text: str, item_id: Option<str> },
+    /// `encrypted` lets a provider that stores nothing pick its reasoning up again. `field` is the
+    /// name the reasoning came under.
+    Reasoning { text: str, item_id: Option<str>, encrypted: Option<str>, field: Option<str> },
+    Call { call: ToolCall },
+}
 
 /// One turn of a prompt.
 @derive(Eq)
 pub enum Message {
     System { text: str },
     User { text: str, images: Vec<storage.sessions.Image> },
-    Assistant { text: str, calls: Vec<ToolCall> },
-    ToolResult { id: str, name: str, text: str, images: Vec<storage.sessions.Image> },
+    Assistant { parts: Vec<Part> },
+    ToolResult { id: str, text: str },
 }
 
 /// A tool the model may call. `parameters` is its JSON schema.
 pub struct Tool { pub name: str, pub description: str, pub parameters: str }
 
 pub struct Generation {
-    pub text: str
-    pub calls: Vec<ToolCall> = []
+    pub parts: Vec<Part>
     pub input_tokens: i64 = 0
     pub cached_tokens: i64 = 0
     pub output_tokens: i64 = 0
+}
+
+/// The reply's text without its reasoning.
+pub fn Generation.text(g: Generation) -> str {
+    let out = ""
+    for p in g.parts { if p is .Text { text, .. } { out.push(text) } }
+    out
+}
+
+pub fn Generation.calls(g: Generation) -> Vec<ToolCall> {
+    let out: Vec<ToolCall> = []
+    for p in g.parts { if p is .Call { call } { out.push(call.clone()) } }
+    out
 }
 
 pub struct Request {

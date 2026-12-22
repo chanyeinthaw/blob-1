@@ -15,10 +15,12 @@ many() {
   grep -v ' 0 differences' "$out" || true
   echo "$name: $(grep -c ' 0 differences' "$out" || true) of $seeds random runs match"
 }
+scripts/blood.sh test --release packages/native | tail -1 || status=1
 many storage verify/storage.ts --count=6000
 many memory verify/memory.ts
 many engine verify/engine.ts
 many parallel verify/engine.ts --parallel=1
+many llm verify/llm.ts
 wait $upgrade || status=1
 wait $vault || status=1
 exit $status

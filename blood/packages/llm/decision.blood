@@ -1,0 +1,123 @@
+/// Small choices, such as whether to answer a message, from a decision model or the utility model.
+namespace llm
+
+@derive(std.Json)
+pub struct Criterion { pub label: str, pub description: str }
+
+pub struct Question { pub state: str, pub instructions: str, pub criteria: Vec<Criterion> }
+
+@derive(std.Json, Eq)
+pub struct Decision {
+    pub choice: str
+    /// Only decision models say how sure they are.
+    pub probability: Option<f64>
+    /// `decision` or `utility`.
+    pub source: str
+}
+
+@derive(std.Json)
+priv struct Asked { @std.Json(rename: "type") priv kind: str = "choice", priv instructions: str, @std.Json(raw: true) priv criteria: str }
+@derive(std.Json)
+priv struct Questions { priv decision: Asked }
+@derive(std.Json)
+priv struct DecisionBody { priv model: str, priv state: str, priv questions: Questions }
+
+@derive(std.Json)
+priv struct Picked { priv choice: str, priv probabilities: Map<str, f64> }
+@derive(std.Json)
+priv struct Answers { priv decision: Picked }
+@derive(std.Json)
+priv struct DecisionUsage { priv input_tokens: Option<i64>, priv output_tokens: Option<i64> }
+@derive(std.Json)
+priv struct DecisionAnswer { priv answers: Answers, priv usage: Option<DecisionUsage> }
+/// How Cloudflare wraps an answer.
+@derive(std.Json)
+priv struct Wrapped { priv success: Option<bool>, priv result: DecisionAnswer }
+
+/// The criteria as a JSON object, in the order given. A repeated label keeps its last description.
+priv fn criteria_json(q: Question) -> str {
+    let out: Vec<str> = []
+    for i in 0..q.criteria.len() {
+        let c = q.criteria[i]
+        let first = true
+        for j in 0..i { if q.criteria[j].label == c.label { first = false } }
+        if !first { continue }
+        let text = c.description.clone()
+        for j in i..q.criteria.len() { if q.criteria[j].label == c.label { text = q.criteria[j].description.clone() } }
+        out.push("${std.json.encode(c.label)}:${std.json.encode(text)}")
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn find_label(q: Question, answer: str) -> Option<str> {
+    let wanted = std.text.lower(answer)
+    for c in q.criteria { if std.text.lower(c.label) == wanted { return .Some(c.label.clone()) } }
+    .None
+}
+
+pub fn decide(q: Question) -> Decision needs { sql.Db, Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    if q.criteria.len() < 2 { fail shared.problem("Expected at least two criteria") }
+    let s = slots()?
+    let .Some(d) = s.decision else {
+        if s.utility.is_none() { fail shared.problem("Configure a decision or utility model") }
+        return ask_utility(q)?
+    }
+    ask_decision(d, q) catch {
+        shared.Problem { message, status } => {
+            let fallback = if s.utility.is_some() { ", falling back to utility model" } else { "" }
+            shared.Log.warn("Decision model ${d.provider}/${d.model} failed$fallback: $message")
+            if s.utility.is_none() { fail shared.Problem { message, status } }
+            ask_utility(q)?
+        },
+        _ => ?,
+    }
+}
+
+priv fn ask_utility(q: Question) -> Decision needs { Language } fails { shared.Problem } {
+    let g = Language.generate(ask("utility", "${q.instructions}\nReturn only one label from ${criteria_json(q)}", q.state, .None))?
+    let raw = g.text().trim().clone()
+    while raw.ends_with(".") || raw.ends_with("!") { raw = raw[0..raw.len() - 1].clone() }
+    let .Some(choice) = find_label(q, raw) else { fail shared.problem("Invalid decision label") }
+    Decision { choice, probability: .None, source: "utility" }
+}
+
+priv fn ask_decision(d: DecisionSlot, q: Question) -> Decision needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    let provider: Option<storage.models.Provider> = .None
+    for p in storage.models.providers()? { if p.id == d.provider { provider = .Some(p.clone()) } }
+    let .Some(p) = provider else { fail shared.problem("Missing decision provider") }
+    let c = credentials(p)?
+    // Cloudflare names the model in the address, and wants only its last part in the body.
+    let is_cloudflare = c.url.contains("api.cloudflare.com/")
+    let parts = d.model.split("/")
+    let model = if is_cloudflare { parts[parts.len() - 1].clone() } else { d.model.clone() }
+    let url = if is_cloudflare { "${c.url}/${d.model}" } else { c.url.clone() }
+    let headers = authorization(c)
+    headers.push(("content-type", "application/json"))
+    let body = std.json.encode(DecisionBody { model, state: q.state.clone(), questions: Questions { decision: Asked { instructions: q.instructions.clone(), criteria: criteria_json(q) } } })
+    let r = native.Http.send(native.HttpRequest { method: "POST", url, headers, body: shared.bytes(body), timeout_ms: 5000 }) catch { e => fail shared.problem(e.message) }
+    if r.status < 200 || r.status > 299 { fail shared.problem("Decision provider answered HTTP ${r.status}") }
+    let answer = read_answer(r.text())?
+    let picked = answer.answers.decision
+    let .Some(choice) = find_label(q, picked.choice) else { fail shared.problem("Invalid decision response") }
+    let probability = picked.probabilities.get_cloned(picked.choice)
+    if probability.is_none() { probability = picked.probabilities.get_cloned(choice) }
+    if probability.is_none() { fail shared.problem("Invalid decision response") }
+    if answer.usage is .Some(u) {
+        storage.models.record_usage(storage.models.Usage { now: shared.now(), kind: "utility", provider: d.provider.clone(), model: d.model.clone(), input: u.input_tokens ?? 0, cached: 0, output: u.output_tokens ?? 0 })?
+        shared.Changes.publish("usage")
+    }
+    Decision { choice, probability, source: "decision" }
+}
+
+priv fn read_answer(body: str) -> DecisionAnswer fails { shared.Problem } {
+    let answer = std.json.decode<DecisionAnswer>(body) catch {
+        _ => {
+            let w = std.json.decode<Wrapped>(body) catch { _ => fail shared.problem("Invalid decision response") }
+            if w.success == .Some(false) { fail shared.problem("Decision provider reported failure") }
+            w.result.clone()
+        },
+    }
+    let odds = answer.answers.decision.probabilities
+    for p in odds.values() { if p < 0.0 || p > 1.0 { fail shared.problem("Invalid decision response") } }
+    answer
+}

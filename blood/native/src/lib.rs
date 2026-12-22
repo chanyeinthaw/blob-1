@@ -3,6 +3,8 @@
 
 mod assets;
 mod crypto;
+mod http;
+mod job;
 mod sqlite;
 
 use std::collections::HashMap;
@@ -18,6 +20,8 @@ pub struct Failure {
 
 pub const ERR_INTERNAL: u8 = 1;
 pub const ERR_CRYPTO: u8 = 2;
+pub const ERR_NETWORK: u8 = 3;
+pub const ERR_TIMEOUT: u8 = 4;
 
 impl Failure {
     pub fn new(code: u8, message: impl Into<String>) -> Self {

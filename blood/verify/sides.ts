@@ -37,14 +37,15 @@ export const runTypeScript = (dir: string, list: PlannedCall[]): Promise<any[]> 
     Effect.scoped,
   ) as Effect.Effect<any[]>)
 
-export const runBlood = (dir: string, list: PlannedCall[], command = 'storage', option = '') => {
-  const p = Bun.spawnSync([blood, command, join(dir, 'agent.db'), option], {
+export const runBlood = async (dir: string, list: PlannedCall[], command = 'storage', option = ''): Promise<any[]> => {
+  const p = Bun.spawn([blood, command, join(dir, 'agent.db'), option], {
     stdin: Buffer.from(list.map(c => JSON.stringify(c)).join('\n') + '\n'),
     stdout: 'pipe',
     stderr: 'pipe',
   })
-  if (p.exitCode !== 0) throw new Error('Blood exited with ' + p.exitCode + ': ' + p.stderr.toString().slice(-600))
-  return p.stdout.toString().trimEnd().split('\n').map(line => JSON.parse(line))
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited])
+  if (code !== 0) throw new Error('Blood exited with ' + code + ': ' + err.slice(-600))
+  return out.trimEnd().split('\n').filter(Boolean).map(line => JSON.parse(line))
 }
 
 /** Live memory with the fake model. `tick` is how long `idle` waits, in milliseconds: the fake answers at once. */

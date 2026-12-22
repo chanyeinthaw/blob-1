@@ -5,8 +5,8 @@ Package {
     entry: "verify_app.main"
     ffi: Ffi { symbols: ["blob_*"] }
     deps: [
-        Dep { name: "llm", caps: [.Clock, .Random], allow_ffi: true }
-        Dep { name: "memory", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "llm", caps: [.Clock, .Env, .Fs, .Random], allow_ffi: true }
+        Dep { name: "memory", caps: [.Clock, .Env, .Fs, .Random], allow_ffi: true }
         Dep { name: "native", caps: [.Clock], allow_ffi: true }
         Dep { name: "secrets", caps: [.Clock, .Env, .Fs, .Random], allow_ffi: true }
         Dep { name: "shared", caps: [.Clock, .Random] }

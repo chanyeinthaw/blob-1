@@ -52,7 +52,7 @@ for (let n = 1; n < count; n *= 2) for (let i = 0; i + n <= count; i += n * 7) l
 
 const ts = await runTypeScriptMemory(join(work, 'ts'), list, parallel ? 300 : 2)
 const started = performance.now()
-const blood = runBlood(join(work, 'blood'), list.map(c => ({ fn: 'mem.' + c.fn, args: c.args })), 'memory', parallel ? 'parallel' : '')
+const blood = await runBlood(join(work, 'blood'), list.map(c => ({ fn: 'mem.' + c.fn, args: c.args })), 'memory', parallel ? 'parallel' : '')
 const took = performance.now() - started
 
 /** Messages are stamped with the current time, which differs between the runs. */

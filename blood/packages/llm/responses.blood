@@ -1,0 +1,172 @@
+/// OpenAI's Responses API. Nothing is stored there, so reasoning travels back and forth encrypted.
+namespace llm
+
+@derive(std.Json)
+@std.Json(tag: "type")
+priv enum Content {
+    @std.Json(rename: "input_text") Input { text: str },
+    @std.Json(rename: "input_image") Image { image_url: str, detail: str },
+    @std.Json(rename: "output_text") Output { text: str, annotations: Vec<str>, logprobs: Vec<str> },
+}
+
+@derive(std.Json)
+priv struct Turn { priv role: str, priv content: Vec<Content> }
+
+@derive(std.Json)
+@std.Json(tag: "type")
+priv enum Item {
+    @std.Json(rename: "message") Reply { id: Option<str>, role: str, status: str, content: Vec<Content> },
+    @std.Json(rename: "reasoning") Reasoning { id: str, summary: Vec<Summary>, @std.Json(omit_empty: true) encrypted_content: Option<str> },
+    @std.Json(rename: "function_call") Call { name: str, call_id: str, arguments: str, @std.Json(omit_empty: true) id: Option<str> },
+    @std.Json(rename: "function_call_output") Result { call_id: str, output: str },
+}
+
+@derive(std.Json)
+priv struct Summary { @std.Json(rename: "type") priv kind: str, priv text: str }
+
+@derive(std.Json)
+priv struct ResponseTool { @std.Json(rename: "type") priv kind: str, priv name: str, @std.Json(raw: true) priv parameters: str, priv strict: bool, priv description: str }
+
+@derive(std.Json)
+priv struct Effort { priv effort: str }
+
+@derive(std.Json)
+priv struct ResponseBody {
+    priv model: str
+    priv store: bool = false
+    @std.Json(omit_empty: true) priv prompt_cache_key: Option<str>
+    priv reasoning: Effort
+    /// JSON.
+    @std.Json(raw: true) priv input: str
+    @std.Json(omit_empty: true) priv include: Vec<str>
+    @std.Json(omit_empty: true) priv tools: Vec<ResponseTool>
+    @std.Json(omit_empty: true) priv tool_choice: Option<str>
+}
+
+/// Matches everything but `^(gpt-[34]|chatgpt-|chat-latest|gpt-N[.N]-chat)`, ignoring `ft:`.
+priv fn can_reason(model: str) -> bool {
+    let base = if model.starts_with("ft:") { model[3..].clone() } else { model.clone() }
+    if base.starts_with("gpt-3") || base.starts_with("gpt-4") || base.starts_with("chatgpt-") || base.starts_with("chat-latest") { return false }
+    if !base.starts_with("gpt-") { return true }
+    let rest = base[4..]
+    let major = rest.skip_bytes(0, { b => b >= '0' && b <= '9' })
+    let end = major
+    if major > 0 && rest.matches_at(major, ".") {
+        let minor = rest.skip_bytes(major + 1, { b => b >= '0' && b <= '9' })
+        if minor > major + 1 { end = minor }
+    }
+    major == 0 || !rest.matches_at(end, "-chat")
+}
+
+priv fn push_assistant(mut items: Vec<str>, parts: Vec<Part>) {
+    for i in 0..parts.len() {
+        match parts[i] {
+            .Text { text, item_id } => items.push(std.json.encode(Item.Reply { id: item_id.clone(), role: "assistant", status: "completed", content: [.Output { text: text.clone(), annotations: [], logprobs: [] }] })),
+            .Reasoning { item_id, .. } => {
+                let .Some(id) = item_id.clone() else { continue }
+                if has_reasoning(parts, i, id) { continue }
+                items.push(std.json.encode(gather_reasoning(parts, i, id)))
+            },
+            .Call { call } => items.push(std.json.encode(Item.Call { name: call.name.clone(), call_id: call.id.clone(), arguments: compact(call.arguments), id: call.item_id.clone() })),
+        }
+    }
+}
+
+/// Whether an earlier part already belongs to this reasoning item.
+priv fn has_reasoning(parts: Vec<Part>, before: u64, id: str) -> bool {
+    for i in 0..before { if parts[i] is .Reasoning { item_id: .Some(other), .. } && other == id { return true } }
+    false
+}
+
+/// One reasoning item from all of its parts.
+priv fn gather_reasoning(parts: Vec<Part>, from: u64, id: str) -> Item {
+    let summary: Vec<Summary> = []
+    let secret: Option<str> = .None
+    for i in from..parts.len() {
+        if parts[i] is .Reasoning { text, item_id: .Some(other), encrypted, .. } && other == id {
+            if !text.is_empty() { summary.push(Summary { kind: "summary_text", text: text.clone() }) }
+            if encrypted.is_some() { secret = encrypted.clone() }
+        }
+    }
+    .Reasoning { id: id.clone(), summary, encrypted_content: secret }
+}
+
+priv fn response_body(model: str, effort: str, request: Request) -> str {
+    let reasons = can_reason(model)
+    let items: Vec<str> = []
+    for m in request.prompt {
+        match m {
+            .System { text } => items.push(std.json.encode(Turn { role: if reasons { "developer" } else { "system" }, content: [.Input { text: text.clone() }] })),
+            .User { text, images } => {
+                let content: Vec<Content> = [.Input { text: text.clone() }]
+                for i in images { content.push(.Image { image_url: data_url(i), detail: "auto" }) }
+                items.push(std.json.encode(Turn { role: "user", content }))
+            },
+            .Assistant { parts } => push_assistant(mut items, parts),
+            .ToolResult { id, text } => items.push(std.json.encode(Item.Result { call_id: id.clone(), output: text.clone() })),
+        }
+    }
+    let tools: Vec<ResponseTool> = []
+    for t in request.tools { tools.push(ResponseTool { kind: "function", name: t.name.clone(), parameters: t.parameters.clone(), strict: false, description: t.description.clone() }) }
+    std.json.encode(ResponseBody {
+        model: model.clone(),
+        prompt_cache_key: request.cache_key.clone(),
+        reasoning: Effort { effort: effort.clone() },
+        input: "[${std.text.join(items, ",")}]",
+        include: if reasons { ["reasoning.encrypted_content"] } else { [] },
+        tool_choice: if tools.is_empty() { Option<str>.None } else { .Some("auto") },
+        tools,
+    })
+}
+
+@derive(std.Json)
+priv struct OutputText { @std.Json(rename: "type") priv kind: str, priv text: Option<str> }
+
+/// An output item. Which fields it has depends on `kind`.
+@derive(std.Json)
+priv struct Output {
+    @std.Json(rename: "type") priv kind: str
+    priv id: Option<str>
+    priv content: Option<Vec<OutputText>>
+    priv summary: Option<Vec<OutputText>>
+    priv encrypted_content: Option<str>
+    priv call_id: Option<str>
+    priv name: Option<str>
+    priv arguments: Option<str>
+}
+
+@derive(std.Json)
+priv struct ResponseUsage { priv input_tokens: i64, priv output_tokens: i64, priv input_tokens_details: Option<CachedTokens> }
+
+@derive(std.Json)
+priv struct ResponseReply { priv id: str, priv model: str, priv output: Vec<Output>, priv usage: Option<ResponseUsage> }
+
+priv fn response_reply(body: str) -> Generation fails { Trouble } {
+    let r = std.json.decode<ResponseReply>(body) catch { _ => fail bad_reply(body) }
+    let parts: Vec<Part> = []
+    for o in r.output {
+        match o.kind {
+            "message" => {
+                for c in o.content.clone() ?? [] {
+                    if c.kind == "output_text" { parts.push(.Text { text: c.text.clone() ?? "", item_id: o.id.clone() }) }
+                }
+            },
+            "reasoning" => {
+                let summary = o.summary.clone() ?? []
+                if summary.is_empty() { parts.push(.Reasoning { text: "", item_id: o.id.clone(), encrypted: o.encrypted_content.clone(), field: .None }) }
+                for s in summary { parts.push(.Reasoning { text: s.text.clone() ?? "", item_id: o.id.clone(), encrypted: o.encrypted_content.clone(), field: .None }) }
+            },
+            "function_call" => {
+                let name = o.name.clone() ?? ""
+                let arguments = o.arguments.clone() ?? ""
+                check_arguments(name, arguments)?
+                parts.push(.Call { call: ToolCall { id: o.call_id.clone() ?? "", name, arguments, item_id: o.id.clone() } })
+            },
+            _ => (),
+        }
+    }
+    match r.usage {
+        .Some(u) => Generation { parts, input_tokens: u.input_tokens, cached_tokens: match u.input_tokens_details { .Some(d) => d.cached_tokens ?? 0, .None => 0 }, output_tokens: u.output_tokens },
+        .None => Generation { parts },
+    }
+}

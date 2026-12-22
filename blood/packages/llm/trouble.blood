@@ -1,0 +1,112 @@
+/// Why a request failed. The messages match the TypeScript server's, because they reach the owner
+/// and memory looks for words in them.
+namespace llm
+
+pub struct Trouble { pub message: str, pub kind: TroubleKind }
+
+pub enum TroubleKind {
+    /// Too many requests. `wait` is what the provider asked for, in seconds.
+    RateLimited { wait: Option<i64> },
+    /// The account is out of credit.
+    OutOfQuota,
+    /// The model wrote tool arguments that are not JSON.
+    BadArguments { tool: str, detail: str },
+    Other,
+}
+
+priv fn other(message: str) -> Trouble { Trouble { message: "OpenAiClient.createResponse: $message", kind: .Other } }
+
+/// `1d 2h 3m 4s`, without the parts that are zero.
+priv fn show_seconds(n: i64) -> str {
+    let parts: Vec<str> = []
+    for unit in [(n / 86400, "d"), (n / 3600 % 24, "h"), (n / 60 % 60, "m"), (n % 60, "s")] {
+        let (count, name) = unit
+        if count > 0 { parts.push("$count$name") }
+    }
+    if parts.is_empty() { "0" } else { std.text.join(parts, " ") }
+}
+
+priv fn rate_limited(wait: Option<i64>) -> Trouble {
+    let hint = match wait { .Some(s) => ". Retry after ${show_seconds(s)}", .None => "" }
+    Trouble { message: "OpenAiClient.createResponse: Rate limit exceeded$hint", kind: .RateLimited { wait } }
+}
+
+priv fn bad_reply(body: str) -> Trouble {
+    let _ = std.json.Value.parse(body) catch { _ => return other("Invalid output: Failed to decode response") }
+    other("Invalid response: The provider's reply is missing a field")
+}
+
+priv fn check_arguments(tool: str, arguments: str) fails { Trouble } {
+    let detail = "Failed to securely JSON parse tool parameters: invalid JSON"
+    let _ = std.json.Value.parse(arguments) catch {
+        _ => fail Trouble { message: "OpenAiLanguageModel.makeResponse: Invalid parameters for tool '$tool': $detail", kind: .BadArguments { tool: tool.clone(), detail } },
+    }
+}
+
+@derive(std.Json)
+priv struct ErrorDetail { priv message: str, @std.Json(rename: "type") priv kind: Option<str>, priv status: Option<str>, priv code: Option<std.json.Value> }
+@derive(std.Json)
+priv struct ErrorBody { priv error: ErrorDetail }
+@derive(std.Json)
+priv struct PlainErrorBody { priv error: str, priv code: Option<str> }
+
+/// What an error body says. The strings are empty when it does not.
+priv struct Reported { priv message: Option<str>, priv code: str, priv kind: str }
+
+priv const SILENT: Reported = Reported { message: .None, code: "", kind: "" }
+
+/// Reads `{"error": {…}}`, or a list of those, which Google sends.
+priv fn read_chat_error(body: str) -> Reported {
+    let list: Vec<ErrorBody> = []
+    let one: Option<ErrorBody> = try std.json.decode<ErrorBody>(body)
+    if one is .Some(b) { list.push(b.clone()) } else { list = std.json.decode<Vec<ErrorBody>>(body) ?? [] }
+    if list.is_empty() { return SILENT }
+    let e = list[0].error
+    let code = match e.code { .Some(v) => if v.is_null() { "" } else { v.as_str() ?? v.encode() }, .None => "" }
+    Reported { message: .Some(e.message.clone()), code, kind: std.text.ascii_lower_str(e.kind.clone() ?? (e.status.clone() ?? "")) }
+}
+
+/// Reads `{"error": {…}}` or `{"error": "text"}`. The Responses API only has text codes.
+priv fn read_response_error(body: str) -> Reported {
+    let full: Option<ErrorBody> = try std.json.decode<ErrorBody>(body)
+    if full is .Some(b) {
+        let code = match b.error.code { .Some(v) => if v.is_null() { "" } else { v.as_str() ?? { return SILENT } }, .None => "" }
+        return Reported { message: .Some(b.error.message.clone()), code, kind: b.error.kind.clone() ?? "" }
+    }
+    let plain = std.json.decode<PlainErrorBody>(body) catch { _ => return SILENT }
+    Reported { message: .Some(plain.error.clone()), code: plain.code.clone() ?? "", kind: "" }
+}
+
+/// Turns an error status into a `Trouble`. The two APIs report an empty account differently.
+priv fn status_trouble(url: str, r: native.HttpResponse, is_responses: bool) -> Trouble {
+    let body = r.text()
+    let e = if is_responses { read_response_error(body) } else { read_chat_error(body) }
+    let described = describe(url, r, e, if is_responses && body.is_empty() { "non 2xx status code" } else { body })
+    let is_broke = e.code == "insufficient_quota" || e.kind == "insufficient_quota"
+        || (if is_responses { e.code == "billing_insufficient_balance" || e.kind == "billing_insufficient_balance" } else { e.kind.contains("quota") || e.kind.contains("exhausted") })
+    match r.status {
+        400 | 404 | 409 | 422 => other("Invalid request. $described"),
+        401 => other("InvalidKey: Verify your API key is correct. $described"),
+        403 => other("InsufficientPermissions: Your API key lacks required permissions. $described"),
+        402 => if is_responses { out_of_quota() } else { unknown(e) },
+        429 => {
+            if is_broke { return out_of_quota() }
+            let wait = std.text.parse_i64((r.header("retry-after") ?? "").trim()) catch { _ => return rate_limited(.None) }
+            rate_limited(.Some(wait))
+        },
+        _ => if r.status >= 500 { other("Internal provider error: ${e.message ?? "Server error"}") } else { unknown(e) },
+    }
+}
+
+priv fn out_of_quota() -> Trouble { Trouble { message: "OpenAiClient.createResponse: Quota exhausted. Check your account billing and usage limits.", kind: .OutOfQuota } }
+
+priv fn unknown(e: Reported) -> Trouble { other(e.message.clone() ?? "Unknown error") }
+
+priv fn describe(url: str, r: native.HttpResponse, e: Reported, body: str) -> str {
+    let said = e.message.clone() ?? ""
+    let out = "${if said.is_empty() { "HTTP ${r.status}" } else { said }} (POST $url)"
+    if !e.code.is_empty() { out.push(" [code: ${e.code}]") } else if !e.kind.is_empty() { out.push(" [type: ${e.kind}]") }
+    if r.header("x-request-id") is .Some(id) { out.push(" [requestId: $id]") }
+    if said.is_empty() && !body.is_empty() { out.push(" Response: ${if shared.utf16_len(body) > 200 { "${shared.utf16_prefix(body, 200)}..." } else { body }}") }
+    out
+}

@@ -2,11 +2,11 @@
 Package {
     name: "memory"
     src: "."
-    caps: [.Clock, .Fs, .Random]
+    caps: [.Clock, .Env, .Fs, .Random]
     ffi: Ffi { symbols: ["blob_*"] }
     deps: [
         Dep { name: "contracts" }
-        Dep { name: "llm", caps: [.Clock, .Random], allow_ffi: true }
+        Dep { name: "llm", caps: [.Clock, .Env, .Fs, .Random], allow_ffi: true }
         Dep { name: "native", caps: [.Clock], allow_ffi: true }
         Dep { name: "shared", caps: [.Clock, .Random] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }

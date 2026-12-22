@@ -26,6 +26,12 @@ pub fn sha(data: [u8]) -> Vec<u8> {
     out
 }
 
+/// The UTF-8 bytes of `s`.
+pub fn bytes(s: str) -> Vec<u8> {
+    let raw: [u8] = s
+    raw.to_vec()
+}
+
 /// Escapes text for the XML-style tags in prompts.
 pub fn escape(s: str) -> str {
     s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

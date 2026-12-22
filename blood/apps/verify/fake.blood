@@ -42,7 +42,9 @@ priv fn fake_answer(request: llm.Request, blind: bool) -> llm.Generation needs {
     if shared.utf16_len(user) > 60000 { fail shared.problem("Prompt is too long for this model") }
     let pick = digest[0]
     if pick < 12 { fail shared.problem("Refused by content policy") }
-    if pick < 20 { return llm.Generation { text: "  " } }
-    if pick < 24 { return llm.Generation { text: "", calls: [llm.ToolCall { id: "c", name: "bash", arguments: "{}" }] } }
-    llm.Generation { text: " ${hex.repeat(digest[1].to_u64() % 14 + 1)}\n" }
+    if pick < 20 { return said("  ") }
+    if pick < 24 { return llm.Generation { parts: [.Call { call: llm.ToolCall { id: "c", name: "bash", arguments: "{}" } }] } }
+    said(" ${hex.repeat(digest[1].to_u64() % 14 + 1)}\n")
 }
+
+priv fn said(text: str) -> llm.Generation { llm.Generation { parts: [.Text { text: text.clone(), item_id: .None }] } }

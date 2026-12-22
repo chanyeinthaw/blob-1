@@ -84,7 +84,7 @@ pub fn summarize_node(p: storage.memory.Part, source: str, view: str, main: Opti
                 break
             },
         }
-        let answer = result.text.trim()
+        let answer = result.text().trim()
         if answer.is_empty() { break }
         let length = answer.len()
         if (shortest is .Some(s) && length < s.len()) || shortest.is_none() { shortest = .Some(answer.clone()) }

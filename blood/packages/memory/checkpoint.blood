@@ -108,9 +108,10 @@ priv fn summarize(messages: [storage.sessions.Entry], prefix: str, suffix: str, 
                 continue
             },
         }
-        if !output.calls.is_empty() { fail shared.problem("Summarization attempted to call a tool") }
-        if output.text.trim().is_empty() { fail shared.problem("Summarization returned empty text") }
-        return output.text
+        let text = output.text()
+        if !output.calls().is_empty() { fail shared.problem("Summarization attempted to call a tool") }
+        if text.trim().is_empty() { fail shared.problem("Summarization returned empty text") }
+        return text
     }
 }
 

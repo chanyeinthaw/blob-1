@@ -1,0 +1,159 @@
+/// Providers, their models, and which model each job uses.
+namespace llm
+
+@derive(std.Json)
+pub struct DecisionSlot { pub provider: str, pub model: str }
+
+@derive(std.Json)
+pub struct Slots {
+    pub main: Option<storage.sessions.Slot>
+    pub compaction: Option<storage.sessions.Slot>
+    pub utility: Option<storage.sessions.Slot>
+    pub decision: Option<DecisionSlot>
+}
+
+@derive(std.Json)
+pub struct ModelInfo { pub id: str, pub context: Option<i64>, pub limit: Option<i64>, pub enabled: bool, pub images: bool }
+
+@derive(std.Json)
+pub struct ProviderModels { pub id: str, pub api: str, pub models: Vec<ModelInfo> }
+
+@derive(std.Json)
+pub struct Models {
+    pub main: Option<storage.sessions.Slot>
+    pub compaction: Option<storage.sessions.Slot>
+    pub utility: Option<storage.sessions.Slot>
+    pub decision: Option<DecisionSlot>
+    pub providers: Vec<ProviderModels>
+}
+
+priv fn as_slot(provider: Option<str>, model: Option<str>, reasoning: str) -> Option<storage.sessions.Slot> {
+    match (provider, model) {
+        (.Some(p), .Some(m)) => if p.is_empty() || m.is_empty() { .None } else { .Some(storage.sessions.Slot { provider: p.clone(), model: m.clone(), reasoning: reasoning.clone() }) },
+        _ => .None,
+    }
+}
+
+pub fn slots() -> Slots needs { sql.Db } fails { sql.Error } {
+    let .Some(r) = storage.models.slots()? else { return Slots { main: .None, compaction: .None, utility: .None, decision: .None } }
+    let decision = as_slot(r.decision_provider, r.decision_model, "")
+    Slots {
+        main: as_slot(r.default_provider, r.default_model, r.reasoning),
+        compaction: as_slot(r.compaction_provider, r.compaction_model, r.compaction_reasoning ?? r.reasoning),
+        utility: as_slot(r.utility_provider, r.utility_model, r.utility_reasoning ?? "low"),
+        decision: match decision { .Some(d) => .Some(DecisionSlot { provider: d.provider.clone(), model: d.model.clone() }), .None => Option<DecisionSlot>.None },
+    }
+}
+
+pub fn models() -> Models needs { sql.Db } fails { sql.Error } {
+    let rows = storage.models.catalog()?
+    let providers: Vec<ProviderModels> = []
+    for p in storage.models.providers()? {
+        providers.push(ProviderModels {
+            id: p.id.clone(),
+            api: p.api.clone(),
+            models: [ModelInfo { id: m.id.clone(), context: m.context, limit: m.limit, enabled: m.enabled != 0, images: m.images != 0 } for m in rows if m.provider == p.id],
+        })
+    }
+    let s = slots()?
+    Models { main: s.main.clone(), compaction: s.compaction.clone(), utility: s.utility.clone(), decision: s.decision.clone(), providers }
+}
+
+/// A provider's address without a trailing slash, and its key.
+priv struct Credentials { priv url: str, priv key: Option<str> }
+
+priv fn credentials(p: storage.models.Provider) -> Credentials needs { native.Crypto, secrets.Keyring } fails { shared.Problem } {
+    let url = p.base_url.clone()
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    let sealed = p.secret.clone() ?? ""
+    Credentials { url, key: if sealed.is_empty() { .None } else { .Some(secrets.open(sealed)?) } }
+}
+
+priv fn authorization(c: Credentials) -> Vec<(str, str)> {
+    match c.key { .Some(k) => [("authorization", "Bearer $k")], .None => [] }
+}
+
+/// The name a provider's API has in the database.
+priv fn stored_api(api: str) -> str {
+    match api { "responses" => "openai-responses", "completions" => "openai-completions", _ => api.clone() }
+}
+
+priv fn replace_models(provider: str, items: Vec<(str, Option<i64>)>) needs { sql.Db } fails { sql.Error } {
+    let ids: Vec<str> = []
+    for item in items {
+        let (id, _) = item
+        ids.push(id.clone())
+    }
+    storage.models.remove_stale(provider, std.json.encode(ids))?
+    for item in items {
+        let (id, window) = item
+        storage.models.put_model(provider, id, window)?
+    }
+}
+
+@derive(std.Json)
+priv struct Listed { priv id: str, priv context_window: Option<i64> }
+@derive(std.Json)
+priv struct Listing { priv data: Vec<Listed> }
+
+/// Asks providers for their models, or one provider when `only` names it. Returns how many there are.
+pub fn refresh(only: Option<str>) -> i64 needs { sql.Db, native.Http, native.Crypto, secrets.Keyring } fails { sql.Error, shared.Problem } {
+    let count: i64 = 0
+    for p in storage.models.providers()? {
+        if p.api == "decision" || (only is .Some(id) && id != p.id) { continue }
+        let c = credentials(p)?
+        let url = "${c.url}/models"
+        let r = native.Http.send(native.HttpRequest { url, headers: authorization(c), timeout_ms: 30000 }) catch { e => fail shared.problem("Cannot reach ${p.id}: ${e.message}") }
+        if r.status < 200 || r.status > 299 { fail shared.problem("${p.id} answered HTTP ${r.status}") }
+        let listing = std.json.decode<Listing>(r.text()) catch { _ => fail shared.problem("${p.id} sent an unexpected model list") }
+        let items: Vec<(str, Option<i64>)> = []
+        for m in listing.data { items.push((m.id.clone(), m.context_window)) }
+        sql.tx { tx => provide { sql.InTx(tx.id()) } { replace_models(p.id, items)? } }?
+        count += items.len().to_i64()
+    }
+    count
+}
+
+priv fn is_web_url(url: str) -> bool {
+    let rest = url.strip_prefix("https://") catch { _ => url.strip_prefix("http://") catch { _ => return false } }
+    !rest.is_empty() && !rest.starts_with("/") && !rest.contains(" ")
+}
+
+/// Adds or replaces a provider. `api` is `responses`, `completions`, `opencode-go` or `decision`.
+pub fn add_provider(id: str, api: str, url: str, key: Option<str>, names: Vec<str>) needs { sql.Db, native.Crypto, secrets.Keyring, std.sys.Random } fails { sql.Error, shared.Problem } {
+    if id.trim().is_empty() || !is_web_url(url) { fail shared.problem("Invalid provider ID or URL") }
+    let plain = key ?? ""
+    let sealed: Option<str> = if plain.is_empty() { .None } else { .Some(secrets.seal(plain)?) }
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            storage.models.put_provider(id, stored_api(api), url, sealed)?
+            if !names.is_empty() {
+                let items: Vec<(str, Option<i64>)> = []
+                for n in names { items.push((n.clone(), .None)) }
+                replace_models(id, items)?
+            }
+        }
+    }?
+}
+
+pub fn set_api(id: str, api: str) needs { sql.Db } fails { sql.Error } { storage.models.set_api(stored_api(api), id)? }
+
+pub fn set_key(id: str, key: str) needs { sql.Db, native.Crypto, secrets.Keyring, std.sys.Random } fails { sql.Error, shared.Problem } {
+    storage.models.set_key(secrets.seal(key)?, id)?
+}
+
+pub fn remove_provider(id: str) needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let s = slots()?
+    let used: Vec<str> = []
+    for slot in [s.main, s.compaction, s.utility] { if slot is .Some(x) { used.push(x.provider.clone()) } }
+    if s.decision is .Some(d) { used.push(d.provider.clone()) }
+    if used.contains(id) { fail shared.problem("Provider is used by a model slot") }
+    storage.models.remove_provider(id)?
+}
+
+/// Points `default`, `utility`, `compaction` or `decision` at a model, or clears it.
+pub fn set_slot(name: str, provider: Option<str>, model: Option<str>, reasoning: Option<str>) needs { sql.Db } fails { sql.Error, shared.Problem } {
+    if (provider ?? "").is_empty() != (model ?? "").is_empty() { fail shared.problem("Select a provider and model together") }
+    storage.models.ensure_slots()?
+    storage.models.set_slot(name, provider, model, reasoning)?
+}

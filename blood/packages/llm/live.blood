@@ -1,0 +1,93 @@
+/// Sends requests to the provider a slot names, and records what they cost.
+namespace llm
+
+/// How often a rate-limited request is tried again.
+priv const RETRIES: i64 = 7
+
+/// Each call opens the database itself, because parallel tasks cannot share a connection's layer.
+pub layer Language.Live: Language needs { native.Ffi, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, std.sys.Clock, std.tasks.Tasks } {
+    /// The compaction and main models for which the compaction account ran out of credit.
+    let exhausted: std.sync.Mutex<str> = std.sync.Mutex.new("")
+
+    fn generate(request: Request) -> Generation fails { shared.Problem } {
+        try {
+            provide { native.Sqlite("${shared.Settings.data_dir()}/agent.db", false) } { answer(request, exhausted)? }
+        } catch {
+            shared.Problem { message, status } => fail shared.Problem { message, status },
+            Trouble { message, .. } => fail shared.problem(message),
+            _ => fail shared.Problem { message: "Database error", status: 500 },
+        }
+    }
+}
+
+/// Picks the model. Summaries move to the main model for good once their own is out of credit.
+priv fn answer(request: Request, exhausted: std.sync.Mutex<str>) -> Generation needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem, Trouble } {
+    let s = slots()?
+    let own = match request.kind { "utility" => s.utility.clone(), "compaction" => s.compaction.clone(), _ => s.main.clone() }
+    let picked = if request.choice.is_some() { request.choice.clone() } else if own.is_some() { own } else { s.main.clone() }
+    let .Some(selected) = picked else { fail shared.problem("Configure a main model first") }
+    let .Some(main) = s.main.clone() else { return send(request, selected)? }
+    if request.kind != "compaction" || s.compaction.is_none() { return send(request, selected)? }
+    let pair = "${selected.provider} ${selected.model} ${main.provider} ${main.model}"
+    let is_exhausted = exhausted.with { held => held == pair }
+    if is_exhausted { return send(request, main)? }
+    send(request, selected) catch {
+        Trouble { kind: .OutOfQuota, .. } => {
+            exhausted.with { held => held = pair.clone() }
+            send(request, main)?
+        },
+        _ => ?,
+    }
+}
+
+/// Asks one model. When it writes broken tool arguments, it is told so and asked again, up to twice.
+priv fn send(request: Request, slot: storage.sessions.Slot) -> Generation needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem, Trouble } {
+    let provider: Option<storage.models.Provider> = .None
+    for p in storage.models.providers()? { if p.id == slot.provider { provider = .Some(p.clone()) } }
+    let .Some(p) = provider else { fail shared.problem("Invalid language model provider") }
+    if p.api == "decision" { fail shared.problem("Invalid language model provider") }
+    let c = credentials(p)?
+    let current = request.clone()
+    for attempt in 0..3 {
+        let g = call(p.api, c, slot, current) catch {
+            Trouble { message, kind: .BadArguments { tool, detail } } => {
+                if attempt == 2 { fail Trouble { message, kind: .BadArguments { tool, detail } } }
+                current.prompt.push(.User { text: "Your previous tool call for \"$tool\" had invalid JSON arguments: $detail. Retry with valid JSON.", images: [] })
+                continue
+            },
+            _ => ?,
+        }
+        storage.models.record_usage(storage.models.Usage { now: shared.now(), kind: request.kind.clone(), provider: slot.provider.clone(), model: slot.model.clone(), input: g.input_tokens, cached: g.cached_tokens, output: g.output_tokens })?
+        shared.Changes.publish("usage")
+        return g
+    }
+    fail other("Unknown error")
+}
+
+/// One request, tried again while the provider says it gets too many.
+priv fn call(api: str, c: Credentials, slot: storage.sessions.Slot, request: Request) -> Generation needs { native.Http, std.tasks.Tasks } fails { Trouble } {
+    let effort = if slot.reasoning == "off" { "none" } else { slot.reasoning.clone() }
+    let is_responses = api == "responses"
+    let url = "${c.url}/${if is_responses { "responses" } else { "chat/completions" }}"
+    let headers = authorization(c)
+    headers.push(("content-type", "application/json"))
+    headers.push(("accept", "application/json"))
+    if api == "opencode-go" && request.cache_key is .Some(key) { headers.push(("x-opencode-session", key.clone())) }
+    let body = if is_responses { response_body(slot.model, effort, request) } else { chat_body(slot.model, effort, request) }
+    let retries: i64 = 0
+    loop {
+        let r = native.Http.send(native.HttpRequest { method: "POST", url: url.clone(), headers: headers.clone(), body: shared.bytes(body) }) catch {
+            _ => fail other("TransportError: A network error occurred. (POST $url)\n\nCheck your network connection and verify that the requested URL is accessible."),
+        }
+        if r.status >= 200 && r.status <= 299 {
+            let text = r.text()
+            return if is_responses { response_reply(text)? } else { chat_reply(text)? }
+        }
+        let t = status_trouble(url, r, is_responses)
+        let .RateLimited { wait } = t.kind else { fail t }
+        if retries == RETRIES { fail t }
+        let seconds = match wait { .Some(asked) => std.num.min(asked, 300i64), .None => std.num.min(1i64 << retries, 60i64) }
+        std.tasks.sleep(std.time.seconds(seconds)) catch { _ => fail other("Cancelled") }
+        retries += 1
+    }
+}

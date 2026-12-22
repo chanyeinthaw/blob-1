@@ -185,7 +185,7 @@ const left = await Effect.runPromise(
 )
 const dir = join(data, 'memory-' + seed)
 mkdirSync(dir, { recursive: true })
-const right = runBlood(dir, planned.map(c => ({ fn: 'mem.' + c.fn, args: c.args })))
+const right = await runBlood(dir, planned.map(c => ({ fn: 'mem.' + c.fn, args: c.args })))
 const failures = planned.flatMap((c, i) => {
   const [a, b] = [dropHalfEmoji(show(left[i])), show(right[i])]
   if (a === b) return []

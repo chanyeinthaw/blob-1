@@ -1,0 +1,172 @@
+/// The Chat Completions API, which most providers speak.
+namespace llm
+
+@derive(std.Json)
+priv struct Named { priv name: str, priv arguments: str }
+
+@derive(std.Json)
+priv struct ChatCall {
+    priv id: str
+    @std.Json(rename: "type") priv kind: str = "function"
+    @std.Json(rename: "function") priv target: Named
+    @std.Json(omit_empty: true) priv extra_content: Option<std.json.Value>
+}
+
+@derive(std.Json)
+priv struct ChatMessage {
+    priv role: str
+    /// JSON: text, a list of parts, or null.
+    @std.Json(raw: true) priv content: str
+    @std.Json(omit_empty: true) priv reasoning: Option<str> = .None
+    @std.Json(omit_empty: true) priv reasoning_content: Option<str> = .None
+    @std.Json(omit_empty: true) priv tool_calls: Vec<ChatCall> = []
+    @std.Json(omit_empty: true) priv tool_call_id: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct ChatFunction { priv name: str, priv description: str, @std.Json(raw: true) priv parameters: str, priv strict: bool }
+
+@derive(std.Json)
+priv struct ChatTool { @std.Json(rename: "type") priv kind: str, @std.Json(rename: "function") priv target: ChatFunction }
+
+@derive(std.Json)
+priv struct ChatBody {
+    priv reasoning_effort: str
+    priv model: str
+    priv messages: Vec<ChatMessage>
+    @std.Json(omit_empty: true) priv tools: Vec<ChatTool>
+    @std.Json(omit_empty: true) priv tool_choice: Option<str>
+}
+
+@derive(std.Json)
+priv struct ImageUrl { priv url: str, priv detail: str }
+
+@derive(std.Json)
+@std.Json(tag: "type")
+priv enum ChatContent {
+    @std.Json(rename: "text") Text { text: str },
+    @std.Json(rename: "image_url") Image { image_url: ImageUrl },
+}
+
+/// Newer OpenAI models take their instructions from a `developer` instead of a `system`.
+priv fn chat_system_role(model: str) -> str {
+    let bytes: [u8] = model
+    let numbered = bytes.len() > 1 && bytes[0] == 'o' && bytes[1] >= '0' && bytes[1] <= '9'
+    if numbered || model.starts_with("gpt-5") || model.starts_with("codex-") || model.starts_with("computer-use") { "developer" } else { "system" }
+}
+
+priv fn data_url(image: storage.sessions.Image) -> str {
+    "data:${image.mime};base64,${std.enc.base64_str(image.data, .Standard)}"
+}
+
+priv fn chat_user(text: str, images: Vec<storage.sessions.Image>) -> str {
+    if images.is_empty() { return std.json.encode(text) }
+    let content: Vec<ChatContent> = [.Text { text: text.clone() }]
+    for i in images { content.push(.Image { image_url: ImageUrl { url: data_url(i), detail: "auto" } }) }
+    std.json.encode(content)
+}
+
+/// The reply as one message, so reasoning stays with its tool calls. Reasoning alone is left out.
+priv fn chat_assistant(parts: Vec<Part>) -> Option<ChatMessage> {
+    let text: Option<str> = .None
+    let reasoning = ""
+    let name: Option<str> = .None
+    let calls: Vec<ChatCall> = []
+    for p in parts {
+        match p {
+            .Text { text: more, .. } => text = .Some("${text ?? ""}$more"),
+            .Reasoning { text: more, field, .. } => {
+                if name.is_none() { name = field.clone() }
+                reasoning.push(more)
+            },
+            .Call { call } => {
+                let extra = match call.extra { .Some(json) => std.json.Value.parse(json) catch { _ => std.json.Value.Null }, .None => std.json.Value.Null }
+                calls.push(ChatCall {
+                    id: call.id.clone(),
+                    target: Named { name: call.name.clone(), arguments: compact(call.arguments) },
+                    extra_content: if extra.is_null() { Option<std.json.Value>.None } else { .Some(extra) },
+                })
+            },
+        }
+    }
+    if text.is_none() && calls.is_empty() { return .None }
+    let plain_field = name == .Some("reasoning")
+    let shown: Option<str> = if reasoning.is_empty() { .None } else { .Some(reasoning) }
+    .Some(ChatMessage {
+        role: "assistant",
+        content: match text { .Some(t) => std.json.encode(t), .None => "null" },
+        reasoning: if plain_field { shown.clone() } else { Option<str>.None },
+        reasoning_content: if plain_field { Option<str>.None } else { shown.clone() },
+        tool_calls: calls,
+    })
+}
+
+/// JSON without the white space a model put in it.
+priv fn compact(json: str) -> str {
+    let v = std.json.Value.parse(json) catch { _ => return json.clone() }
+    v.encode()
+}
+
+priv fn chat_body(model: str, effort: str, request: Request) -> str {
+    let messages: Vec<ChatMessage> = []
+    for m in request.prompt {
+        match m {
+            .System { text } => messages.push(ChatMessage { role: chat_system_role(model), content: std.json.encode(text) }),
+            .User { text, images } => messages.push(ChatMessage { role: "user", content: chat_user(text, images) }),
+            .Assistant { parts } => if chat_assistant(parts) is .Some(reply) { messages.push(reply) },
+            .ToolResult { id, text } => messages.push(ChatMessage { role: "tool", content: std.json.encode(text), tool_call_id: .Some(id.clone()) }),
+        }
+    }
+    let tools: Vec<ChatTool> = []
+    for t in request.tools {
+        tools.push(ChatTool { kind: "function", target: ChatFunction { name: t.name.clone(), description: t.description.clone(), parameters: t.parameters.clone(), strict: false } })
+    }
+    std.json.encode(ChatBody { reasoning_effort: effort.clone(), model: model.clone(), messages, tool_choice: if tools.is_empty() { Option<str>.None } else { .Some("auto") }, tools })
+}
+
+@derive(std.Json)
+priv struct ReplyFunction { priv name: Option<str>, priv arguments: Option<str> }
+@derive(std.Json)
+priv struct ReplyCall { priv id: Option<str>, @std.Json(rename: "function") priv target: Option<ReplyFunction>, priv extra_content: Option<std.json.Value> }
+@derive(std.Json)
+priv struct ReplyMessage { priv content: Option<str>, priv reasoning: Option<str>, priv reasoning_content: Option<str>, priv tool_calls: Option<Vec<ReplyCall>> }
+@derive(std.Json)
+priv struct ReplyChoice { priv message: Option<ReplyMessage> }
+@derive(std.Json)
+priv struct CachedTokens { priv cached_tokens: Option<i64> }
+@derive(std.Json)
+priv struct ChatUsage { priv prompt_tokens: i64, priv completion_tokens: i64, priv prompt_tokens_details: Option<CachedTokens> }
+@derive(std.Json)
+priv struct ChatReply { priv id: str, priv model: str, priv choices: Vec<ReplyChoice>, priv usage: Option<ChatUsage> }
+
+priv fn chat_reply(body: str) -> Generation fails { Trouble } {
+    let r = std.json.decode<ChatReply>(body) catch { _ => fail bad_reply(body) }
+    let parts: Vec<Part> = []
+    if r.choices.len() > 0 && r.choices[0].message is .Some(m) {
+        let plain = m.reasoning.is_some()
+        let reasoning = (if plain { m.reasoning.clone() } else { m.reasoning_content.clone() }) ?? ""
+        if !reasoning.is_empty() {
+            parts.push(.Reasoning { text: reasoning, item_id: .None, encrypted: .None, field: .Some(if plain { "reasoning" } else { "reasoning_content" }) })
+        }
+        let content = m.content.clone() ?? ""
+        if !content.is_empty() { parts.push(.Text { text: content, item_id: .None }) }
+        let calls = m.tool_calls.clone() ?? []
+        for i in 0..calls.len() {
+            let c = calls[i]
+            let target = c.target.clone() ?? ReplyFunction { name: .None, arguments: .None }
+            let name = target.name.clone() ?? "unknown_tool"
+            let arguments = target.arguments.clone() ?? "{}"
+            check_arguments(name, arguments)?
+            parts.push(.Call { call: ToolCall {
+                id: c.id.clone() ?? "${r.id}_tool_$i",
+                name,
+                arguments,
+                extra: match c.extra_content { .Some(v) => if v.is_null() { Option<str>.None } else { .Some(v.encode()) }, .None => Option<str>.None },
+            } })
+        }
+    }
+    match r.usage {
+        .Some(u) => Generation { parts, input_tokens: u.prompt_tokens, cached_tokens: match u.prompt_tokens_details { .Some(d) => d.cached_tokens ?? 0, .None => 0 }, output_tokens: u.completion_tokens },
+        .None => Generation { parts },
+    }
+}

@@ -1,0 +1,85 @@
+/// Model requests and settings.
+namespace verify_app
+
+@derive(std.Json)
+priv struct ImageIn { priv mime: str, priv hex: str }
+
+/// Any kind of `llm.Part`, told apart by which fields it has.
+@derive(std.Json)
+priv struct PartIO {
+    priv kind: str
+    priv text: Option<str>
+    priv id: Option<str>
+    priv name: Option<str>
+    priv arguments: Option<str>
+    priv item_id: Option<str>
+    priv encrypted: Option<str>
+    priv field: Option<str>
+    priv extra: Option<str>
+}
+
+@derive(std.Json)
+priv struct MessageIn { priv role: str, priv text: Option<str>, priv images: Option<Vec<ImageIn>>, priv parts: Option<Vec<PartIO>>, priv id: Option<str> }
+
+@derive(std.Json)
+priv struct ToolIn { priv name: str, priv description: str, priv parameters: std.json.Value }
+
+@derive(std.Json)
+priv struct Generated { priv text: str, priv parts: Vec<PartIO>, priv input: i64, priv cached: i64, priv output: i64 }
+
+priv fn part_in(p: PartIO) -> llm.Part {
+    match p.kind {
+        "text" => .Text { text: p.text.clone() ?? "", item_id: p.item_id.clone() },
+        "reasoning" => .Reasoning { text: p.text.clone() ?? "", item_id: p.item_id.clone(), encrypted: p.encrypted.clone(), field: p.field.clone() },
+        _ => .Call { call: llm.ToolCall { id: p.id.clone() ?? "", name: p.name.clone() ?? "", arguments: p.arguments.clone() ?? "", item_id: p.item_id.clone(), extra: p.extra.clone() } },
+    }
+}
+
+priv fn part_out(p: llm.Part) -> PartIO {
+    match p {
+        .Text { text, item_id } => PartIO { kind: "text", text: .Some(text.clone()), id: .None, name: .None, arguments: .None, item_id: item_id.clone(), encrypted: .None, field: .None, extra: .None },
+        .Reasoning { text, item_id, encrypted, field } => PartIO { kind: "reasoning", text: .Some(text.clone()), id: .None, name: .None, arguments: .None, item_id: item_id.clone(), encrypted: encrypted.clone(), field: field.clone(), extra: .None },
+        .Call { call } => PartIO { kind: "call", text: .None, id: .Some(call.id.clone()), name: .Some(call.name.clone()), arguments: .Some(call.arguments.clone()), item_id: call.item_id.clone(), encrypted: .None, field: .None, extra: call.extra.clone() },
+    }
+}
+
+priv fn prompt_in(items: Vec<MessageIn>) -> Vec<llm.Message> fails { shared.Problem } {
+    let out: Vec<llm.Message> = []
+    for m in items {
+        match m.role {
+            "system" => out.push(.System { text: m.text.clone() ?? "" }),
+            "user" => {
+                let images: Vec<storage.sessions.Image> = []
+                for i in m.images.clone() ?? [] { images.push(storage.sessions.Image { mime: i.mime.clone(), data: std.enc.hex_decode_vec(i.hex) catch { _ => fail shared.problem("Bad image") } }) }
+                out.push(.User { text: m.text.clone() ?? "", images })
+            },
+            "assistant" => {
+                let parts: Vec<llm.Part> = []
+                for p in m.parts.clone() ?? [] { parts.push(part_in(p)) }
+                out.push(.Assistant { parts })
+            },
+            _ => out.push(.ToolResult { id: m.id.clone() ?? "", text: m.text.clone() ?? "" }),
+        }
+    }
+    out
+}
+
+priv fn call_llm(name: str, a: Args) -> str needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    match name {
+        "generate" => {
+            let tools: Vec<llm.Tool> = []
+            for t in a.decode<Vec<ToolIn>>(2)? { tools.push(llm.Tool { name: t.name.clone(), description: t.description.clone(), parameters: t.parameters.encode() }) }
+            let g = llm.Language.generate(llm.Request { kind: a.text(0)?, prompt: prompt_in(a.decode<Vec<MessageIn>>(1)?)?, tools, choice: a.opt_decode<storage.sessions.Slot>(3)?, cache_key: a.opt_text(4)? })?
+            std.json.encode(Generated { text: g.text(), parts: [part_out(p) for p in g.parts], input: g.input_tokens, cached: g.cached_tokens, output: g.output_tokens })
+        },
+        "decide" => std.json.encode(llm.decide(llm.Question { state: a.text(0)?, instructions: a.text(1)?, criteria: a.decode<Vec<llm.Criterion>>(2)? })?),
+        "models" => std.json.encode(llm.models()?),
+        "refresh" => std.json.encode(llm.refresh(a.opt_text(0)?)?),
+        "addProvider" => { llm.add_provider(a.text(0)?, a.text(1)?, a.text(2)?, a.opt_text(3)?, a.texts(4)?)?; "null" },
+        "setApi" => { llm.set_api(a.text(0)?, a.text(1)?)?; "null" },
+        "setKey" => { llm.set_key(a.text(0)?, a.text(1)?)?; "null" },
+        "removeProvider" => { llm.remove_provider(a.text(0)?)?; "null" },
+        "setSlot" => { llm.set_slot(a.text(0)?, a.opt_text(1)?, a.opt_text(2)?, a.opt_text(3)?)?; "null" },
+        _ => fail shared.problem("Unknown function $name"),
+    }
+}
