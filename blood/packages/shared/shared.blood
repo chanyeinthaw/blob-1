@@ -78,6 +78,17 @@ pub fn bad_arguments(e: std.json.Bad) -> Problem {
     problem("Invalid arguments: expected $wanted$field")
 }
 
+/// Encodes text for one part of a URL, as JavaScript's `encodeURIComponent` does.
+pub fn percent_encode(s: str) -> str {
+    let raw: [u8] = s
+    let out = ""
+    for b in raw {
+        let is_plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || "-_.!~*'()".contains(std.text.from_utf8_lossy([b]))
+        if is_plain { out.push(std.text.from_utf8_lossy([b])) } else { out.push("%${std.text.upper(std.enc.hex_str([b]))}") }
+    }
+    out
+}
+
 /// Escapes text for the XML-style tags in prompts.
 pub fn escape(s: str) -> str {
     s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

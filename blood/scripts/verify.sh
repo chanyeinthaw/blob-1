@@ -23,6 +23,7 @@ many parallel verify/engine.ts --parallel=1
 many llm verify/llm.ts
 many automation verify/automation.ts
 many environment verify/environment.ts
+many skills verify/skills.ts
 wait $upgrade || status=1
 wait $vault || status=1
 exit $status

@@ -1,0 +1,282 @@
+/// Installed skills live in the database and are copied to `DATA/skills`. Folders the owner keeps in
+/// their own skills directory show up as `detected`.
+namespace skills
+
+@derive(std.Json, Eq)
+pub struct Skill {
+    pub name: str
+    pub folder: str
+    pub description: str
+    /// `managed` or `detected`.
+    pub source: str
+    /// Who sees it: `both`, `chat`, `task` or `off`.
+    pub mode: str
+    /// Its `SKILL.md`.
+    pub location: str
+}
+
+@derive(std.Json)
+pub struct Detail {
+    pub name: str
+    pub folder: str
+    pub description: str
+    pub source: str
+    pub mode: str
+    pub location: str
+    pub content: str
+    pub files: Vec<str>
+}
+
+@derive(std.Json)
+pub struct Found {
+    pub name: str
+    pub description: str
+    pub folder: str
+    pub files: i64
+    pub bytes: i64
+    /// Where a skill with this name already is.
+    pub conflict: Option<str>
+}
+
+@derive(std.Json)
+pub struct Preview { pub repo: str, pub commit: str, pub path: str, pub skills: Vec<Found> }
+
+priv struct Meta { priv name: str, priv description: str }
+
+/// Removes one quote from each end.
+priv fn unquote(value: str) -> str {
+    let v = value.clone()
+    if v.starts_with("'") || v.starts_with("\"") { v = v[1..].clone() }
+    if v.ends_with("'") || v.ends_with("\"") { v = v[0..v.len() - 1].clone() }
+    v
+}
+
+/// The name and description at the top of a `SKILL.md`.
+priv fn read_meta(content: Vec<u8>) -> Option<Meta> {
+    let text = shared.text(content).replace("\r\n", "\n")
+    if !text.starts_with("---\n") { return .None }
+    // The closing line may directly follow the opening one.
+    let end = "$text\n".find_from("\n---\n", 4) catch { _ => return .None }
+    let name = ""
+    let description = ""
+    let has_name = false
+    let has_description = false
+    for line in text[4..end].clone().split("\n") {
+        if !has_name && line.starts_with("name:") {
+            has_name = true
+            name = unquote(line[5..].trim())
+        }
+        if !has_description && line.starts_with("description:") {
+            has_description = true
+            description = unquote(line[12..].trim())
+        }
+    }
+    if name.is_empty() || description.is_empty() || name.starts_with(".") || name.contains("/") { return .None }
+    .Some(Meta { name, description })
+}
+
+priv fn find_content(files: Vec<storage.skills.Asset>) -> Option<Vec<u8>> {
+    for f in files { if f.path == "SKILL.md" { return .Some(f.content.clone()) } }
+    .None
+}
+
+priv fn failed(what: str, e: std.sys.IoError) -> shared.Problem { shared.problem("$what: ${shared.io_reason(e)}") }
+
+priv fn managed_folder() -> str needs { shared.Settings } { "${shared.Settings.data_dir()}/skills" }
+
+/// Every file below a folder. A link could lead outside it, so links are refused.
+priv fn read_folder(dir: str, prefix: str, mut out: Vec<storage.skills.Asset>) needs { std.sys.Fs } fails { shared.Problem } {
+    let entries = std.sys.Fs.list(dir) catch { e => fail failed("Cannot read $dir", e) }
+    for e in entries {
+        let path = "$dir/${e.name}"
+        let stat = std.sys.Fs.lstat(path) catch { x => fail failed("Cannot read $path", x) }
+        match stat.kind {
+            .Symlink => fail shared.problem("Symlink inside skill"),
+            .Dir => read_folder(path, "$prefix${e.name}/", mut out)?,
+            .File => {
+                let content = std.sys.Fs.read(path) catch { x => fail failed("Cannot read $path", x) }
+                out.push(storage.skills.Asset { path: "$prefix${e.name}", mode: (stat.mode & 511).to_i64(), content })
+            },
+            _ => (),
+        }
+    }
+}
+
+priv fn write_file(path: str, a: storage.skills.Asset) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, a.mode.to_u32())?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, a.content)?
+}
+
+priv fn remove_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove_tree(path)? }
+}
+
+/// Puts a skill's files in place all at once, so nobody reads half of them.
+priv fn install(name: str, files: Vec<storage.skills.Asset>) needs { shared.Settings, std.sys.Fs, std.sys.Random } fails { shared.Problem } {
+    if !is_safe_path(name) || name.contains("/") { fail shared.problem("Invalid skill name") }
+    for f in files { if !is_safe_path(f.path) { fail shared.problem("Invalid skill path") } }
+    let home = managed_folder()
+    let staging = "$home/.${std.enc.hex_str(shared.random(8)?)}"
+    place(files, staging, "$home/$name") catch {
+        e => {
+            remove_folder(staging) catch { _ => () }
+            fail failed("Cannot install $name", e)
+        },
+    }
+}
+
+priv fn place(files: Vec<storage.skills.Asset>, staging: str, target: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(staging)?
+    for f in files { write_file("$staging/${f.path}", f)? }
+    remove_folder(target)?
+    std.sys.Fs.rename(staging, target)?
+}
+
+/// Identifies a version of a skill.
+priv fn hash_of(files: Vec<storage.skills.Asset>) -> str {
+    let all: Vec<u8> = []
+    for f in files {
+        all.push_bytes(std.bytes.of_str("${f.path}\0${f.mode}\0"))
+        all.push_bytes(f.content)
+    }
+    std.enc.hex_str(shared.sha(all))
+}
+
+/// Saves a skill under the name its `SKILL.md` gives, replacing one with that name. Returns the name.
+priv fn put(files: Vec<storage.skills.Asset>) -> str needs { sql.Db, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let content = find_content(files) ?? []
+    let .Some(m) = read_meta(content) else { fail shared.problem("Invalid SKILL.md") }
+    let hash = hash_of(files)
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            storage.skills.save(m.name, m.description, hash)?
+            for f in files { storage.skills.file(m.name, f)? }
+        }
+    }?
+    install(m.name, files)?
+    m.name.clone()
+}
+
+/// Copies saved skills to disk and removes built-in ones that no longer exist.
+pub fn restore() needs { sql.Db, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let home = managed_folder()
+    std.sys.Fs.make_dir_all(home) catch { e => fail failed("Cannot create $home", e) }
+    for r in [
+        ("canvas-ui", "Launch extension Mini Apps and send interactive windows", true),
+        ("workspace-ui", "Send interactive OpenUI cards", true),
+        ("worker-dev", "Develop, register, supervise, and debug Blob-1 workers over /ws/worker", false),
+    ] {
+        let (name, description, has_mode) = r
+        if !storage.skills.remove_retired(name, description)? { continue }
+        if has_mode { storage.skills.clear_mode(name)? }
+        remove_folder("$home/$name") catch { e => fail failed("Cannot remove $name", e) }
+    }
+    for name in storage.skills.managed()? { install(name, storage.skills.files(name)?)? }
+}
+
+/// Installs a skill that comes with the server.
+pub fn seed(skill: str, protocol: str) needs { sql.Db, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let _ = put([
+        storage.skills.Asset { path: "SKILL.md", mode: 420, content: shared.bytes(skill) },
+        storage.skills.Asset { path: "references/protocol.md", mode: 420, content: shared.bytes(protocol) },
+    ])?
+}
+
+/// Saved skills first, then detected ones by folder name. A saved skill hides a detected one with its name.
+pub fn list() -> Vec<Skill> needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let modes: Map<str, str> = Map.new()
+    for m in storage.skills.modes()? { modes.insert(m.name.clone(), m.mode.clone()) }
+    let out: Vec<Skill> = []
+    let names: Set<str> = Set.new()
+    let home = managed_folder()
+    for s in storage.skills.list()? {
+        let _ = names.insert(s.name.clone())
+        out.push(Skill { name: s.name.clone(), folder: s.name.clone(), description: s.description.clone(), source: "managed", mode: modes.get_cloned(s.name) ?? "both", location: "$home/${s.name}/SKILL.md" })
+    }
+    let dir = shared.Settings.skills_dir()
+    if !(std.sys.Fs.exists(dir) ?? false) { return out }
+    let entries = std.sys.Fs.list(dir) catch { e => fail failed("Cannot read $dir", e) }
+    let folders: Vec<str> = [e.name.clone() for e in entries if !e.name.starts_with(".")]
+    folders.sort()
+    for folder in folders {
+        let location = "$dir/$folder/SKILL.md"
+        if !(std.sys.Fs.exists(location) ?? false) { continue }
+        let content = std.sys.Fs.read(location) catch { e => fail failed("Cannot read $location", e) }
+        let .Some(m) = read_meta(content) else { continue }
+        if !names.insert(m.name.clone()) { continue }
+        out.push(Skill { name: m.name.clone(), folder: folder.clone(), description: m.description.clone(), source: "detected", mode: modes.get_cloned(m.name) ?? "both", location })
+    }
+    out
+}
+
+priv fn find(name: str) -> Option<Skill> needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    for s in list()? { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+pub fn read(name: str) -> Detail needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let .Some(s) = find(name)? else { fail shared.problem("Unknown skill") }
+    let files: Vec<storage.skills.Asset> = []
+    if s.source == "managed" { files = storage.skills.files(name)? } else { read_folder(std.path.parent(s.location) ?? "/", "", mut files)? }
+    let .Some(content) = find_content(files) else { fail shared.problem("Missing SKILL.md") }
+    Detail { name: s.name.clone(), folder: s.folder.clone(), description: s.description.clone(), source: s.source.clone(), mode: s.mode.clone(), location: s.location.clone(), content: shared.text(content), files: [f.path.clone() for f in files] }
+}
+
+/// Saves a folder as a skill. A relative path starts in the workspace.
+pub fn save_folder(folder: str) -> str needs { sql.Db, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let files: Vec<storage.skills.Asset> = []
+    read_folder(shared.resolve(shared.Settings.workspace(), folder), "", mut files)?
+    put(files)?
+}
+
+/// Saves a detected skill, by its name or its folder's.
+pub fn adopt(name: str) -> str needs { sql.Db, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    for s in list()? {
+        if s.source == "detected" && (s.name == name || s.folder == name) { return save_folder(std.path.parent(s.location) ?? "/")? }
+    }
+    fail shared.problem("Unknown detected skill")
+}
+
+/// Deletes a skill, also from the owner's own folder.
+pub fn remove(name: str) needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let .Some(s) = find(name)? else { fail shared.problem("Unknown skill") }
+    let folder = std.path.parent(s.location) ?? "/"
+    std.sys.Fs.remove_tree(folder) catch { e => fail failed("Cannot remove $folder", e) }
+    storage.skills.remove(name)?
+    storage.skills.clear_mode(name)?
+}
+
+pub fn set_mode(name: str, mode: str) needs { sql.Db } fails { sql.Error } {
+    if mode == "both" { storage.skills.clear_mode(name)? } else { storage.skills.set_mode(name, mode)? }
+}
+
+/// What a GitHub address offers.
+pub fn preview(url: str, path: str) -> Preview needs { sql.Db, native.Http, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let source = resolve_github(url, path)?
+    let current = list()?
+    let out: Vec<Found> = []
+    for f in download(source.repo, source.commit, source.path)? {
+        let .Some(m) = read_meta(find_content(f.files) ?? []) else { continue }
+        let conflict: Option<str> = .None
+        for s in current { if s.name == m.name { conflict = .Some(s.source.clone()) } }
+        let bytes: u64 = 0
+        for x in f.files { bytes += x.content.len() }
+        out.push(Found { name: m.name.clone(), description: m.description.clone(), folder: f.name.clone(), files: f.files.len().to_i64(), bytes: bytes.to_i64(), conflict })
+    }
+    Preview { repo: source.repo.clone(), commit: source.commit.clone(), path: source.path.clone(), skills: out }
+}
+
+/// Saves the chosen folders of a commit and returns their skills' names.
+pub fn import_github(repo: str, commit: str, folders: Vec<str>) -> Vec<str> needs { sql.Db, native.Http, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let found = download(repo, commit, "")?
+    let out: Vec<str> = []
+    for name in folders {
+        let files: Option<Vec<storage.skills.Asset>> = .None
+        for f in found { if f.name == name { files = .Some(f.files.clone()) } }
+        let .Some(chosen) = files else { fail shared.problem("Unknown skill folder") }
+        out.push(put(chosen)?)
+    }
+    out
+}

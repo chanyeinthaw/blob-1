@@ -12,6 +12,7 @@ Package {
         Dep { name: "native", caps: [.Clock], allow_ffi: true }
         Dep { name: "secrets", caps: [.Clock, .Env, .Fs, .Random], allow_ffi: true }
         Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
+        Dep { name: "skills", caps: [.Clock, .Fs, .Random], allow_ffi: true }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "storage", caps: [.Clock, .Fs, .Random], allow_ffi: true }
     ]

@@ -2,6 +2,7 @@
 /// JSON object per line, and each answers with one line: `{"ok":…}` or `{"error":…,"status":…}`.
 /// `memory` runs one summary at a time, so the order is fixed, or sixteen when the third argument is `parallel`.
 /// `llm` calls the providers in the database instead of the fake model.
+/// `skills` sends every HTTPS request to the address in the third argument.
 /// `init` only creates or upgrades the database. `vault` and `env` take the server's workspace as a third argument.
 namespace verify_app
 
@@ -50,13 +51,16 @@ priv fn serve_memory(path: str, workers: u64) needs { sql.Db, native.Assets, nat
 
 priv fn run(command: str, path: str, option: str) needs { std.sys.Host, std.tasks.Tasks, native.Ffi } fails { sql.Error, native.Failure } {
     let folder = if command == "vault" || command == "env" { option.clone() } else { std.path.parent(path) ?? "." }
-    provide { SetTime.Live, EchoActions, native.Process.Live, environment.Environment.Local("/server", "/tmp"), memory.Memory.Live, Seen.Log, shared.Log.Stderr, shared.Changes.None, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, secrets.Keyring.Memory, shared.Settings.Fixed(folder, folder, folder, .Some("https://blob.test")) } {
+    let workspace = if command == "skills" { "$folder/workspace" } else { folder.clone() }
+    let own = if command == "skills" { "$folder/own" } else { folder.clone() }
+    provide { SetTime.Live, EchoActions, native.Process.Live, environment.Environment.Local("/server", "/tmp"), memory.Memory.Live, Seen.Log, shared.Log.Stderr, shared.Changes.None, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, secrets.Keyring.Memory, shared.Settings.Fixed(folder, workspace, own, .Some("https://blob.test")) } {
         provide { native.Sqlite(path, false), TestClock } {
             storage.database.init()?
             match command {
                 "init" => (),
                 "llm" => provide { llm.Language.Live } { serve() },
                 "memory" => provide { FakeLanguage(option == "parallel") } { serve_memory(path, if option == "parallel" { 16 } else { 1 }) },
+                "skills" => provide { FakeLanguage(false), Reroute(option) } { serve() },
                 _ => provide { FakeLanguage(false) } { serve() },
             }
         }

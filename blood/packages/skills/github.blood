@@ -1,0 +1,157 @@
+/// Downloading skills from GitHub.
+namespace skills
+
+@derive(std.Json)
+pub struct Source { pub repo: str, pub commit: str, pub path: str }
+
+/// The files of one skill folder.
+priv struct Folder { priv name: str, priv files: Vec<storage.skills.Asset> }
+
+@derive(std.Json)
+priv struct Commit { priv sha: str }
+
+/// Letters, digits, `_`, `.` and `-` around one slash.
+priv fn is_repo(name: str) -> bool {
+    let parts = name.split("/")
+    if parts.len() != 2 { return false }
+    for p in parts {
+        let bytes: [u8] = p
+        if bytes.len() == 0 { return false }
+        for b in bytes {
+            if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-') { return false }
+        }
+    }
+    true
+}
+
+priv fn segments(path: str) -> Vec<str> { [p.clone() for p in path.split("/") if !p.is_empty()] }
+
+priv fn get(url: str, max_bytes: u64) -> native.HttpResponse needs { native.Http } fails { shared.Problem } {
+    let headers: Vec<(str, str)> = [("user-agent", "Blob-1")]
+    native.Http.send(native.HttpRequest { url: url.clone(), headers, timeout_ms: 120000, max_bytes }) catch { e => fail shared.problem("Cannot reach GitHub: ${e.message}") }
+}
+
+priv fn check_status(r: native.HttpResponse) fails { shared.Problem } {
+    if r.status < 200 || r.status > 299 { fail shared.problem("GitHub answered HTTP ${r.status}") }
+}
+
+/// Splits a GitHub address into its repository and what follows `tree` or `blob`.
+priv fn parse_address(url: str) -> (str, Vec<str>) fails { shared.Problem } {
+    let u = std.url.parse(url) catch { _ => fail shared.problem("Invalid GitHub URL") }
+    let parts = segments(u.path)
+    let bad = shared.problem("Invalid GitHub repository")
+    if (u.host != "github.com" && u.host != "www.github.com") || parts.len() < 2 { fail bad }
+    let name = parts[1].strip_suffix(".git") catch { _ => parts[1].clone() }
+    let repo = "${parts[0]}/$name"
+    if !is_repo(repo) { fail bad }
+    if parts.len() > 2 && parts[2] != "tree" && parts[2] != "blob" { fail shared.problem("Use a repo URL or tree/blob URL") }
+    (repo, if parts.len() > 3 { parts.slice(3, parts.len()) } else { [] })
+}
+
+/// Finds the commit and folder an address means. Branch names can hold slashes, so this tries the
+/// longest name first.
+pub fn resolve_github(url: str, folder: str) -> Source needs { native.Http } fails { shared.Problem } {
+    let (repo, rest) = parse_address(url)?
+    let parts: Vec<str> = []
+    let last: u64 = 1
+    if rest.is_empty() {
+        parts = ["HEAD", if folder.is_empty() { "skills" } else { folder.clone() }]
+    } else {
+        for p in rest { parts.push(p.clone()) }
+        for p in segments(folder) { parts.push(p.clone()) }
+        last = parts.len()
+    }
+    let i = last
+    while i > 0 {
+        let name = std.text.join(parts.slice(0, i), "/")
+        let r = get("https://api.github.com/repos/$repo/commits/${shared.percent_encode(name)}", 16777216)?
+        if r.status != 404 && r.status != 422 {
+            check_status(r)?
+            let c = std.json.decode<Commit>(r.text()) catch { _ => fail shared.problem("GitHub sent an unexpected answer") }
+            return Source { repo, commit: c.sha.clone(), path: folder_of(std.text.join(parts.slice(i, parts.len()), "/")) }
+        }
+        i -= 1
+    }
+    fail shared.problem("No accessible branch, tag or commit matches this GitHub URL")
+}
+
+/// Without a trailing `SKILL.md` or outer slashes.
+priv fn folder_of(path: str) -> str {
+    let p = if path == "SKILL.md" { "" } else { path.strip_suffix("/SKILL.md") catch { _ => path.clone() } }
+    std.text.join(segments_kept(p), "/")
+}
+
+/// The parts of a path without empty ones at either end.
+priv fn segments_kept(path: str) -> Vec<str> {
+    let parts = path.split("/")
+    let from: u64 = 0
+    let to = parts.len()
+    while from < to && parts[from].is_empty() { from += 1 }
+    while to > from && parts[to - 1].is_empty() { to -= 1 }
+    parts.slice(from, to)
+}
+
+/// Whether a path stays inside its folder.
+priv fn is_safe_path(path: str) -> bool {
+    for p in path.split("/") { if p.is_empty() || p == "." || p == ".." { return false } }
+    true
+}
+
+priv fn without_root(path: str) -> str {
+    let at = path.find("/") catch { _ => return path.clone() }
+    path[at + 1..].clone()
+}
+
+/// The files of a `.tar.gz` below `prefix`, without the archive's root folder.
+priv fn unpack(data: Vec<u8>, prefix: str) -> Vec<storage.skills.Asset> fails { shared.Problem } {
+    let raw = std.compress.gzip.decompress(data, 536870912) catch { _ => fail shared.problem("Invalid gzip stream") }
+    let r = tar.Reader.with_options(tar.Options.raw())
+    r.push(raw)
+    r.finish()
+    let bad = shared.problem("Invalid archive")
+    let out: Vec<storage.skills.Asset> = []
+    let kept = false
+    let size: u64 = 0
+    loop {
+        match r.next() catch { _ => fail bad } {
+            .Entry { header } => {
+                let path = without_root(header.path)
+                kept = header.kind == .Regular && (prefix.is_empty() || path.starts_with("$prefix/"))
+                if !kept { continue }
+                if !is_safe_path(header.path) { fail shared.problem("Invalid archive path") }
+                size += header.size
+                if size > 33554432 { fail shared.problem("Archive exceeds size limit") }
+                out.push(storage.skills.Asset { path, mode: (header.mode & 511).to_i64(), content: Vec.with_capacity(header.size) })
+            },
+            .Data { at, len } => if kept {
+                let last = out.len() - 1
+                let whole: [u8] = r.buffer()
+                out[last].content.push_bytes(whole[at..at + len])
+            },
+            .EntryEnd => (),
+            .End => return out,
+            .NeedMore => fail bad,
+        }
+    }
+}
+
+/// Every skill in a commit, below `prefix`. A folder with a `SKILL.md` is a skill.
+priv fn download(repo: str, commit: str, prefix: str) -> Vec<Folder> needs { native.Http } fails { shared.Problem } {
+    let hex = std.enc.hex_decode_vec(commit) catch { _ => fail shared.problem("Invalid repository or commit") }
+    if hex.len() != 20 || !is_repo(repo) { fail shared.problem("Invalid repository or commit") }
+    let r = get("https://codeload.github.com/$repo/tar.gz/$commit", 67108864)?
+    check_status(r)?
+    let files = unpack(r.body, prefix)?
+    let out: Vec<Folder> = []
+    for f in files {
+        if f.path != "SKILL.md" && !f.path.ends_with("/SKILL.md") { continue }
+        let root = f.path[0..f.path.len() - 8].clone()
+        let inside: Vec<storage.skills.Asset> = []
+        for g in files {
+            if g.path.starts_with(root) { inside.push(storage.skills.Asset { path: g.path[root.len()..].clone(), mode: g.mode, content: g.content.clone() }) }
+        }
+        out.push(Folder { name: if root.is_empty() { "" } else { root[0..root.len() - 1].clone() }, files: inside })
+    }
+    if out.is_empty() { fail shared.problem("No skills found") }
+    out
+}

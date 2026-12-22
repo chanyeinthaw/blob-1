@@ -267,6 +267,7 @@ priv fn call(name: str, a: Args) -> str needs { sql.Db, native.Assets, native.Cr
         "llm" => call_llm(op, a)?,
         "env" => call_env(op, a)?,
         "auto" => call_auto(op, a)?,
+        "skill" => call_skill_tools(op, a)?,
         "secrets" => call_secrets(op, a)?,
         "automation" => call_automation(op, a)?,
         "extensions" => call_extensions(op, a)?,
