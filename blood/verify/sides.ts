@@ -132,15 +132,16 @@ export const typescript = (dir: string): Side => {
   }
 }
 
-export const bloodSide = (dir: string): Side => {
-  const p = Bun.spawn([blood, 'vault', join(dir, 'agent.db'), dir], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' })
+/** The Blood tool, kept open so that other things can happen between two calls. Names are `group.function`. */
+export const spawnTool = (dir: string, command: string): Side => {
+  const p = Bun.spawn([blood, command, join(dir, 'agent.db'), command === 'vault' ? dir : ''], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' })
   const reader = p.stdout.getReader()
   const decoder = new TextDecoder()
   let text = ''
   return {
     name: 'blood',
     call: async (fn, ...args) => {
-      p.stdin.write(JSON.stringify({ fn: 'vault.' + fn, args }) + '\n')
+      p.stdin.write(JSON.stringify({ fn, args }) + '\n')
       await p.stdin.flush()
       while (!text.includes('\n')) {
         const { value, done } = await reader.read()
@@ -156,4 +157,9 @@ export const bloodSide = (dir: string): Side => {
       await p.exited
     },
   }
+}
+
+export const bloodSide = (dir: string): Side => {
+  const tool = spawnTool(dir, 'vault')
+  return { ...tool, call: (fn, ...args) => tool.call('vault.' + fn, ...args) }
 }

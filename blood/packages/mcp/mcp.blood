@@ -1,0 +1,284 @@
+/// Keeps every enabled server connected, and runs the agent's MCP tools.
+namespace mcp
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ServerStatus {
+    pub id: str
+    pub transport: str
+    @std.Json(omit_empty: true) pub command: Option<str>
+    @std.Json(omit_empty: true) pub url: Option<str>
+    pub args: Vec<str>
+    pub enabled: bool
+    /// `connected`, `connecting`, `disconnected`, `needs-login` or `error`.
+    pub status: str
+    /// `oauth` or `none`.
+    pub auth: str
+    @std.Json(omit_empty: true) pub tool_count: Option<i64>
+    @std.Json(omit_empty: true) pub error: Option<str>
+}
+
+/// A server to save. Headers and environment are JSON objects of text.
+pub struct NewServer {
+    pub id: str
+    /// `stdio` or `http`.
+    pub transport: str
+    pub command: Option<str> = .None
+    pub args: Vec<str> = []
+    pub env: str = "{}"
+    pub url: Option<str> = .None
+    pub headers: str = "{}"
+    pub is_enabled: bool = true
+}
+
+priv fn text_map(sealed: str) -> Vec<(str, str)> needs { native.Crypto, secrets.Keyring } fails { shared.Problem } {
+    let v = std.json.Value.parse(secrets.open(sealed)?) catch { _ => fail shared.problem("Invalid MCP server settings") }
+    let std.json.Value.Object { keys, values } = v else { fail shared.problem("Invalid MCP server settings") }
+    let out: Vec<(str, str)> = []
+    for i in 0..keys.len() {
+        let .Some(text) = values[i].as_str() else { fail shared.problem("Invalid MCP server settings") }
+        out.push((keys[i].clone(), text))
+    }
+    out
+}
+
+/// One attempt at one protocol version.
+priv fn connect_with(s: storage.mcp.Server, version: str, is_rejected: bool) -> Connection needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem, Fault } {
+    let headers: Vec<(str, str)> = []
+    for h in text_map(s.headers)? {
+        let (name, value) = h
+        headers.push((std.text.ascii_lower_str(name), value.clone()))
+    }
+    if access_token(s.id, is_rejected)? is .Some(token) {
+        headers.retain { h => h.0 != "authorization" }
+        headers.push(("authorization", "Bearer $token"))
+    }
+    let transport: Transport = if s.transport == "stdio" { .Stdio { link: start_server(s)? } } else { .Http { url: s.url.clone() ?? "", headers } }
+    let c = Connection { transport, version: version.clone(), session: "" }
+    greet(mut c) catch {
+        f => {
+            hang_up(c)
+            fail f
+        },
+    }
+    c
+}
+
+/// Runs a local server in the workspace, without the app key.
+priv fn start_server(s: storage.mcp.Server) -> u64 needs { native.Rpc, native.Crypto, secrets.Keyring, shared.Settings } fails { shared.Problem, Fault } {
+    let env: Vec<native.EnvChange> = []
+    for e in text_map(s.env)? {
+        let (name, value) = e
+        env.push(native.EnvChange { name: name.clone(), value: .Some(value.clone()) })
+    }
+    env.push(native.EnvChange { name: "BLOB_1_APP_KEY", value: .None })
+    let args = std.json.decode<Vec<str>>(s.args) catch { _ => fail shared.problem("Invalid MCP server settings") }
+    native.Rpc.open(native.Spawn { program: s.command.clone() ?? "", args, cwd: shared.Settings.workspace(), env }) catch { _ => fail fault("Cannot spawn MCP server") }
+}
+
+/// Connects at the newest version the server also speaks.
+priv fn connect(s: storage.mcp.Server, is_rejected: bool) -> Connection needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } fails { shared.Problem } {
+    let last = fault("")
+    for version in VERSIONS {
+        return connect_with(s, version, is_rejected && version == VERSIONS[0]) catch {
+            Fault { message, kind } => {
+                last = Fault { message, kind }
+                if kind != .Version { break }
+                continue
+            },
+            shared.Problem { message, status } => fail shared.Problem { message, status },
+            _ => fail shared.problem("Database error"),
+        }
+    }
+    fail shared.problem(last.message)
+}
+
+/// Opens connections until `Links` closes. Each worker opens the database at `path` for itself.
+pub fn run(path: str, workers: u64) needs { native.Ffi, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, Links, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..workers {
+            let task: std.tasks.Task<(), std.tasks.NoError> = fork { work(path) }
+            tasks.push_linear(move task)
+        }
+        for t in move tasks { std.tasks.Task.join_ok<()>(move t) }
+    }
+    for entry in Links.all() {
+        let (id, _) = entry
+        if Links.drop(id) is .Some(c) { hang_up(c) }
+    }
+}
+
+priv fn work(path: str) needs { native.Ffi, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, Links, std.sys.Clock, std.sys.Random } {
+    try {
+        provide { native.Sqlite(path, false) } { while Links.next_job() is .Some(job) { attempt(job) } }
+    } catch { _ => shared.Log.error("MCP cannot open its database") }
+}
+
+priv fn attempt(job: Job) needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } {
+    for s in storage.mcp.list() ?? [] {
+        if s.id != job.id { continue }
+        let result: Result<Connection, shared.Problem> = try connect(s, job.is_rejected)
+        match result {
+            .Ok(c) => if !Links.connected(job.id, job.generation, c) { hang_up(c) },
+            .Err(e) => Links.failed(job.id, job.generation, e.message),
+        }
+        shared.Changes.publish("mcp")
+        return
+    }
+    Links.failed(job.id, job.generation, "Unknown MCP server")
+}
+
+/// Drops a server's connection and connects again if it is still enabled. Without an id, does so for all.
+pub fn reconnect(only: Option<str>) needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links } fails { sql.Error } { reconnect_as(only, false)? }
+
+priv fn reconnect_as(only: Option<str>, is_rejected: bool) needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links } fails { sql.Error } {
+    if only is .Some(id) {
+        if Links.drop(id) is .Some(c) { hang_up(c) }
+        shared.Changes.publish("mcp")
+    }
+    for s in storage.mcp.list()? {
+        if s.enabled == 0 || (only is .Some(id) && id != s.id) { continue }
+        if only.is_none() && Links.drop(s.id) is .Some(c) { hang_up(c) }
+        Links.queue(Job { id: s.id.clone(), generation: Links.begin(s.id), is_rejected })
+    }
+}
+
+pub fn list() -> Vec<ServerStatus> needs { sql.Db, Links } fails { sql.Error, shared.Problem } {
+    let out: Vec<ServerStatus> = []
+    for s in storage.mcp.list()? {
+        let now = Links.status(s.id)
+        let said = std.text.ascii_lower_str(now.error.clone() ?? "")
+        let is_oauth = s.transport == "http" && (!(s.credentials.clone() ?? "").is_empty() || said.contains("401") || said.contains("unauthorized"))
+        let status = if s.enabled == 0 { "disconnected" }
+            else if now.connection.is_some() { "connected" }
+            else if now.error.is_none() { "connecting" }
+            else if is_oauth { "needs-login" }
+            else { "error" }
+        out.push(ServerStatus {
+            id: s.id.clone(),
+            transport: s.transport.clone(),
+            command: s.command.clone(),
+            url: s.url.clone(),
+            args: std.json.decode<Vec<str>>(s.args) catch { _ => fail shared.problem("Invalid MCP server settings") },
+            enabled: s.enabled != 0,
+            status,
+            auth: if is_oauth { "oauth" } else { "none" },
+            tool_count: match now.connection { .Some(c) => .Some(c.tools.len().to_i64()), .None => Option<i64>.None },
+            error: now.error.clone(),
+        })
+    }
+    out
+}
+
+priv fn is_web_url(url: str) -> bool {
+    if !url.starts_with("http://") && !url.starts_with("https://") { return false }
+    let u = std.url.parse(url) catch { _ => return false }
+    !u.host.is_empty()
+}
+
+/// Saves a server and connects to it.
+pub fn add(n: NewServer) needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Changes, Links, std.sys.Random } fails { sql.Error, shared.Problem } {
+    if n.id.trim().is_empty() { fail shared.problem("Missing server ID") }
+    if n.transport == "http" && !is_web_url(n.url ?? "") { fail shared.problem("Invalid server URL") }
+    if n.transport == "stdio" && (n.command ?? "").is_empty() { fail shared.problem("Missing server command") }
+    storage.mcp.insert(storage.mcp.Server {
+        id: n.id.clone(),
+        transport: n.transport.clone(),
+        command: n.command.clone(),
+        args: std.json.encode(n.args),
+        env: secrets.seal(n.env)?,
+        url: n.url.clone(),
+        headers: secrets.seal(n.headers)?,
+        enabled: if n.is_enabled { 1 } else { 0 },
+        credentials: .None,
+    })?
+    reconnect(.Some(n.id.clone()))?
+}
+
+pub fn set_enabled(id: str, enabled: bool) needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links } fails { sql.Error } {
+    storage.mcp.set_enabled(if enabled { 1 } else { 0 }, id)?
+    reconnect(.Some(id.clone()))?
+}
+
+pub fn remove(id: str) needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links } fails { sql.Error } {
+    storage.mcp.remove(id)?
+    reconnect(.Some(id.clone()))?
+}
+
+pub fn logout(id: str) needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links } fails { sql.Error } {
+    storage.mcp.clear_token(id)?
+    reconnect(.Some(id.clone()))?
+}
+
+/// Finds tools, `resources` or `prompts` whose JSON holds every word of the query, ten at a time.
+priv fn search(p: std.json.Value) -> str needs { native.Http, native.Rpc, Links } fails { Fault } {
+    let kind = text_field(p, "kind")
+    let only = text_field(p, "server")
+    let words: Vec<str> = []
+    for w in std.text.lower(text_field(p, "query")).replace("\n", " ").replace("\t", " ").split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    let found: Vec<str> = []
+    for entry in Links.all() {
+        let (server, link) = entry
+        if !only.is_empty() && only != server { continue }
+        let c = link.clone()
+        let items = if kind == "resources" {
+            if c.has_resources { list_all(mut c, "resources")? } else { [] }
+        } else if kind == "prompts" {
+            if c.has_prompts { list_all(mut c, "prompts")? } else { [] }
+        } else {
+            c.tools.clone()
+        }
+        for item in items {
+            let json = item.encode()
+            let line = if json == "{}" { "{\"server\":${std.json.encode(server)}}" } else { "{\"server\":${std.json.encode(server)},${json[1..]}" }
+            let plain = std.text.lower(line)
+            let is_match = true
+            for w in words { is_match = is_match && plain.contains(w) }
+            if is_match { found.push(line) }
+        }
+    }
+    let from = std.num.min(std.num.max(field(p, "offset").as_i64() ?? 0, 0i64).to_u64(), found.len())
+    let page = found.slice(from, std.num.min(from + 10, found.len()))
+    if page.is_empty() { "No matching MCP entries." } else { std.text.join(page, "\n") }
+}
+
+priv fn wait_until_renewed(id: str) needs { Links, std.tasks.Tasks } {
+    while Links.is_renewing(id) { std.tasks.sleep(std.time.millis(20)) catch { _ => return } }
+}
+
+/// Connects again with a new token after a server refused the old one. Calls that arrive together share one attempt.
+priv fn renew(id: str) -> Connection needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    if Links.start_renewing(id) {
+        defer Links.stop_renewing(id)
+        reconnect_as(.Some(id.clone()), true)?
+        let timer = std.time.Timer.start()
+        while Links.status(id).is_connecting && timer.elapsed_ms() < 30000 { std.tasks.sleep(std.time.millis(20)) catch { _ => break } }
+    } else {
+        wait_until_renewed(id)
+    }
+    let now = Links.status(id)
+    let .Some(c) = now.connection else { fail shared.problem("MCP server needs sign-in again: ${now.error ?? id}") }
+    c
+}
+
+/// Runs `mcp_search`, or calls what `args` names on a server.
+pub fn run_tool(name: str, args: str) -> str needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let p = std.json.Value.parse(args) catch { e => fail shared.bad_arguments(e) }
+    if name == "mcp_search" { return search(p) catch { f => fail shared.problem(f.message) } }
+    let id = text_field(p, "server")
+    let .Some(c) = Links.status(id).connection else { fail shared.problem("MCP server is not connected") }
+    let first = c.clone()
+    invoke(mut first, p) catch {
+        f => {
+            if f.kind != .Unauthorized && f.kind != .Closed { fail shared.problem(f.message) }
+            if f.kind == .Closed { wait_until_renewed(id) }
+            let current = Links.status(id).connection
+            let next = match current {
+                .Some(other) => if other.generation != c.generation { other.clone() } else if f.kind == .Closed { fail shared.problem(f.message) } else { renew(id)? },
+                .None => if f.kind == .Closed { fail shared.problem(f.message) } else { renew(id)? },
+            }
+            invoke(mut next, p) catch { again => fail shared.problem(again.message) }
+        },
+    }
+}

@@ -258,7 +258,7 @@ priv fn call_settings(name: str, a: Args) -> str needs { sql.Db, native.Assets }
     }
 }
 
-priv fn call(name: str, a: Args) -> str needs { sql.Db, native.Assets, native.Crypto, native.Http, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+priv fn call(name: str, a: Args) -> str needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
     let dot = name.find(".") catch { _ => fail shared.problem("Expected store.function") }
     let op = name[dot + 1..].clone()
     match name[0..dot] {
@@ -267,6 +267,7 @@ priv fn call(name: str, a: Args) -> str needs { sql.Db, native.Assets, native.Cr
         "llm" => call_llm(op, a)?,
         "env" => call_env(op, a)?,
         "auto" => call_auto(op, a)?,
+        "server" => call_servers(op, a)?,
         "skill" => call_skill_tools(op, a)?,
         "secrets" => call_secrets(op, a)?,
         "automation" => call_automation(op, a)?,

@@ -49,14 +49,15 @@ pub layer Process.Live: Process needs { Ffi, std.sys.Poll } {
 pub shareable service Rpc {
     fn open(spec: Spawn) -> u64 fails { Failure }
     /// Sends one JSON line and returns the answer to request `id`. A line with id 0 gets no answer.
-    fn send(link: u64, id: i64, line: str) -> str fails { Failure }
+    /// A `timeout_ms` of 0 waits forever.
+    fn send(link: u64, id: i64, line: str, timeout_ms: u64) -> str fails { Failure }
     fn close(link: u64)
 }
 
 pub layer Rpc.Live: Rpc needs { Ffi, std.sys.Poll } {
     fn open(spec: Spawn) -> u64 fails { Failure } { take_handle(Ffi.rpc_open(std.bytes.of_str(spec_json(spec, true))))? }
-    fn send(link: u64, id: i64, line: str) -> str fails { Failure } {
-        std.text.from_utf8_lossy(wait_job(take_reply(Ffi.rpc_send(link, id, std.bytes.of_str(line)))?)?)
+    fn send(link: u64, id: i64, line: str, timeout_ms: u64) -> str fails { Failure } {
+        std.text.from_utf8_lossy(wait_job(take_reply(Ffi.rpc_send(link, id, timeout_ms, std.bytes.of_str(line)))?)?)
     }
     fn close(link: u64) { Ffi.rpc_close(link) }
 }

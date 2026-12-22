@@ -1,0 +1,35 @@
+/// MCP servers and their sign-in.
+namespace verify_app
+
+@derive(std.Json)
+priv struct NewServerIn { priv id: str, priv transport: str, priv command: Option<str>, priv args: Option<Vec<str>>, priv env: Option<std.json.Value>, priv url: Option<str>, priv headers: Option<std.json.Value>, priv enabled: Option<bool> }
+
+priv fn json_or_empty(v: Option<std.json.Value>) -> str { match v { .Some(x) => if x.is_null() { "{}" } else { x.encode() }, .None => "{}" } }
+
+priv fn call_servers(name: str, a: Args) -> str needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Changes, mcp.Links, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match name {
+        "start" => { mcp.reconnect(.None)?; "null" },
+        "wait" => {
+            loop {
+                let busy = false
+                for s in mcp.list()? { busy = busy || s.status == "connecting" }
+                if !busy { return "null" }
+                std.tasks.sleep(std.time.millis(5)) catch { _ => return "null" }
+            }
+        },
+        "list" => std.json.encode(mcp.list()?),
+        "add" => {
+            let n = a.decode<NewServerIn>(0)?
+            mcp.add(mcp.NewServer { id: n.id.clone(), transport: n.transport.clone(), command: n.command.clone(), args: n.args.clone() ?? [], env: json_or_empty(n.env), url: n.url.clone(), headers: json_or_empty(n.headers), is_enabled: n.enabled ?? true })?
+            "null"
+        },
+        "setEnabled" => { mcp.set_enabled(a.text(0)?, a.flag(1)?)?; "null" },
+        "reconnect" => { mcp.reconnect(a.opt_text(0)?)?; "null" },
+        "remove" => { mcp.remove(a.text(0)?)?; "null" },
+        "logout" => { mcp.logout(a.text(0)?)?; "null" },
+        "tool" => std.json.encode(mcp.run_tool(a.text(0)?, a.text(1)?)?),
+        "begin" => std.json.encode(mcp.begin_login(a.text(0)?, a.text(1)?)?),
+        "finish" => std.json.encode(mcp.finish_login(a.opt_text(0)?, a.opt_text(1)?, a.opt_text(2)?, a.opt_text(3)?)?),
+        _ => fail shared.problem("Unknown function $name"),
+    }
+}

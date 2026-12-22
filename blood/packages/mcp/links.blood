@@ -1,0 +1,125 @@
+/// What is known about each server's connection. Every task shares it.
+namespace mcp
+
+/// A server to connect to. A newer attempt makes older ones pointless.
+pub struct Job { priv id: str, priv generation: i64, priv is_rejected: bool }
+
+/// Where a server stands.
+pub struct Status { pub connection: Option<Connection>, pub error: Option<str>, pub is_connecting: bool }
+
+priv struct State {
+    /// In the order they connected.
+    priv live: Vec<(str, Connection)>
+    priv errors: Map<str, str>
+    priv generations: Map<str, i64>
+    priv connecting: Set<str>
+    priv renewing: Set<str>
+    priv next: i64
+}
+
+pub shareable service Links {
+    fn next_id() -> i64
+    /// Starts a new attempt, forgetting the last error, and returns its number.
+    fn begin(id: str) -> i64
+    /// Stores a connection. False when a newer attempt began.
+    fn connected(id: str, generation: i64, connection: Connection) -> bool
+    fn failed(id: str, generation: i64, message: str)
+    fn expire(id: str, generation: i64)
+    /// Forgets a connection and hands it back to be closed. Attempts under way become pointless.
+    fn drop(id: str) -> Option<Connection>
+    fn status(id: str) -> Status
+    fn all() -> Vec<(str, Connection)>
+    /// Claims the right to renew a sign-in. False when another task has it.
+    fn start_renewing(id: str) -> bool
+    fn is_renewing(id: str) -> bool
+    fn stop_renewing(id: str)
+    fn queue(move job: Job)
+    /// The next job, or nothing once closed.
+    fn next_job() -> Option<Job>
+    fn close()
+}
+
+priv fn open_jobs() -> std.sync.Channel<Job> { std.sync.Channel.unbounded<Job>() }
+priv fn close_jobs(move c: std.sync.Channel<Job>) { std.sync.Channel.release<Job>(move c) }
+
+priv fn index_of(live: Vec<(str, Connection)>, id: str) -> Option<u64> {
+    for i in 0..live.len() {
+        let (name, _) = live[i]
+        if name == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn connection_of(s: State, id: str) -> Option<Connection> {
+    let .Some(i) = index_of(s.live, id) else { return .None }
+    let (_, c) = s.live[i]
+    .Some(c.clone())
+}
+
+priv fn bump(mut s: State, id: str) -> i64 {
+    let n = (s.generations.get_cloned(id) ?? 0) + 1
+    s.generations.insert(id.clone(), n)
+    let _ = s.connecting.remove(id)
+    n
+}
+
+pub layer Links.Live: Links {
+    let state: std.sync.Mutex<State> = std.sync.Mutex.new(State { live: [], errors: Map.new(), generations: Map.new(), connecting: Set.new(), renewing: Set.new(), next: 1 })
+    let jobs: std.sync.Channel<Job> = open_jobs()
+    defer close_jobs(move jobs)
+
+    fn next_id() -> i64 { state.with { s => { s.next += 1; s.next - 1 } } }
+    fn begin(id: str) -> i64 {
+        state.with { s =>
+            let n = bump(mut s, id)
+            let _ = s.connecting.insert(id.clone())
+            let _ = s.errors.remove(id)
+            n
+        }
+    }
+    fn connected(id: str, generation: i64, connection: Connection) -> bool {
+        state.with { s =>
+            if s.generations.get_cloned(id) != .Some(generation) { return false }
+            let _ = s.connecting.remove(id)
+            s.live.push((id.clone(), Connection { server: id.clone(), generation, ..connection.clone() }))
+            true
+        }
+    }
+    fn failed(id: str, generation: i64, message: str) {
+        state.with { s =>
+            if s.generations.get_cloned(id) == .Some(generation) {
+                let _ = s.connecting.remove(id)
+                s.errors.insert(id.clone(), message.clone())
+            }
+        }
+    }
+    fn expire(id: str, generation: i64) {
+        state.with { s =>
+            if index_of(s.live, id) is .Some(i) {
+                let (name, c) = s.live[i].clone()
+                if c.generation == generation { s.live[i] = (name, Connection { is_expired: true, ..c }) }
+            }
+        }
+    }
+    fn drop(id: str) -> Option<Connection> {
+        state.with { s =>
+            let _ = bump(mut s, id)
+            let _ = s.errors.remove(id)
+            let old = connection_of(s, id)
+            if index_of(s.live, id) is .Some(i) { let _ = s.live.remove(i) ?? ("", placeholder()) }
+            old
+        }
+    }
+    fn status(id: str) -> Status {
+        state.with { s => Status { connection: connection_of(s, id), error: s.errors.get_cloned(id), is_connecting: s.connecting.contains(id) } }
+    }
+    fn all() -> Vec<(str, Connection)> { state.with { s => s.live.clone() } }
+    fn start_renewing(id: str) -> bool { state.with { s => s.renewing.insert(id.clone()) } }
+    fn is_renewing(id: str) -> bool { state.with { s => s.renewing.contains(id) } }
+    fn stop_renewing(id: str) { state.with { s => { let _ = s.renewing.remove(id) } } }
+    fn queue(move job: Job) { let _ = jobs.try_send(move job) }
+    fn next_job() -> Option<Job> { let job = jobs.recv() catch { _ => return .None }; .Some(job) }
+    fn close() { std.sync.Channel.close(jobs) }
+}
+
+priv fn placeholder() -> Connection { Connection { transport: .Stdio { link: 0 }, version: "", session: "" } }

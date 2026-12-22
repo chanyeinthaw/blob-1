@@ -89,6 +89,20 @@ pub fn percent_encode(s: str) -> str {
     out
 }
 
+/// Fields as a URL query or a form body, encoded as JavaScript's `URLSearchParams` does.
+pub fn form_encode(fields: Vec<(str, str)>) -> str {
+    let out: Vec<str> = []
+    for f in fields {
+        let (name, value) = f
+        out.push("${form_text(name)}=${form_text(value)}")
+    }
+    std.text.join(out, "&")
+}
+
+priv fn form_text(s: str) -> str {
+    percent_encode(s).replace("%20", "+").replace("!", "%21").replace("~", "%7E").replace("'", "%27").replace("(", "%28").replace(")", "%29")
+}
+
 /// Escapes text for the XML-style tags in prompts.
 pub fn escape(s: str) -> str {
     s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

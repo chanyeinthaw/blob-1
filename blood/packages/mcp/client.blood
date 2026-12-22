@@ -1,0 +1,298 @@
+/// The MCP protocol: opening a connection and asking it things.
+/// https://modelcontextprotocol.io/specification/2025-11-25
+namespace mcp
+
+/// How long connecting and listing may take, for each request.
+priv const SETUP_MS: u64 = 20000
+priv const MAX_MESSAGE: u64 = 16777216
+/// The versions this client speaks, newest first.
+priv const VERSIONS: [str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"]
+
+@derive(Copy, Eq)
+pub enum FaultKind {
+    /// The server wants another protocol version.
+    Version,
+    /// HTTP 401.
+    Unauthorized,
+    /// The connection is over.
+    Closed,
+    Other,
+}
+
+pub struct Fault { pub message: str, pub kind: FaultKind }
+
+priv fn fault(message: str) -> Fault { Fault { message: message.clone(), kind: .Other } }
+
+pub enum Transport {
+    Stdio { link: u64 },
+    Http { url: str, headers: Vec<(str, str)> },
+}
+
+pub struct Connection {
+    priv transport: Transport
+    priv version: str
+    /// What some HTTP servers call this connection.
+    priv session: str
+    priv has_tools: bool = false
+    priv has_prompts: bool = false
+    priv has_resources: bool = false
+    pub tools: Vec<std.json.Value> = []
+    priv server: str = ""
+    /// Tells this connection from earlier ones to the same server.
+    priv generation: i64 = 0
+    /// The server forgot the session. Only a new connection helps.
+    priv is_expired: bool = false
+}
+
+@derive(std.Json)
+priv struct RpcError { priv code: Option<i64>, priv message: Option<str> }
+
+@derive(std.Json)
+priv struct RpcAnswer { priv result: Option<std.json.Value>, priv error: Option<RpcError> }
+
+priv fn field(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+}
+
+priv fn text_field(v: std.json.Value, key: str) -> str { field(v, key).as_str() ?? "" }
+
+/// The result inside an answer, or the error it reports.
+priv fn result_of(message: str) -> std.json.Value fails { Fault } {
+    let a = std.json.decode<RpcAnswer>(message) catch { _ => fail fault("Invalid JSON-RPC message") }
+    if a.error is .Some(e) {
+        let said = e.message.clone() ?? "MCP protocol error"
+        fail fault(match e.code { .Some(code) => "$said (code $code)", .None => said })
+    }
+    let .Some(result) = a.result else { fail fault("Invalid JSON-RPC message") }
+    result.clone()
+}
+
+/// Sends a request and waits for its result. `params` is JSON.
+priv fn request(mut c: Connection, method: str, params: str, timeout_ms: u64) -> std.json.Value needs { native.Http, native.Rpc, Links } fails { Fault } {
+    if c.is_expired { fail expired() }
+    let id = Links.next_id()
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}"
+    match c.transport {
+        .Stdio { link } => {
+            let answer = native.Rpc.send(link, id, line, timeout_ms) catch { e => fail lost(e, method) }
+            result_of(answer)?
+        },
+        .Http { url, headers } => {
+            let stream = post(url, headers, mut c, line, method, timeout_ms) catch {
+                f => {
+                    if f.kind == .Closed { Links.expire(c.server, c.generation) }
+                    fail f
+                },
+            }
+            defer native.Http.close(stream.id)
+            result_of(read_answer(stream, id, url, headers, c)?)?
+        },
+    }
+}
+
+/// Sends a message that gets no answer.
+priv fn notify(mut c: Connection, line: str) needs { native.Http, native.Rpc } fails { Fault } {
+    match c.transport {
+        .Stdio { link } => { let _ = native.Rpc.send(link, 0, line, SETUP_MS) catch { e => fail lost(e, "notification") } },
+        .Http { url, headers } => native.Http.close(post(url, headers, mut c, line, "notification", SETUP_MS)?.id),
+    }
+}
+
+priv fn expired() -> Fault { Fault { message: "MCP session expired", kind: .Closed } }
+
+priv fn lost(e: native.Failure, method: str) -> Fault {
+    if e.code == native.TIMED_OUT { return fault("MCP ${operation(method)} deadline exceeded") }
+    Fault { message: e.message.clone(), kind: if e.message == "MCP transport closed" { .Closed } else { .Other } }
+}
+
+priv fn operation(method: str) -> str {
+    match method {
+        "initialize" => "initialization",
+        "tools/list" => "tools discovery",
+        "prompts/list" => "prompts discovery",
+        "resources/list" => "resources discovery",
+        _ => method.clone(),
+    }
+}
+
+priv fn http_headers(headers: Vec<(str, str)>, c: Connection) -> Vec<(str, str)> {
+    let out = headers.clone()
+    out.push(("accept", "application/json, text/event-stream"))
+    out.push(("mcp-protocol-version", c.version.clone()))
+    if !c.session.is_empty() { out.push(("mcp-session-id", c.session.clone())) }
+    out
+}
+
+priv fn media_type(r: native.HttpResponse) -> str {
+    let value = r.header("content-type") ?? ""
+    std.text.ascii_lower_str(value.split(";")[0].trim())
+}
+
+/// Posts one message. The caller closes the stream.
+priv fn post(url: str, headers: Vec<(str, str)>, mut c: Connection, line: str, method: str, timeout_ms: u64) -> native.HttpStream needs { native.Http } fails { Fault } {
+    let all = http_headers(headers, c)
+    all.push(("content-type", "application/json"))
+    let s = native.Http.open(native.HttpRequest { method: "POST", url: url.clone(), headers: all, body: shared.bytes(line), timeout_ms }) catch {
+        e => fail fault(if e.code == native.TIMED_OUT { "MCP ${operation(method)} deadline exceeded" } else { "MCP HTTP request failed" }),
+    }
+    let status = s.response.status
+    if status >= 200 && status <= 299 {
+        if s.response.header("mcp-session-id") is .Some(session) { c.session = session.clone() }
+        return s
+    }
+    defer native.Http.close(s.id)
+    if status == 404 && !c.session.is_empty() { fail expired() }
+    let said = if media_type(s.response) == "application/json" { error_text(read_all(s.id) ?? "") } else { "" }
+    fail Fault { message: "MCP HTTP status $status${if said.is_empty() { "" } else { ": $said" }}", kind: if status == 401 { .Unauthorized } else { .Other } }
+}
+
+/// The message of a JSON-RPC error, when a body is one.
+priv fn error_text(body: str) -> str {
+    let v = std.json.Value.parse(body) catch { _ => return "" }
+    if text_field(v, "jsonrpc") != "2.0" { return "" }
+    text_field(field(v, "error"), "message")
+}
+
+priv fn read_all(stream: u64) -> str needs { native.Http } fails { Fault } {
+    let out: Vec<u8> = []
+    loop {
+        let piece = native.Http.chunk(stream) catch { _ => fail fault("Cannot read MCP response") }
+        if piece.is_empty() { return shared.text(out) }
+        out.push_bytes(piece)
+        if out.len() > MAX_MESSAGE { fail fault("MCP response exceeds maxMessageBytes") }
+    }
+}
+
+/// Reads until the answer to `id` arrives. The server may ask or report things first.
+priv fn read_answer(s: native.HttpStream, id: i64, url: str, headers: Vec<(str, str)>, c: Connection) -> str needs { native.Http } fails { Fault } {
+    if s.response.status == 202 || s.response.status == 204 { fail fault("MCP request received no response") }
+    let ended = fault("MCP response ended before the terminal response")
+    match media_type(s.response) {
+        "application/json" => {
+            let body = read_all(s.id)?
+            if !is_answer(body, id, url, headers, c)? { fail ended }
+            body
+        },
+        "text/event-stream" => {
+            let pending: Vec<u8> = []
+            let event = ""
+            loop {
+                let piece = native.Http.chunk(s.id) catch { _ => fail fault("Cannot read MCP response") }
+                if piece.is_empty() { fail ended }
+                pending.push_bytes(piece)
+                if pending.len() > MAX_MESSAGE { fail fault("MCP SSE event exceeds maxMessageBytes") }
+                let complete: u64 = 0
+                for i in 0..pending.len() { if pending[i] == '\n' { complete = i + 1 } }
+                if complete == 0 { continue }
+                let lines = std.text.from_utf8_lossy(pending.view_of()[0..complete])
+                pending = pending.slice(complete, pending.len())
+                for raw in lines.lines() {
+                    let line = raw.strip_suffix("\r") catch { _ => raw.clone() }
+                    if line.is_empty() {
+                        if !event.is_empty() && is_answer(event, id, url, headers, c)? { return event }
+                        event = ""
+                    } else if line.starts_with("data:") {
+                        let data = line.strip_prefix("data: ") catch { _ => line[5..].clone() }
+                        event = if event.is_empty() { data } else { "$event\n$data" }
+                    }
+                }
+            }
+        },
+        _ => fail fault("Unsupported MCP response Content-Type"),
+    }
+}
+
+/// Whether a message answers request `id`. A request from the server is answered on the way.
+priv fn is_answer(message: str, id: i64, url: str, headers: Vec<(str, str)>, c: Connection) -> bool needs { native.Http } fails { Fault } {
+    let v = std.json.Value.parse(message) catch { _ => fail fault("Invalid MCP JSON") }
+    let asked = field(v, "id")
+    let method = text_field(v, "method")
+    if !method.is_empty() {
+        if asked.is_null() { return false }
+        let head = "{\"jsonrpc\":\"2.0\",\"id\":${asked.encode()},"
+        let reply = if method == "ping" { "$head\"result\":{}}" } else { "$head\"error\":{\"code\":-32601,\"message\":${std.json.encode("Unsupported MCP method: $method")}}}" }
+        let copy = c.clone()
+        native.Http.close(post(url, headers, mut copy, reply, "notification", SETUP_MS)?.id)
+        return false
+    }
+    if asked.as_i64() != .Some(id) && !(asked.is_null() && !field(v, "error").is_null()) { fail fault("HTTP MCP response id does not match its request") }
+    true
+}
+
+/// Everything a `list` method offers, over all of its pages.
+priv fn list_all(mut c: Connection, kind: str) -> Vec<std.json.Value> needs { native.Http, native.Rpc, Links } fails { Fault } {
+    let out: Vec<std.json.Value> = []
+    let seen: Set<str> = Set.new()
+    let cursor = ""
+    for _ in 0..100 {
+        let params = if cursor.is_empty() { "{}" } else { "{\"cursor\":${std.json.encode(cursor)}}" }
+        let page = request(mut c, "$kind/list", params, SETUP_MS)?
+        let items = field(page, kind)
+        if !items.is_array() { fail fault("Invalid MCP payload") }
+        for i in 0..items.len() { if items.at_view(i) is .Some(item) { out.push(item.to_owned()) } }
+        if out.len() > 10000 { fail fault("MCP $kind discovery exceeded its item limit") }
+        let next = field(page, "nextCursor")
+        if next.is_null() { return out }
+        cursor = next.as_str() ?? ""
+        if !seen.insert(cursor.clone()) { fail fault("MCP $kind discovery repeated a cursor") }
+    }
+    fail fault("MCP $kind discovery exceeded its page limit")
+}
+
+/// Agrees on `version` with a new connection and lists its tools.
+priv fn greet(mut c: Connection) needs { native.Http, native.Rpc, Links } fails { Fault } {
+    let hello = request(mut c, "initialize", "{\"protocolVersion\":\"${c.version}\",\"capabilities\":{},\"clientInfo\":{\"name\":\"Blob-1\",\"version\":\"0.0.0\"}}", SETUP_MS)?
+    if text_field(hello, "protocolVersion") != c.version {
+        fail Fault { message: "Server does not support the explicitly selected protocol version", kind: .Version }
+    }
+    let can = field(hello, "capabilities")
+    if !can.is_object() { fail fault("Invalid MCP initialization result") }
+    c.has_tools = !field(can, "tools").is_null()
+    c.has_prompts = !field(can, "prompts").is_null()
+    c.has_resources = !field(can, "resources").is_null()
+    notify(mut c, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")?
+    if !c.has_tools { return }
+    let tools: Vec<std.json.Value> = []
+    // Tools that must run as tasks need an extension this client does not have.
+    for t in list_all(mut c, "tools")? { if text_field(field(t, "execution"), "taskSupport") != "required" { tools.push(t.clone()) } }
+    c.tools = tools
+}
+
+/// Ends a connection. A remote server hears about it when it gave the connection a name.
+priv fn hang_up(c: Connection) needs { native.Http, native.Rpc } {
+    match c.transport {
+        .Stdio { link } => native.Rpc.close(link),
+        .Http { url, headers } => if !c.session.is_empty() && !c.is_expired {
+            let _ = native.Http.send(native.HttpRequest { method: "DELETE", url: url.clone(), headers: http_headers(headers, c), timeout_ms: 5000 }) catch { _ => return }
+        },
+    }
+}
+
+/// Reads a resource, renders a prompt or runs a tool, and returns the result as JSON.
+priv fn invoke(mut c: Connection, p: std.json.Value) -> str needs { native.Http, native.Rpc, Links } fails { Fault } {
+    let given = field(p, "kind")
+    let kind = if given.is_null() { if p.get_view("uri").is_some() { "resource" } else { "tool" } } else { given.as_str() ?? "" }
+    let raw = field(p, "arguments")
+    let input = if raw.is_null() { "{}" } else { raw.encode() }
+    if kind == "resource" {
+        if !c.has_resources { fail fault("Server does not advertise resources") }
+        let uri = field(p, "uri")
+        return request(mut c, "resources/read", "{\"uri\":${std.json.encode(uri.as_str() ?? (if uri.is_null() { "" } else { uri.encode() }))}}", 0)?.encode()
+    }
+    if kind == "prompt" {
+        let name = text_field(p, "name")
+        let known = false
+        if c.has_prompts { for x in list_all(mut c, "prompts")? { known = known || text_field(x, "name") == name } }
+        if !known { fail fault("Unknown MCP prompt") }
+        let _ = std.json.decode<Map<str, str>>(input) catch { _ => fail fault("Prompt arguments must be text") }
+        return request(mut c, "prompts/get", "{\"name\":${std.json.encode(name)},\"arguments\":$input}", 0)?.encode()
+    }
+    let named = field(p, "name")
+    let name = (if named.is_null() { field(p, "tool") } else { named }).as_str() ?? ""
+    for t in c.tools {
+        if text_field(t, "name") != name { continue }
+        if !raw.is_null() && !raw.is_object() { fail fault("Tool arguments must be an object") }
+        return request(mut c, "tools/call", "{\"name\":${std.json.encode(name)},\"arguments\":$input}", 0)?.encode()
+    }
+    fail fault("Unknown MCP tool")
+}

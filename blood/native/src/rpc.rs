@@ -1,7 +1,7 @@
 //! JSON-RPC with a child process, one message per line. This is how MCP servers run locally.
 
 use crate::process::{self, Process};
-use crate::{ERR_INTERNAL, ERR_PROCESS, Failure, Reply, job, reply, slice};
+use crate::{ERR_INTERNAL, ERR_PROCESS, ERR_TIMEOUT, Failure, Reply, job, reply, slice};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -146,11 +146,12 @@ pub unsafe extern "C" fn blob_rpc_open(spec: *const u8, len: usize) -> u64 {
 }
 
 /// Job: sends one line, then answers with the response to request `id`. A line sent with id 0 gets no answer.
+/// A `timeout_ms` of 0 waits forever.
 ///
 /// # Safety
 /// `line` must be readable for `len` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn blob_rpc_send(link: u64, id: i64, line: *const u8, len: usize) -> u64 {
+pub unsafe extern "C" fn blob_rpc_send(link: u64, id: i64, timeout_ms: u64, line: *const u8, len: usize) -> u64 {
     let line = String::from_utf8_lossy(unsafe { slice(line, len) }).into_owned();
     reply(|| {
         let link = find(link)?;
@@ -159,7 +160,12 @@ pub unsafe extern "C" fn blob_rpc_send(link: u64, id: i64, line: *const u8, len:
                 link.send(&line).await?;
                 return Ok(Vec::new());
             }
-            request(link, id, line).await
+            if timeout_ms == 0 {
+                return request(link, id, line).await;
+            }
+            tokio::time::timeout(Duration::from_millis(timeout_ms), request(link, id, line))
+                .await
+                .unwrap_or_else(|_| Err(Failure::new(ERR_TIMEOUT, "timed out")))
         })
     })
 }
