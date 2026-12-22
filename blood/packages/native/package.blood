@@ -1,0 +1,12 @@
+/// Bindings to `blood/native`, the Rust static library with SQLite and the vault's crypto.
+Package {
+    name: "native"
+    src: "."
+    caps: [.Clock]
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }]
+    ffi: Ffi {
+        symbols: ["blob_*"]
+        linux: Link { libs: ["blob_native", "m", "gcc_s"], lib_dirs: ["lib"] }
+        macos: Link { libs: ["blob_native"], lib_dirs: ["lib"] }
+    }
+}

@@ -1,0 +1,14 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "sql"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:6d2ef96c2b35dac3d0165d7b67f5a9a51d5b55bcfa3b8fcda2497fe2dd3d8c3b"
+      path: "pkg/sql"
+      caps: [.Clock]
+    }
+  ]
+}

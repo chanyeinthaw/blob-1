@@ -1,0 +1,6 @@
+.blood/
+.toolchain/
+native/target/
+packages/native/lib/
+apps/*/bin/
+verify/.data/

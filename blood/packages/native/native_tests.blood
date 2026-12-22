@@ -1,0 +1,50 @@
+namespace native
+
+test "sqlite keeps every value type and reports constraint errors" {
+    provide { Ffi } {
+        provide { Sqlite(":memory:", false) } {
+            sql.exec_script("create table t(a integer primary key, b real, c text, d blob, e text) strict")?
+            let row: [sql.Val; 5] = [sql.int(-7), sql.real(1.5), sql.text("héllo"), sql.bytes(b"\x00\xff"), sql.null()]
+            assert sql.exec("insert into t values(?,?,?,?,?)", row)? == 1
+            let sql.BatchOut.Rows { rows } = sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, "select * from t", [], 0)? else { return }
+            assert rows.columns == ["a", "b", "c", "d", "e"]
+            assert rows.items.len() == 1 && rows.items[0].vals.view_of() == row
+            assert (try sql.exec("insert into t(a) values(-7)", [])).err() == .Some(sql.Error.UniqueViolation)
+            assert sql.scalar<i64>("select count(*) from json_each('[1,2,3]')", [])? == 3
+        }
+    }
+}
+
+struct Stop {}
+
+fn insert(n: i64, stop: bool) needs { sql.Db } fails { sql.Error, Stop } {
+    sql.tx { tx =>
+        let _ = tx.exec(sql"insert into t values($n)")?
+        if stop { fail Stop {} }
+    }?
+}
+
+test "a failed transaction leaves nothing behind and frees the connection" {
+    provide { Ffi } {
+        provide { Sqlite(":memory:", false) } {
+            sql.exec_script("create table t(a integer) strict")?
+            let failed: Option<()> = try insert(1, true)
+            assert failed.is_none()
+            assert sql.scalar<i64>("select count(*) from t", [])? == 0
+            insert(2, false)?
+            assert sql.scalar<i64>("select count(*) from t", [])? == 1
+        }
+    }
+}
+
+test "crypto opens what it seals and refuses changed data" {
+    provide { Ffi, Crypto.Live } {
+        let key = Crypto.derive("password", b"0123456789abcdef")?
+        assert std.enc.hex_str(key) == "d2ab07b39ef7f8b806227cd86fbb11aa5393066a98e17eacacd126eb26e9276d"
+        let nonce: Vec<u8> = Vec.filled(24, 9)
+        let sealed = Crypto.seal(key, nonce, b"secret")?
+        assert Crypto.open(key, nonce, sealed)? == b"secret"
+        sealed[0] = sealed[0] ^ 1
+        assert (try Crypto.open(key, nonce, sealed)).is_err()
+    }
+}

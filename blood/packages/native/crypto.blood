@@ -1,0 +1,23 @@
+/// Vault crypto. The parameters live in Rust and match `packages/secrets`.
+namespace native
+
+pub shareable service Crypto {
+    /// 32 key bytes from a password: Argon2id v19 with 19 MiB, 2 passes and 1 lane.
+    fn derive(password: str, salt: [u8]) -> Vec<u8> fails { Failure }
+    /// XChaCha20-Poly1305 with a 24-byte nonce. The tag follows the ciphertext.
+    fn seal(key: [u8], nonce: [u8], data: [u8]) -> Vec<u8> fails { Failure }
+    fn open(key: [u8], nonce: [u8], data: [u8]) -> Vec<u8> fails { Failure }
+}
+
+pub layer Crypto.Live: Crypto needs { Ffi } {
+    fn derive(password: str, salt: [u8]) -> Vec<u8> fails { Failure } {
+        let pass = std.bytes.of_str(password)
+        std.bytes.Bytes.into_vec(move take_reply(Ffi.argon2id(pass, salt))?)
+    }
+    fn seal(key: [u8], nonce: [u8], data: [u8]) -> Vec<u8> fails { Failure } {
+        std.bytes.Bytes.into_vec(move take_reply(Ffi.xchacha_seal(key, nonce, data))?)
+    }
+    fn open(key: [u8], nonce: [u8], data: [u8]) -> Vec<u8> fails { Failure } {
+        std.bytes.Bytes.into_vec(move take_reply(Ffi.xchacha_open(key, nonce, data))?)
+    }
+}
