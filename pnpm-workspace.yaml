@@ -4,6 +4,7 @@ packages:
   - apps/*
   - packages/*
   - extensions/*
+  - blood/verify
 
 catalog:
   '@effect/platform-bun': 4.2.1

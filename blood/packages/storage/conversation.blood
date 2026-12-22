@@ -1,0 +1,105 @@
+/// The owner's latest exchanges across every messenger.
+namespace storage.conversation
+
+@derive(std.Json, Eq)
+pub struct Line { pub where: str, pub author: Option<str>, pub text: str }
+
+@derive(sql.Row)
+priv struct Row { priv i: i64, priv kind: str, priv text: str, priv meta: Option<str> }
+
+/// An optional text field. Fails when it is present but not text, as the TypeScript schema does.
+priv fn optional_text(v: std.json.Value, key: str) -> Option<str> fails { shared.Problem } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(found) => match found.as_str() {
+            .Some(text) => .Some(text),
+            .None => fail shared.problem("Expected text"),
+        },
+    }
+}
+
+priv struct Source { priv where: str = "chat", priv author: str = "owner" }
+
+/// Reads where a message came from. An author must have a name when there is one.
+priv fn parse_source(meta: str) -> Source fails { shared.Problem } {
+    let v = std.json.Value.parse(meta) catch { _ => fail shared.problem("Invalid JSON") }
+    if !v.is_object() { fail shared.problem("Expected an object") }
+    let where = optional_text(v, "where")? ?? "chat"
+    let .Some(found) = v.get_view("author") else { return Source { where } }
+    let .Some(author) = optional_text(found, "name")? else { fail shared.problem("Expected a name") }
+    Source { where, author }
+}
+
+priv fn source_of(meta: Option<str>) -> Source {
+    match meta {
+        .Some(text) => parse_source(text) ?? Source {},
+        .None => Source {},
+    }
+}
+
+priv struct Sent {
+    priv title: Option<str>
+    priv text: Option<str>
+    priv reply: Option<str>
+    priv to: Option<str>
+}
+
+priv fn parse_sent(args: str) -> Sent fails { shared.Problem } {
+    let v = std.json.Value.parse(args) catch { _ => fail shared.problem("Invalid JSON") }
+    if !v.is_object() { fail shared.problem("Expected an object") }
+    Sent {
+        title: optional_text(v, "title")?,
+        text: optional_text(v, "text")?,
+        reply: optional_text(v, "reply")?,
+        to: optional_text(v, "to")?,
+    }
+}
+
+/// Where the message `reply` answers was sent. `reply` is a token such as `m42`.
+priv fn replied_where(reply: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
+    let .Some(token) = reply else { return "chat" }
+    if !token.starts_with("m") { return "chat" }
+    let id = std.num.parse_i64(token[1..]) catch { _ => return "chat" }
+    let meta = sql"select meta from memory_messages where i=$id".query_opt<Meta>()?
+    match meta {
+        .Some(row) => source_of(row.meta).where.clone(),
+        .None => "chat",
+    }
+}
+
+@derive(sql.Row)
+priv struct Meta { priv meta: Option<str> }
+
+priv fn clip(text: str) -> str {
+    if shared.utf16_len(text) <= 200 { return text.clone() }
+    let head = shared.utf16_prefix(text, 199)
+    "$head…"
+}
+
+/// A `send` or `notify` tool call as a line, unless its arguments are invalid or empty.
+priv fn sent_line(call: str) -> Option<Line> needs { sql.Db } fails { sql.Error } {
+    let notify = call.starts_with("notify ")
+    let args = parse_sent(call[(if notify { 7 } else { 5 })..]) catch { _ => return .None }
+    let body = (args.text ?? "").clone()
+    if body.is_empty() { body = args.title ?? "" }
+    if body.is_empty() { return .None }
+    let home = notify || (args.to ?? "") == "home"
+    let where = if home { "home" } else { replied_where(args.reply)? }
+    .Some(Line { where, author: .None, text: clip(body) })
+}
+
+/// The last `limit` messages between the owner and the agent, oldest first. The agent has no author.
+pub fn recent(limit: i64) -> Vec<Line> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select i,kind,text,meta from memory_messages where kind='user' or (kind='tool' and (text like 'send {%' or text like 'notify {%')) order by i desc limit $limit".query_as<Row>()?
+    rows.reverse()
+    let out: Vec<Line> = []
+    for row in rows {
+        if row.kind == "user" {
+            let from = source_of(row.meta)
+            out.push(Line { where: from.where.clone(), author: .Some(from.author.clone()), text: clip(row.text) })
+        } else if sent_line(row.text)? is .Some(line) {
+            out.push(line.clone())
+        }
+    }
+    out
+}

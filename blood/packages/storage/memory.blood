@@ -1,0 +1,74 @@
+namespace storage.memory
+
+/// A node of the summary tree: level `l`, index `i`, covering messages from `i * 2^l`.
+@derive(sql.Row, std.Json, Copy, Eq)
+pub struct Part { pub l: i64, pub i: i64 }
+
+@derive(sql.Row, std.Json)
+pub struct Node { pub l: i64, pub i: i64, pub text: str }
+
+@derive(std.Json)
+pub struct View { pub batch: bool, pub parts: Vec<Part> }
+
+@derive(sql.Row, std.Json)
+pub struct MemoryRow {
+    pub i: i64
+    pub kind: str
+    pub text: str
+    pub size: i64
+    pub date: str
+    pub meta: Option<str>
+    pub more: i64
+}
+
+priv fn Part.start(p: Part) -> i64 { p.i << p.l }
+
+/// Loads the `chat` or `seen` view.
+pub fn load(name: str) -> View needs { sql.Db } fails { sql.Error } {
+    let batch = sql"select batch from memory_views where name=$name".scalar_opt<i64>()? ?? 0
+    View { batch: batch != 0, parts: sql"select l,i from memory_view_parts where view=$name order by start".query_as<Part>()? }
+}
+
+/// Writes only the parts that changed between two versions of a view.
+pub fn persist(name: str, old: View, next: View) needs { sql.Db } fails { sql.Error } {
+    let batch: i64 = if next.batch { 1 } else { 0 }
+    let _ = sql"insert or replace into memory_views values($name,$batch)".exec()?
+    for p in old.parts {
+        if !next.parts.contains(p) {
+            let _ = sql"delete from memory_view_parts where view=$name and start=${p.start()}".exec()?
+        }
+    }
+    for p in next.parts {
+        if !old.parts.contains(p) {
+            let _ = sql"insert into memory_view_parts values($name,${p.start()},${p.l},${p.i})".exec()?
+        }
+    }
+}
+
+pub fn count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) from memory_messages".scalar<i64>()?
+}
+
+pub fn nodes() -> Vec<Node> needs { sql.Db } fails { sql.Error } {
+    sql"select l,i,text from memory_nodes".query_as<Node>()?
+}
+
+pub fn message(id: i64) -> Option<MemoryRow> needs { sql.Db } fails { sql.Error } {
+    sql"select * from memory_messages where i=$id".query_opt<MemoryRow>()?
+}
+
+pub fn cursor(destination: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select message from messenger_cursors where destination=$destination".scalar_opt<str>()?
+}
+
+pub fn advance_cursor(destination: i64, message: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or replace into messenger_cursors values($destination,$message)".exec()?
+}
+
+pub fn insert_node(p: Part, text: str, size: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into memory_nodes values(${p.l},${p.i},$text,$size)".exec()?
+}
+
+pub fn insert_message(m: MemoryRow) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into memory_messages values(${m.i},${m.kind},${m.text},${m.size},${m.date},${m.more},${m.meta})".exec()?
+}

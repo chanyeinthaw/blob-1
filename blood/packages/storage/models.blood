@@ -1,0 +1,137 @@
+namespace storage.models
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Provider { pub id: str, pub api: str, pub base_url: str, pub secret: Option<str> }
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ProviderItem { pub id: str, pub api: str, pub base_url: str, pub api_key: str, pub model_count: i64 }
+
+@derive(sql.Row, std.Json)
+pub struct Slots {
+    pub default_provider: Option<str>
+    pub default_model: Option<str>
+    pub reasoning: str
+    pub compaction_provider: Option<str>
+    pub compaction_model: Option<str>
+    pub compaction_reasoning: Option<str>
+    pub utility_provider: Option<str>
+    pub utility_model: Option<str>
+    pub utility_reasoning: Option<str>
+    pub decision_provider: Option<str>
+    pub decision_model: Option<str>
+}
+
+@derive(sql.Row, std.Json)
+pub struct CatalogRow {
+    pub provider: str
+    pub id: str
+    pub context: Option<i64>
+    pub limit: Option<i64>
+    pub enabled: i64
+    pub images: i64
+}
+
+pub struct Usage {
+    pub now: i64
+    pub kind: str
+    pub provider: str
+    pub model: str
+    pub input: i64
+    pub cached: i64
+    pub output: i64
+}
+
+pub fn record_usage(u: Usage) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into usage_events(ts,kind,provider,model,input_tokens,cached_tokens,output_tokens) values(${u.now},${u.kind},${u.provider},${u.model},${u.input},${u.cached},${u.output})".exec()?
+}
+
+pub fn providers() -> Vec<Provider> needs { sql.Db } fails { sql.Error } {
+    sql"select id,replace(api,'openai-','') api,base_url,api_key secret from providers order by id".query_as<Provider>()?
+}
+
+/// Deletes the provider's models missing from `kept`, a JSON array of model ids.
+pub fn remove_stale(provider: str, kept: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from models where provider=$provider and id not in (select value from json_each($kept))".exec()?
+}
+
+pub fn put_model(provider: str, model: str, context: Option<i64>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into models(provider,id,context_window) values($provider,$model,$context) on conflict(provider,id) do update set context_window=excluded.context_window".exec()?
+}
+
+pub fn remove_provider(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from providers where id=$id".exec()?
+}
+
+pub fn slots() -> Option<Slots> needs { sql.Db } fails { sql.Error } {
+    sql"select * from bot_models where bot_id='default'".query_opt<Slots>()?
+}
+
+pub fn catalog() -> Vec<CatalogRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+    select m.provider,m.id,m.context_window context,m.context_limit as "limit",e.model is not null enabled,i.model is not null images from models m left join model_enabled e on e.provider=m.provider and e.model=m.id left join model_images i on i.provider=m.provider and i.model=m.id order by m.id
+    """.query_as<CatalogRow>()?
+}
+
+pub fn ensure_slots() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or ignore into bot_models(bot_id) values('default')".exec()?
+}
+
+pub fn list_providers() -> Vec<ProviderItem> needs { sql.Db } fails { sql.Error } {
+    sql"select p.id,replace(p.api,'openai-','') api,p.base_url,case when p.api_key is null then 'missing' else 'set' end api_key,count(m.id) model_count from providers p left join models m on m.provider=p.id group by p.id order by p.id".query_as<ProviderItem>()?
+}
+
+/// Adds or updates a provider. A missing `secret` keeps the stored key.
+pub fn put_provider(id: str, api: str, url: str, secret: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into providers(id,api,base_url,api_key) values($id,$api,$url,$secret) on conflict(id) do update set api=excluded.api,base_url=excluded.base_url,api_key=coalesce(excluded.api_key,api_key)".exec()?
+}
+
+pub fn set_api(api: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update providers set api=$api where id=$id".exec()?
+}
+
+pub fn set_key(key: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update providers set api_key=$key where id=$id".exec()?
+}
+
+pub fn clear_key(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update providers set api_key=null where id=$id".exec()?
+}
+
+pub fn set_limit(limit: Option<i64>, provider: str, model: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update models set context_limit=$limit where provider=$provider and id=$model".exec()?
+}
+
+pub fn enable(provider: str, model: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or ignore into model_enabled values($provider,$model)".exec()?
+}
+
+pub fn disable(provider: str, model: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from model_enabled where provider=$provider and model=$model".exec()?
+}
+
+pub fn enable_images(provider: str, model: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or ignore into model_images values($provider,$model)".exec()?
+}
+
+pub fn disable_images(provider: str, model: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from model_images where provider=$provider and model=$model".exec()?
+}
+
+pub fn accepts_images(provider: str, model: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select 1 from model_images where provider=$provider and model=$model".scalar_opt<i64>()?.is_some()
+}
+
+/// Points a slot (`default`, `compaction`, `utility` or `decision`) at a model. The decision slot has no reasoning.
+pub fn set_slot(name: str, provider: Option<str>, model: Option<str>, reasoning: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let main = name == "default"
+    let extra: sql.Query = if name == "decision" {
+        sql.frag("")
+    } else {
+        let level = if main { "reasoning" } else { "${name}_reasoning" }
+        let value: Option<str> = if reasoning.is_none() && main { .Some("medium") } else { reasoning.clone() }
+        sql",${sql.ident(level)}=$value"
+    }
+    let _ = sql"update bot_models set ${sql.ident("${name}_provider")}=$provider,${sql.ident("${name}_model")}=$model$extra where bot_id='default'".exec()?
+}

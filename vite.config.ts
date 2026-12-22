@@ -12,6 +12,7 @@ const ignorePatterns = [
   '*.tsbuildinfo',
   '**/routeTree.gen.ts',
   'tools/oxlint/**',
+  'blood/**',
 ]
 
 export default defineConfig({

@@ -1,6 +1,7 @@
 //! The C ABI that Blood links against. Every call takes byte slices and returns a buffer handle
 //! that Blood sizes with `blob_buf_len`, then copies out and frees with `blob_buf_take`.
 
+mod assets;
 mod crypto;
 mod sqlite;
 

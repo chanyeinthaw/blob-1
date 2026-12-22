@@ -1,0 +1,27 @@
+/// What the server decides at startup, and how packages tell each other that data changed.
+namespace shared
+
+pub shareable service Settings {
+    fn data_dir() -> str
+    fn workspace() -> str
+    fn skills_dir() -> str
+    /// The address other people can reach, without a trailing slash.
+    fn public_url() -> Option<str>
+}
+
+pub shareable service Changes {
+    /// Announces that a topic such as `secrets` or `events` changed.
+    fn publish(topic: str)
+}
+
+pub layer Settings.Fixed(data: str, work: str, skills: str, url: Option<str>): Settings {
+    fn data_dir() -> str { data.clone() }
+    fn workspace() -> str { work.clone() }
+    fn skills_dir() -> str { skills.clone() }
+    fn public_url() -> Option<str> { url.clone() }
+}
+
+/// Drops announcements, for tools without listeners.
+pub layer Changes.None: Changes {
+    fn publish(_topic: str) {}
+}

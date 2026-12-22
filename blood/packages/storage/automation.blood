@@ -1,0 +1,126 @@
+namespace storage.automation
+
+@derive(sql.Row, std.Json)
+pub struct PendingChannel { pub messenger: str, pub channel_id: str }
+
+@derive(sql.Row, std.Json)
+pub struct PendingMessage {
+    pub rowid: i64
+    pub date: str
+    pub location: str
+    pub url: str
+    pub text: str
+    pub author: str
+    pub message_id: str
+}
+
+pub struct Batch {
+    pub messenger: str
+    pub channel: str
+    pub location: str
+    pub url: str
+    pub count: i64
+    pub first_date: str
+    pub last_date: str
+    pub summary: str
+    pub data: str
+    pub now: i64
+}
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ScheduleItem {
+    pub id: str
+    pub text: str
+    pub kind: str
+    pub when: str
+    pub timezone: str
+    pub next_due: i64
+    pub target: Option<str>
+}
+
+@derive(sql.Row, std.Json)
+pub struct WatchItem { pub id: str, pub text: str, pub until: Option<i64>, pub target: Option<str> }
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Checkin { pub every: i64, pub days: str, pub start_hour: i64, pub end_hour: i64, pub discord_inbox: i64 }
+
+/// Drops queued inbox messages while check-ins or the Discord inbox are off.
+pub fn discard_disabled_inbox() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from inbox_pending where not exists (select 1 from checkin where discord_inbox=1)".exec()?
+}
+
+pub fn pending_channels() -> Vec<PendingChannel> needs { sql.Db } fails { sql.Error } {
+    sql"select distinct messenger,channel_id from inbox_pending".query_as<PendingChannel>()?
+}
+
+pub fn pending_messages(messenger: str, channel: str) -> Vec<PendingMessage> needs { sql.Db } fails { sql.Error } {
+    sql"select rowid,date,location,url,text,author,message_id from inbox_pending where messenger=$messenger and channel_id=$channel order by rowid limit 100".query_as<PendingMessage>()?
+}
+
+pub fn save_batch(b: Batch) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"insert into inbox_batches(messenger,channel_id,location,url,message_count,first_date,last_date,summary,messages,created_at) values(${b.messenger},${b.channel},${b.location},${b.url},${b.count},${b.first_date},${b.last_date},${b.summary},${b.data},${b.now}) returning id".scalar<i64>()?
+}
+
+pub fn clear_batch(messenger: str, channel: str, last: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from inbox_pending where messenger=$messenger and channel_id=$channel and rowid<=$last".exec()?
+}
+
+/// Moves a schedule to its next run. False when another tick already did.
+pub fn advance(next: i64, id: str, previous: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update schedules set next_due=$next where 's'||id=$id and next_due=$previous".exec()? > 0
+}
+
+/// Removes a one-off schedule after its run. False when another tick already did.
+pub fn finish(id: str, previous: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"delete from schedules where 's'||id=$id and next_due=$previous".exec()? > 0
+}
+
+pub fn expire(now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from watches where until<=$now".exec()?
+}
+
+pub fn schedules() -> Vec<ScheduleItem> needs { sql.Db } fails { sql.Error } {
+    sql"""
+    select 's'||id id,text,case when cron is null then 'at' else 'cron' end kind,coalesce(cron,at) as "when",timezone,next_due,null target from schedules order by next_due
+    """.query_as<ScheduleItem>()?
+}
+
+pub fn checkin() -> Option<Checkin> needs { sql.Db } fails { sql.Error } {
+    sql"select every,days,start_hour,end_hour,discord_inbox from checkin".query_opt<Checkin>()?
+}
+
+pub fn watches() -> Vec<WatchItem> needs { sql.Db } fails { sql.Error } {
+    sql"select 'w'||id id,text,until,null target from watches".query_as<WatchItem>()?
+}
+
+pub fn schedule(text: str, at: Option<str>, cron: Option<str>, zone: str, due: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into schedules(text,at,cron,timezone,next_due) values($text,$at,$cron,$zone,$due)".exec()?
+}
+
+pub fn unschedule(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from schedules where 's'||id=$id".exec()?
+}
+
+pub fn watch(text: str, until: Option<i64>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into watches(text,until) values($text,$until)".exec()?
+}
+
+pub fn unwatch(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from watches where 'w'||id=$id".exec()?
+}
+
+pub fn set_checkin(c: Checkin) needs { sql.Db } fails { sql.Error } {
+    sql.tx { tx =>
+        let _ = tx.exec(sql"insert or replace into checkin values(1,${c.every},${c.days},${c.start_hour},${c.end_hour},${c.discord_inbox})")?
+        provide { sql.InTx(tx.id()) } { discard_disabled_inbox()? }
+    }?
+}
+
+pub fn clear_checkin() needs { sql.Db } fails { sql.Error } {
+    sql.tx { tx =>
+        let _ = tx.exec(sql"delete from checkin")?
+        provide { sql.InTx(tx.id()) } { discard_disabled_inbox()? }
+    }?
+}

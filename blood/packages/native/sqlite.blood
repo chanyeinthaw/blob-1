@@ -74,11 +74,10 @@ priv fn decode_rows(move reply: std.bytes.Bytes) -> sql.BatchOut {
     sql.BatchOut.Rows { rows: sql.Rows { columns, items } }
 }
 
-/// Maps the `ERR_*` codes in `blood/native/src/sqlite.rs`, logging the message `sql.Error` can't carry.
+/// Maps the `ERR_*` codes in `blood/native/src/sqlite.rs`. Rust logs the message, which `sql.Error` cannot carry.
 priv fn sql_reply(handle: u64) -> std.bytes.Bytes needs { Ffi } fails { sql.Error } {
     take_reply(handle) catch {
-        Failure { code, message } => {
-            dbg(message)
+        Failure { code, .. } => {
             match code {
                 10 => fail sql.Error.Connection,
                 11 => fail sql.Error.Busy,

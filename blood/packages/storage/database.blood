@@ -1,0 +1,112 @@
+/// Creates the tables and upgrades databases written by older versions, including the Rust one.
+namespace storage.database
+
+@derive(sql.Row)
+priv struct Named { priv name: str }
+
+priv fn names(q: sql.Query) -> Set<str> needs { sql.Db } fails { sql.Error } {
+    let out: Set<str> = Set.new()
+    for row in q.query_as<Named>()? { let _ = out.insert(row.name.clone()) }
+    out
+}
+
+/// Runs fixed statements in order.
+priv fn run_all(statements: [str]) needs { sql.Db } fails { sql.Error } {
+    for s in statements { let _ = sql.exec(s, [])? }
+}
+
+priv fn migrate_extensions() needs { sql.Db } fails { sql.Error } {
+    run_all([
+        "alter table workers rename to extensions",
+        "alter table worker_kv rename to extension_kv",
+        "alter table extension_kv rename column worker_id to extension_id",
+        """
+        update extensions set args=replace(args, '"/examples/reference-worker/worker.mjs"', '"/examples/reference-extension/extension.mjs"') where kind='local'
+        """,
+        "update pending_events set source='extension:' || substr(source,8) where source glob 'worker:*'",
+        "update inbox_pending set messenger='extension:' || substr(messenger,8) where messenger glob 'worker:*'",
+        "update inbox_batches set messenger='extension:' || substr(messenger,8) where messenger glob 'worker:*'",
+        "update bot_skill_modes set name='extension-dev' where name='worker-dev'",
+    ])?
+}
+
+priv fn upgrade_web_messages() needs { sql.Db } fails { sql.Error } {
+    let columns = names(sql"pragma table_info(web_messages)")?
+    if !columns.contains("thread_id") { run_all(["alter table web_messages add column thread_id INTEGER REFERENCES web_messages(id) ON DELETE CASCADE"])? }
+    if !columns.contains("home") { run_all(["alter table web_messages add column home INTEGER NOT NULL DEFAULT 0 CHECK (home IN (0, 1))"])? }
+    if !columns.contains("read_at") { run_all(["alter table web_messages add column read_at INTEGER"])? }
+    if !columns.contains("seen_at") {
+        run_all([
+            "alter table web_messages add column seen_at INTEGER",
+            "update web_messages set seen_at=read_at where read_at is not null",
+        ])?
+    }
+    if !columns.contains("quote_id") { run_all(["alter table web_messages add column quote_id INTEGER REFERENCES web_messages(id) ON DELETE SET NULL"])? }
+    if !columns.contains("title") { run_all(["alter table web_messages add column title TEXT"])? }
+    run_all([
+        "create index if not exists web_messages_home_id_idx on web_messages (home, id desc)",
+        "create index if not exists web_messages_thread_id_idx on web_messages (thread_id, id desc)",
+        "create index if not exists web_messages_quote_id_idx on web_messages (quote_id)",
+    ])?
+}
+
+/// `tables` lists what existed before this start, so each step runs once.
+priv fn upgrade(tables: Set<str>) needs { sql.Db } fails { sql.Error } {
+    if tables.contains("identity") {
+        run_all(["insert or ignore into instructions(id,text) select id,text from identity", "drop table identity"])?
+    }
+    if tables.contains("attention") {
+        run_all([
+            "insert into pinned(text,until) select instruction,until from attention",
+            "drop table attention",
+            "drop table deferred_items",
+            "drop table attention_summary",
+        ])?
+    }
+    if tables.contains("home") {
+        run_all([
+            "insert or ignore into homes(messenger,target) select messenger,target from home where id=1",
+            "delete from home",
+        ])?
+    }
+    if !tables.contains("model_enabled") {
+        run_all(["insert or ignore into model_enabled(provider,model) select refs.provider,refs.model from (select default_provider provider,default_model model from settings union select compaction_provider,compaction_model from settings union select default_provider,default_model from bot_models union select compaction_provider,compaction_model from bot_models union select utility_provider,utility_model from bot_models union select decision_provider,decision_model from bot_models) refs join models m on m.provider=refs.provider and m.id=refs.model"])?
+    }
+    let columns = names(sql"pragma table_info(extensions)")?
+    if !columns.contains("origin") { run_all(["alter table extensions add column origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('builtin', 'agent'))"])? }
+    if !columns.contains("builtin_hash") { run_all(["alter table extensions add column builtin_hash TEXT"])? }
+    if tables.contains("app_kv") { run_all(["drop table app_kv"])? }
+    run_all(["delete from extensions where kind='ui'"])?
+    upgrade_web_messages()?
+    if !tables.contains("web_reads") {
+        run_all([
+            "insert or ignore into web_reads(thread_id, last_read_id, dismissed_id) select 0, coalesce(max(id), 0), coalesce(max(id), 0) from web_messages where home=0 and thread_id is null",
+            "insert or ignore into web_reads(thread_id, last_read_id, dismissed_id) select thread_id, max(id), max(id) from web_messages where home=0 and thread_id is not null group by thread_id",
+        ])?
+    } else if !names(sql"pragma table_info(web_reads)")?.contains("dismissed_id") {
+        run_all([
+            "alter table web_reads add column dismissed_id INTEGER NOT NULL DEFAULT 0",
+            "update web_reads set dismissed_id = last_read_id",
+        ])?
+    }
+}
+
+priv fn build(schema: str) needs { sql.Db } fails { sql.Error } {
+    let tables = names(sql"select name from sqlite_schema where type='table'")?
+    if tables.contains("workers") { migrate_extensions()? }
+    for statement in schema.split(";") {
+        let text = statement.trim()
+        if !text.is_empty() { let _ = sql.exec(text, [])? }
+    }
+    upgrade(tables)?
+    storage.automation.discard_disabled_inbox()?
+}
+
+/// Prepares an open database. Everything happens in one transaction, so a failed upgrade changes nothing.
+pub fn init() needs { sql.Db, native.Assets } fails { sql.Error, native.Failure } {
+    let schema = native.Assets.text("schema.sql")?
+    run_all(["pragma foreign_keys=on", "pragma synchronous=normal"])?
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } { build(schema)? }
+    }?
+}

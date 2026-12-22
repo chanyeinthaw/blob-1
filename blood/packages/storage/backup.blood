@@ -1,0 +1,59 @@
+namespace storage.backup
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Status {
+    pub enabled: i64
+    pub endpoint: str
+    pub r#region: str
+    pub bucket: str
+    pub prefix: str
+    pub access_key_id: str
+    pub sealed: str
+    pub path_style: i64
+    pub every: i64
+    pub keep: i64
+    pub last_backup_at: Option<i64>
+    pub last_backup_key: Option<str>
+    pub last_backup_size: Option<i64>
+    pub last_error: Option<str>
+}
+
+pub fn status() -> Option<Status> needs { sql.Db } fails { sql.Error } {
+    sql"select enabled,endpoint,region,bucket,prefix,access_key_id,secret_access_key sealed,path_style,every,keep,last_backup_at,last_backup_key,last_backup_size,last_error from backup_config".query_opt<Status>()?
+}
+
+/// Saves the settings and leaves the `last_*` results alone.
+pub fn save(c: Status) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into backup_config(id,enabled,endpoint,region,bucket,prefix,access_key_id,secret_access_key,path_style,every,keep) values(1,${c.enabled},${c.endpoint},${c.r#region},${c.bucket},${c.prefix},${c.access_key_id},${c.sealed},${c.path_style},${c.every},${c.keep}) on conflict(id) do update set enabled=excluded.enabled,endpoint=excluded.endpoint,region=excluded.region,bucket=excluded.bucket,prefix=excluded.prefix,access_key_id=excluded.access_key_id,secret_access_key=excluded.secret_access_key,path_style=excluded.path_style,every=excluded.every,keep=excluded.keep".exec()?
+}
+
+pub fn complete(now: i64, key: str, size: i64, error: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update backup_config set last_backup_at=$now,last_backup_key=$key,last_backup_size=$size,last_error=$error".exec()?
+}
+
+pub fn record_error(message: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update backup_config set last_error=$message".exec()?
+}
+
+pub fn disable() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update backup_config set enabled=0".exec()?
+}
+
+/// Writes a compact copy of the database to `file`.
+pub fn snapshot(file: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"vacuum into $file".exec()?
+}
+
+pub fn builtin_extension_ids() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select id from extensions where origin='builtin'".query_as<storage.Name>()?
+    [r.id.clone() for r in rows]
+}
+
+/// Whether the open database passes SQLite's integrity check.
+pub fn is_valid() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"pragma integrity_check".query_as<IntegrityRow>()?[0].integrity_check == "ok"
+}
+
+@derive(sql.Row)
+priv struct IntegrityRow { priv integrity_check: str }

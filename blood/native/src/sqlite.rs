@@ -5,7 +5,7 @@ use crate::{ERR_INTERNAL, Failure, Reply, next_handle, reply, slice, utf8};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::collections::HashMap;
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 const ERR_CONNECTION: u8 = 10;
@@ -29,6 +29,8 @@ struct Database {
 }
 
 static OPEN: LazyLock<Mutex<HashMap<u64, Arc<Database>>>> = LazyLock::new(Default::default);
+/// Writable databases by path, so every task that opens a file shares its one connection.
+static SHARED: LazyLock<Mutex<HashMap<String, Weak<Database>>>> = LazyLock::new(Default::default);
 
 impl From<rusqlite::Error> for Failure {
     fn from(error: rusqlite::Error) -> Self {
@@ -166,6 +168,35 @@ fn run(conn: &Connection, sql: &str, args: Vec<Value>) -> Reply {
     Ok(out)
 }
 
+fn connect(path: &str, readonly: bool) -> Result<Arc<Database>, Failure> {
+    let flags = OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | if readonly {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
+        };
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.set_prepared_statement_cache_capacity(256);
+    if !readonly {
+        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+    }
+    Ok(Arc::new(Database { state: Mutex::new(State { conn, active: None }), idle: Condvar::new() }))
+}
+
+fn open(path: &str, readonly: bool) -> Result<Arc<Database>, Failure> {
+    if readonly || path == ":memory:" {
+        return connect(path, readonly);
+    }
+    let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(db) = shared.get(path).and_then(Weak::upgrade) {
+        return Ok(db);
+    }
+    let db = connect(path, readonly)?;
+    shared.insert(path.to_owned(), Arc::downgrade(&db));
+    Ok(db)
+}
+
 /// Opens `path` and replies with its handle. WAL mode matches Effect's SQLite client.
 ///
 /// # Safety
@@ -174,20 +205,9 @@ fn run(conn: &Connection, sql: &str, args: Vec<Value>) -> Reply {
 pub unsafe extern "C" fn blob_sqlite_open(path: *const u8, len: usize, readonly: u32) -> u64 {
     let path = unsafe { slice(path, len) };
     reply(|| {
-        let flags = if readonly != 0 {
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        } else {
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        };
-        let conn = Connection::open_with_flags(utf8(path)?, flags)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        conn.set_prepared_statement_cache_capacity(256);
-        if readonly == 0 {
-            conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-        }
+        let db = open(utf8(path)?, readonly != 0)?;
         let handle = next_handle();
-        let db = Database { state: Mutex::new(State { conn, active: None }), idle: Condvar::new() };
-        OPEN.lock().unwrap_or_else(|e| e.into_inner()).insert(handle, Arc::new(db));
+        OPEN.lock().unwrap_or_else(|e| e.into_inner()).insert(handle, db);
         Ok(handle.to_le_bytes().to_vec())
     })
 }
@@ -208,7 +228,9 @@ pub unsafe extern "C" fn blob_sqlite_run(
     reply(|| {
         let db = database(handle)?;
         let state = db.enter(tx)?;
-        run(&state.conn, utf8(sql)?, params(args)?)
+        let sql = utf8(sql)?;
+        // The statement text holds placeholders, never values, so this cannot leak a secret.
+        run(&state.conn, sql, params(args)?).inspect_err(|e| eprintln!("sqlite: {} in: {sql}", e.message))
     })
 }
 

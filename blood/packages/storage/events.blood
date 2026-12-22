@@ -1,0 +1,46 @@
+/// Events waiting for the chat agent, pinned instructions and web surfaces.
+namespace storage.events
+
+@derive(sql.Row, std.Json)
+pub struct Event { pub id: i64, pub source: str, pub name: str, pub payload: str, pub for_token: Option<str> }
+
+@derive(sql.Row, std.Json)
+pub struct Pin { pub id: i64, pub text: str, pub until: Option<i64> }
+
+/// Queues an event and returns its id. Callers announce the change.
+pub fn add(source: str, name: str, payload: str, reply: Option<str>, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"insert into pending_events(source,name,for_token,payload,created_at) values($source,$name,$reply,$payload,$now) returning id".scalar<i64>()?
+}
+
+pub fn pending(after: i64) -> Vec<Event> needs { sql.Db } fails { sql.Error } {
+    sql"select id,source,name,payload,for_token from pending_events where id>$after order by id".query_as<Event>()?
+}
+
+pub fn consume(id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from pending_events where id=$id".exec()?
+}
+
+pub fn inbox_batch(id: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select messages from inbox_batches where id=$id".scalar_opt<str>()? ?? "Unknown inbox batch"
+}
+
+pub fn pin(text: str, until: Option<i64>) -> Pin needs { sql.Db } fails { sql.Error } {
+    sql"insert into pinned(text,until) values($text,$until) returning id,text,until".returning_one<Pin>()?
+}
+
+/// Removes pins and returns the ids that existed.
+pub fn unpin(ids: Vec<i64>) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    let rows = sql"delete from pinned where id in ${sql.list(ids)} returning id".returning_all<storage.Id>()?
+    [r.id for r in rows]
+}
+
+/// Drops expired pins, then returns the rest.
+pub fn pins(now: i64) -> Vec<Pin> needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from pinned where until is not null and until <= $now".exec()?
+    sql"select id,text,until from pinned order by id".query_as<Pin>()?
+}
+
+pub fn attach_surface(id: i64, descriptor: str, content: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into web_surfaces values($id,$descriptor,$content)".exec()?
+}

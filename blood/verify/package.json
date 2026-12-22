@@ -1,0 +1,16 @@
+{
+  "name": "@blob-1/blood-verify",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@blob-1/secrets": "workspace:*",
+    "@blob-1/shared": "workspace:*",
+    "@blob-1/storage": "workspace:*",
+    "@effect/platform-bun": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@types/bun": "catalog:"
+  }
+}

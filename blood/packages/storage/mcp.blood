@@ -1,0 +1,66 @@
+namespace storage.mcp
+
+@derive(sql.Row, std.Json)
+pub struct Server {
+    pub id: str
+    pub transport: str
+    pub command: Option<str>
+    pub args: str
+    pub env: str
+    pub url: Option<str>
+    pub headers: str
+    pub enabled: i64
+    pub credentials: Option<str>
+}
+
+@derive(sql.Row, std.Json)
+pub struct State { pub server: str, pub state: str }
+
+@derive(sql.Row, std.Json)
+pub struct Registration { pub registration: str, pub url: Option<str> }
+
+pub fn list() -> Vec<Server> needs { sql.Db } fails { sql.Error } {
+    sql"select s.*,t.credentials from mcp_servers s left join mcp_tokens t on t.server=s.id order by s.id".query_as<Server>()?
+}
+
+/// Adds a server. `credentials` is stored separately, so it is ignored here.
+pub fn insert(s: Server) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into mcp_servers(id,transport,command,args,env,url,headers,enabled) values(${s.id},${s.transport},${s.command},${s.args},${s.env},${s.url},${s.headers},${s.enabled})".exec()?
+}
+
+pub fn set_enabled(enabled: i64, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update mcp_servers set enabled=$enabled where id=$id".exec()?
+}
+
+pub fn remove(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from mcp_servers where id=$id".exec()?
+}
+
+pub fn clear_token(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from mcp_tokens where server=$id".exec()?
+}
+
+pub fn server_url(id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select url from mcp_servers where transport='http' and id=$id".scalar_opt<str>()?
+}
+
+pub fn start(state: str, id: str, sealed: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into mcp_oauth_states values($state,$id,$sealed,$now)".exec()?
+}
+
+pub fn token(id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select credentials from mcp_tokens where server=$id".scalar_opt<str>()?
+}
+
+pub fn save_token(id: str, sealed: str, registration: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or replace into mcp_tokens values($id,$sealed,$registration)".exec()?
+}
+
+/// Uses up a sign-in that started after `since`.
+pub fn consume(state: Option<str>, since: i64) -> Option<State> needs { sql.Db } fails { sql.Error } {
+    sql"delete from mcp_oauth_states where csrf=$state and created>$since returning server,state".returning_opt<State>()?
+}
+
+pub fn registration(id: str) -> Option<Registration> needs { sql.Db } fails { sql.Error } {
+    sql"select t.registration,s.url from mcp_tokens t join mcp_servers s on s.id=t.server where t.server=$id".query_opt<Registration>()?
+}

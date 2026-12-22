@@ -1,0 +1,96 @@
+/// General settings and usage totals.
+namespace storage.settings
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Instructions { pub text: str, pub is_default: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct General { pub timezone: str, pub instructions: Instructions, pub auto_respond: bool, pub has_utility_model: bool }
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Totals { pub calls: i64, pub input_tokens: i64, pub cached_tokens: i64, pub output_tokens: i64 }
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct KindBucket { pub kind: str, pub calls: i64, pub input_tokens: i64, pub cached_tokens: i64, pub output_tokens: i64 }
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ModelBucket {
+    pub provider: str
+    pub model: str
+    pub calls: i64
+    pub input_tokens: i64
+    pub cached_tokens: i64
+    pub output_tokens: i64
+}
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DayBucket { pub day: str, pub calls: i64, pub input_tokens: i64, pub cached_tokens: i64, pub output_tokens: i64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct UsageSummary {
+    pub days: i64
+    pub totals: Totals
+    pub by_kind: Vec<KindBucket>
+    pub by_model: Vec<ModelBucket>
+    pub daily: Vec<DayBucket>
+}
+
+pub fn timezone() -> str needs { sql.Db } fails { sql.Error } {
+    sql"select timezone from clock".scalar_opt<str>()? ?? "UTC"
+}
+
+/// The owner's instructions, or the built-in identity until they write some.
+pub fn instructions() -> Instructions needs { sql.Db, native.Assets } fails { sql.Error, native.Failure } {
+    match sql"select text from instructions".scalar_opt<str>()? {
+        .Some(text) => Instructions { text, is_default: false },
+        .None => Instructions { text: native.Assets.text("identity.txt")?.trim_end(), is_default: true },
+    }
+}
+
+pub fn general() -> General needs { sql.Db, native.Assets } fails { sql.Error, native.Failure } {
+    General {
+        timezone: timezone()?,
+        instructions: instructions()?,
+        auto_respond: (sql"select auto_respond from settings".scalar_opt<i64>()? ?? 0) != 0,
+        has_utility_model: sql"select 1 from bot_models where bot_id='default' and utility_model is not null".scalar_opt<i64>()?.is_some(),
+    }
+}
+
+pub fn set_instructions(text: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or replace into instructions values(1,$text)".exec()?
+}
+
+pub fn reset_instructions() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from instructions".exec()?
+}
+
+pub fn set_auto_respond(enabled: bool) needs { sql.Db } fails { sql.Error } {
+    let value: i64 = if enabled { 1 } else { 0 }
+    let _ = sql"update settings set auto_respond=$value".exec()?
+}
+
+/// Stores a time zone. The caller checks that it exists.
+pub fn set_timezone(name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or replace into clock values(1,$name)".exec()?
+}
+
+/// Token usage over the last `window` days, kept between 1 and 365.
+pub fn usage(window: i64, now: i64) -> UsageSummary needs { sql.Db } fails { sql.Error } {
+    let days = std.num.clamp(window, 1i64, 365i64)
+    let start = now - days * 86400
+    let sum = sql"count(*) calls,coalesce(sum(input_tokens),0) input_tokens,coalesce(sum(cached_tokens),0) cached_tokens,coalesce(sum(output_tokens),0) output_tokens from usage_events where ts>=$start"
+    UsageSummary {
+        days,
+        totals: sql"select $sum".query_one<Totals>()?,
+        by_kind: sql"select kind,$sum group by kind".query_as<KindBucket>()?,
+        by_model: sql"select provider,model,$sum group by provider,model".query_as<ModelBucket>()?,
+        daily: sql"select date(ts,'unixepoch') day,$sum group by day order by day".query_as<DayBucket>()?,
+    }
+}

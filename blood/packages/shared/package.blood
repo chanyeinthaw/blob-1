@@ -1,0 +1,6 @@
+/// Small helpers every other package uses: errors, tokens, escaping and time.
+Package {
+    name: "shared"
+    src: "."
+    caps: [.Clock, .Random]
+}

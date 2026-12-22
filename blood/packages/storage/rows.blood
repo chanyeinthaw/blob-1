@@ -1,0 +1,8 @@
+/// Single-column rows shared by the storage modules.
+namespace storage
+
+@derive(sql.Row)
+pub struct Name { pub id: str }
+
+@derive(sql.Row)
+pub struct Id { pub id: i64 }

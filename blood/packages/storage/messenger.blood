@@ -1,0 +1,313 @@
+/// Web chat, its inbox and threads, conversations on other messengers, and push subscriptions.
+/// Row fields that hold a yes or no stay integers, because the wire format sends them that way.
+namespace storage.messenger
+
+@derive(sql.Row, std.Json)
+pub struct Destination { pub messenger: str, pub channel: str, pub thread: str, pub dm: i64 }
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct WebMessage {
+    pub id: i64
+    pub bot: i64
+    pub text: str
+    pub created_at: i64
+    pub thread_id: Option<i64>
+    pub thread_title: Option<str>
+    pub reply_count: i64
+    pub unread_count: i64
+    pub last_reply_at: Option<i64>
+    pub names: Option<str>
+    pub descriptor: Option<str>
+    pub quote_id: Option<i64>
+    pub quote_bot: Option<i64>
+    pub quote_home: Option<i64>
+    pub quote_title: Option<str>
+    pub quote_text: Option<str>
+    pub quote_created_at: Option<i64>
+}
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct WebThread { pub id: i64, pub title: Option<str>, pub text: str, pub reply_count: i64, pub last_reply_at: i64 }
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct UnreadThread {
+    pub id: i64
+    pub title: Option<str>
+    pub starter_text: str
+    pub latest_text: str
+    pub latest_id: i64
+    pub latest_at: i64
+    pub unread_count: i64
+    pub reply_count: i64
+}
+
+/// An `UnreadThread` with how far the user dismissed it.
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ThreadMatch {
+    pub id: i64
+    pub title: Option<str>
+    pub starter_text: str
+    pub latest_text: str
+    pub latest_id: i64
+    pub latest_at: i64
+    pub unread_count: i64
+    pub reply_count: i64
+    pub dismissed_id: i64
+}
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ReadCursor { pub last_read_id: i64, pub dismissed_id: i64 }
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LatestNotification {
+    pub id: i64
+    pub home: i64
+    pub thread_id: Option<i64>
+    pub title: Option<str>
+    pub thread_title: Option<str>
+    pub text: str
+    pub descriptor: Option<str>
+}
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Vapid { pub public_key: str, pub private_key: str }
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PushSubscription { pub endpoint: str, pub p256dh: str, pub auth: str, pub created_at: i64 }
+
+@derive(sql.Row, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct InboxMessage {
+    pub id: i64
+    pub bot: i64
+    pub title: Option<str>
+    pub text: str
+    pub created_at: i64
+    pub read_at: Option<i64>
+    pub seen_at: Option<i64>
+    pub names: Option<str>
+    pub files: Option<str>
+    pub descriptor: Option<str>
+    pub reply_count: i64
+}
+
+@derive(sql.Row, std.Json)
+pub struct RawMessage {
+    pub id: i64
+    pub bot: i64
+    pub title: Option<str>
+    pub text: str
+    pub created_at: i64
+    pub thread_id: Option<i64>
+    pub home: i64
+    pub read_at: Option<i64>
+    pub quote_id: Option<i64>
+}
+
+pub struct NewMessage {
+    pub bot: i64
+    pub text: str
+    pub now: i64
+    pub home: i64 = 0
+    pub quote_id: Option<i64> = .None
+    pub title: Option<str> = .None
+    pub thread_id: Option<i64> = .None
+}
+
+/// Where a chat search looks.
+pub enum Scope { Everywhere, MainChat, Thread(i64) }
+
+/// Drops queued inbox messages that reached the agent another way.
+pub fn forget_inbox(messenger: str, messages: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    if messages.is_empty() { return }
+    let _ = sql"delete from inbox_pending where messenger=$messenger and message_id in ${sql.list(messages)}".exec()?
+}
+
+pub fn save_message(m: NewMessage) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"insert into web_messages(bot,text,created_at,home,quote_id,title,thread_id) values(${m.bot},${m.text},${m.now},${m.home},${m.quote_id},${m.title},${m.thread_id}) returning id".scalar<i64>()?
+}
+
+/// Newest matches first. `query` must already be lowercase.
+pub fn search(query: str, limit: i64, scope: Scope) -> Vec<RawMessage> needs { sql.Db } fails { sql.Error } {
+    let within: sql.Query = match scope {
+        .Everywhere => sql.frag(""),
+        .MainChat => sql.frag(" and thread_id is null"),
+        .Thread(id) => sql" and (thread_id=$id or id=$id)",
+    }
+    sql"select id,bot,title,text,created_at,thread_id,home,read_at,quote_id from web_messages where home=0$within and instr(lower(text),$query)>0 order by id desc limit $limit".query_as<RawMessage>()?
+}
+
+/// Returns the id of a conversation, adding it on first use.
+pub fn destination(messenger: str, channel: str, thread: str, dm: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"insert into destinations(messenger,channel,thread,dm) values($messenger,$channel,$thread,$dm) on conflict(messenger,channel,thread) do update set dm=excluded.dm returning id".scalar<i64>()?
+}
+
+pub fn resolve(id: i64) -> Option<Destination> needs { sql.Db } fails { sql.Error } {
+    sql"select messenger,channel,thread,dm from destinations where id=$id".query_opt<Destination>()?
+}
+
+/// Titles a chat message that has none.
+pub fn set_title(id: i64, title: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update web_messages set title=$title where id=$id and home=0 and title is null".exec()?
+}
+
+pub fn attach_images(id: i64, names: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into web_images values($id,$names)".exec()?
+}
+
+pub fn attach_files(id: i64, files: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into web_attachments values($id,$files)".exec()?
+}
+
+pub fn chat_message(id: i64) -> Option<WebMessage> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.bot,m.text,m.created_at created_at,m.thread_id thread_id,m.title thread_title,(select count(*) from web_messages r where r.thread_id=m.id) reply_count,(select count(*) from web_messages r where r.thread_id=m.id and r.bot=1 and r.id>coalesce((select last_read_id from web_reads where thread_id=m.id),0)) unread_count,(select max(r.created_at) from web_messages r where r.thread_id=m.id) last_reply_at,s.descriptor,i.names,q.id quote_id,q.bot quote_bot,q.home quote_home,q.title quote_title,q.text quote_text,q.created_at quote_created_at from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_messages q on q.id=m.quote_id where m.home=0 and m.id=$id".query_opt<WebMessage>()?
+}
+
+/// Main chat messages before an id, newest first.
+pub fn history(before: i64, limit: i64) -> Vec<WebMessage> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.bot,m.text,m.created_at created_at,m.thread_id thread_id,m.title thread_title,(select count(*) from web_messages r where r.thread_id=m.id) reply_count,(select count(*) from web_messages r where r.thread_id=m.id and r.bot=1 and r.id>coalesce((select last_read_id from web_reads where thread_id=m.id),0)) unread_count,(select max(r.created_at) from web_messages r where r.thread_id=m.id) last_reply_at,s.descriptor,i.names,q.id quote_id,q.bot quote_bot,q.home quote_home,q.title quote_title,q.text quote_text,q.created_at quote_created_at from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_messages q on q.id=m.quote_id where m.home=0 and m.thread_id is null and m.id<$before order by m.id desc limit $limit".query_as<WebMessage>()?
+}
+
+pub fn thread_history(thread_id: i64, before: i64, limit: i64) -> Vec<WebMessage> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.bot,m.text,m.created_at created_at,m.thread_id thread_id,m.title thread_title,0 reply_count,0 unread_count,null last_reply_at,s.descriptor,i.names,q.id quote_id,q.bot quote_bot,q.home quote_home,q.title quote_title,q.text quote_text,q.created_at quote_created_at from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_messages q on q.id=m.quote_id where m.home=0 and m.thread_id=$thread_id and m.id<$before order by m.id desc limit $limit".query_as<WebMessage>()?
+}
+
+pub fn thread_reply_count(thread_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) count from web_messages where thread_id=$thread_id".scalar<i64>()?
+}
+
+pub fn thread_max_id(thread_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(max(id), 0) id from web_messages where thread_id=$thread_id".scalar<i64>()?
+}
+
+/// Read positions of a thread. Thread 0 is the main chat.
+pub fn read_cursor(thread_id: i64) -> Option<ReadCursor> needs { sql.Db } fails { sql.Error } {
+    sql"select last_read_id last_read_id, dismissed_id dismissed_id from web_reads where thread_id=$thread_id".query_opt<ReadCursor>()?
+}
+
+pub fn mark_chat_read(thread_id: i64, up_to_id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into web_reads(thread_id, last_read_id, dismissed_id) values($thread_id, $up_to_id, 0) on conflict(thread_id) do update set last_read_id=max(web_reads.last_read_id, excluded.last_read_id)".exec()?
+}
+
+pub fn dismiss_thread(thread_id: i64, up_to_id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into web_reads(thread_id, last_read_id, dismissed_id) values($thread_id, $up_to_id, $up_to_id) on conflict(thread_id) do update set last_read_id=max(web_reads.last_read_id, excluded.last_read_id), dismissed_id=max(web_reads.dismissed_id, excluded.dismissed_id)".exec()?
+}
+
+pub fn unread_main_chat_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) count from web_messages where home=0 and thread_id is null and bot=1 and id>coalesce((select last_read_id from web_reads where thread_id=0),0)".scalar<i64>()?
+}
+
+/// Threads with bot replies the user has not dismissed.
+pub fn inbox_threads() -> Vec<UnreadThread> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.title,m.text starter_text,coalesce((select r2.text from web_messages r2 where r2.thread_id=m.id order by r2.id desc limit 1),'') latest_text,max(r.id) latest_id,max(r.created_at) latest_at,(select count(*) from web_messages r1 where r1.thread_id=m.id and r1.bot=1 and r1.id>coalesce(rd.last_read_id,0)) unread_count,(select count(*) from web_messages r3 where r3.thread_id=m.id) reply_count from web_messages r join web_messages m on m.id=r.thread_id left join web_reads rd on rd.thread_id=m.id where m.home=0 and r.bot=1 and r.id>coalesce(rd.dismissed_id,0) group by m.id order by latest_id desc".query_as<UnreadThread>()?
+}
+
+pub fn done_threads() -> Vec<UnreadThread> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.title,m.text starter_text,coalesce((select r2.text from web_messages r2 where r2.thread_id=m.id order by r2.id desc limit 1),'') latest_text,max(r.id) latest_id,max(r.created_at) latest_at,0 unread_count,(select count(*) from web_messages r3 where r3.thread_id=m.id) reply_count from web_messages r join web_messages m on m.id=r.thread_id join web_reads rd on rd.thread_id=m.id where m.home=0 and r.bot=1 group by m.id having max(r.id)<=rd.dismissed_id order by latest_id desc".query_as<UnreadThread>()?
+}
+
+pub fn search_inbox_threads(query: str, limit: i64) -> Vec<ThreadMatch> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.title,m.text starter_text,coalesce((select r2.text from web_messages r2 where r2.thread_id=m.id order by r2.id desc limit 1),'') latest_text,max(r.id) latest_id,max(r.created_at) latest_at,(select count(*) from web_messages r1 where r1.thread_id=m.id and r1.bot=1 and r1.id>coalesce(rd.last_read_id,0)) unread_count,(select count(*) from web_messages r3 where r3.thread_id=m.id) reply_count,coalesce(rd.dismissed_id,0) dismissed_id from web_messages r join web_messages m on m.id=r.thread_id left join web_reads rd on rd.thread_id=m.id where m.home=0 and r.bot=1 and (instr(lower(coalesce(m.title,'')),$query)>0 or instr(lower(m.text),$query)>0 or exists (select 1 from web_messages rs where rs.thread_id=m.id and instr(lower(rs.text),$query)>0)) group by m.id order by latest_id desc limit $limit".query_as<ThreadMatch>()?
+}
+
+pub fn unread_thread_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) count from (select r.thread_id from web_messages r join web_messages m on m.id=r.thread_id left join web_reads rd on rd.thread_id=m.id where m.home=0 and r.bot=1 and r.id>coalesce(rd.last_read_id,0) group by r.thread_id)".scalar<i64>()?
+}
+
+pub fn unread_thread_by_id(thread_id: i64) -> Option<ThreadMatch> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.title,m.text starter_text,coalesce((select r2.text from web_messages r2 where r2.thread_id=m.id order by r2.id desc limit 1),'') latest_text,coalesce(max(r.id),m.id) latest_id,coalesce(max(r.created_at),m.created_at) latest_at,(select count(*) from web_messages r1 where r1.thread_id=m.id and r1.bot=1 and r1.id>coalesce((select last_read_id from web_reads where thread_id=m.id),0)) unread_count,count(r.id) reply_count,coalesce((select dismissed_id from web_reads where thread_id=m.id),0) dismissed_id from web_messages m left join web_messages r on r.thread_id=m.id where m.home=0 and m.thread_id is null and m.id=$thread_id group by m.id".query_opt<ThreadMatch>()?
+}
+
+pub fn reopen_thread(thread_id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into web_reads(thread_id, last_read_id, dismissed_id) values($thread_id, 0, 0) on conflict(thread_id) do update set dismissed_id=0".exec()?
+}
+
+pub fn dismiss_all_threads() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into web_reads(thread_id, last_read_id, dismissed_id) select thread_id, max(id), max(id) from web_messages where home=0 and thread_id is not null group by thread_id on conflict(thread_id) do update set last_read_id=max(web_reads.last_read_id, excluded.last_read_id), dismissed_id=max(web_reads.dismissed_id, excluded.dismissed_id)".exec()?
+}
+
+/// The newest unseen bot message anywhere, for push notifications.
+pub fn latest_bot_notification() -> Option<LatestNotification> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.home,m.thread_id thread_id,m.title,p.title thread_title,m.text,s.descriptor from web_messages m left join web_messages p on p.id=m.thread_id left join web_surfaces s on s.message_id=m.id where m.bot=1 and ((m.home=1 and m.read_at is null and m.seen_at is null) or (m.home=0 and m.thread_id is null and m.id>coalesce((select last_read_id from web_reads where thread_id=0),0)) or (m.home=0 and m.thread_id is not null and m.id>coalesce((select last_read_id from web_reads where thread_id=m.thread_id),0))) order by m.id desc limit 1".query_opt<LatestNotification>()?
+}
+
+pub fn threads(limit: i64) -> Vec<WebThread> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.title,m.text,count(r.id) reply_count,max(r.created_at) last_reply_at from web_messages r join web_messages m on m.id=r.thread_id where m.home=0 group by r.thread_id order by last_reply_at desc limit $limit".query_as<WebThread>()?
+}
+
+pub fn get_vapid() -> Option<Vapid> needs { sql.Db } fails { sql.Error } {
+    sql"select public_key public_key, private_key private_key from push_vapid where id=1".query_opt<Vapid>()?
+}
+
+/// Stores the push keys unless some exist.
+pub fn save_vapid(public_key: str, private_key: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or ignore into push_vapid(id, public_key, private_key) values(1, $public_key, $private_key)".exec()?
+}
+
+pub fn list_push_subscriptions() -> Vec<PushSubscription> needs { sql.Db } fails { sql.Error } {
+    sql"select endpoint, p256dh, auth, created_at created_at from push_subscriptions order by created_at desc".query_as<PushSubscription>()?
+}
+
+pub fn save_push_subscription(endpoint: str, p256dh: str, auth: str, created_at: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into push_subscriptions(endpoint, p256dh, auth, created_at) values($endpoint, $p256dh, $auth, $created_at) on conflict(endpoint) do update set p256dh=excluded.p256dh, auth=excluded.auth, created_at=excluded.created_at".exec()?
+}
+
+pub fn delete_push_subscription(endpoint: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from push_subscriptions where endpoint=$endpoint".exec()?
+}
+
+pub fn get_push_inactive_timeout() -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"select inactive_timeout_seconds seconds from push_settings where id=1".scalar_opt<i64>()?
+}
+
+pub fn set_push_inactive_timeout(seconds: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into push_settings(id, inactive_timeout_seconds) values(1, $seconds) on conflict(id) do update set inactive_timeout_seconds=excluded.inactive_timeout_seconds".exec()?
+}
+
+pub fn inbox(before: i64, limit: i64) -> Vec<InboxMessage> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.bot,m.title,m.text,m.created_at created_at,m.read_at read_at,m.seen_at seen_at,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) reply_count from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and m.read_at is null and m.id<$before order by m.id desc limit $limit".query_as<InboxMessage>()?
+}
+
+pub fn done_inbox(before: i64, limit: i64) -> Vec<InboxMessage> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.bot,m.title,m.text,m.created_at created_at,m.read_at read_at,m.seen_at seen_at,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) reply_count from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and m.read_at is not null and m.id<$before order by m.id desc limit $limit".query_as<InboxMessage>()?
+}
+
+pub fn search_inbox_notify(query: str, limit: i64) -> Vec<InboxMessage> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.bot,m.title,m.text,m.created_at created_at,m.read_at read_at,m.seen_at seen_at,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) reply_count from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and (instr(lower(coalesce(m.title,'')),$query)>0 or instr(lower(m.text),$query)>0) order by m.id desc limit $limit".query_as<InboxMessage>()?
+}
+
+pub fn inbox_item(id: i64) -> Option<InboxMessage> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.bot,m.title,m.text,m.created_at created_at,m.read_at read_at,m.seen_at seen_at,s.descriptor,i.names,f.files,(select count(*) from web_messages r where r.quote_id=m.id) reply_count from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.home=1 and m.id=$id".query_opt<InboxMessage>()?
+}
+
+pub fn unread_inbox_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) count from web_messages where home=1 and read_at is null and seen_at is null".scalar<i64>()?
+}
+
+pub fn mark_inbox_seen(id: i64, at: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update web_messages set seen_at=$at where id=$id and home=1 and seen_at is null".exec()?
+}
+
+pub fn mark_inbox_read(id: i64, at: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update web_messages set read_at=$at, seen_at=coalesce(seen_at,$at) where id=$id and home=1 and read_at is null".exec()?
+}
+
+pub fn reopen_inbox(id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update web_messages set read_at=null where id=$id and home=1".exec()?
+}
+
+pub fn mark_all_inbox_read(at: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update web_messages set read_at=$at, seen_at=coalesce(seen_at,$at) where home=1 and read_at is null".exec()?
+}
+
+pub fn message(id: i64) -> Option<RawMessage> needs { sql.Db } fails { sql.Error } {
+    sql"select id,bot,title,text,created_at,thread_id,home,read_at,quote_id from web_messages where id=$id".query_opt<RawMessage>()?
+}

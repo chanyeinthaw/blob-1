@@ -1,0 +1,12 @@
+/// Text files compiled into the binary.
+namespace native
+
+pub shareable service Assets {
+    fn text(name: str) -> str fails { Failure }
+}
+
+pub layer Assets.Embedded: Assets needs { Ffi } {
+    fn text(name: str) -> str fails { Failure } {
+        std.text.from_utf8_lossy(take_reply(Ffi.asset(std.bytes.of_str(name)))?)
+    }
+}

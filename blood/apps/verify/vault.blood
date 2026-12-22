@@ -1,0 +1,22 @@
+/// The vault and named secrets, called the way the server will call them.
+namespace verify_app
+
+priv fn call_vault(name: str, a: Args) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    match name {
+        "unlock" => { secrets.unlock(a.text(0)?, a.opt_text(1)?, a.flag(2)?)?; "null" },
+        "rekey" => std.json.encode(secrets.rekey(a.text(0)?, a.text(1)?)?),
+        "seal" => std.json.encode(secrets.seal(a.text(0)?)?),
+        "open" => std.json.encode(secrets.open(a.text(0)?)?),
+        "login" => std.json.encode(secrets.login(a.text(0)?)?),
+        "logout" => { secrets.logout(a.text(0)?)?; "null" },
+        "state" => std.json.encode(secrets.state(a.text(0)?)?.name()),
+        "changePassword" => { secrets.change_password(a.text(0)?, a.text(1)?)?; "null" },
+        "value" => std.json.encode(secrets.value(a.text(0)?)?),
+        "save" => { secrets.save(a.text(0)?, a.text(1)?)?; "null" },
+        "list" => std.json.encode(secrets.list()?),
+        "requestLink" => std.json.encode(secrets.request_link(a.text(0)?, a.opt_text(1)?)?),
+        "share" => std.json.encode(secrets.share(a.text(0)?, a.text(1)?, a.text(2)?, a.int(3)?)?),
+        "expandShares" => std.json.encode(secrets.expand_shares(a.text(0)?)?),
+        _ => fail shared.problem("Unknown function $name"),
+    }
+}

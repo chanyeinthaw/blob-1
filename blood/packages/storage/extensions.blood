@@ -1,0 +1,144 @@
+namespace storage.extensions
+
+@derive(sql.Row, std.Json)
+pub struct ExtensionRow {
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub origin: str
+    pub builtin_hash: Option<str>
+    pub command: Option<str>
+    pub args: str
+    pub cwd: Option<str>
+    pub enabled: i64
+    pub auto_restart: i64
+    pub http_enabled: i64
+    pub allowed_secrets: str
+    pub last_seen: Option<i64>
+    pub created_at: i64
+}
+
+@derive(sql.Row, std.Json)
+pub struct Entry { pub key: str, pub value: str, pub updated_at: i64 }
+
+pub struct Pending {
+    pub messenger: str
+    pub channel: str
+    pub location: str
+    pub token: str
+    pub author: str
+    pub date: str
+    pub text: str
+}
+
+pub struct New {
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub command: Option<str>
+    pub args: str
+    pub cwd: Option<str>
+    pub token: Option<Vec<u8>>
+    pub auto_restart: i64
+    pub http: i64
+    pub secrets: str
+    pub enabled: i64 = 1
+    pub now: i64
+}
+
+priv fn columns() -> sql.Query {
+    sql.frag("id,name,kind,origin,builtin_hash,command,args,cwd,enabled,auto_restart,http_enabled,allowed_secrets,last_seen,created_at")
+}
+
+pub fn http_enabled(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select 1 from extensions where id=$id and http_enabled=1".scalar_opt<i64>()?.is_some()
+}
+
+pub fn secret_exists(name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select 1 from secrets where name=$name".scalar_opt<i64>()?.is_some()
+}
+
+pub fn entries(id: str, prefix: str) -> Vec<Entry> needs { sql.Db } fails { sql.Error } {
+    sql"select key,value,updated_at from extension_kv where extension_id=$id and substr(key,1,length($prefix))=$prefix order by key".query_as<Entry>()?
+}
+
+pub fn get(id: str, key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select value from extension_kv where extension_id=$id and key=$key".scalar_opt<str>()?
+}
+
+/// Deletes a key and returns whether it existed.
+pub fn delete_key(id: str, key: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"delete from extension_kv where extension_id=$id and key=$key".exec()? > 0
+}
+
+pub fn set(id: str, key: str, value: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or replace into extension_kv values($id,$key,$value,$now)".exec()?
+}
+
+/// Queues a message for the next check-in. False when check-ins or the Discord inbox are off.
+pub fn push_inbox(p: Pending) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"insert into inbox_pending select ${p.messenger},'',${p.channel},${p.location},'',${p.token},${p.author},${p.date},${p.text},'[]' from checkin where discord_inbox=1".exec()? > 0
+}
+
+pub fn allowed_secrets(id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select allowed_secrets from extensions where id=$id".scalar_opt<str>()?
+}
+
+pub fn set_http(enabled: i64, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update extensions set http_enabled=$enabled where id=$id".exec()?
+}
+
+pub fn enable(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update extensions set enabled=1 where id=$id".exec()?
+}
+
+pub fn disable(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update extensions set enabled=0 where id=$id".exec()?
+}
+
+pub fn list() -> Vec<ExtensionRow> needs { sql.Db } fails { sql.Error } {
+    sql"select ${columns()} from extensions order by id".query_as<ExtensionRow>()?
+}
+
+pub fn remove(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from extensions where id=$id".exec()?
+}
+
+pub fn set_secrets(secrets: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update extensions set allowed_secrets=$secrets where id=$id".exec()?
+}
+
+pub fn by_id(id: str) -> Option<ExtensionRow> needs { sql.Db } fails { sql.Error } {
+    sql"select ${columns()} from extensions where id=$id".query_opt<ExtensionRow>()?
+}
+
+/// Replaces a connection token. False when the extension has none to replace.
+pub fn rotate(hash: Vec<u8>, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update extensions set token_hash=$hash where id=$id and kind!='thread'".exec()? > 0
+}
+
+pub fn insert(e: New) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into extensions(id,name,kind,origin,command,args,cwd,token_hash,enabled,auto_restart,http_enabled,allowed_secrets,created_at) values(${e.id},${e.name},${e.kind},'agent',${e.command},${e.args},${e.cwd},${e.token},${e.enabled},${e.auto_restart},${e.http},${e.secrets},${e.now})".exec()?
+}
+
+pub fn insert_builtin(id: str, name: str, kind: str, hash: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into extensions(id,name,kind,origin,builtin_hash,enabled,auto_restart,http_enabled,allowed_secrets,created_at) values($id,$name,$kind,'builtin',$hash,0,1,0,'[]',$now)".exec()?
+}
+
+pub fn update_builtin(id: str, name: str, kind: str, hash: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update extensions set name=$name,kind=$kind,builtin_hash=$hash where id=$id and origin='builtin'".exec()?
+}
+
+pub fn seen(now: i64, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update extensions set last_seen=$now where id=$id".exec()?
+}
+
+/// Ids of the extensions the server starts itself.
+pub fn startup() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select id from extensions where kind in ('thread','local') and enabled=1".query_as<storage.Name>()?
+    [r.id.clone() for r in rows]
+}
+
+pub fn by_token(hash: Vec<u8>) -> Option<ExtensionRow> needs { sql.Db } fails { sql.Error } {
+    sql"select ${columns()} from extensions where enabled=1 and kind in ('local','remote') and token_hash=$hash".query_opt<ExtensionRow>()?
+}

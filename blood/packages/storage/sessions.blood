@@ -1,0 +1,123 @@
+/// Task transcripts and the model each task runs on.
+namespace storage.sessions
+
+@derive(std.Json, Eq)
+pub struct Details { pub first_kept: i64, pub read_files: Vec<str>, pub modified_files: Vec<str> }
+
+@derive(Eq)
+pub struct Image { pub mime: str, pub data: Vec<u8> }
+
+pub struct Entry {
+    pub role: str
+    pub content: str
+    pub tool_name: Option<str> = .None
+    pub tool_call_id: Option<str> = .None
+    pub details: Option<Details> = .None
+    pub images: Vec<Image> = []
+    pub position: i64 = 0
+}
+
+@derive(sql.Row, std.Json)
+pub struct Slot { pub provider: str, pub model: str, pub reasoning: str }
+
+@derive(sql.Row, std.Json)
+pub struct Choice { pub id: str, pub provider: str, pub model: str, pub reasoning: str }
+
+@derive(sql.Row, std.Json)
+pub struct Usage { pub tokens: i64, pub boundary: i64 }
+
+@derive(sql.Row, std.Json)
+pub struct Line { pub role: str, pub content: str, pub tool_name: Option<str> }
+
+@derive(sql.Row)
+priv struct EntryRow {
+    priv position: i64
+    priv role: str
+    priv content: str
+    priv tool_call_id: Option<str>
+    priv tool_name: Option<str>
+    priv details: Option<str>
+}
+
+@derive(sql.Row)
+priv struct ImageRow { priv position: i64, priv mime: str, priv data: Vec<u8> }
+
+pub fn create(name: str, choice: Slot, content: str) needs { sql.Db } fails { sql.Error } {
+    let session = "task:$name"
+    sql.tx { tx =>
+        let _ = tx.exec(sql"insert into sessions(id) values($session)")?
+        let _ = tx.exec(sql"insert into task_choices values($name,${choice.provider},${choice.model},${choice.reasoning})")?
+        let _ = tx.exec(sql"insert into messages(session_id,position,role,content) values($session,0,'user',$content)")?
+    }?
+}
+
+pub fn history(name: str) -> Vec<Entry> needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let session = "task:$name"
+    let rows = sql"select position,role,content,tool_call_id,tool_name,details from messages where session_id=$session order by position".query_as<EntryRow>()?
+    if rows.is_empty() { fail shared.problem("Unknown task $name") }
+    let files = sql"select position,mime,data from message_images where session_id=$session order by position,idx".query_as<ImageRow>()?
+    let out: Vec<Entry> = Vec.with_capacity(rows.len())
+    for row in rows {
+        let images: Vec<Image> = []
+        for f in files {
+            if f.position == row.position { images.push(Image { mime: f.mime.clone(), data: f.data.clone() }) }
+        }
+        let details: Option<Details> = match row.details {
+            .Some(text) => .Some(std.json.decode<Details>(text) catch { _ => fail shared.problem("Invalid task details") }),
+            .None => .None,
+        }
+        out.push(Entry {
+            role: row.role.clone(),
+            content: row.content.clone(),
+            tool_name: row.tool_name.clone(),
+            tool_call_id: row.tool_call_id.clone(),
+            details,
+            images,
+            position: row.position,
+        })
+    }
+    out
+}
+
+pub fn append_entry(name: str, m: Entry) needs { sql.Db } fails { sql.Error } {
+    let session = "task:$name"
+    let extra: Option<str> = match m.details {
+        .Some(d) => .Some(std.json.encode(d)),
+        .None => .None,
+    }
+    let position = sql"insert into messages(session_id,position,role,content,tool_call_id,tool_name,details) select $session,coalesce(max(position),-1)+1,${m.role},${m.content},${m.tool_call_id},${m.tool_name},$extra from messages where session_id=$session returning position".scalar<i64>()?
+    for i in 0..m.images.len() {
+        let image = m.images[i]
+        let _ = sql"insert into message_images values($session,$position,$i,${image.mime},${image.data})".exec()?
+    }
+}
+
+pub fn transcript(name: str) -> Vec<Line> needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let session = "task:$name"
+    let rows = sql"select role,content,tool_name from messages where session_id=$session order by position".query_as<Line>()?
+    if rows.is_empty() { fail shared.problem("Unknown task: $name") }
+    rows
+}
+
+pub fn choices() -> Vec<Choice> needs { sql.Db } fails { sql.Error } {
+    sql"select * from task_choices order by rowid desc".query_as<Choice>()?
+}
+
+pub fn choice(name: str) -> Option<Slot> needs { sql.Db } fails { sql.Error } {
+    sql"select provider,model,reasoning from task_choices where id=$name".query_opt<Slot>()?
+}
+
+pub fn usage(name: str) -> Option<Usage> needs { sql.Db } fails { sql.Error } {
+    let session = "task:$name"
+    sql"select usage_tokens tokens,usage_boundary boundary from sessions where id=$session and usage_tokens is not null".query_opt<Usage>()?
+}
+
+pub fn save_usage(name: str, used: i64, boundary: i64) needs { sql.Db } fails { sql.Error } {
+    let session = "task:$name"
+    let _ = sql"update sessions set usage_tokens=$used,usage_boundary=$boundary where id=$session".exec()?
+}
+
+pub fn reset_usage(name: str) needs { sql.Db } fails { sql.Error } {
+    let session = "task:$name"
+    let _ = sql"update sessions set usage_tokens=null,usage_boundary=null where id=$session".exec()?
+}
