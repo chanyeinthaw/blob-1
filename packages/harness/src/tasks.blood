@@ -169,7 +169,6 @@ priv fn supervise(path: str, name: str) needs { native.Ffi, native.Assets, nativ
 /// Takes a task off the board and tells the chat agent how it went. One that was stopped is told by `stop_task`.
 priv fn conclude(name: str, o: Outcome) needs { sql.Db, shared.Changes, shared.Log, Board, Features, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     for file in Board.expired(name, std.i64.MAX) { std.sys.Fs.remove(file) catch { _ => () } }
-    Features.end_task(name)
     let t = Board.get(name)
     if t is .Some(ended) && !ended.is_stopped { tell_outcome(ended, o) }
     Board.remove(name)

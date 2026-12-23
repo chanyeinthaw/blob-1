@@ -76,7 +76,12 @@ priv fn upgrade(tables: Set<str>) needs { sql.Db } fails { sql.Error } {
     if !columns.contains("origin") { run_all(["alter table extensions add column origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('builtin', 'agent'))"])? }
     if !columns.contains("builtin_hash") { run_all(["alter table extensions add column builtin_hash TEXT"])? }
     if tables.contains("app_kv") { run_all(["drop table app_kv"])? }
-    run_all(["delete from extensions where kind='ui'"])?
+    run_all([
+        "delete from extensions where kind='ui'",
+        "update pending_events set source=substr(source,11) where source glob 'extension:*'",
+        "update inbox_pending set messenger=substr(messenger,11) where messenger glob 'extension:*'",
+        "update inbox_batches set messenger=substr(messenger,11) where messenger glob 'extension:*'",
+    ])?
     upgrade_web_messages()?
     if !tables.contains("web_reads") {
         run_all([

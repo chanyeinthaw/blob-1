@@ -83,9 +83,7 @@ priv fn shared_tool(c: Context, name: str, p: std.json.Value, origin: Origin) ->
         "zoom" => zoom_tool(p)?,
         "date" => shown(memory.read(shared.int_field(p, "id", 0))?.row.date),
         "secret" => shown(secret_tool(p, c.task, origin)?),
-        "ext_search" => shown(Features.search(c.kind, p.encode())?),
-        "ext_execute" => shown(Features.execute(c.kind, p.encode(), c.task)?),
-        _ => fail shared.problem("Unknown tool $name"),
+        _ => shown(Features.run(name, p.encode())?),
     }
 }
 

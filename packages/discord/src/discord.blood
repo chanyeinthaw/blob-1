@@ -10,7 +10,9 @@ priv const WORKERS: u64 = 8
 priv const BURST_WORKERS: u64 = 4
 
 /// Instructions for the chat agent.
-pub const PROMPT: str = "Discord is monitored for you: important activity wakes you as a `discord_inbox` event, and the rest appears in the check-in inbox. You don't need watches, schedules or tasks just to monitor Discord channels.
+pub const PROMPT: str = "# Discord
+
+Discord is monitored for you: important activity wakes you as a `discord_inbox` event, and the rest appears in the check-in inbox. You don't need watches, schedules or tasks just to monitor Discord channels.
 
 Before telling the owner about Discord activity:
 - Skip it if they already know: they posted after it (`messages_since=\"0\"`) or were recently active in that conversation (`last_active`).
@@ -186,15 +188,17 @@ priv fn aim_of(token: str) -> Aim needs { sql.Db } fails { sql.Error, shared.Pro
     Aim { channel: or_text(t.place.thread, t.place.channel), message: match t.original { .Some(o) => o.message.clone(), .None => Option<str>.None } }
 }
 
-/// Runs `react`, `rename_thread` or `delete_self_message` with JSON arguments.
-pub fn run_tool(name: str, args: str) -> str needs { sql.Db, State, native.Http, native.Variables, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+/// Runs the `discord` tool with JSON arguments.
+pub fn run_tool(args: str) -> str needs { sql.Db, State, native.Http, native.Variables, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let p = std.json.Value.parse(args) catch { _ => fail shared.problem("Invalid arguments: not JSON") }
-    match name {
+    match shared.text_field(p, "action") {
         "react" => {
-            let a = aim_of(shared.text_field(p, "reply"))?
+            let emoji = shared.text_field(p, "emoji")
+            if emoji.is_empty() { fail shared.problem("Supply an emoji") }
+            let a = aim_of(shared.text_field(p, "target"))?
             let .Some(id) = a.message else { fail shared.problem("Expected a message") }
             let method = if shared.field(p, "remove").as_bool() == .Some(true) { "DELETE" } else { "PUT" }
-            let _ = call(method, "/channels/${a.channel}/messages/$id/reactions/${shared.percent_encode(shared.text_field(p, "emoji"))}/@me", "", []) catch { r => fail as_problem(r) }
+            let _ = call(method, "/channels/${a.channel}/messages/$id/reactions/${shared.percent_encode(emoji)}/@me", "", []) catch { r => fail as_problem(r) }
         },
         "rename_thread" => {
             let title = shared.text_field(p, "name")
@@ -205,7 +209,7 @@ pub fn run_tool(name: str, args: str) -> str needs { sql.Db, State, native.Http,
             if !is_thread(c.kind) { fail shared.problem("Expected a thread") }
             rename_channel(c.id, title) catch { r => fail as_problem(r) }
         },
-        "delete_self_message" => {
+        "delete_message" => {
             let a = aim_of(shared.text_field(p, "target"))?
             let id = or_text(a.message, shared.text_field(p, "message"))
             if !is_digits(id) { fail shared.problem("Expected a Discord message ID") }
@@ -214,7 +218,7 @@ pub fn run_tool(name: str, args: str) -> str needs { sql.Db, State, native.Http,
             if !is_mine { fail shared.problem("Can only delete this bot’s own messages") }
             let _ = call("DELETE", "/channels/${a.channel}/messages/$id", "", []) catch { r => fail as_problem(r) }
         },
-        _ => fail shared.problem("Unknown tool $name"),
+        _ => fail shared.problem("Unsupported action"),
     }
     "ok"
 }

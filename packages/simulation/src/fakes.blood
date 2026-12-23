@@ -283,11 +283,9 @@ pub layer QuietEnvironment: environment.Environment {
 }
 
 pub layer NoFeatures: harness.Features {
-    fn prompts(_kind: str) -> Vec<(str, str)> { [] }
-    fn with_tools(_kind: str) -> Vec<str> { [] }
-    fn search(_kind: str, _args: str) -> str fails { shared.Problem } { fail shared.problem("Nothing here") }
-    fn execute(_kind: str, _args: str, _task: Option<str>) -> str fails { shared.Problem } { fail shared.problem("Nothing here") }
-    fn end_task(_task: str) {}
+    fn prompts(_kind: str) -> Vec<str> { [] }
+    fn tools(_kind: str) -> Vec<harness.ToolSpec> { [] }
+    fn run(_name: str, _args: str) -> str fails { shared.Problem } { fail shared.problem("Nothing here") }
 }
 
 pub layer NoActions: shared.Actions {

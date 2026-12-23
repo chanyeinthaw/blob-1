@@ -48,7 +48,7 @@ pub fn receive(id: str, m: contracts.Inbound) -> i64 needs { sql.Db, Inbox } fai
     let to = destination(id, m.place)?
     let seen: Vec<str> = [m.message.clone()]
     for x in m.missed.clone() ?? [] { seen.push(x.message.clone()) }
-    storage.messenger.forget_inbox("extension:$id", seen)?
+    storage.messenger.forget_inbox(id, seen)?
     let from = memory.Incoming {
         messenger: id.clone(),
         author: m.author.clone(),

@@ -35,6 +35,4 @@ Read the skill file first when its description matches your task.
 {{taskSkills}}
 </available_skills>
 
-Features with tools: {{extensions}}
-
 MCP servers: {{servers}}

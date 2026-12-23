@@ -2,75 +2,36 @@
 namespace server
 
 @derive(std.Json)
-priv struct FeatureTool { priv extension: str, priv tool: str, priv description: str, priv input_schema: std.json.Value }
-@derive(std.Json)
-priv struct FeatureTools { priv chat: Vec<FeatureTool>, priv task: Vec<FeatureTool> }
+priv struct FeatureTools { priv chat: Vec<harness.ToolSpec>, priv task: Vec<harness.ToolSpec> }
 
-/// The tools an agent has. Discord's need a connected bot.
-priv fn tools_of(kind: str) -> Vec<FeatureTool> needs { native.Assets, discord.State } {
+/// The tools an agent has. Discord's needs a connected bot.
+priv fn tools_of(kind: str) -> Vec<harness.ToolSpec> needs { native.Assets, discord.State } {
     let text = native.Assets.text("features.json") catch { _ => return [] }
     let all = std.json.decode<FeatureTools>(text) catch { _ => return [] }
     let is_on = discord.is_on()
-    [t.clone() for t in if kind == "chat" { all.chat } else { all.task } if t.extension != "discord" || is_on]
+    [t.clone() for t in if kind == "chat" { all.chat } else { all.task } if t.name != "discord" || is_on]
 }
 
-@derive(std.Json)
-priv struct SearchArgs { priv extension: Option<str>, priv query: Option<str>, priv offset: Option<i64> }
-
-priv fn search_tools(kind: str, args: str) -> str needs { native.Assets, discord.State } fails { shared.Problem } {
-    let q = std.json.decode<SearchArgs>(args) catch { e => fail shared.bad_arguments(e) }
-    let words = [w.clone() for w in std.text.lower(q.query ?? "").replace("\n", " ").replace("\t", " ").split(" ") if !w.is_empty()]
-    let found: Vec<str> = []
-    for t in tools_of(kind) {
-        if q.extension is .Some(only) && !only.is_empty() && only != t.extension { continue }
-        let line = std.json.encode(t)
-        let plain = std.text.lower(line)
-        let fits = true
-        for w in words { fits = fits && plain.contains(w) }
-        if fits { found.push(line) }
+priv fn run_feature_tool(name: str, args: str) -> str needs { sql.Db, native.Http, native.Variables, discord.State, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let (feature, out) = match name {
+        "discord" => return discord.run_tool(args)?,
+        "webhook" | "callback" => ("webhooks", webhooks.run_tool(name, args)?),
+        "publish" => ("share", share.run_tool(args)?),
+        _ => fail shared.problem("Unknown tool $name"),
     }
-    let from = std.num.min(std.num.max(q.offset ?? 0, 0i64).to_u64(), found.len())
-    let page = found.slice(from, std.num.min(from + 10, found.len()))
-    if page.is_empty() { "No matching extension tools." } else { std.text.join(page, "\n") }
-}
-
-priv fn run_feature_tool(kind: str, args: str) -> str needs { sql.Db, native.Assets, native.Http, native.Variables, discord.State, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
-    let p = std.json.Value.parse(args) catch { _ => fail shared.problem("Invalid arguments: not JSON") }
-    let feature = shared.text_field(p, "extension")
-    let name = shared.text_field(p, "tool")
-    let tools = tools_of(kind)
-    let is_there = feature == "webhooks" || feature == "share"
-    for t in tools {
-        is_there = is_there || t.extension == feature
-        if t.extension != feature || t.tool != name { continue }
-        let given = if shared.field(p, "arguments").is_null() { std.json.Value.parse("{}") catch { _ => p.clone() } } else { shared.field(p, "arguments") }
-        let clean = harness.check_arguments(t.input_schema, given)?.encode()
-        let out = match feature {
-            "discord" => discord.run_tool(name, clean)?,
-            "webhooks" => webhooks.run_tool(name, clean)?,
-            _ => share.run_tool(clean)?,
-        }
-        if feature != "discord" { shared.Changes.publish(feature) }
-        return out
-    }
-    fail shared.problem(if is_there { "Unknown extension tool: $feature.$name" } else { "Extension offline: $feature" })
+    shared.Changes.publish(feature)
+    out
 }
 
 layer BuiltIn(path: str): harness.Features needs { native.Ffi, native.Assets, native.Http, native.Variables, discord.State, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
-    fn prompts(kind: str) -> Vec<(str, str)> { if kind == "chat" && discord.is_on() { [("discord", discord.PROMPT.clone())] } else { [] } }
-    fn with_tools(kind: str) -> Vec<str> {
-        let out: Vec<str> = []
-        for t in tools_of(kind) { if !out.contains(t.extension) { out.push(t.extension.clone()) } }
-        out
-    }
-    fn search(kind: str, args: str) -> str fails { shared.Problem } { search_tools(kind, args)? }
-    fn execute(kind: str, args: str, _task: Option<str>) -> str fails { shared.Problem } {
-        try { provide { native.Sqlite(path, false) } { run_feature_tool(kind, args)? } } catch {
+    fn prompts(kind: str) -> Vec<str> { if kind == "chat" && discord.is_on() { [discord.PROMPT.clone()] } else { [] } }
+    fn tools(kind: str) -> Vec<harness.ToolSpec> { tools_of(kind) }
+    fn run(name: str, args: str) -> str fails { shared.Problem } {
+        try { provide { native.Sqlite(path, false) } { run_feature_tool(name, args)? } } catch {
             shared.Problem { message, status } => fail shared.Problem { message, status },
             _ => fail shared.problem("Database error"),
         }
     }
-    fn end_task(_task: str) {}
 }
 
 /// Discord is the only messenger besides the web chat.

@@ -127,7 +127,7 @@ priv fn store(channel: str, where_from: str, m: contracts.Missed) needs { sql.Db
     let text = std.text.join([x.clone() for x in [name_mentions(m.text, true, .None), answer_xml(m, false)] if !x.is_empty()], "\n")
     let author = std.json.encode(Author { id: m.author.name.clone(), name: m.author.name.clone(), bot: m.author.bot == .Some(true) })
     if text.is_empty() { return }
-    let pending = storage.extensions.Pending { messenger: "extension:discord", channel: channel.clone(), location: where_from.clone(), token: m.message.clone(), author, date: iso(now_ms()), text }
+    let pending = storage.extensions.Pending { messenger: "discord", channel: channel.clone(), location: where_from.clone(), token: m.message.clone(), author, date: iso(now_ms()), text }
     let _ = storage.extensions.push_inbox(pending) catch { _ => { shared.Log.warn("Discord inbox storage failed"); false } }
 }
 
@@ -173,6 +173,6 @@ priv fn settle_batch(b: Batch) needs { sql.Db, State, llm.Language, native.Asset
         if !answers.is_empty() { body = "$body\n${messages_xml(answers, owner)}" }
     }
     let latest = past.slice(past.len() - std.num.min(5u64, past.len()), past.len())
-    let _ = storage.events.add("extension:discord", "discord_inbox", inbox_xml(header, latest, body, owner), .None, shared.now()) catch { _ => return shared.Log.warn("Cannot save a Discord event") }
+    let _ = storage.events.add("discord", "discord_inbox", inbox_xml(header, latest, body, owner), .None, shared.now()) catch { _ => return shared.Log.warn("Cannot save a Discord event") }
     shared.Changes.publish("events")
 }

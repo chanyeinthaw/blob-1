@@ -1,18 +1,19 @@
-/// The agent's tools. `verify/catalog.ts` writes `tools.json` from the TypeScript definitions.
+/// The agent's tools: those in `tools.json` and those of the features.
 namespace harness
 
 @derive(std.Json)
-priv struct ToolSpec { priv name: str, priv description: str, priv parameters: std.json.Value }
+pub struct ToolSpec { pub name: str, pub description: str, pub parameters: std.json.Value }
 
 @derive(std.Json)
 priv struct Catalog { priv chat: Vec<ToolSpec>, priv skill: ToolSpec, priv task: Vec<ToolSpec> }
 
-priv fn tools_for(kind: str, has_skills: bool) -> Vec<ToolSpec> needs { native.Assets } fails { shared.Problem } {
+priv fn tools_for(kind: str, has_skills: bool) -> Vec<ToolSpec> needs { native.Assets, Features } fails { shared.Problem } {
     let text = native.Assets.text("tools.json") catch { e => fail shared.problem(e.message) }
     let all = std.json.decode<Catalog>(text) catch { _ => fail shared.problem("tools.json is invalid") }
-    if kind == "task" { return all.task.clone() }
-    let out = all.chat.clone()
-    if has_skills { out.push(all.skill.clone()) }
+    let is_task = kind == "task"
+    let out = if is_task { all.task.clone() } else { all.chat.clone() }
+    for t in Features.tools(kind) { out.push(t.clone()) }
+    if has_skills && !is_task { out.push(all.skill.clone()) }
     out
 }
 
@@ -140,7 +141,7 @@ priv fn fit_object(v: std.json.Value, schema: std.json.Value) -> std.json.Value 
 }
 
 /// Checks arguments against a tool's JSON schema, and returns them without optional fields set to `null`.
-pub fn check_arguments(schema: std.json.Value, given: std.json.Value) -> std.json.Value fails { shared.Problem } {
+priv fn check_arguments(schema: std.json.Value, given: std.json.Value) -> std.json.Value fails { shared.Problem } {
     fit(given, schema) catch { m => fail shared.problem("${m.message}${if m.path.is_empty() { "" } else { "\n  at ${m.path}" }}") }
 }
 
