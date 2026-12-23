@@ -1,0 +1,278 @@
+/// What the running bot remembers: its settings, connection, and recent activity.
+namespace discord
+
+priv const CHANNEL_TTL: i64 = 1_800_000
+priv const THREAD_TTL: i64 = 7_200_000
+priv const RECENT_MESSAGES: u64 = 50
+priv const RECENT_CHANNELS: u64 = 128
+priv const SEEN_USERS: u64 = 4096
+priv const DIRECTORY_TTL: i64 = 600_000
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Config {
+    pub owner_user_id: Option<str> = .None
+    /// A channel id, `dm` for the owner, or nothing.
+    pub home: Option<str> = .None
+    pub allowed_user_ids: Vec<str> = []
+}
+
+@derive(Eq)
+priv enum Connection {
+    Off,
+    Connecting,
+    Online { bot: str, name: str },
+    Failed { message: str },
+}
+
+priv struct Known { priv id: str, priv name: str, priv guild: Option<str>, priv parent: Option<str>, priv is_thread: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Person { pub id: str, pub name: str, pub username: str, pub bot: bool, pub guild_ids: Vec<str> }
+
+priv struct Listed { priv kind: i64, priv id: str, priv name: str, priv server: str, priv guild: str, priv parent: Option<str>, priv is_thread: bool }
+
+/// Every server, channel and member the bot can see.
+priv struct Directory { priv at: i64, priv guilds: Vec<Guild>, priv channels: Vec<Listed>, priv people: Vec<Person> }
+
+/// A channel's latest messages, oldest first.
+priv struct Recent { priv messages: Vec<contracts.Missed>, priv expires: i64, priv ttl: i64, priv is_complete: bool }
+
+/// When the owner last wrote in a channel, and how many messages came after.
+priv struct Activity { priv owner: str, priv at: str, priv since: i64 }
+
+priv struct Memory {
+    priv config: Config
+    priv connection: Connection
+    priv token: Option<str>
+    priv channels: Map<str, Known>
+    priv guilds: Map<str, str>
+    priv recent: Map<str, Recent>
+    priv activity: Map<str, Activity>
+    /// Names as (name, username), the least recently seen first.
+    priv users: Map<str, (str, str)>
+    priv directory: Option<Directory>
+}
+
+pub shareable service State {
+    fn config() -> Config
+    fn set_config(config: Config)
+    fn connection() -> Connection
+    fn set_connection(connection: Connection)
+    fn token() -> Option<str>
+    fn set_token(token: Option<str>)
+    fn channel(id: str) -> Option<Known>
+    fn remember_channel(channel: Known)
+    fn guild(id: str) -> Option<str>
+    fn remember_guild(id: str, name: str)
+    /// A user's name with their handle when it differs.
+    fn user_label(id: str) -> Option<str>
+    fn remember_user(id: str, name: str, username: str)
+    /// Notes a message that just arrived.
+    fn record(channel: str, message: contracts.Missed, owner: Option<str>, now: i64)
+    /// Replaces what is known of a channel.
+    fn seed(channel: str, messages: Vec<contracts.Missed>, is_complete: bool, is_thread: bool, now: i64)
+    /// The last `limit` messages before one, unless some may be missing.
+    fn recent(channel: str, before: Option<str>, limit: u64, now: i64) -> Option<Vec<contracts.Missed>>
+    /// The last 25 messages outside a batch.
+    fn context(channel: str, batch: Vec<str>, now: i64) -> Vec<contracts.Missed>
+    fn activity(channel: str, owner: Option<str>) -> Option<Activity>
+    fn forget(channel: str)
+    /// Forgets messages and the directory, after a gap in the connection.
+    fn reset()
+    fn directory(now: i64) -> Option<Directory>
+    fn set_directory(directory: Directory)
+}
+
+priv fn add_message(mut r: Recent, m: contracts.Missed) {
+    let at = r.messages.len()
+    for i in 0..r.messages.len() {
+        if r.messages[i].message == m.message { return }
+        if at == r.messages.len() && is_older(m.message, r.messages[i].message) { at = i }
+    }
+    r.messages.insert(at, m.clone()) catch { _ => return }
+    if r.messages.len() > RECENT_MESSAGES {
+        r.messages = r.messages.slice(r.messages.len() - RECENT_MESSAGES, r.messages.len())
+        r.is_complete = false
+    }
+}
+
+priv fn seed_recent(mut m: Memory, channel: str, messages: Vec<contracts.Missed>, is_complete: bool, is_thread: bool, now: i64) {
+    let stale = [k.clone() for k in m.recent.keys() if (match m.recent.get_cloned(k) { .Some(r) => now >= r.expires, .None => false })]
+    for k in stale { let _ = m.recent.remove(k) }
+    if !m.recent.contains(channel) && m.recent.len() >= RECENT_CHANNELS {
+        let oldest = ""
+        let at = std.i64.MAX
+        for k in m.recent.keys() { if m.recent.get_cloned(k) is .Some(r) && r.expires < at {
+            at = r.expires
+            oldest = k.clone()
+        } }
+        let _ = m.recent.remove(oldest)
+    }
+    let ttl = if is_thread { THREAD_TTL } else { CHANNEL_TTL }
+    let r = Recent { messages: [], expires: now + ttl, ttl, is_complete }
+    for x in messages { add_message(mut r, x) }
+    m.recent.insert(channel.clone(), r)
+}
+
+priv fn label(name: str, username: str) -> str { if name == username { name.clone() } else { "$name (@$username)" } }
+
+pub layer State.Live: State {
+    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory { config: Config {}, connection: .Off, token: .None, channels: Map.new(), guilds: Map.new(), recent: Map.new(), activity: Map.new(), users: Map.new(), directory: .None })
+
+    fn config() -> Config { held.with { m => m.config.clone() } }
+    fn set_config(config: Config) { held.with { m => m.config = config.clone() } }
+    fn connection() -> Connection { held.with { m => m.connection.clone() } }
+    fn set_connection(connection: Connection) { held.with { m => m.connection = connection.clone() } }
+    fn token() -> Option<str> { held.with { m => m.token.clone() } }
+    fn set_token(token: Option<str>) { held.with { m => m.token = token.clone() } }
+    fn channel(id: str) -> Option<Known> { held.with { m => m.channels.get_cloned(id) } }
+    fn remember_channel(channel: Known) { held.with { m => m.channels.insert(channel.id.clone(), channel.clone()) } }
+    fn guild(id: str) -> Option<str> { held.with { m => m.guilds.get_cloned(id) } }
+    fn remember_guild(id: str, name: str) { held.with { m => m.guilds.insert(id.clone(), name.clone()) } }
+    fn user_label(id: str) -> Option<str> {
+        held.with { m =>
+            if m.users.get_cloned(id) is .Some(names) {
+                let (name, username) = names
+                return Option.Some(label(name, username))
+            }
+            if m.directory is .Some(d) { for p in d.people { if p.id == id { return Option.Some(label(p.name, p.username)) } } }
+            Option<str>.None
+        }
+    }
+    fn remember_user(id: str, name: str, username: str) {
+        held.with { m =>
+            let _ = m.users.remove(id)
+            if m.users.len() >= SEEN_USERS {
+                let oldest = ""
+                for k in m.users.keys() { oldest = k.clone(); break }
+                let _ = m.users.remove(oldest)
+            }
+            m.users.insert(id.clone(), (name.clone(), username.clone()))
+        }
+    }
+    fn record(channel: str, message: contracts.Missed, owner: Option<str>, now: i64) {
+        held.with { m =>
+            let is_known = false
+            if m.recent.get_cloned(channel) is .Some(found) && now < found.expires {
+                for x in found.messages { if x.message == message.message { return } }
+                let r = found.clone()
+                r.expires = now + r.ttl
+                add_message(mut r, message)
+                m.recent.insert(channel.clone(), r)
+                is_known = true
+            }
+            if !is_known {
+                let in_thread = match m.channels.get_cloned(channel) { .Some(c) => c.is_thread, .None => false }
+                seed_recent(mut m, channel, [message.clone()], false, in_thread, now)
+            }
+            if owner == .Some(message.author.id.clone()) {
+                let _ = m.activity.remove(channel)
+                if m.activity.len() >= RECENT_CHANNELS {
+                    let oldest = ""
+                    for k in m.activity.keys() { oldest = k.clone(); break }
+                    let _ = m.activity.remove(oldest)
+                }
+                m.activity.insert(channel.clone(), Activity { owner: message.author.id.clone(), at: message.date.clone(), since: 0 })
+            } else if m.activity.get_cloned(channel) is .Some(a) {
+                m.activity.insert(channel.clone(), Activity { since: a.since + 1, ..a.clone() })
+            }
+        }
+    }
+    fn seed(channel: str, messages: Vec<contracts.Missed>, is_complete: bool, is_thread: bool, now: i64) {
+        held.with { m => seed_recent(mut m, channel, messages, is_complete, is_thread, now) }
+    }
+    fn recent(channel: str, before: Option<str>, limit: u64, now: i64) -> Option<Vec<contracts.Missed>> {
+        held.with { m =>
+            let .Some(r) = m.recent.get_cloned(channel) else { return Option<Vec<contracts.Missed>>.None }
+            if now >= r.expires {
+                let _ = m.recent.remove(channel)
+                return Option<Vec<contracts.Missed>>.None
+            }
+            let found = match before { .Some(id) => [x.clone() for x in r.messages if is_older(x.message, id)], .None => r.messages.clone() }
+            if found.len() < limit && !r.is_complete { return Option<Vec<contracts.Missed>>.None }
+            Option.Some(found.slice(found.len() - std.num.min(limit, found.len()), found.len()))
+        }
+    }
+    fn context(channel: str, batch: Vec<str>, now: i64) -> Vec<contracts.Missed> {
+        held.with { m =>
+            let .Some(r) = m.recent.get_cloned(channel) else { return Vec.new<contracts.Missed>() }
+            if now >= r.expires { return Vec.new<contracts.Missed>() }
+            let found = [x.clone() for x in r.messages if !batch.contains(x.message)]
+            found.slice(found.len() - std.num.min(25u64, found.len()), found.len())
+        }
+    }
+    fn activity(channel: str, owner: Option<str>) -> Option<Activity> {
+        held.with { m => if m.activity.get_cloned(channel) is .Some(a) && owner == .Some(a.owner.clone()) { Option.Some(a.clone()) } else { Option<Activity>.None } }
+    }
+    fn forget(channel: str) { held.with { m => { let _ = m.recent.remove(channel) } } }
+    fn reset() {
+        held.with { m =>
+            m.recent.clear()
+            m.activity.clear()
+            m.directory = .None
+        }
+    }
+    fn directory(now: i64) -> Option<Directory> {
+        held.with { m => if m.directory is .Some(d) && now - d.at < DIRECTORY_TTL { Option.Some(d.clone()) } else { Option<Directory>.None } }
+    }
+    fn set_directory(directory: Directory) { held.with { m => m.directory = .Some(directory.clone()) } }
+}
+
+priv fn guild_name(id: str) -> str needs { State } { or_text(State.guild(id), id) }
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn remember(c: Channel, guild: Option<str>) needs { State } {
+    let in_thread = is_thread(c.kind)
+    State.remember_channel(Known {
+        id: c.id.clone(),
+        name: match c.name { .Some(n) => n.clone(), .None => c.id.clone() },
+        guild: if c.guild_id.is_some() { c.guild_id.clone() } else { guild.clone() },
+        parent: if in_thread { c.parent_id.clone() } else { .None },
+        is_thread: in_thread,
+    })
+}
+
+/// Notes a thread made from a message, which shares the message's id.
+priv fn remember_thread(parent: str, thread: str) needs { State } {
+    let old = State.channel(thread)
+    let above = State.channel(parent)
+    let guild = match above { .Some(c) => c.guild.clone(), .None => Option<str>.None }
+    if guild.is_none() && old is .Some(c) { guild = c.guild.clone() }
+    State.remember_channel(Known { id: thread.clone(), name: match old { .Some(c) => c.name.clone(), .None => thread.clone() }, guild, parent: .Some(parent.clone()), is_thread: true })
+}
+
+/// Replaces `<@id>` and `<#id>` with names. `keep_ids` leaves the original after each.
+priv fn name_mentions(text: str, keep_ids: bool, bot: Option<(str, str)>) -> str needs { State } {
+    let out = ""
+    let rest = text.clone()
+    loop {
+        let at = rest.find("<") catch { _ => break }
+        out.push(rest[0..at])
+        rest = rest[at..].clone()
+        let end = rest.find(">") catch { _ => break }
+        let raw = rest[0..end + 1].clone()
+        let inner = raw[1..end].clone()
+        let is_channel = inner.starts_with("#")
+        let id = if inner.starts_with("@!") { inner[2..].clone() } else if inner.starts_with("@") || is_channel { inner[1..].clone() } else { "" }
+        let name: Option<str> = .None
+        if is_digits(id) {
+            name = if is_channel { match State.channel(id) { .Some(c) => .Some(c.name.clone()), .None => Option<str>.None } } else { State.user_label(id) }
+            if !is_channel && bot is .Some(me) {
+                let (bot_id, bot_name) = me
+                if bot_id == id { name = .Some(bot_name.clone()) }
+            }
+        }
+        if name is .Some(n) && !n.is_empty() {
+            out.push("${if is_channel { "#" } else { "@" }}$n${if keep_ids { " $raw" } else { "" }}")
+            rest = rest[end + 1..].clone()
+        } else {
+            out.push("<")
+            rest = rest[1..].clone()
+        }
+    }
+    out.push(rest)
+    out
+}

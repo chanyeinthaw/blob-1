@@ -1,0 +1,191 @@
+/// Discord's REST API.
+namespace discord
+
+/// A refused request. `code` is Discord's own number for the reason.
+priv struct Refusal { priv message: str, priv status: i64 = 0, priv code: i64 = 0 }
+
+priv const THREAD_EXISTS: i64 = 160004
+priv const UNKNOWN_CHANNEL: i64 = 10003
+
+@derive(std.Json)
+priv struct ErrorBody { priv code: Option<i64>, priv message: Option<str>, priv retry_after: Option<f64> }
+
+priv fn error_body(text: str) -> ErrorBody { std.json.decode<ErrorBody>(text) catch { _ => ErrorBody { code: .None, message: .None, retry_after: .None } } }
+
+priv fn api_base() -> str needs { native.Variables } { or_text(native.Variables.get("BLOB_1_DISCORD_API"), "https://discord.com/api/v10") }
+
+priv fn as_problem(r: Refusal) -> shared.Problem { shared.problem(r.message) }
+
+/// Sends a request, waiting out rate limits up to three times.
+priv fn call(method: str, path: str, kind: str, body: Vec<u8>) -> str needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let .Some(token) = State.token() else { fail Refusal { message: "Discord is not connected", status: 503 } }
+    let headers: Vec<(str, str)> = [("authorization", "Bot $token"), ("user-agent", "DiscordBot (https://github.com/chanyeinthaw/blob-1, ${shared.VERSION})")]
+    if !kind.is_empty() { headers.push(("content-type", kind.clone())) }
+    let attempt: i64 = 0
+    loop {
+        let r = native.Http.send(native.HttpRequest { method: method.clone(), url: "${api_base()}$path", headers: headers.clone(), body: body.clone(), timeout_ms: 60000 }) catch { e => fail Refusal { message: e.message } }
+        let text = r.text()
+        if r.status == 429 && attempt < 3 {
+            attempt += 1
+            let given = match error_body(text).retry_after { .Some(s) => s, .None => std.num.parse_f64(or_text(r.header("retry-after"), "1")) catch { _ => 1.0 } }
+            let wait = std.num.clamp(std.f64.ceil(given * 1000.0).to_i64(), 250i64, 10000i64)
+            std.tasks.sleep(std.time.millis(wait)) catch { _ => fail Refusal { message: "Cancelled" } }
+            continue
+        }
+        if r.status < 200 || r.status > 299 {
+            let e = error_body(text)
+            fail Refusal { message: or_text(e.message, "Discord API error ${r.status}"), status: r.status, code: e.code ?? 0 }
+        }
+        return text
+    }
+}
+
+priv fn call_json(method: str, path: str, body: str) -> str needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    call(method, path, "application/json", shared.bytes(body))?
+}
+
+priv fn read<T: std.Json>(text: str) -> T fails { Refusal } {
+    std.json.decode<T>(text) catch { _ => fail Refusal { message: "Discord sent an unexpected answer", status: 500 } }
+}
+
+priv fn get<T: std.Json>(path: str) -> T needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } { read<T>(call("GET", path, "", [])?)? }
+
+@derive(std.Json)
+priv struct OutFile { priv name: str, priv data_base64: str }
+
+priv struct Outgoing {
+    priv channel: str
+    priv content: str
+    priv reply: Option<str> = .None
+    priv mentions: Vec<str> = []
+    /// Whether answering notifies the author.
+    priv pings: bool = false
+    priv files: Vec<OutFile> = []
+}
+
+@derive(std.Json)
+priv struct Allowed { priv parse: Vec<str>, priv roles: Vec<str>, priv users: Vec<str>, priv replied_user: bool }
+@derive(std.Json)
+priv struct ReplyTo { priv message_id: str, priv fail_if_not_exists: bool }
+@derive(std.Json)
+priv struct FileEntry { priv id: i64, priv filename: str }
+@derive(std.Json)
+priv struct NewMessage {
+    priv allowed_mentions: Allowed
+    @std.Json(omit_empty: true) priv content: str
+    @std.Json(omit_empty: true) priv message_reference: Option<ReplyTo>
+    @std.Json(omit_empty: true) priv attachments: Vec<FileEntry>
+}
+
+priv fn safe_filename(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        let is_plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+        if is_plain { out.push_char(c) } else { out.push("_") }
+    }
+    if out.is_empty() { "file" } else { out }
+}
+
+/// Posts a message, as a form when it has files.
+priv fn post_message(m: Outgoing) needs { State, native.Http, native.Variables, std.sys.Random, std.tasks.Tasks } fails { Refusal } {
+    let names = [safe_filename(f.name) for f in m.files]
+    let entries: Vec<FileEntry> = []
+    for i in 0..names.len() { entries.push(FileEntry { id: i.to_i64(), filename: names[i].clone() }) }
+    let head = std.json.encode(NewMessage {
+        allowed_mentions: Allowed { parse: [], roles: [], users: m.mentions.clone(), replied_user: m.pings },
+        content: m.content.clone(),
+        message_reference: match m.reply { .Some(id) => .Some(ReplyTo { message_id: id.clone(), fail_if_not_exists: false }), .None => Option<ReplyTo>.None },
+        attachments: entries,
+    })
+    let path = "/channels/${m.channel}/messages"
+    if m.files.is_empty() {
+        let _ = call_json("POST", path, head)?
+        return
+    }
+    let mark = "blob-${shared.token() catch { e => fail Refusal { message: e.message } }}"
+    let body = shared.bytes("--$mark\r\ncontent-disposition: form-data; name=\"payload_json\"\r\ncontent-type: application/json\r\n\r\n$head\r\n")
+    for i in 0..m.files.len() {
+        let data = std.enc.base64_decode_vec(m.files[i].data_base64, .Standard) catch { _ => fail Refusal { message: "Invalid file data" } }
+        body.push_bytes(shared.bytes("--$mark\r\ncontent-disposition: form-data; name=\"files[$i]\"; filename=\"${names[i]}\"\r\ncontent-type: application/octet-stream\r\n\r\n"))
+        body.push_bytes(data)
+        body.push_bytes(shared.bytes("\r\n"))
+    }
+    body.push_bytes(shared.bytes("--$mark--\r\n"))
+    let _ = call("POST", path, "multipart/form-data; boundary=$mark", body)?
+}
+
+/// Opens a thread on a message. False when it already has one.
+priv fn start_thread(channel: str, message: str, name: str) -> bool needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let title = clip(name.trim(), 100)
+    let _ = call_json("POST", "/channels/$channel/messages/$message/threads", "{\"name\":${std.json.encode(if title.is_empty() { "thread" } else { title })}}") catch {
+        r => {
+            if r.code == THREAD_EXISTS { return false }
+            fail r
+        },
+    }
+    true
+}
+
+priv fn rename_channel(channel: str, name: str) needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let title = clip(name.trim(), 100)
+    if !title.is_empty() { let _ = call_json("PATCH", "/channels/$channel", "{\"name\":${std.json.encode(title)}}")? }
+}
+
+priv fn get_message(channel: str, message: str) -> Message needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } { get<Message>("/channels/$channel/messages/$message")? }
+
+priv fn get_messages(channel: str, before: Option<str>, limit: u64) -> Vec<Message> needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let more = match before { .Some(id) => "&before=$id", .None => "" }
+    get<Vec<Message>>("/channels/$channel/messages?limit=${std.num.clamp(limit, 1u64, 100u64)}$more")?
+}
+
+@derive(std.Json)
+priv struct Threads { priv threads: Vec<Channel> }
+
+/// Everything the bot can see, kept for ten minutes unless `force` asks again.
+priv fn directory(force: bool) -> Directory needs { State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let now = now_ms()
+    if !force && State.directory(now) is .Some(d) { return d.clone() }
+    let guilds = get<Vec<Guild>>("/users/@me/guilds")?
+    let channels: Vec<Listed> = []
+    let people: Vec<Person> = []
+    let places: Map<str, u64> = Map.new()
+    for g in guilds {
+        State.remember_guild(g.id, g.name)
+        let found = get<Vec<Channel>>("/guilds/${g.id}/channels") catch { _ => Vec.new<Channel>() }
+        let active = get<Threads>("/guilds/${g.id}/threads/active") catch { _ => Threads { threads: [] } }
+        for c in active.threads { found.push(c.clone()) }
+        for c in found {
+            if !is_text(c.kind) { continue }
+            remember(c, .Some(g.id.clone()))
+            let in_thread = is_thread(c.kind)
+            channels.push(Listed { kind: c.kind, id: c.id.clone(), name: match c.name { .Some(n) => n.clone(), .None => c.id.clone() }, server: g.name.clone(), guild: g.id.clone(), parent: if in_thread { c.parent_id.clone() } else { .None }, is_thread: in_thread })
+        }
+        for m in get<Vec<Member>>("/guilds/${g.id}/members?limit=1000") catch { _ => Vec.new<Member>() } {
+            let .Some(u) = m.user else { continue }
+            let name = or_text(m.nick, display_name(u))
+            State.remember_user(u.id, name, u.username)
+            if places.get_cloned(u.id) is .Some(i) {
+                people[i].guild_ids.push(g.id.clone())
+            } else {
+                places.insert(u.id.clone(), people.len())
+                people.push(Person { id: u.id.clone(), name, username: u.username.clone(), bot: u.bot == .Some(true), guild_ids: [g.id.clone()] })
+            }
+        }
+    }
+    let d = Directory { at: now, guilds, channels, people }
+    State.set_directory(d)
+    d
+}
+
+/// Messages before one, oldest first, from memory when it has them all.
+priv fn history(channel: str, before: Option<str>, limit: u64, in_thread: bool) -> Vec<contracts.Missed> needs { State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let now = now_ms()
+    if State.recent(channel, before, limit, now) is .Some(found) { return found.clone() }
+    let is_latest = before.is_none() && limit <= RECENT_MESSAGES
+    let raw = get_messages(channel, before, if is_latest { RECENT_MESSAGES } else { limit })?
+    let out = [shown(m) for m in raw]
+    out.reverse()
+    if !is_latest { return out }
+    State.seed(channel, out, raw.len() < RECENT_MESSAGES, in_thread, now)
+    out.slice(out.len() - std.num.min(limit, out.len()), out.len())
+}

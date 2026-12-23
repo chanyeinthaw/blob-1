@@ -17,6 +17,7 @@ const ignorePatterns = [
   '.blood/**',
   '.toolchain/**',
   'packages/harness/tools.json',
+  'apps/server/features.json',
 ]
 
 export default defineConfig({

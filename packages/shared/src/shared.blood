@@ -144,3 +144,26 @@ pub fn utf16_prefix(s: str, limit: u64) -> str {
     }
     s[0..bytes].clone()
 }
+
+/// A random (version 4) UUID.
+pub fn uuid() -> str needs { std.sys.Random } fails { Problem } {
+    let b = random(16)?
+    b[6] = (b[6] & 15) | 64
+    b[8] = (b[8] & 63) | 128
+    let hex = std.enc.hex_str(b)
+    "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+}
+
+/// Whether a text has the shape of a UUID, so it is safe in a key or an address.
+pub fn is_uuid(id: str) -> bool {
+    let raw: [u8] = id
+    if raw.len() != 36 { return false }
+    for b in raw { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || b == '-') { return false } }
+    true
+}
+
+/// The public address of a feature's item, such as `/e/share/<id>`.
+pub fn public_link(feature: str, id: str) -> str needs { Settings } fails { Problem } {
+    let .Some(url) = Settings.public_url() else { fail problem("Set --public-url to create public links") }
+    "$url/e/$feature/$id"
+}

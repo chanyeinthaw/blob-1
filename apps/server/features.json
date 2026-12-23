@@ -1,0 +1,247 @@
+{
+  "chat": [
+    {
+      "extension": "discord",
+      "tool": "react",
+      "description": "Add or remove your Discord reaction. Supply an m-token or Discord message URL in reply and a Unicode emoji or name:id.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "reply": {
+            "type": "string",
+            "minLength": 1
+          },
+          "emoji": {
+            "type": "string",
+            "minLength": 1
+          },
+          "remove": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "reply",
+          "emoji"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "extension": "discord",
+      "tool": "rename_thread",
+      "description": "Rename a Discord thread. Target a thread d-token, m-token or URL, including the starter message.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "target",
+          "name"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "extension": "discord",
+      "tool": "delete_self_message",
+      "description": "Delete only this bot’s own Discord message. Supply its message URL or a conversation d-token and native message ID from history.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "extension": "webhooks",
+      "tool": "webhook",
+      "description": "Manage persistent POST URLs that wake chat. Only change hooks at the owner’s request. Keep URLs private.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "create",
+              "enable",
+              "disable",
+              "remove"
+            ]
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    }
+  ],
+  "task": [
+    {
+      "extension": "share",
+      "tool": "publish",
+      "description": "Publish a workspace file or supplied content (25 MiB max) at a public URL. Browser-viewable files open inline; other files download normally. Pass id or the URL to replace it, or remove=true to revoke it. Never publish secrets.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remove": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "extension": "webhooks",
+      "tool": "callback",
+      "description": "Create a temporary POST URL to wake chat with an external result. Defaults to one use and 24 hours. Set max_uses to 0 for unlimited uses until expiry. Pass the originating m or d token in for.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ttl_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10080
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_uses": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": true
+      }
+    }
+  ]
+}

@@ -21,7 +21,7 @@ many() {
 (scripts/blood.sh test --release packages/native && scripts/blood.sh test --release packages/harness) | grep "^ok" || status=1
 (many storage verify/storage.ts --count=6000; many memory verify/memory.ts; many engine verify/engine.ts; many parallel verify/engine.ts --parallel=1; exit $status) & stores=$!
 (many backup verify/backup.ts; many llm verify/llm.ts; many environment verify/environment.ts; many skills verify/skills.ts; many mcp verify/mcp.ts; many messenger verify/messenger.ts; many automation verify/automation.ts; exit $status) & services=$!
-(many agent verify/agent.ts; many server verify/server.ts; exit $status) & agent=$!
+(many agent verify/agent.ts; many server verify/server.ts; many features verify/features.ts; exit $status) & agent=$!
 wait $agent || status=1
 wait $stores || status=1
 wait $services || status=1

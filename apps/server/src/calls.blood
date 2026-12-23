@@ -54,13 +54,14 @@ priv fn topic_of(name: str) -> Option<str> {
 }
 
 /// Runs a call and tells browsers what it changed.
-priv fn run_call(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn run_call(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let out = match name.split(".")[0] {
         "general" | "usage" | "schedules" | "watches" | "checkin" | "skills" => call_shared(name, p)?,
         "backups" => call_backups(name, p)?,
         "chat" | "inbox" | "push" => call_messages(name, p)?,
         "mcp" => call_mcp(name, p)?,
         "models" | "providers" => call_models(name, p)?,
+        "discord" | "webhooks" | "share" => call_features(name, p)?,
         "secrets" | "security" => call_secrets(name, p)?,
         _ => fail unknown(name),
     }
@@ -136,7 +137,7 @@ priv fn call_shared(name: str, p: std.json.Value) -> str needs { sql.Db, native.
     OK
 }
 
-priv fn call_backups(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_backups(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "backups.get" => return std.json.encode(backup.get()?),
         "backups.set" => backup.set(read<backup.Change>(p)?)?,
@@ -151,7 +152,7 @@ priv fn call_backups(name: str, p: std.json.Value) -> str needs { sql.Db, native
 /// Two JSON objects as one.
 priv fn merged(a: str, b: str) -> str { "${a[0..a.len() - 1]},${b[1..]}" }
 
-priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "chat.history" => return merged(std.json.encode(messenger.web_history(opt_int(p, "before")?, opt_int(p, "limit")?)?), std.json.encode(harness.status())),
         "chat.thread" => return merged(std.json.encode(messenger.web_thread(int(p, "threadId")?, opt_int(p, "before")?, opt_int(p, "limit")?)?), std.json.encode(harness.status())),
@@ -195,7 +196,7 @@ priv fn text_record(p: std.json.Value, key: str) -> str fails { shared.Problem }
     v.encode()
 }
 
-priv fn call_mcp(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_mcp(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "mcp.list" => return "{\"servers\":${std.json.encode(mcp.list()?)}}",
         "mcp.add" => {
@@ -237,7 +238,7 @@ priv fn set_slot(slot: str, p: std.json.Value) needs { sql.Db } fails { sql.Erro
     llm.set_slot(slot, opt_text(p, "provider")?, opt_text(p, "model")?, reasoning)?
 }
 
-priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "models.get" => return std.json.encode(llm.models()?),
         "models.setMain" => {
@@ -265,7 +266,7 @@ priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, native.
     OK
 }
 
-priv fn call_secrets(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_secrets(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "secrets.list" => return std.json.encode(secrets.list()?),
         "secrets.set" => secrets.save(text(p, "name")?, text(p, "value")?)?,

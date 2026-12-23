@@ -1,0 +1,110 @@
+/// Sending: replies, threads, typing, home notifications and thread titles.
+namespace discord
+
+@derive(std.Json)
+priv struct SendRequest {
+    priv place: contracts.Place
+    priv text: str
+    priv reply: Option<str>
+    priv r#inline: bool
+    priv mention: Option<Vec<str>>
+    priv thread: Option<bool>
+    priv first: Option<bool>
+    priv author: Option<str>
+    priv files: Option<Vec<OutFile>>
+}
+
+/// Mentions, then the text.
+priv fn with_mentions(mentions: Vec<str>, text: str) -> str {
+    let prefix = std.text.join(["<@$id>" for id in mentions], " ")
+    if prefix.is_empty() { text.clone() } else if text.is_empty() { prefix } else { "$prefix $text" }
+}
+
+/// A thread's name until a model writes a better one.
+priv fn first_title(text: str) -> str {
+    let out = ""
+    let rest = text.clone()
+    loop {
+        let at = rest.find("<@") catch { _ => break }
+        out.push(rest[0..at])
+        let tail = rest[at + 2..].clone()
+        let end = tail.find(">") catch { _ => {
+            out.push(rest[at..])
+            rest = ""
+            break
+        } }
+        let id = if tail.starts_with("!") { tail[1..end].clone() } else { tail[0..end].clone() }
+        if !is_digits(id) { out.push("<@${tail[0..end + 1]}") }
+        rest = tail[end + 1..].clone()
+    }
+    out.push(rest)
+    let clean = clip(out.trim(), 100)
+    if clean.is_empty() { "thread" } else { clean }
+}
+
+/// A message's text, or nothing when it cannot be read.
+priv fn content_of(channel: str, message: str) -> str needs { State, native.Http, native.Variables, std.tasks.Tasks } {
+    let m = get_message(channel, message) catch { _ => return "" }
+    m.content.clone()
+}
+
+/// Sends a reply. Outside private chats it goes to a thread on the original message, unless it is meant inline.
+priv fn send(q: SendRequest) needs { State, Work, native.Http, native.Variables, std.sys.Random, std.tasks.Tasks } fails { Refusal } {
+    let is_first = q.first ?? true
+    let author = or_text(q.author, "")
+    let mentions = q.mention.clone() ?? []
+    let reply = or_text(q.reply, "")
+    let threading = !reply.is_empty() && !q.place.dm && q.place.thread.is_none() && ((q.thread ?? false) || !q.r#inline)
+    let is_new = false
+    let source = ""
+    let to = or_text(q.place.thread, q.place.channel)
+    if threading {
+        to = reply.clone()
+        if is_first {
+            source = content_of(q.place.channel, reply)
+            is_new = start_thread(q.place.channel, reply, first_title(source))?
+            remember_thread(q.place.channel, reply)
+            if !author.is_empty() && !mentions.contains(author) { mentions.insert(0, author.clone()) catch { _ => () } }
+        }
+    }
+    let is_answer = !threading && !reply.is_empty()
+    // Only the first of several answers notifies the author.
+    if !is_first && (threading || is_answer) { mentions = [m.clone() for m in mentions if m != author] }
+    let out = Outgoing { channel: to, content: with_mentions(mentions, q.text), reply: if is_answer { .Some(reply.clone()) } else { .None }, mentions, pings: is_first && is_answer, files: q.files.clone() ?? [] }
+    post_message(out) catch {
+        r => {
+            let .Some(thread) = q.place.thread else { fail r }
+            if r.code != UNKNOWN_CHANNEL { fail r }
+            // The thread is gone, so it is opened again on its first message.
+            is_new = start_thread(q.place.channel, thread, "thread")?
+            remember_thread(q.place.channel, thread)
+            post_message(Outgoing { channel: thread.clone(), ..out.clone() })?
+        },
+    }
+    if is_new { Work.add(.Title { parent: q.place.channel.clone(), thread: if threading { reply } else { or_text(q.place.thread, "") }, source }) }
+}
+
+/// Names a new thread after the message it began with.
+priv fn name_thread(parent: str, thread: str, source: str) needs { sql.Db, State, llm.Language, native.Http, native.Variables, std.tasks.Tasks } {
+    let text = source.trim()
+    if text.is_empty() { text = content_of(parent, thread).trim() }
+    if text.is_empty() { return }
+    let title = clean_title(write_short("Write a short title (max 6 words) for a chat thread that starts with this message. Reply with the title only.", name_mentions(text, false, .None), false))
+    if !title.is_empty() { rename_channel(thread, title) catch { _ => () } }
+}
+
+@derive(std.Json)
+priv struct Notice { priv text: str, priv mention: Vec<str>, @std.Json(raw: true) priv files: str }
+
+/// Copies an inbox notification to the home channel, when there is one.
+priv fn forward_home(text: str, mention: Vec<str>, files: str) needs { State, native.Http, native.Variables, std.sys.Random, std.tasks.Tasks } fails { Refusal } {
+    let c = State.config()
+    let .Some(home) = c.home else { return }
+    let to = home.clone()
+    if home == "dm" {
+        let .Some(owner) = c.owner_user_id else { return }
+        to = read<Channel>(call_json("POST", "/users/@me/channels", "{\"recipient_id\":\"$owner\"}")?)?.id.clone()
+    }
+    let sent = std.json.decode<Vec<OutFile>>(files) catch { _ => [] }
+    post_message(Outgoing { channel: to, content: with_mentions(mention, text), mentions: mention.clone(), files: sent })?
+}

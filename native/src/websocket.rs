@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex as Lock, MutexGuard};
 use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -18,6 +18,8 @@ type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 struct Link {
     source: Mutex<SplitStream<Stream>>,
     sink: Mutex<SplitSink<Stream, Message>>,
+    /// Told when this side closes, because a dead server never answers a close.
+    closing: Notify,
 }
 
 static LINKS: LazyLock<Lock<HashMap<u64, Arc<Link>>>> = LazyLock::new(Default::default);
@@ -39,7 +41,7 @@ async fn open(url: String) -> Reply {
     let (stream, _) = timeout(Duration::from_secs(30), connect_async(url)).await.map_err(late)?.map_err(failed)?;
     let (sink, source) = stream.split();
     let id = next_handle();
-    links().insert(id, Arc::new(Link { source: Mutex::new(source), sink: Mutex::new(sink) }));
+    links().insert(id, Arc::new(Link { source: Mutex::new(source), sink: Mutex::new(sink), closing: Notify::new() }));
     Ok(id.to_le_bytes().to_vec())
 }
 
@@ -48,7 +50,11 @@ async fn read(link: Arc<Link>) -> Reply {
     let closed = |code: u16| [&[0u8][..], &code.to_le_bytes()].concat();
     let mut source = link.source.lock().await;
     loop {
-        match source.next().await {
+        let message = tokio::select! {
+            message = source.next() => message,
+            _ = link.closing.notified() => return Ok(closed(0)),
+        };
+        match message {
             Some(Ok(Message::Text(text))) => return Ok([&[1u8][..], text.as_bytes()].concat()),
             Some(Ok(Message::Close(frame))) => return Ok(closed(frame.map_or(0, |f| f.code.into()))),
             Some(Ok(_)) => {}
@@ -94,6 +100,7 @@ pub unsafe extern "C" fn blob_websocket_send(id: u64, text: *const u8, len: usiz
 #[unsafe(no_mangle)]
 pub extern "C" fn blob_websocket_close(id: u64, code: u32) {
     if let Some(link) = links().remove(&id) {
+        link.closing.notify_one();
         job::RUNTIME.spawn(async move {
             let frame = CloseFrame { code: (code as u16).into(), reason: "".into() };
             let _ = timeout(Duration::from_secs(5), async { link.sink.lock().await.send(Message::Close(Some(frame))).await }).await;

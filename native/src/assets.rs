@@ -15,6 +15,7 @@ fn asset(name: &str) -> Option<&'static [u8]> {
         "chat.txt" => include_bytes!("../../packages/harness/src/prompts/chat.txt"),
         "task.txt" => include_bytes!("../../packages/harness/src/prompts/task.txt"),
         "tools.json" => include_bytes!("../../packages/harness/tools.json"),
+        "features.json" => include_bytes!("../../apps/server/features.json"),
         "install.sh" => include_bytes!("../../scripts/install.sh"),
         _ => return None,
     })

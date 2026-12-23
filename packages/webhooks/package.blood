@@ -1,0 +1,13 @@
+/// Webhooks: public addresses whose POSTs wake the agent.
+Package {
+    name: "webhooks"
+    src: "src"
+    caps: [.Clock, .Fs, .Random]
+    ffi: Ffi { symbols: ["blob_*"] }
+    deps: [
+        Dep { name: "native", caps: [.Clock], allow_ffi: true }
+        Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "storage", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+    ]
+}

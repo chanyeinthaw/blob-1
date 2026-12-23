@@ -1,0 +1,197 @@
+/// The connection Discord sends events over. It resumes after a break, and gives up only when Discord says so.
+namespace discord
+
+/// Servers, server messages, private messages and message text.
+priv const INTENTS: i64 = 37377
+
+priv fn gateway_url() -> str needs { native.Variables } { or_text(native.Variables.get("BLOB_1_DISCORD_GATEWAY"), "wss://gateway.discord.gg/?v=10&encoding=json") }
+
+/// What a new connection needs to continue an old one.
+priv struct Session { priv bot: Option<Me> = .None, priv id: str = "", priv resume_url: str = "", priv seq: Option<i64> = .None }
+
+/// The heartbeat's side of a connection.
+pub shareable service Pulse {
+    /// Starts over for a new connection.
+    fn reset()
+    fn set_seq(seq: Option<i64>)
+    fn seq() -> Option<i64>
+    fn acknowledged()
+    /// Notes a sent beat. False when the last one was never answered.
+    fn beat() -> bool
+}
+
+priv struct Beats { priv seq: Option<i64>, priv is_answered: bool }
+
+pub layer Pulse.Live: Pulse {
+    let held: std.sync.Mutex<Beats> = std.sync.Mutex.new(Beats { seq: .None, is_answered: true })
+    fn reset() { held.with { b => b.is_answered = true } }
+    fn set_seq(seq: Option<i64>) { held.with { b => b.seq = seq } }
+    fn seq() -> Option<i64> { held.with { b => b.seq } }
+    fn acknowledged() { held.with { b => b.is_answered = true } }
+    fn beat() -> bool {
+        held.with { b =>
+            let was = b.is_answered
+            b.is_answered = false
+            was
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Hello { priv heartbeat_interval: i64 }
+@derive(std.Json)
+priv struct Ready { priv user: User, priv session_id: str, priv resume_gateway_url: Option<str> }
+@derive(std.Json)
+priv struct GuildCreate { priv id: str, priv name: Option<str>, priv channels: Option<Vec<Channel>>, priv threads: Option<Vec<Channel>> }
+@derive(std.Json)
+priv struct ThreadSync { priv guild_id: Option<str>, priv threads: Vec<Channel> }
+@derive(std.Json)
+priv struct ChannelRef { priv channel_id: str }
+
+priv fn say(link: u64, text: str) needs { native.Links } { native.Links.send(link, text) catch { _ => () } }
+
+priv fn beat_text(seq: Option<i64>) -> str { "{\"op\":1,\"d\":${match seq { .Some(n) => "$n", .None => "null" }}}" }
+
+/// Beats until cancelled. A missed answer means the connection is dead, so it is closed.
+priv fn keep_beating(link: u64, interval: i64, first: i64) needs { native.Links, Pulse, std.tasks.Tasks } {
+    std.tasks.sleep(std.time.millis(first)) catch { _ => return }
+    loop {
+        if !Pulse.beat() { return native.Links.close(link, 4000) }
+        say(link, beat_text(Pulse.seq()))
+        std.tasks.sleep(std.time.millis(interval)) catch { _ => return }
+    }
+}
+
+priv fn greeting(token: str, s: Session) -> str {
+    if !s.id.is_empty() && s.seq is .Some(seq) { return "{\"op\":6,\"d\":{\"token\":${std.json.encode(token)},\"session_id\":${std.json.encode(s.id)},\"seq\":$seq}}" }
+    "{\"op\":2,\"d\":{\"token\":${std.json.encode(token)},\"intents\":$INTENTS,\"properties\":{\"os\":\"linux\",\"browser\":\"blob-1\",\"device\":\"blob-1\"}}}"
+}
+
+/// Handles one event. `data` is its JSON.
+priv fn dispatch(kind: str, data: str, mut s: Session) needs { State, Work, shared.Changes } {
+    match kind {
+        "READY" => {
+            let r = std.json.decode<Ready>(data) catch { _ => return }
+            let me = Me { id: r.user.id.clone(), name: display_name(r.user) }
+            s.id = r.session_id.clone()
+            s.resume_url = or_text(r.resume_gateway_url, "")
+            s.bot = .Some(me.clone())
+            State.reset()
+            State.set_connection(.Online { bot: me.id, name: me.name })
+            shared.Changes.publish("discord")
+            Work.add(.Directory)
+        },
+        "RESUMED" => if s.bot is .Some(me) {
+            State.set_connection(.Online { bot: me.id.clone(), name: me.name.clone() })
+            shared.Changes.publish("discord")
+        },
+        "MESSAGE_CREATE" => {
+            let m = std.json.decode<Message>(data) catch { _ => return }
+            if s.bot is .Some(me) && Work.claim(m, me) { Work.add(.Message { message: m, bot: me.clone() }) }
+        },
+        "GUILD_CREATE" => {
+            let g = std.json.decode<GuildCreate>(data) catch { _ => return }
+            if g.name is .Some(name) { State.remember_guild(g.id, name) }
+            for c in g.channels.clone() ?? [] { remember(c, .Some(g.id.clone())) }
+            for c in g.threads.clone() ?? [] { remember(c, .Some(g.id.clone())) }
+        },
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => remember(std.json.decode<Channel>(data) catch { _ => return }, .None),
+        "THREAD_LIST_SYNC" => {
+            let t = std.json.decode<ThreadSync>(data) catch { _ => return }
+            for c in t.threads { remember(c, t.guild_id) }
+        },
+        "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" => {
+            let r = std.json.decode<ChannelRef>(data) catch { _ => return }
+            State.forget(r.channel_id)
+        },
+        _ => (),
+    }
+}
+
+/// Listens on one connection until it closes, and returns the close code.
+priv fn listen(link: u64, token: str, mut s: Session) -> i64 needs { native.Links, native.Variables, State, Work, Pulse, shared.Changes, std.sys.Random, std.tasks.Tasks } {
+    let code: i64 = 0
+    scope {
+        let scope_token = std.tasks.scope_token()
+        let beats: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        loop {
+            let heard = native.Links.read(link) catch { _ => break }
+            let text = match heard {
+                .Text { text } => text.clone(),
+                .Closed { code: given } => {
+                    code = given
+                    break
+                },
+            }
+            let f = std.json.Value.parse(text) catch { _ => continue }
+            let data = shared.field(f, "d")
+            if shared.field(f, "s").as_i64() is .Some(seq) {
+                s.seq = .Some(seq)
+                Pulse.set_seq(s.seq)
+            }
+            match shared.int_field(f, "op", -1) {
+                0 => dispatch(shared.text_field(f, "t"), data.encode(), mut s),
+                1 => say(link, beat_text(s.seq)),
+                7 => native.Links.close(link, 4000),
+                9 => {
+                    if data.as_bool() != .Some(true) {
+                        s.id = ""
+                        s.resume_url = ""
+                        s.seq = .None
+                        Pulse.set_seq(.None)
+                    }
+                    native.Links.close(link, 4000)
+                },
+                10 => {
+                    let hello = std.json.decode<Hello>(data.encode()) catch { _ => continue }
+                    let interval = hello.heartbeat_interval
+                    // The first beat comes at a random time, so that a restart of Discord does not meet every bot at once.
+                    let dice: Vec<u8> = shared.random(1) catch { _ => Vec.zeroed_u8(1) }
+                    let first = std.num.max(250i64, interval * dice[0].to_i64() / 256)
+                    Pulse.reset()
+                    let beat: std.tasks.Task<(), std.tasks.NoError> = fork { keep_beating(link, interval, first) }
+                    beats.push_linear(move beat)
+                    say(link, greeting(token, s))
+                },
+                11 => Pulse.acknowledged(),
+                _ => (),
+            }
+        }
+        scope_token.cancel()
+        for t in move beats { std.tasks.Task.join_ok<()>(move t) }
+    }
+    native.Links.close(link, 1000)
+    code
+}
+
+/// Codes after which connecting again cannot help, such as a wrong token.
+priv fn is_fatal(code: i64) -> bool { code == 4004 || (code >= 4010 && code <= 4014) }
+
+/// Stays connected with a token until cancelled.
+priv fn run_gateway(token: str) needs { native.Links, native.Variables, State, Work, Pulse, shared.Changes, shared.Log, std.sys.Random, std.tasks.Tasks } {
+    let s = Session {}
+    let wait: i64 = 1000
+    Pulse.set_seq(.None)
+    State.set_connection(.Connecting)
+    shared.Changes.publish("discord")
+    loop {
+        let url = if s.resume_url.is_empty() { gateway_url() } else { "${if s.resume_url.ends_with("/") { s.resume_url[0..s.resume_url.len() - 1].clone() } else { s.resume_url.clone() }}/?v=10&encoding=json" }
+        let opened: Result<u64, native.Failure> = try native.Links.open(url)
+        if opened is .Ok(link) {
+            let code = listen(link, token, mut s)
+            if is_fatal(code) {
+                State.set_token(.None)
+                State.set_connection(.Failed { message: "Discord gateway closed ($code)" })
+                shared.Changes.publish("discord")
+                shared.Log.error("Discord refused the bot with code $code")
+                loop { std.tasks.sleep(std.time.seconds(3600)) catch { _ => return } }
+            }
+            // A connection that worked earns quick retries again.
+            if State.connection() is .Online { .. } { wait = 1000 }
+        }
+        State.set_connection(.Connecting)
+        shared.Changes.publish("discord")
+        std.tasks.sleep(std.time.millis(wait)) catch { _ => return }
+        wait = std.num.min(30000i64, wait * 2)
+    }
+}

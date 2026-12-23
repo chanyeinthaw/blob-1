@@ -1,0 +1,123 @@
+/// What waits for a worker, and messages that may continue before anyone decides on them.
+namespace discord
+
+priv const BURST_QUIET_MS: i64 = 1500
+priv const BURST_LONGEST_MS: i64 = 5000
+
+/// A message with everything needed to act on it.
+priv struct Arrival {
+    priv message: Message
+    priv place: contracts.Place
+    priv where_from: str
+    priv is_thread: bool
+    /// Earlier messages, or nothing when they could not be read.
+    priv history: Option<Vec<contracts.Missed>>
+    priv config: Config
+    priv bot: Me
+}
+
+priv enum Item {
+    Message { message: Message, bot: Me },
+    Title { parent: str, thread: str, source: str },
+    Batch { batch: Batch },
+    /// A copy of an inbox notification for the home channel.
+    Home { text: str, mention: Vec<str>, files: str },
+    /// Reads servers, channels and members.
+    Directory,
+}
+
+/// Jobs for the bot's workers.
+pub shareable service Work {
+    fn add(move item: Item)
+    fn next() -> Option<Item>
+    /// Reserves a message's channel, before the message is added. In a busy channel it waits for `release` instead.
+    fn claim(message: Message, bot: Me) -> bool
+    /// Ends work on a channel's message and returns the next one, if any waits.
+    fn release(channel: str) -> Option<(Message, Me)>
+    fn close()
+}
+
+priv fn open_items() -> std.sync.Channel<Item> { std.sync.Channel.unbounded<Item>() }
+priv fn close_items(move c: std.sync.Channel<Item>) { std.sync.Channel.release<Item>(move c) }
+
+pub layer Work.Live: Work {
+    let items: std.sync.Channel<Item> = open_items()
+    /// Channels being worked on, with the messages that came meanwhile. Each channel stays in order.
+    let busy: std.sync.Mutex<Map<str, Vec<(Message, Me)>>> = std.sync.Mutex.new(Map.new<str, Vec<(Message, Me)>>())
+    defer close_items(move items)
+
+    fn add(move item: Item) { let _ = items.try_send(move item) }
+    fn next() -> Option<Item> { let item = items.recv() catch { _ => return .None }; .Some(item) }
+    fn claim(message: Message, bot: Me) -> bool {
+        busy.with { b =>
+            let is_busy = b.contains(message.channel_id)
+            let waiting = b.get_cloned(message.channel_id) ?? []
+            if is_busy { waiting.push((message.clone(), bot.clone())) }
+            b.insert(message.channel_id.clone(), waiting)
+            !is_busy
+        }
+    }
+    fn release(channel: str) -> Option<(Message, Me)> {
+        busy.with { b =>
+            let waiting = b.get_cloned(channel) ?? []
+            if waiting.is_empty() {
+                let _ = b.remove(channel)
+                return Option<(Message, Me)>.None
+            }
+            b.insert(channel.clone(), waiting.slice(1, waiting.len()))
+            Option.Some(waiting[0].clone())
+        }
+    }
+    fn close() { std.sync.Channel.close(items) }
+}
+
+priv struct Burst { priv channel: str, priv first_at: i64, priv due_at: i64, priv items: Vec<Arrival> }
+
+/// Messages people send in quick succession, decided on together.
+pub shareable service Bursts {
+    fn add(arrival: Arrival, now: i64)
+    /// Takes a channel's burst, or any that is due. Each needs `done`.
+    fn take(channel: str) -> Option<Burst>
+    fn take_due(now: i64) -> Option<Burst>
+    fn done(channel: str)
+    /// Whether a channel's burst is being decided on.
+    fn is_running(channel: str) -> bool
+}
+
+priv struct BurstBox { priv waiting: Map<str, Burst>, priv running: Map<str, i64> }
+
+priv fn take_burst(mut b: BurstBox, channel: str) -> Option<Burst> {
+    let .Some(found) = b.waiting.get_cloned(channel) else { return .None }
+    let _ = b.waiting.remove(channel)
+    b.running.insert(channel.clone(), (b.running.get_cloned(channel) ?? 0) + 1)
+    .Some(found)
+}
+
+pub layer Bursts.Live: Bursts {
+    let held: std.sync.Mutex<BurstBox> = std.sync.Mutex.new(BurstBox { waiting: Map.new(), running: Map.new() })
+
+    fn add(arrival: Arrival, now: i64) {
+        held.with { b =>
+            let channel = arrival.message.channel_id.clone()
+            let old = match b.waiting.get_cloned(channel) { .Some(x) => x.clone(), .None => Burst { channel: channel.clone(), first_at: now, due_at: now, items: [] } }
+            old.items.push(arrival.clone())
+            old.due_at = std.num.min(now + BURST_QUIET_MS, old.first_at + BURST_LONGEST_MS)
+            b.waiting.insert(channel, old)
+        }
+    }
+    fn take(channel: str) -> Option<Burst> { held.with { b => take_burst(mut b, channel) } }
+    fn take_due(now: i64) -> Option<Burst> {
+        held.with { b =>
+            let due = ""
+            for x in b.waiting.values() { if x.due_at <= now { due = x.channel.clone() } }
+            if due.is_empty() { Option<Burst>.None } else { take_burst(mut b, due) }
+        }
+    }
+    fn done(channel: str) {
+        held.with { b =>
+            let left = (b.running.get_cloned(channel) ?? 1) - 1
+            if left <= 0 { let _ = b.running.remove(channel) } else { b.running.insert(channel.clone(), left) }
+        }
+    }
+    fn is_running(channel: str) -> bool { held.with { b => b.running.contains(channel) } }
+}

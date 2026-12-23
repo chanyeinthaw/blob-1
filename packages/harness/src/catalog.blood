@@ -139,12 +139,17 @@ priv fn fit_object(v: std.json.Value, schema: std.json.Value) -> std.json.Value 
     std.json.Value.parse("{${std.text.join(out, ",")}}") catch { _ => fail misfit("Unexpected value") }
 }
 
+/// Checks arguments against a tool's JSON schema, and returns them without optional fields set to `null`.
+pub fn check_arguments(schema: std.json.Value, given: std.json.Value) -> std.json.Value fails { shared.Problem } {
+    fit(given, schema) catch { m => fail shared.problem("${m.message}${if m.path.is_empty() { "" } else { "\n  at ${m.path}" }}") }
+}
+
 /// The arguments of a call, once they fit the tool. Only tools the agent was given can run.
 priv fn check_call(tools: Vec<ToolSpec>, call: llm.ToolCall) -> std.json.Value fails { shared.Problem } {
     for t in tools {
         if t.name != call.name { continue }
         let v = std.json.Value.parse(call.arguments) catch { _ => fail shared.problem("Invalid arguments for ${call.name}: not JSON") }
-        return fit(v, t.parameters) catch { m => fail shared.problem("Invalid arguments for ${call.name}: ${m.message}${if m.path.is_empty() { "" } else { "\n  at ${m.path}" }}") }
+        return check_arguments(t.parameters, v) catch { e => fail shared.problem("Invalid arguments for ${call.name}: ${e.message}") }
     }
     fail shared.problem("Unknown tool ${call.name}")
 }

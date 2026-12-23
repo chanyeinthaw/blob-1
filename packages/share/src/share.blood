@@ -1,0 +1,138 @@
+namespace share
+
+priv const ME: str = "share"
+priv const LIMIT: u64 = 26_214_400
+
+/// `data` is base64.
+@derive(std.Json)
+priv struct Publication { priv name: str, priv data: str }
+
+/// Something published, as the dashboard lists it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Shared { pub id: str, pub name: str, pub url: str, pub size: i64, pub updated_at: i64 }
+
+@derive(std.Json)
+priv struct PublishArgs { priv id: Option<str>, priv remove: Option<bool>, priv path: Option<str>, priv content: Option<str>, priv filename: Option<str> }
+
+priv fn key(id: str) -> str { "publication:$id" }
+
+/// Reads a file that must really be inside the workspace.
+priv fn read_file(path: str) -> Vec<u8> needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    let bad = shared.problem("Cannot read $path")
+    let root = std.sys.Fs.resolve(shared.Settings.workspace()) catch { _ => fail bad }
+    let target = std.sys.Fs.resolve(shared.resolve(root, path)) catch { _ => fail bad }
+    if !target.starts_with("$root/") { fail shared.problem("Choose a workspace file") }
+    let stat = std.sys.Fs.stat(target) catch { _ => fail bad }
+    if stat.kind != .File || stat.len > LIMIT { fail shared.problem("Choose a regular file up to 25 MiB") }
+    std.sys.Fs.read(target) catch { _ => fail bad }
+}
+
+/// A name that is safe in a header.
+priv fn clean_name(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        let is_plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+        if is_plain { out.push_char(c) } else { out.push("_") }
+    }
+    shared.clip_bytes(out, 160)
+}
+
+/// Runs the `publish` tool: publishes, replaces or removes.
+pub fn run_tool(args: str) -> str needs { sql.Db, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let p = std.json.decode<PublishArgs>(args) catch { e => fail shared.bad_arguments(e) }
+    let id = match p.id {
+        .Some(given) => {
+            let parts = given.split("/")
+            parts[parts.len() - 1].clone()
+        },
+        .None => shared.uuid()?,
+    }
+    if !shared.is_uuid(id) { fail shared.problem("Invalid share ID") }
+    if p.remove ?? false {
+        if p.id.is_none() { fail shared.problem("Supply an existing share ID") }
+        return "{\"removed\":${remove(id)?}}"
+    }
+    let url = shared.public_link(ME, id)?
+    if p.id.is_some() && storage.extensions.get(ME, key(id))?.is_none() { fail shared.problem("Unknown publication") }
+    if p.path.is_some() == p.content.is_some() { fail shared.problem("Provide exactly one of path or content") }
+    let data = match p.path { .Some(path) => read_file(path)?, .None => shared.bytes(p.content ?? "") }
+    if data.len() > LIMIT { fail shared.problem("Maximum size is 25 MiB") }
+    let given = p.filename ?? ""
+    let parts = (p.path ?? "").split("/")
+    let name = if !given.is_empty() { given } else if !parts[parts.len() - 1].is_empty() { parts[parts.len() - 1].clone() } else { "report.md" }
+    storage.extensions.set(ME, key(id), std.json.encode(Publication { name: clean_name(name), data: std.enc.base64_str(data, .Standard) }), shared.now())?
+    "{\"id\":\"$id\",\"url\":${std.json.encode(url)}}"
+}
+
+priv fn decode(text: str) -> Publication fails { shared.Problem } {
+    std.json.decode<Publication>(text) catch { _ => fail shared.problem("Invalid publication") }
+}
+
+/// Everything published now, newest first.
+pub fn list() -> Vec<Shared> needs { sql.Db, shared.Settings } fails { sql.Error, shared.Problem } {
+    let out: Vec<Shared> = []
+    for e in storage.extensions.entries(ME, "publication:")? {
+        let p = decode(e.value)?
+        let id = e.key[12..].clone()
+        let padding: u64 = if p.data.ends_with("==") { 2 } else if p.data.ends_with("=") { 1 } else { 0 }
+        out.push(Shared { url: shared.public_link(ME, id)?, id, name: p.name.clone(), size: (p.data.len() / 4 * 3 - padding).to_i64(), updated_at: e.updated_at })
+    }
+    out.sort_by({ a, b => b.updated_at.cmp(a.updated_at) })
+    out
+}
+
+/// Takes something down and returns whether it was there.
+pub fn remove(id: str) -> bool needs { sql.Db } fails { sql.Error } { storage.extensions.delete_key(ME, key(id))? }
+
+/// How browsers may show a file by its extension, or nothing when they should download it.
+priv fn content_type(name: str) -> Option<str> {
+    let parts = std.text.lower(name).split(".")
+    if parts.len() < 2 { return .None }
+    .Some(match parts[parts.len() - 1] {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "txt" | "md" | "csv" | "json" | "log" => "text/plain; charset=utf-8",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => return .None,
+    })
+}
+
+/// The page at `/e/share/<id>`. Pages are sandboxed, because anyone's text may be in them.
+pub fn show(method: str, id: str) -> native.Answer needs { sql.Db } fails { sql.Error, shared.Problem } {
+    if method != "GET" && method != "HEAD" { return native.Answer { status: 405 } }
+    if !shared.is_uuid(id) { return native.Answer { status: 404 } }
+    let .Some(text) = storage.extensions.get(ME, key(id))? else { return native.Answer { status: 404 } }
+    let p = decode(text)?
+    let data = std.enc.base64_decode_vec(p.data, .Standard) catch { _ => fail shared.problem("Invalid publication") }
+    let kind = content_type(p.name)
+    let is_page = (kind ?? "").starts_with("text/html")
+    let rules = if is_page { "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox" } else { "default-src 'none'; sandbox" }
+    native.Answer {
+        headers: [
+            ("content-type", match kind { .Some(k) => k.clone(), .None => "application/octet-stream" }),
+            ("content-disposition", "${if kind.is_some() { "inline" } else { "attachment" }}; filename=\"${p.name}\""),
+            ("content-security-policy", rules),
+            ("x-content-type-options", "nosniff"),
+            ("cache-control", "no-store"),
+            ("referrer-policy", "no-referrer"),
+            ("cross-origin-resource-policy", "same-origin"),
+            ("cross-origin-opener-policy", "same-origin"),
+            ("permissions-policy", "geolocation=(), microphone=(), camera=(), usb=(), payment=()"),
+            ("x-frame-options", "DENY"),
+        ],
+        body: if method == "HEAD" { [] } else { data },
+    }
+}

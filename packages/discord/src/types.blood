@@ -1,0 +1,152 @@
+/// What Discord's API and gateway send, and how the rest of Blob-1 sees it.
+namespace discord
+
+@derive(std.Json)
+priv struct User { priv id: str, priv username: str, priv global_name: Option<str>, priv bot: Option<bool> }
+
+@derive(std.Json)
+priv struct File { priv filename: str, priv content_type: Option<str>, priv size: Option<i64>, priv url: str }
+
+@derive(std.Json)
+priv struct Field { priv name: str, priv value: str }
+
+@derive(std.Json)
+priv struct Embed { priv title: Option<str>, priv description: Option<str>, priv url: Option<str>, priv fields: Option<Vec<Field>> }
+
+@derive(std.Json)
+priv struct Reference { priv message_id: Option<str>, priv channel_id: Option<str> }
+
+/// A message inside another one.
+@derive(std.Json)
+priv struct Quoted {
+    priv id: str
+    priv channel_id: str
+    priv author: User
+    priv content: str
+    priv embeds: Option<Vec<Embed>>
+    priv webhook_id: Option<str>
+    priv timestamp: str
+    priv attachments: Option<Vec<File>>
+}
+
+@derive(std.Json)
+priv struct Message {
+    priv id: str
+    priv channel_id: str
+    priv guild_id: Option<str>
+    @std.Json(rename: "type") priv kind: Option<i64>
+    priv author: User
+    priv content: str
+    priv embeds: Option<Vec<Embed>>
+    priv webhook_id: Option<str>
+    priv timestamp: str
+    priv mentions: Option<Vec<User>>
+    priv attachments: Option<Vec<File>>
+    priv message_reference: Option<Reference>
+    priv referenced_message: Option<Quoted>
+}
+
+@derive(std.Json)
+priv struct Channel {
+    priv id: str
+    @std.Json(rename: "type") priv kind: i64
+    priv guild_id: Option<str>
+    priv name: Option<str>
+    priv parent_id: Option<str>
+}
+
+@derive(std.Json)
+pub struct Guild { pub id: str, pub name: str }
+
+@derive(std.Json)
+priv struct Member { priv user: Option<User>, priv nick: Option<str> }
+
+priv fn is_thread(kind: i64) -> bool { kind >= 10 && kind <= 12 }
+priv fn is_text(kind: i64) -> bool { kind == 0 || kind == 5 || kind == 15 || is_thread(kind) }
+priv fn is_conversation(kind: Option<i64>) -> bool { match kind { .None => true, .Some(k) => k == 0 || k == 19 } }
+
+priv fn is_digits(s: str) -> bool {
+    let raw: [u8] = s
+    for b in raw { if b < '0' || b > '9' { return false } }
+    raw.len() > 0
+}
+
+/// Ids are numbers without leading zeros, so a longer one is newer.
+priv fn is_older(a: str, b: str) -> bool { a.len() < b.len() || (a.len() == b.len() && a.cmp(b) == .Less) }
+
+priv fn or_text(first: Option<str>, second: str) -> str {
+    match first { .Some(given) => if given.is_empty() { second.clone() } else { given.clone() }, .None => second.clone() }
+}
+
+priv fn display_name(u: User) -> str { or_text(u.global_name, u.username) }
+
+priv fn person_of(u: User, is_webhook: bool) -> contracts.Person {
+    contracts.Person { id: u.id.clone(), name: display_name(u), bot: if u.bot == .Some(true) || is_webhook { .Some(true) } else { .None } }
+}
+
+priv fn attachments_of(files: Option<Vec<File>>) -> Vec<contracts.Attachment> {
+    [contracts.Attachment { name: f.filename.clone(), content_type: f.content_type.clone(), size: f.size, url: f.url.clone() } for f in files ?? []]
+}
+
+/// A message's text. Bots often put theirs in embeds.
+priv fn text_of(m: Quoted) -> str {
+    if m.author.bot != .Some(true) && m.webhook_id.is_none() { return m.content.clone() }
+    let out: Vec<str> = [m.content.clone()]
+    for e in m.embeds.clone() ?? [] {
+        out.push(or_text(e.title, ""))
+        out.push(or_text(e.description, ""))
+        out.push(or_text(e.url, ""))
+        for f in e.fields.clone() ?? [] { out.push("${f.name}: ${f.value}") }
+    }
+    std.text.join([x.clone() for x in out if !x.is_empty()], "\n")
+}
+
+/// A message without what it answers.
+priv fn plain_of(m: Message) -> Quoted {
+    Quoted { id: m.id.clone(), channel_id: m.channel_id.clone(), author: m.author.clone(), content: m.content.clone(), embeds: m.embeds.clone(), webhook_id: m.webhook_id.clone(), timestamp: m.timestamp.clone(), attachments: m.attachments.clone() }
+}
+
+priv fn quote_of(q: Quoted) -> contracts.Quote {
+    contracts.Quote { message: q.id.clone(), author: person_of(q.author, q.webhook_id.is_some()), text: text_of(q), attachments: attachments_of(q.attachments) }
+}
+
+/// A message as other parts of Blob-1 read it.
+priv fn shown(m: Message) -> contracts.Missed {
+    let q = plain_of(m)
+    let answered = match m.message_reference { .Some(r) => r.message_id.clone(), .None => Option<str>.None }
+    if answered.is_none() && m.referenced_message is .Some(r) { answered = .Some(r.id.clone()) }
+    contracts.Missed {
+        message: m.id.clone(),
+        author: person_of(m.author, m.webhook_id.is_some()),
+        text: text_of(q),
+        date: m.timestamp.clone(),
+        attachments: attachments_of(m.attachments),
+        reply_to: answered,
+        quote: match m.referenced_message { .Some(r) => .Some(quote_of(r)), .None => Option<contracts.Quote>.None },
+    }
+}
+
+priv struct Link { priv channel: str, priv message: Option<str> }
+
+/// The channel and message in a Discord address.
+priv fn parse_link(raw: str) -> Option<Link> {
+    let u = std.url.parse(raw) catch { _ => return .None }
+    if u.host != "discord.com" && u.host != "ptb.discord.com" && u.host != "canary.discord.com" { return .None }
+    let parts = [p.clone() for p in u.path.split("/") if !p.is_empty()]
+    if parts.len() < 3 || parts[0] != "channels" || !is_digits(parts[2]) { return .None }
+    let message: Option<str> = if parts.len() > 3 { .Some(parts[3].clone()) } else { .None }
+    if message is .Some(id) && !is_digits(id) { return .None }
+    .Some(Link { channel: parts[2].clone(), message })
+}
+
+/// The first `count` UTF-16 units, as Discord and JavaScript count.
+priv fn clip(s: str, count: u64) -> str { if shared.utf16_len(s) <= count { s.clone() } else { shared.utf16_prefix(s, count) } }
+
+/// A thread title from a model's answer.
+priv fn clean_title(raw: str) -> str {
+    let t = raw.trim().clone()
+    while t.starts_with("\"") || t.starts_with("'") { t = t[1..].clone() }
+    while t.ends_with("\"") || t.ends_with("'") { t = t[0..t.len() - 1].clone() }
+    let words = [w.clone() for w in t.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") if !w.is_empty()]
+    clip(std.text.join(words.slice(0, std.num.min(6u64, words.len())), " "), 100)
+}
