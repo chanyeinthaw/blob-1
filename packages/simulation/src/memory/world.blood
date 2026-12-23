@@ -1,0 +1,16 @@
+/// What was said, and which summaries wait.
+namespace simulation.memory
+
+/// The most bytes the agent's view may take, as `packages/memory` promises.
+pub const VIEW_BYTES: u64 = 128000
+/// The most bytes one line may take.
+pub const LINE_BYTES: u64 = 512
+
+/// A stored message, which may be one page of a long one.
+pub struct Page { pub kind: str, pub text: str }
+
+pub struct World {
+    pub pages: Vec<Page> = []
+    /// The view before the last restart, to compare with.
+    pub count: u64 = 0
+}

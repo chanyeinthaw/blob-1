@@ -1,0 +1,56 @@
+/// The server's data on disk, and the backups made of it.
+namespace simulation.backup
+
+pub struct Kept { pub path: str, pub text: str, pub mode: u32 }
+
+/// What the data directory holds: rows in the database, files beside it, and the key that opens both.
+pub struct Contents {
+    pub key: str
+    pub notes: Vec<str> = []
+    pub files: Vec<Kept> = []
+    /// Document folders there are, even when they are empty.
+    pub folders: Vec<str> = []
+}
+
+pub struct Copy { pub file: str, pub contents: Contents, pub is_damaged: bool = false }
+
+pub struct World {
+    pub root: str
+    pub now: Contents
+    pub copies: Vec<Copy> = []
+    pub count: u64 = 0
+}
+
+pub fn World.data(w: World) -> str { "${w.root}/data" }
+pub fn World.database(w: World) -> str { "${w.root}/data/agent.db" }
+
+pub const FOLDERS: [str; 5] = ["extensions/mail", "extensions/mail/deep/er", "extensions/news", "docs/images", "docs/files"]
+/// Folders that a backup leaves out, because they can be made again.
+pub const LEFT_OUT: [str; 3] = ["extensions/mail/node_modules", "extensions/news/.git", "extensions/.sdk"]
+
+pub fn is_left_out(path: str) -> bool {
+    for folder in LEFT_OUT { if path.starts_with("$folder/") { return true } }
+    false
+}
+
+/// What a backup of `c` holds.
+pub fn backed_up(c: Contents) -> Contents { Contents { files: [f.clone() for f in c.files if !is_left_out(f.path)], ..c.clone() } }
+
+/// What the data is after `copy` is put back over `now`. A document folder that the backup does not have stays.
+pub fn restored(copy: Contents, now: Contents) -> Contents {
+    let out = copy.clone()
+    for folder in now.folders {
+        if copy.folders.contains(folder) { continue }
+        out.folders.push(folder.clone())
+        for f in now.files { if f.path.starts_with("$folder/") { out.files.push(f.clone()) } }
+    }
+    out
+}
+
+/// Everything in a form that two versions can be compared in.
+pub fn Contents.lines(c: Contents) -> Vec<str> {
+    let out: Vec<str> = ["note $n" for n in c.notes]
+    for f in c.files { out.push("${f.path} ${f.mode} ${f.text}") }
+    out.sort()
+    out
+}

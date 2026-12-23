@@ -139,24 +139,12 @@ pub fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared.
     }
 }
 
-priv fn begin() needs { sql.Db, native.Assets } fails { simulation.Broken } {
-    try {
-        storage.database.init()?
-        storage.models.put_provider("p", "openai-completions", "http://model.test", .None)?
-        storage.models.put_model("p", "m", .None)?
-        storage.models.enable("p", "m")?
-        storage.models.ensure_slots()?
-        storage.models.set_slot("default", .Some("p"), .Some("m"), .None)?
-    } catch { _ => fail unexpected("Cannot prepare the database") }
-    if (llm.slots() catch { _ => fail unexpected("Cannot read models") }).main.is_none() { fail unexpected("The main model is not set") }
-}
-
 pub fn play(run: simulation.Run) -> simulation.Diary needs { sql.Db, native.Assets, llm.Language, shared.Changes, shared.Log, simulation.Errors, simulation.Faults, simulation.Time, std.sys.Clock, std.sys.Fs } {
     let diary = simulation.Diary { run }
     let r = std.rand.seeded(run.seed)
     let w = World {}
     try {
-        begin()?
+        simulation.prepare_model()?
         while diary.goes_on() {
             let act = choose(mut r, w, simulation.Time.now())
             diary.starts(simulation.Time.now(), describe(act))

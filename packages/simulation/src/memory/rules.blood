@@ -1,0 +1,65 @@
+/// What must always hold.
+namespace simulation.memory
+
+priv fn last(parts: Vec<storage.memory.Part>) -> i64 { if parts.is_empty() { 0 } else { let p = parts[parts.len() - 1]; (p.i + 1) << p.l } }
+
+/// Every message is stored as it was said, and each view has a place for it, once.
+pub fn check(w: World) needs { sql.Db, std.sys.Fs } fails { simulation.Broken } {
+    try {
+        let count = storage.memory.count()?
+        if count.to_u64() != w.pages.len() { fail simulation.broken("every message is kept", "$count of ${w.pages.len()} are there") }
+        let from = if w.pages.len() > 4 { w.pages.len() - 4 } else { 0 }
+        for i in from..w.pages.len() { check_page(w.pages[i], i.to_i64())? }
+        for name in ["chat", "seen"] { check_view(name, storage.memory.load(name)?, count)? }
+        for n in storage.memory.nodes()? {
+            if n.text.len() > LINE_BYTES { fail simulation.broken("a summary fits its line", "One has ${n.text.len()} bytes") }
+            if n.text.contains("cbk_") { fail simulation.broken("tokens are not remembered", "A summary has one") }
+        }
+    } catch {
+        simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
+        _ => fail simulation.broken("nothing fails unexpectedly", "Cannot read memory"),
+    }
+}
+
+priv fn check_page(expected: Page, id: i64) needs { sql.Db } fails { sql.Error, simulation.Broken } {
+    let .Some(m) = storage.memory.message(id)? else { fail simulation.broken("every message is kept", "Message $id is missing") }
+    if m.text != expected.text || m.kind != expected.kind { fail simulation.broken("a message is kept as it was said", "Message $id changed") }
+    if m.text.contains("cbk_") { fail simulation.broken("tokens are not remembered", "Message $id has one") }
+}
+
+/// The parts of a view follow each other without a gap or an overlap.
+priv fn check_view(name: str, view: storage.memory.View, count: i64) fails { simulation.Broken } {
+    let at: i64 = 0
+    for p in view.parts {
+        if p.i << p.l != at { fail simulation.broken("a view has every message once", "The $name view goes from $at to ${p.i << p.l}") }
+        at = (p.i + 1) << p.l
+    }
+    if at > count || (name == "chat" && at != count) { fail simulation.broken("a view has every message once", "The $name view ends at $at of $count") }
+}
+
+/// Once every summary is written, the agent can read, sees a line for everything, and its view fits.
+pub fn check_settled(w: World) needs { sql.Db, llm.Language, memory.Memory, shared.Log, simulation.Faults, simulation.Summaries, simulation.Tongue, std.sys.Clock, std.tasks.Tasks } fails { simulation.Broken } {
+    let view = settled_view(w)?
+    if view.len() > VIEW_BYTES * 5 / 4 { fail simulation.broken("the view fits its limit", "It has ${view.len()} bytes") }
+    let covered: i64 = 0
+    for line in view.lines() {
+        let at = line.find("+") catch { _ => continue }
+        let end = line.find("|") catch { _ => continue }
+        let first = std.text.parse_i64(line[0..at]) catch { _ => continue }
+        if first != covered { fail simulation.broken("the agent sees every message", "Its view jumps from $covered to $first") }
+        covered += std.text.parse_i64(line[at + 1..end]) catch { _ => 0 }
+    }
+    if covered.to_u64() != w.pages.len() { fail simulation.broken("the agent sees every message", "It sees $covered of ${w.pages.len()}") }
+}
+
+/// The view as the agent gets it. A summary that failed is reported once and then tried again.
+priv fn settled_view(w: World) -> str needs { sql.Db, llm.Language, memory.Memory, shared.Log, simulation.Faults, simulation.Summaries, simulation.Tongue, std.sys.Clock, std.tasks.Tasks } fails { simulation.Broken } {
+    for _ in 0..w.pages.len() + 1 {
+        simulation.Summaries.allow(1)
+        let found: Option<str> = try memory.settle()
+        simulation.Summaries.allow(std.u64.MAX)
+        if found is .Some(view) { return view }
+        summarize_all()
+    }
+    fail simulation.broken("memory settles", "It keeps failing")
+}

@@ -6,8 +6,8 @@ pub struct Running {
     pub choice: storage.sessions.Slot
     /// The message whose sender waits for the result.
     pub reply: Option<str> = .None
-    /// Messages for the task that it has not read yet.
-    pub steering: Vec<str> = []
+    /// It was told something that it has not read yet.
+    pub has_news: bool = false
     pub step: str = "starting"
     pub started: i64
     pub activity: i64
@@ -22,9 +22,10 @@ pub shareable service Board {
     fn add(task: Running)
     fn get(name: str) -> Option<Running>
     fn all() -> Vec<Running>
-    /// Leaves a message for a task. False when it no longer reads any.
-    fn steer(name: str, text: str) -> bool
-    fn take_steering(name: str) -> Vec<str>
+    /// Says that a task was told something. False when it no longer reads.
+    fn steer(name: str) -> bool
+    /// Whether it was, since the last time this was asked.
+    fn take_news(name: str) -> bool
     fn step(name: str, step: str, now: i64)
     /// Ends a task unless a message arrived. Returns whether it ended.
     fn finish(name: str) -> bool
@@ -56,20 +57,20 @@ pub layer Board.Live: Board {
     fn add(task: Running) { tasks.with { all => all.push(task.clone()) } }
     fn get(name: str) -> Option<Running> { tasks.with { all => if at_name(all, name) is .Some(i) { Option.Some(all[i].clone()) } else { Option<Running>.None } } }
     fn all() -> Vec<Running> { tasks.with { all => all.clone() } }
-    fn steer(name: str, text: str) -> bool {
+    fn steer(name: str) -> bool {
         tasks.with { all =>
             let .Some(i) = at_name(all, name) else { return false }
             if all[i].is_stopped || all[i].is_done { return false }
-            all[i].steering.push(text.clone())
+            all[i].has_news = true
             true
         }
     }
-    fn take_steering(name: str) -> Vec<str> {
+    fn take_news(name: str) -> bool {
         tasks.with { all =>
-            let .Some(i) = at_name(all, name) else { return [] }
-            let out = all[i].steering.clone()
-            all[i].steering = []
-            out
+            let .Some(i) = at_name(all, name) else { return false }
+            let has_news = all[i].has_news
+            all[i].has_news = false
+            has_news
         }
     }
     fn step(name: str, step: str, now: i64) {
@@ -81,7 +82,7 @@ pub layer Board.Live: Board {
     fn finish(name: str) -> bool {
         tasks.with { all =>
             let .Some(i) = at_name(all, name) else { return true }
-            if !all[i].steering.is_empty() { return false }
+            if all[i].has_news { return false }
             all[i].is_done = true
             true
         }

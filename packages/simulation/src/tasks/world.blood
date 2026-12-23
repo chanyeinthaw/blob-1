@@ -1,0 +1,28 @@
+/// The tasks there are, and what the chat agent should have heard of them.
+namespace simulation.tasks
+
+pub struct Known {
+    pub name: str
+    pub is_queued: bool = false
+    /// Texts the chat agent was told had been sent.
+    pub told: Vec<str> = []
+}
+
+/// A report that should come. An empty text is any text.
+pub struct Due { pub task: str, pub status: str, pub text: str = "" }
+
+pub struct World {
+    /// A second task opens it to stop the first.
+    pub database: str
+    pub tasks: Vec<Known> = []
+    /// The names of queued tasks, in order.
+    pub queue: Vec<str> = []
+    pub due: Vec<Due> = []
+    pub seen: i64 = 0
+    pub count: u64 = 0
+}
+
+pub fn World.at(w: World, name: str) -> u64 {
+    for i in 0..w.tasks.len() { if w.tasks[i].name == name { return i } }
+    0
+}

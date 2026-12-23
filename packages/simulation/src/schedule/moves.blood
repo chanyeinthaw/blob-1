@@ -82,10 +82,6 @@ pub fn choose(mut r: std.rand.Rng, w: World, now: i64) -> Act {
     }
 }
 
-priv fn length(seconds: i64) -> str {
-    if seconds < 120 { "$seconds s" } else if seconds < 7200 { "${seconds / 60} min" } else { "${seconds / 3600} h" }
-}
-
 /// Who makes a move, and what the diary says about it.
 pub fn describe(a: Act) -> simulation.Move {
     match a {
@@ -99,13 +95,13 @@ pub fn describe(a: Act) -> simulation.Move {
         .Watch { minutes } => simulation.Move { who: "owner", does: if minutes == 0 { "watches something" } else { "watches something for $minutes min" } },
         .Unwatch { id } => simulation.Move { who: "owner", does: "stops watching $id" },
         .Letter => simulation.Move { who: "friend", does: "writes on Discord" },
-        .Wait { seconds, trouble, statement } => simulation.Move { who: "time", does: "passes, ${length(seconds)}${match trouble {
+        .Wait { seconds, trouble, statement } => simulation.Move { who: "time", does: "passes, ${simulation.length(seconds)}${match trouble {
             .None => "",
             .Model => ", and the model is down",
             .Database => ", and database statement $statement fails",
             .Removed => ", and a reminder is removed just as it is due",
         }}" },
-        .Sleep { seconds } => simulation.Move { who: "server", does: "sleeps for ${length(seconds)}" },
-        .Restart { seconds } => simulation.Move { who: "server", does: "is off for ${length(seconds)}" },
+        .Sleep { seconds } => simulation.Move { who: "server", does: "sleeps for ${simulation.length(seconds)}" },
+        .Restart { seconds } => simulation.Move { who: "server", does: "is off for ${simulation.length(seconds)}" },
     }
 }

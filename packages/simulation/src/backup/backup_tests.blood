@@ -1,0 +1,19 @@
+namespace simulation.backup
+
+/// One run in a folder of its own.
+priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.sys.Fs, std.sys.ProcSys } {
+    let root = "/tmp/blob-1-simulation-${run.seed}"
+    std.sys.Fs.remove_tree(root) catch { _ => () }
+    defer std.sys.Fs.remove_tree(root) catch { _ => () }
+    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Faults.Live, simulation.KeyBox.Live, simulation.BoxedKeyring, shared.Settings.Fixed("$root/data", root, root, .None), native.Assets.Embedded, native.Crypto.Live, native.Variables.Live("blob-1") } {
+        provide { simulation.FaultyFs } { provide { native.Archives.Live } { play(run, root) } }
+    }
+}
+
+test "backup: a restore gives back what was saved, or changes nothing" {
+    provide { native.Ffi, std.sys.Host, std.sys.ProcSys } {
+        let diaries: Vec<simulation.Diary> = []
+        for run in simulation.runs(10) { diaries.push(play_one(run)) }
+        simulation.report("backup", diaries)
+    }
+}

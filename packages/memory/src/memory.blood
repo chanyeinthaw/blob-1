@@ -22,6 +22,9 @@ pub struct Job {
     priv main: Option<storage.sessions.Slot>
 }
 
+/// Whether the job is for a message. Those wait two minutes for a model that is down.
+pub fn Job.is_message(j: Job) -> bool { j.part.l == 0 }
+
 pub struct Engine {
     priv nodes: Map<storage.memory.Part, str>
     /// Nodes whose sources are complete.
@@ -342,7 +345,8 @@ priv fn work(path: str) needs { Memory, llm.Language, shared.Log, native.Ffi, st
     } catch { _ => shared.Log.error("Memory cannot open its database") }
 }
 
-priv fn finish(job: Job) needs { sql.Db, Memory, llm.Language, shared.Log, std.tasks.Tasks, std.sys.Clock } {
+/// Writes one summary and starts what it made possible.
+pub fn finish(job: Job) needs { sql.Db, Memory, llm.Language, shared.Log, std.tasks.Tasks, std.sys.Clock } {
     let outcome: Result<str, shared.Problem> = try summarize_node(job.part, job.source, job.view, job.main)
     let e = Memory.take() catch { _ => return }
     let _ = e.running.remove(job.part)

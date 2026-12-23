@@ -51,19 +51,25 @@ priv fn day_of(now: i64) -> str {
     "day ${pad_start("${at / 86400}", 3)} ${hour[1..]}:${minute[1..]}"
 }
 
+/// A time in words, for the diary.
+pub fn length(seconds: i64) -> str {
+    if seconds < 120 { "$seconds s" } else if seconds < 7200 { "${seconds / 60} min" } else { "${seconds / 3600} h" }
+}
+
 priv fn setting(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
     let text = std.os.env(name) catch { _ => return fallback }
     std.text.parse_u64(text) catch { _ => fallback }
 }
 
-/// The runs to play: `SIM_RUNS` of `SIM_STEPS` moves with new seeds, or only the one of `SIM_SEED`.
-pub fn runs() -> Vec<Run> needs { std.sys.Env, std.sys.Random } {
+/// The runs to play: `SIM_RUNS` of `SIM_STEPS` moves with new seeds, or only the one of `SIM_SEED`. An area whose
+/// runs are slow plays one of every `share`.
+pub fn runs(share: u64) -> Vec<Run> needs { std.sys.Env, std.sys.Random } {
     let steps = setting("SIM_STEPS", 40)
     let only = setting("SIM_SEED", 0)
     if only > 0 { return [Run { seed: only, steps }] }
     let first: u64 = 1
     for b in std.sys.Random.bytes(4) ?? [] { first = first * 256 + b.to_u64() }
-    [Run { seed: first + i, steps } for i in 0..setting("SIM_RUNS", 100)]
+    [Run { seed: first + i, steps } for i in 0..std.num.max(1u64, setting("SIM_RUNS", 100) / share)]
 }
 
 /// Prints what happened, or fails the test when a rule broke.

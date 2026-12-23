@@ -27,21 +27,25 @@ pub shareable service Faults {
     fn break_model()
     /// The database refuses its statement number `count` from now, starting at 1.
     fn break_database(count: u64)
+    /// The disk refuses its change number `count` from now, starting at 1.
+    fn break_disk(count: u64)
     /// Someone runs this statement just before the next transaction begins.
     fn rival(statement: str)
     fn is_model_broken() -> bool
     fn is_statement_broken() -> bool
+    fn is_change_broken() -> bool
     fn take_rival() -> Option<str>
     /// Forgets faults that did not happen, and answers whether one did.
     fn settle() -> bool
 }
 
-priv struct Planned { priv model: bool = false, priv statement: u64 = 0, priv rival: Option<str> = .None, priv did_happen: bool = false }
+priv struct Planned { priv model: bool = false, priv statement: u64 = 0, priv change: u64 = 0, priv rival: Option<str> = .None, priv did_happen: bool = false }
 
 pub layer Faults.Live: Faults {
     let plan: std.sync.Mutex<Planned> = std.sync.Mutex.new(Planned {})
     fn break_model() { plan.with { p => p.model = true } }
     fn break_database(count: u64) { plan.with { p => p.statement = count } }
+    fn break_disk(count: u64) { plan.with { p => p.change = count } }
     fn rival(statement: str) { plan.with { p => p.rival = .Some(statement.clone()) } }
     fn is_model_broken() -> bool {
         plan.with { p =>
@@ -59,12 +63,21 @@ pub layer Faults.Live: Faults {
             p.statement == 0
         }
     }
+    fn is_change_broken() -> bool {
+        plan.with { p =>
+            if p.change == 0 { return false }
+            p.change -= 1
+            p.did_happen = p.did_happen || p.change == 0
+            p.change == 0
+        }
+    }
     fn take_rival() -> Option<str> { plan.with { p => std.mem.replace<Option<str>>(mut p.rival, .None) } }
     fn settle() -> bool {
         plan.with { p =>
             let did_happen = p.did_happen
             p.model = false
             p.statement = 0
+            p.change = 0
             p.rival = .None
             p.did_happen = false
             did_happen
@@ -113,4 +126,191 @@ pub layer KeptLog: shared.Log needs { Errors } {
     fn info(_message: str) {}
     fn warn(_message: str) {}
     fn error(message: str) { Errors.add(message) }
+}
+
+/// Random bytes that a seed decides, so ids and salts are the same in a replay.
+pub layer SeededRandom(seed: u64): std.sys.Random {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let r = std.rand.seeded(seed * 1000003 + count.fetch_add(1, .Relaxed))
+        [r.below(256).to_u8() for _ in 0..n]
+    }
+}
+
+/// The unlocked key, which `lock` forgets as a restart does.
+pub shareable service KeyBox {
+    fn held() -> Option<(Vec<u8>, str)>
+    fn hold(key: Vec<u8>, app_key: str)
+    fn lock()
+}
+
+pub layer KeyBox.Live: KeyBox {
+    let both: std.sync.Mutex<Option<(Vec<u8>, str)>> = std.sync.Mutex.new(Option<(Vec<u8>, str)>.None)
+    fn held() -> Option<(Vec<u8>, str)> { both.with { b => b.clone() } }
+    fn hold(key: Vec<u8>, app_key: str) { both.with { b => b = .Some((key.clone(), app_key.clone())) } }
+    fn lock() { both.with { b => b = .None } }
+}
+
+pub layer BoxedKeyring: secrets.Keyring needs { KeyBox } {
+    fn get() -> Option<Vec<u8>> { match KeyBox.held() { .Some(b) => .Some(b.0.clone()), .None => .None } }
+    fn app_key() -> Option<str> { match KeyBox.held() { .Some(b) => .Some(b.1.clone()), .None => .None } }
+    fn set(key: [u8], app_key: str) { KeyBox.hold(key.to_vec(), app_key) }
+}
+
+/// The real disk with `Faults`. Clean-up is never refused, because nothing could repair that.
+pub layer FaultyFs: std.sys.Fs needs { std.sys.Fs, Faults } {
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } {
+        if Faults.is_change_broken() { fail disk_full(path) }
+        std.sys.Fs.write(path, bytes)?
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if Faults.is_change_broken() { fail disk_full("") }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if Faults.is_change_broken() { fail disk_full(to) }
+        std.sys.Fs.rename(from, to)?
+    }
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } {
+        if Faults.is_change_broken() { fail disk_full(path) }
+        std.sys.Fs.create_dir_mode(path, mode)?
+    }
+    fn make_dir_all(path: str) fails { std.sys.IoError } {
+        if Faults.is_change_broken() { fail disk_full(path) }
+        std.sys.Fs.make_dir_all(path)?
+    }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        if Faults.is_change_broken() { fail disk_full("") }
+        std.sys.Fs.open_mode_os(path, how, mode)?
+    }
+    ..
+}
+
+priv fn disk_full(path: str) -> std.sys.IoError { std.sys.io(std.sys.IoKind.Other { code: std.os.ENOSPC }, path) }
+
+/// Memory whose summaries wait until the simulation writes them, in the order it chooses.
+pub shareable service Summaries {
+    fn count() -> u64
+    /// Chooses the job that `Memory.next` answers with.
+    fn choose(index: u64)
+    /// Forgets the engine and its jobs, as a restart does.
+    fn forget()
+    /// How often memory may be asked for before it counts as closed, so that waiting for it ends.
+    fn allow(takes: u64)
+    fn may_take() -> bool
+    fn add(job: memory.Job)
+    fn take() -> Option<memory.Job>
+}
+
+priv struct Waiting { priv jobs: Vec<memory.Job> = [], priv chosen: u64 = 0, priv takes: u64 = std.u64.MAX }
+
+pub layer Summaries.Live: Summaries {
+    let waiting: std.sync.Mutex<Waiting> = std.sync.Mutex.new(Waiting {})
+    fn count() -> u64 { waiting.with { w => w.jobs.len() } }
+    fn choose(index: u64) { waiting.with { w => w.chosen = index } }
+    fn forget() { waiting.with { w => w.jobs = [] } }
+    fn allow(takes: u64) { waiting.with { w => w.takes = takes } }
+    fn may_take() -> bool {
+        waiting.with { w =>
+            if w.takes == 0 { return false }
+            if w.takes < std.u64.MAX { w.takes -= 1 }
+            true
+        }
+    }
+    fn add(job: memory.Job) { waiting.with { w => w.jobs.push(job.clone()) } }
+    fn take() -> Option<memory.Job> {
+        waiting.with { w =>
+            if w.jobs.is_empty() { return Option<memory.Job>.None }
+            let index = w.chosen % w.jobs.len()
+            let job = w.jobs[index].clone()
+            w.jobs.remove(index) catch { _ => return Option<memory.Job>.None }
+            Option.Some(job)
+        }
+    }
+}
+
+pub layer SimMemory: memory.Memory needs { Summaries } {
+    let engine: std.sync.Mutex<Option<memory.Engine>> = std.sync.Mutex.new(Option<memory.Engine>.None)
+    fn take() -> memory.Engine fails { shared.Problem } {
+        if !Summaries.may_take() { fail shared.problem("Memory is closed") }
+        let held = engine.with { e => std.mem.replace<Option<memory.Engine>>(mut e, .None) }
+        let .Some(found) = held else { fail shared.problem("Memory is closed") }
+        found
+    }
+    fn put(move next: memory.Engine) { engine.with { e => e = .Some(next.clone()) } }
+    fn launch(move job: memory.Job) { Summaries.add(job) }
+    fn next() -> Option<memory.Job> { Summaries.take() }
+    fn close() {}
+}
+
+/// How the model behaves when it summarizes.
+pub shareable service Tongue {
+    fn fail_next(message: str)
+    /// Answers far beyond any limit, however often it is asked.
+    fn ramble()
+    fn calm()
+    fn take_failure() -> Option<str>
+    fn is_rambling() -> bool
+}
+
+priv struct Mood { priv failure: Option<str> = .None, priv is_rambling: bool = false }
+
+pub layer Tongue.Live: Tongue {
+    let mood: std.sync.Mutex<Mood> = std.sync.Mutex.new(Mood {})
+    fn fail_next(message: str) { mood.with { m => m.failure = .Some(message.clone()) } }
+    fn ramble() { mood.with { m => m.is_rambling = true } }
+    fn calm() { mood.with { m => { m.failure = .None; m.is_rambling = false } } }
+    fn take_failure() -> Option<str> { mood.with { m => std.mem.replace<Option<str>>(mut m.failure, .None) } }
+    fn is_rambling() -> bool { mood.with { m => m.is_rambling } }
+}
+
+/// Summarizes in as many bytes as it may, so that views grow as fast as they can.
+pub layer SummaryModel: llm.Language needs { Tongue } {
+    fn generate(_request: llm.Request) -> llm.Generation fails { shared.Problem } {
+        if Tongue.take_failure() is .Some(message) { fail shared.problem(message) }
+        let text = if Tongue.is_rambling() { "word ".repeat(400) } else { "word ".repeat(100) }
+        llm.Generation { parts: [llm.Part.Text { text, item_id: .None }] }
+    }
+}
+
+/// Tools that do nothing but answer.
+pub layer QuietEnvironment: environment.Environment {
+    fn read(_args: str) -> environment.Shown fails { shared.Problem } { environment.Shown { text: "a file" } }
+    fn write(_args: str) -> str fails { shared.Problem } { "written" }
+    fn edit(_args: str) -> str fails { shared.Problem } { fail shared.problem("The text is not there") }
+    fn bash(_args: str) -> str fails { shared.Problem } { "done" }
+    fn command(line: str) -> native.Spawn { native.Spawn { program: line.clone(), cwd: "/" } }
+}
+
+pub layer NoFeatures: harness.Features {
+    fn prompts(_kind: str) -> Vec<(str, str)> { [] }
+    fn with_tools(_kind: str) -> Vec<str> { [] }
+    fn search(_kind: str, _args: str) -> str fails { shared.Problem } { fail shared.problem("Nothing here") }
+    fn execute(_kind: str, _args: str, _task: Option<str>) -> str fails { shared.Problem } { fail shared.problem("Nothing here") }
+    fn end_task(_task: str) {}
+}
+
+pub layer NoActions: shared.Actions {
+    fn run(_name: str, _args: str) -> str fails { shared.Problem } { fail shared.problem("Nothing here") }
+}
+
+/// A database with one model, which is what the server needs to do anything.
+pub fn prepare_model() needs { sql.Db, native.Assets } fails { Broken } {
+    let bad = broken("nothing fails unexpectedly", "Cannot prepare the database")
+    try {
+        storage.database.init()?
+        storage.models.put_provider("p", "openai-completions", "http://model.test", .None)?
+        storage.models.put_model("p", "m", .None)?
+        storage.models.enable("p", "m")?
+        storage.models.ensure_slots()?
+        storage.models.set_slot("default", .Some("p"), .Some("m"), .None)?
+    } catch { _ => fail bad }
+    if (llm.slots() catch { _ => fail bad }).main.is_none() { fail bad }
+}
+
+pub layer NoPeers: messenger.Peers {
+    fn ids() -> Vec<str> { [] }
+    fn origins(_id: str) -> Vec<str> { [] }
+    fn request(_id: str, _frame: str) -> str fails { shared.Problem } { fail shared.problem("Nobody is there") }
+    fn notify_home(_message: i64, _text: str, _mention: Vec<str>, _files: str) {}
 }

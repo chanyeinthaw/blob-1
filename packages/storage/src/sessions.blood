@@ -42,13 +42,42 @@ priv struct EntryRow {
 @derive(sql.Row)
 priv struct ImageRow { priv position: i64, priv mime: str, priv data: Vec<u8> }
 
+/// Adds a task with its first message. Call it in a transaction.
 pub fn create(name: str, choice: Slot, content: str) needs { sql.Db } fails { sql.Error } {
     let session = "task:$name"
-    sql.tx { tx =>
-        let _ = tx.exec(sql"insert into sessions(id) values($session)")?
-        let _ = tx.exec(sql"insert into task_choices values($name,${choice.provider},${choice.model},${choice.reasoning})")?
-        let _ = tx.exec(sql"insert into messages(session_id,position,role,content) values($session,0,'user',$content)")?
-    }?
+    let _ = sql"insert into sessions(id) values($session)".exec()?
+    let _ = sql"insert into task_choices values($name,${choice.provider},${choice.model},${choice.reasoning})".exec()?
+    let _ = sql"insert into messages(session_id,position,role,content) values($session,0,'user',$content)".exec()?
+}
+
+/// A task whose end nobody was told yet, and the message whose sender waits for it.
+@derive(sql.Row)
+pub struct Run { pub id: str, pub reply: Option<str> }
+
+pub fn runs() -> Vec<Run> needs { sql.Db } fails { sql.Error } { sql"select id,reply from task_runs order by rowid".query_as<Run>()? }
+
+pub fn start_run(name: str, reply: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or replace into task_runs values($name,$reply)".exec()?
+}
+
+pub fn end_run(name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from task_runs where id=$name".exec()?
+}
+
+/// Keeps what a task was told until it reads it.
+pub fn add_text(name: str, text: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into task_texts(task,text) values($name,$text)".exec()?
+}
+
+@derive(sql.Row)
+priv struct Told { priv text: str }
+
+pub fn texts(name: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    [t.text.clone() for t in sql"select text from task_texts where task=$name order by id".query_as<Told>()?]
+}
+
+pub fn clear_texts(name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from task_texts where task=$name".exec()?
 }
 
 pub fn history(name: str) -> Vec<Entry> needs { sql.Db } fails { sql.Error, shared.Problem } {

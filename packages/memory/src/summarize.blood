@@ -91,7 +91,8 @@ pub fn summarize_node(p: storage.memory.Part, source: str, view: str, main: Opti
         if length <= LIMIT { break }
         prompt = "$base\n\nToo long: your last line for this <input> was $length bytes,\nover the $LIMIT-byte limit. Write the whole line again, cutting just\nenough of the least valuable items to fit before this cut:\n${shared.escape(shared.clip_bytes(answer, LIMIT))}| ← LIMIT"
     }
-    if shortest is .Some(line) { return line.clone() }
+    // A model that never kept to the limit gets its shortest answer cut.
+    if shortest is .Some(line) { return shared.clip_bytes(line, LIMIT) }
     let whole = flat(source)
     shared.clip_bytes(whole, LIMIT)
 }

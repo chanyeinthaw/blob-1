@@ -243,11 +243,8 @@ priv fn attachment(id: str, query: str) -> native.Answer needs { shared.Settings
 
 /// The public page behind a one-time link: a form that saves a secret, or a button that reveals one.
 priv fn secret_page(q: native.WebRequest, id: str, reveal: bool) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
-    if secrets.Keyring.get().is_none() { fail shared.Problem { message: "Server is sealed", status: 423 } }
-    let hash = shared.sha(shared.bytes(id))
-    let gone = shared.Problem { message: "Link expired or already used", status: 404 }
     if q.method == "GET" {
-        let .Some(link) = storage.secrets.inspect_link(reveal, hash, shared.now())? else { fail gone }
+        let link = secrets.look_at_link(id, reveal)?
         let title = (if (link.label ?? "").is_empty() { link.name.clone() } else { link.label ?? "" }).replace("&", "&amp;").replace("<", "&lt;")
         let field = if reveal { "" } else { "<input type=\"password\" autocomplete=\"off\" required name=\"value\">" }
         let page = "<!doctype html><meta name=\"referrer\" content=\"no-referrer\"><form method=\"post\"><h2>$title</h2>$field<button>${if reveal { "Reveal once" } else { "Save" }}</button></form>"
@@ -255,15 +252,7 @@ priv fn secret_page(q: native.WebRequest, id: str, reveal: bool) -> native.Answe
     }
     if q.method != "POST" { fail shared.Problem { message: "Method not allowed", status: 405 } }
     let value = if reveal { "" } else { param(std.text.from_utf8_lossy(q.body), "value") ?? "" }
-    if !reveal && value.is_empty() { fail shared.problem("Enter a value") }
-    let result = sql.tx { tx =>
-        provide { sql.InTx(tx.id()) } {
-            let .Some(used) = storage.secrets.consume_link(reveal, hash, shared.now())? else { fail gone }
-            if !reveal { secrets.save(used.name, value)? }
-            let _ = storage.events.add("secret", if reveal { "opened" } else { "saved" }, used.name, .None, shared.now())?
-            if reveal { secrets.open(used.value)? } else { "Saved" }
-        }
-    }?
+    let result = secrets.use_link(id, reveal, value)?
     shared.Changes.publish("events")
     shared.Changes.publish("secrets")
     native.Answer { headers: [("content-type", "text/plain"), ("cache-control", "no-store"), ("x-content-type-options", "nosniff")], body: shared.bytes(result) }

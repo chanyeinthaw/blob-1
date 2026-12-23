@@ -10,7 +10,7 @@ priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, st
 test "schedule: reminders and check-ins keep their rules" {
     provide { native.Ffi, std.sys.Host } {
         let diaries: Vec<simulation.Diary> = []
-        for run in simulation.runs() { diaries.push(play_one(run)?) }
+        for run in simulation.runs(1) { diaries.push(play_one(run)?) }
         simulation.report("schedule", diaries)
     }
 }

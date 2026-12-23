@@ -74,11 +74,17 @@ priv fn record(name: str, g: llm.Generation, results: Vec<storage.sessions.Entry
     }?
 }
 
+/// Moves what a task was told into its chat. Call it in a transaction.
+priv fn read_texts(name: str) needs { sql.Db } fails { sql.Error } {
+    for text in storage.sessions.texts(name)? { append_entry(name, storage.sessions.Entry { role: "user", content: text.clone() })? }
+    storage.sessions.clear_texts(name)?
+}
+
 /// Runs a task that is on the board and returns its last words.
 priv fn run_task(name: str, choice: storage.sessions.Slot) -> str needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let c = open_context("task", .Some(name.clone()))?
     loop {
-        for text in Board.take_steering(name) { append_entry(name, storage.sessions.Entry { role: "user", content: text.clone() })? }
+        if Board.take_news(name) { sql.tx { tx => provide { sql.InTx(tx.id()) } { read_texts(name)? } }? }
         Board.step(name, "model", shared.now())
         let g = next_step(name, choice, c)?
         let calls = g.calls()

@@ -1,0 +1,140 @@
+/// The model that tasks run on. A script says what it answers, and what else happens at that moment.
+namespace simulation.tasks
+
+@derive(Copy, Eq)
+pub enum Reply { Tool, Done, Fail, TooLong }
+
+@derive(Copy, Eq)
+pub enum Aside {
+    Nothing,
+    /// The chat agent tells the task something.
+    Tell,
+    /// The chat agent stops the task.
+    Stop,
+    /// The server goes down.
+    Crash,
+}
+
+@derive(Copy)
+pub struct Step { pub reply: Reply, pub aside: Aside = .Nothing }
+
+pub shareable service Script {
+    fn begin(task: str, steps: Vec<Step>)
+    fn next() -> Step
+    fn task() -> str
+    /// Texts told while it ran.
+    fn told() -> Vec<str>
+    fn tell(text: str)
+    /// What the task said last.
+    fn said() -> str
+    fn say(text: str)
+    /// What the chat agent should do now, while the model waits.
+    fn asked() -> Aside
+    fn ask(what: Aside)
+    fn did_stop() -> bool
+    fn did_crash() -> bool
+    fn crash()
+    fn complain(problem: str)
+    fn complaint() -> Option<str>
+}
+
+priv struct Scene {
+    priv task: str = ""
+    priv steps: Vec<Step> = []
+    priv at: u64 = 0
+    priv told: Vec<str> = []
+    priv said: str = ""
+    priv asked: Aside = .Nothing
+    priv did_stop: bool = false
+    priv did_crash: bool = false
+    priv complaint: Option<str> = .None
+}
+
+pub layer Script.Live: Script {
+    let scene: std.sync.Mutex<Scene> = std.sync.Mutex.new(Scene {})
+    fn begin(task: str, steps: Vec<Step>) { scene.with { s => s = Scene { task: task.clone(), steps: steps.clone() } } }
+    fn next() -> Step {
+        scene.with { s =>
+            s.at += 1
+            if s.at <= s.steps.len() { s.steps[s.at - 1] } else { Step { reply: .Done } }
+        }
+    }
+    fn task() -> str { all(scene).task }
+    fn told() -> Vec<str> { all(scene).told }
+    fn tell(text: str) { scene.with { s => s.told.push(text.clone()) } }
+    fn said() -> str { all(scene).said }
+    fn say(text: str) { scene.with { s => s.said = text.clone() } }
+    fn asked() -> Aside { scene.with { s => s.asked } }
+    fn ask(what: Aside) { scene.with { s => { s.asked = what; s.did_stop = s.did_stop || what == .Stop } } }
+    fn did_stop() -> bool { scene.with { s => s.did_stop } }
+    fn did_crash() -> bool { scene.with { s => s.did_crash } }
+    fn crash() { scene.with { s => s.did_crash = true } }
+    fn complain(problem: str) { scene.with { s => if s.complaint.is_none() { s.complaint = .Some(problem.clone()) } } }
+    fn complaint() -> Option<str> { scene.with { s => s.complaint.clone() } }
+}
+
+priv fn all(scene: std.sync.Mutex<Scene>) -> Scene { scene.with { s => s.clone() } }
+
+/// Whether every tool call in a prompt has its result right after it, as providers demand.
+priv fn is_well_formed(prompt: Vec<llm.Message>) -> bool {
+    let open: Vec<str> = []
+    for m in prompt {
+        match m {
+            .Assistant { parts } => {
+                if !open.is_empty() { return false }
+                for p in parts { if p is .Call { call } { open.push(call.id.clone()) } }
+            },
+            .ToolResult { id, .. } => {
+                if !open.contains(id) { return false }
+                open.retain { x => x != id }
+            },
+            _ => if !open.is_empty() { return false },
+        }
+    }
+    open.is_empty()
+}
+
+pub layer ScriptedModel: llm.Language needs { Script, harness.Board, std.tasks.Tasks } {
+    fn generate(request: llm.Request) -> llm.Generation fails { shared.Problem } {
+        if request.kind != "task" { return llm.Generation { parts: [llm.Part.Text { text: "A summary.", item_id: .None }] } }
+        if !is_well_formed(request.prompt) { Script.complain("A prompt has a tool call without its result") }
+        let step = Script.next()
+        act(step.aside)
+        if Script.did_crash() { fail shared.problem("The server went down") }
+        let id = shared.sha(shared.bytes("${request.prompt.len()}"))[0]
+        match step.reply {
+            .Fail => fail shared.problem("The model is down"),
+            .TooLong => fail shared.problem("This model's maximum context length is exceeded"),
+            .Tool => llm.Generation { parts: [
+                llm.Part.Text { text: "Looking.", item_id: .None },
+                llm.Part.Call { call: llm.ToolCall { id: "c$id", name: "bash", arguments: "{\"command\":\"true\"}" } },
+                llm.Part.Call { call: llm.ToolCall { id: "d$id", name: "nonsense", arguments: "{}" } },
+            ] },
+            .Done => {
+                let text = "Result of ${Script.task()} after ${request.prompt.len()}."
+                Script.say(text)
+                llm.Generation { parts: [llm.Part.Text { text, item_id: .None }] }
+            },
+        }
+    }
+}
+
+priv fn act(aside: Aside) needs { Script, harness.Board, std.tasks.Tasks } {
+    match aside {
+        .Nothing => (),
+        .Crash => {
+            Script.crash()
+            for t in harness.Board.all() { harness.Board.remove(t.name) }
+        },
+        .Tell | .Stop => {
+            // The chat agent does it now, from its own task, and this waits until it took effect.
+            Script.ask(aside)
+            for _ in 0..2000 {
+                let has_stopped = match harness.Board.get(Script.task()) { .Some(t) => t.is_stopped, .None => false }
+                if Script.asked() == .Nothing || has_stopped { return }
+                std.tasks.sleep(std.time.millis(1)) catch { _ => return }
+            }
+            Script.complain("The chat agent could not do it")
+        },
+    }
+}

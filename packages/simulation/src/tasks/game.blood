@@ -1,0 +1,190 @@
+/// Starts, tells and stops real tasks, on a scripted model.
+namespace simulation.tasks
+
+priv enum Act {
+    Spawn { count: u64, statement: u64 },
+    Work { steps: Vec<Step>, statement: u64 },
+    Tell { task: str },
+    StopIdle { task: str },
+    Restart,
+}
+
+priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing fails unexpectedly", what) }
+
+priv fn steps_of(mut r: std.rand.Rng) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for _ in 0..r.below(4) { out.push(Step { reply: .Tool, aside: if r.below(5) == 0 { .Tell } else { .Nothing } }) }
+    let reply = match r.below(6) { 0 => Reply.Fail, 1 => Reply.TooLong, _ => Reply.Done }
+    let aside = match r.below(8) { 0 => Aside.Stop, 1 => Aside.Crash, 2 => Aside.Tell, _ => Aside.Nothing }
+    out.push(Step { reply, aside })
+    out
+}
+
+priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
+    let has_queue: u64 = if w.queue.is_empty() { 0 } else { 1 }
+    let has_tasks: u64 = if w.tasks.is_empty() { 0 } else { 1 }
+    let statement = if r.below(4) == 0 { 1 + r.below(30) } else { 0 }
+    let names = [t.name.clone() for t in w.tasks]
+    match simulation.weighted(mut r, [3, 8 * has_queue, 3 * has_tasks, 1, 1]) {
+        0 => .Spawn { count: 1 + r.below(3), statement },
+        1 => .Work { steps: steps_of(mut r), statement },
+        2 => .Tell { task: simulation.usually(mut r, names, ["nobody"]) },
+        3 => .StopIdle { task: simulation.usually(mut r, [t.name.clone() for t in w.tasks if !t.is_queued], ["nobody"]) },
+        _ => .Restart,
+    }
+}
+
+priv fn trouble(statement: u64) -> str { if statement > 0 { ", and database statement $statement fails" } else { "" } }
+
+priv fn describe(a: Act, w: World) -> simulation.Move {
+    match a {
+        .Spawn { count, statement } => simulation.Move { who: "agent", does: "starts $count tasks${trouble(statement)}" },
+        .Work { steps, statement } => {
+            let words = [("${match s.reply { .Tool => "uses tools", .Done => "ends", .Fail => "fails", .TooLong => "is too long" }}${match s.aside { .Nothing => "", .Tell => " while told more", .Stop => " while stopped", .Crash => " as the server goes down" }}") for s in steps]
+            simulation.Move { who: "task", does: "${w.queue[0]} ${std.text.join(words, ", ")}${trouble(statement)}" }
+        },
+        .Tell { task } => simulation.Move { who: "agent", does: "tells $task something" },
+        .StopIdle { task } => simulation.Move { who: "agent", does: "stops $task, which is not running" },
+        .Restart => simulation.Move { who: "server", does: "restarts" },
+    }
+}
+
+priv fn args(text: str) -> std.json.Value fails { simulation.Broken } { std.json.Value.parse(text) catch { _ => fail unexpected("Bad arguments") } }
+
+priv fn spawn(mut w: World, count: u64, statement: u64) -> str needs { sql.Db, memory.Memory, shared.Changes, shared.Log, harness.Board, simulation.Faults, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+    let briefs = std.text.join(["{\"task\":\"Brief $i\"}" for i in 0..count], ",")
+    let p = args("{\"action\":\"spawn\",\"tasks\":[$briefs]}")?
+    let before = harness.Board.all().len()
+    if statement > 0 { simulation.Faults.break_database(statement) }
+    let names: Option<str> = try harness.task_actions(p)
+    let did_fail = simulation.Faults.settle()
+    let .Some(text) = names else {
+        if !did_fail { fail unexpected("Tasks do not start") }
+        let extra = harness.Board.all().len() - before
+        if extra > 0 { fail simulation.broken("tasks start together or not at all", "The agent got an error, and $extra run") }
+        return "refused: starts tasks, the database failed"
+    }
+    for name in text.lines() {
+        w.tasks.push(Known { name: name.clone(), is_queued: true })
+        w.queue.push(name.clone())
+    }
+    "ok: starts tasks"
+}
+
+/// The chat agent's side: tells or stops the task when its script says so, until cancelled.
+priv fn act_as_chat(database: str, name: str, run: u64) needs { native.Ffi, memory.Memory, shared.Changes, shared.Log, harness.Board, Script, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    loop {
+        let asked = Script.asked()
+        if asked == .Nothing {
+            std.tasks.sleep(std.time.millis(1)) catch { _ => return }
+            continue
+        }
+        let text = if asked == .Stop { "Enough of $name." } else { "Told ${Script.told().len()} in run $run." }
+        try {
+            let p = args("{\"action\":\"${if asked == .Stop { "stop" } else { "tell" }}\",\"task\":\"$name\",\"reason\":\"$text\",\"text\":\"$text\"}")?
+            provide { native.Sqlite(database, false) } { let _ = harness.task_actions(p)? }
+            if asked == .Tell { Script.tell(text) }
+        } catch { _ => Script.complain("A running task cannot be told or stopped") }
+        Script.ask(.Nothing)
+        if asked == .Stop { return }
+    }
+}
+
+/// Works on the first queued task, with whatever its script brings.
+priv fn work(mut w: World, steps: Vec<Step>, statement: u64) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, harness.Board, harness.Features, simulation.Faults, Script, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+    let .Some(name) = harness.Board.next() else { fail unexpected("The queue is closed") }
+    if name != w.queue[0] { fail simulation.broken("tasks run in order", "$name came before ${w.queue[0]}") }
+    let _ = w.queue.remove(0) catch { _ => "" }
+    let at = w.at(name)
+    w.tasks[at].is_queued = false
+    Script.begin(name, steps)
+    if statement > 0 { simulation.Faults.break_database(statement) }
+    let database = w.database.clone()
+    w.count += 1
+    let run = w.count
+    scope {
+        let chat: std.tasks.Task<(), std.tasks.NoError> = fork { act_as_chat(database, name, run) }
+        harness.work(name)
+        if Script.did_stop() { std.tasks.Task.join_ok<()>(move chat) } else { std.tasks.Task.cancel(move chat) }
+    }
+    let did_fail = simulation.Faults.settle()
+    for text in Script.told() { w.tasks[at].told.push(text.clone()) }
+    if Script.did_crash() {
+        w.due.push(Due { task: name, status: "failed" })
+        return restart(mut w)?
+    }
+    if Script.did_stop() {
+        w.due.push(Due { task: name, status: "stopped", text: "Enough of $name." })
+        return "ok: is stopped"
+    }
+    let has_ended = !Script.said().is_empty() && !did_fail
+    w.due.push(if has_ended { Due { task: name, status: "done", text: Script.said() } } else { Due { task: name, status: if did_fail && !Script.said().is_empty() { last_status(name, w.seen) } else { "failed" } } })
+    if has_ended { "ok: ends" } else { "ok: fails" }
+}
+
+/// After a database failure either end is right, as long as it is told.
+priv fn last_status(name: str, seen: i64) -> str needs { sql.Db } {
+    for e in storage.events.pending(seen) ?? [] { if e.name == name && e.source == "task:done" { return "done" } }
+    "failed"
+}
+
+/// The board is empty after a restart. Every task on it was cut off.
+priv fn restart(mut w: World) -> str needs { sql.Db, shared.Changes, harness.Board, std.sys.Clock } fails { simulation.Broken } {
+    while !w.queue.is_empty() {
+        let name = w.queue.remove(0) catch { _ => break }
+        let _ = harness.Board.next()
+        harness.Board.remove(name)
+        let at = w.at(name)
+        w.tasks[at].is_queued = false
+        w.due.push(Due { task: name, status: "failed" })
+    }
+    harness.report_lost() catch { _ => fail unexpected("Cannot report lost tasks") }
+    "ok: restarts"
+}
+
+priv fn make(mut w: World, act: Act) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, harness.Board, harness.Features, simulation.Faults, Script, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+    match act {
+        .Spawn { count, statement } => spawn(mut w, count, statement)?,
+        .Work { steps, statement } => work(mut w, steps, statement)?,
+        .Tell { task } => {
+            w.count += 1
+            let text = "Say ${w.count}."
+            let p = args("{\"action\":\"tell\",\"task\":\"$task\",\"text\":\"$text\"}")?
+            let did_work = try { let _ = harness.task_actions(p)?; true } catch { _ => false }
+            if did_work != (task != "nobody") { fail simulation.broken("only a task that exists can be told", "$task ${if did_work { "was" } else { "was not" }}") }
+            if !did_work { return "refused: tells" }
+            let at = w.at(task)
+            w.tasks[at].told.push(text)
+            if !w.tasks[at].is_queued {
+                w.tasks[at].is_queued = true
+                w.queue.push(task.clone())
+            }
+            "ok: tells"
+        },
+        .StopIdle { task } => {
+            let p = args("{\"action\":\"stop\",\"task\":\"$task\"}")?
+            let did_work = try { let _ = harness.task_actions(p)?; true } catch { _ => false }
+            if did_work { fail simulation.broken("only a running task can be stopped", "$task was stopped") }
+            "refused: stops"
+        },
+        .Restart => restart(mut w)?,
+    }
+}
+
+pub fn play(run: simulation.Run, database: str) -> simulation.Diary needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, harness.Board, harness.Features, simulation.Faults, simulation.Time, Script, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World { database: database.clone() }
+    try {
+        simulation.prepare_model()?
+        memory.open() catch { _ => fail unexpected("Cannot open memory") }
+        while diary.goes_on() {
+            let act = choose(mut r, w)
+            diary.starts(simulation.Time.now(), describe(act, w))
+            let outcome = make(mut w, act)?
+            diary.ends(outcome)
+            check(mut w)?
+        }
+    } catch { e => diary.breaks(e) }
+    diary
+}

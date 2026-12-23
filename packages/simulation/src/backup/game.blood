@@ -1,0 +1,219 @@
+/// Changes data, backs it up, damages backups and puts them back, on a real disk.
+namespace simulation.backup
+
+priv enum Damage { Cut, Flipped, Longer }
+
+priv enum Act {
+    Note,
+    File { folder: str, mode: u32 },
+    Remove { file: u64 },
+    ChangeKey,
+    BackUp { over: Option<u64>, change: u64 },
+    Harm { copy: u64, how: Damage },
+    Restore { copy: u64, is_right: bool, change: u64 },
+}
+
+priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing fails unexpectedly", what) }
+
+priv fn some(n: u64) -> u64 { if n > 0 { 1 } else { 0 } }
+
+/// The number of the disk change that fails, or 0. Small numbers reach the first steps, large ones the last.
+priv fn bad_change(mut r: std.rand.Rng) -> u64 { if r.below(2) == 0 { 0 } else { 1 + r.below(30) } }
+
+priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
+    let copies = w.copies.len()
+    match simulation.weighted(mut r, [4, 6, 2 * some(w.now.files.len()), 1, 4, some(copies), 5 * some(copies)]) {
+        0 => .Note,
+        1 => {
+            let folder = if r.below(5) == 0 { LEFT_OUT[r.below(3)].clone() } else { FOLDERS[r.below(5)].clone() }
+            let modes: [u32; 3] = [0o600, 0o755, 0o400]
+            .File { folder, mode: if folder.starts_with("docs") { 0o600 } else { modes[r.below(3)] } }
+        },
+        2 => .Remove { file: r.below(w.now.files.len()) },
+        3 => .ChangeKey,
+        4 => .BackUp { over: if copies > 0 && r.below(4) == 0 { .Some(r.below(copies)) } else { .None }, change: bad_change(mut r) },
+        5 => .Harm { copy: r.below(copies), how: match r.below(3) { 0 => .Cut, 1 => .Flipped, _ => .Longer } },
+        _ => .Restore { copy: r.below(copies), is_right: r.below(5) > 0, change: bad_change(mut r) },
+    }
+}
+
+priv fn trouble(change: u64) -> str { if change > 0 { ", and disk change $change fails" } else { "" } }
+
+priv fn describe(a: Act, w: World) -> simulation.Move {
+    match a {
+        .Note => simulation.Move { who: "agent", does: "writes to the database" },
+        .File { folder, mode } => simulation.Move { who: "agent", does: "adds a file to $folder with mode $mode" },
+        .Remove { file } => simulation.Move { who: "agent", does: "removes ${w.now.files[file].path}" },
+        .ChangeKey => simulation.Move { who: "owner", does: "changes the key" },
+        .BackUp { over, change } => simulation.Move { who: "owner", does: "backs up${if over is .Some(i) { " over copy $i" } else { "" }}${trouble(change)}" },
+        .Harm { copy, how } => simulation.Move { who: "disk", does: "${match how { .Cut => "cuts", .Flipped => "flips a bit in", .Longer => "adds to" }} copy $copy" },
+        .Restore { copy, is_right, change } => simulation.Move { who: "owner", does: "restores copy $copy${if is_right { "" } else { " with a wrong key" }}${trouble(change)}" },
+    }
+}
+
+priv fn write_note(w: World, text: str) needs { native.Ffi } fails { sql.Error } {
+    provide { native.Sqlite(w.database(), false) } { storage.automation.watch(text, .None)? }
+}
+
+priv fn read_notes(path: str) -> Vec<str> needs { native.Ffi } fails { sql.Error } {
+    provide { native.Sqlite(path, false) } { [x.text.clone() for x in storage.automation.watches()?] }
+}
+
+/// The secret in the database, which shows that the key belongs to it.
+priv fn opens(w: World, key: str) -> bool needs { native.Ffi, native.Crypto, native.Variables, secrets.Keyring, std.sys.Random } {
+    try {
+        provide { native.Sqlite(w.database(), false) } {
+            secrets.unlock(key, .None, false)?
+            secrets.value("NAME")? == "value"
+        }
+    } catch { _ => false }
+}
+
+/// Every file below `folder` as the world keeps them.
+priv fn read_files(root: str, folder: str, mut out: Vec<Kept>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pending: Vec<str> = [folder.clone()]
+    while !pending.is_empty() {
+        let name = pending.pop() catch { _ => return }
+        if !std.sys.Fs.exists("$root/$name")? { continue }
+        for e in std.sys.Fs.list("$root/$name")? {
+            let path = "$name/${e.name}"
+            if e.kind == .Dir { pending.push(path); continue }
+            let mode = (std.sys.Fs.stat("$root/$path")?.mode & 0o777).to_u32()
+            out.push(Kept { path, text: std.text.from_utf8_lossy(std.sys.Fs.read("$root/$path")?), mode })
+        }
+    }
+}
+
+/// The data on disk is what it should be, and nothing temporary is left.
+priv fn check(w: World, rule: str) needs { native.Ffi, native.Crypto, native.Variables, secrets.Keyring, std.sys.Fs, std.sys.Random } fails { simulation.Broken } {
+    let found = Contents { key: w.now.key.clone() }
+    try {
+        found.notes = read_notes(w.database())?
+        for folder in ["extensions", "docs/images", "docs/files"] { read_files(w.data(), folder, mut found.files)? }
+        for e in std.sys.Fs.list(w.data())? { if e.name.starts_with(".blob-backup") { fail simulation.broken("nothing temporary is left", e.name) } }
+        for e in std.sys.Fs.list("${w.root}/copies")? { if e.name.starts_with(".blob-backup") { fail simulation.broken("nothing temporary is left", e.name) } }
+    } catch {
+        simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
+        _ => fail simulation.broken(rule, "The data cannot be read"),
+    }
+    let (is, should) = (found.lines(), w.now.lines())
+    for line in should { if !is.contains(line) { fail simulation.broken(rule, "Missing: $line") } }
+    for line in is { if !should.contains(line) { fail simulation.broken(rule, "Unexpected: $line") } }
+    if !opens(w, w.now.key) { fail simulation.broken("the key belongs to the data", "${w.now.key} does not open it") }
+}
+
+priv fn back_up(mut w: World, over: Option<u64>, change: u64) -> str needs { native.Ffi, native.Archives, native.Crypto, native.Variables, secrets.Keyring, shared.Settings, simulation.Faults, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { simulation.Broken } {
+    w.count += 1
+    let file = if over is .Some(i) { w.copies[i].file.clone() } else { "${w.root}/copies/${w.count}" }
+    let did_work = try {
+        provide { native.Sqlite(w.database(), false) } {
+            secrets.unlock(w.now.key, .None, false)?
+            if change > 0 { simulation.Faults.break_disk(change) }
+            backup.save_to(file)?
+            true
+        }
+    } catch { _ => false }
+    let did_fail = simulation.Faults.settle()
+    if did_work == did_fail { fail simulation.broken("a backup works unless the disk fails", if did_work { "It ignored the failure" } else { "It failed by itself" }) }
+    if !did_work {
+        if over.is_none() && (std.sys.Fs.exists(file) ?? true) { fail simulation.broken("a failed backup leaves no file", file) }
+        return "refused: backs up, the disk failed"
+    }
+    let copy = Copy { file, contents: backed_up(w.now) }
+    if over is .Some(i) { w.copies[i] = copy } else { w.copies.push(copy) }
+    "ok: backs up"
+}
+
+priv fn harm(mut w: World, copy: u64, how: Damage) -> str needs { std.sys.Fs } fails { simulation.Broken } {
+    let file = w.copies[copy].file.clone()
+    let raw = std.sys.Fs.read(file) catch { _ => fail unexpected("Cannot read a backup") }
+    match how {
+        .Cut => raw = raw.slice(0, raw.len() * 2 / 3),
+        .Flipped => { let at = raw.len() / 2; raw[at] = raw[at] ^ 1 },
+        .Longer => raw.push(1),
+    }
+    std.sys.Fs.write(file, raw) catch { _ => fail unexpected("Cannot write a backup") }
+    w.copies[copy].is_damaged = true
+    "ok: damages a backup"
+}
+
+priv fn put_back(mut w: World, copy: u64, is_right: bool, change: u64) -> str needs { native.Ffi, native.Archives, native.Crypto, native.Variables, secrets.Keyring, simulation.Faults, std.sys.Fs, std.sys.Random } fails { simulation.Broken } {
+    let c = w.copies[copy].clone()
+    if change > 0 { simulation.Faults.break_disk(change) }
+    let did_work = try { let _ = backup.restore(w.data(), c.file, if is_right { c.contents.key } else { "wrong" })?; true } catch { _ => false }
+    let did_fail = simulation.Faults.settle()
+    let should_work = is_right && !c.is_damaged && !did_fail
+    if did_work != should_work { fail simulation.broken("only a whole backup with its key is restored", "It ${if did_work { "worked" } else { "was refused" }}") }
+    if did_work { w.now = restored(c.contents, w.now) }
+    check(w, if did_work { "a restore gives back what was saved" } else { "a failed restore changes nothing" })?
+    if did_work { "ok: restores" } else if did_fail { "refused: restores, the disk failed" } else { "refused: restores" }
+}
+
+priv fn make(mut w: World, act: Act) -> str needs { native.Ffi, native.Archives, native.Crypto, native.Variables, secrets.Keyring, shared.Settings, simulation.Faults, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { simulation.Broken } {
+    match act {
+        .Note => {
+            w.count += 1
+            write_note(w, "Note ${w.count}") catch { _ => fail unexpected("Cannot write a note") }
+            w.now.notes.push("Note ${w.count}")
+            "ok: writes"
+        },
+        .File { folder, mode } => {
+            w.count += 1
+            let kept = Kept { path: "$folder/${w.count}.txt", text: "text ${w.count}\n".repeat(1 + w.count % 5 * 9000), mode }
+            try {
+                std.sys.Fs.make_dir_all("${w.data()}/$folder")?
+                let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${w.data()}/${kept.path}"), .CreateNew, mode)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.write_all(fd, shared.bytes(kept.text))?
+            } catch { _ => fail unexpected("Cannot add a file") }
+            w.now.files.push(kept)
+            if folder.starts_with("docs") && !w.now.folders.contains(folder) { w.now.folders.push(folder.clone()) }
+            "ok: adds a file"
+        },
+        .Remove { file } => {
+            let path = w.now.files[file].path.clone()
+            std.sys.Fs.remove("${w.data()}/$path") catch { _ => fail unexpected("Cannot remove a file") }
+            w.now.files.retain { f => f.path != path }
+            "ok: removes a file"
+        },
+        .ChangeKey => {
+            w.count += 1
+            let next = "key-${w.count}"
+            try { provide { native.Sqlite(w.database(), false) } { let _ = secrets.rekey(w.now.key, next)? } } catch { _ => fail unexpected("Cannot change the key") }
+            w.now.key = next
+            "ok: changes the key"
+        },
+        .BackUp { over, change } => back_up(mut w, over, change)?,
+        .Harm { copy, how } => harm(mut w, copy, how)?,
+        .Restore { copy, is_right, change } => put_back(mut w, copy, is_right, change)?,
+    }
+}
+
+priv fn begin(w: World) needs { native.Ffi, native.Assets, native.Crypto, native.Variables, secrets.Keyring, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { simulation.Broken } {
+    try {
+        std.sys.Fs.make_dir_all(w.data())?
+        std.sys.Fs.make_dir_all("${w.root}/copies")?
+        provide { native.Sqlite(w.database(), false) } {
+            storage.database.init()?
+            secrets.unlock(w.now.key, .Some("password"), true)?
+            secrets.save("NAME", "value")?
+        }
+    } catch { _ => fail unexpected("Cannot prepare the data") }
+}
+
+pub fn play(run: simulation.Run, root: str) -> simulation.Diary needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Variables, secrets.Keyring, shared.Settings, simulation.Faults, simulation.Time, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World { root: root.clone(), now: Contents { key: "key-0" } }
+    try {
+        begin(w)?
+        while diary.goes_on() {
+            let act = choose(mut r, w)
+            diary.starts(simulation.Time.now(), describe(act, w))
+            let outcome = make(mut w, act)?
+            diary.ends(outcome)
+            check(w, "the data stays as it was left")?
+        }
+    } catch { e => diary.breaks(e) }
+    diary
+}

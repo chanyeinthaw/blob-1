@@ -1,0 +1,139 @@
+/// Talks to the real memory, and writes its summaries in any order.
+namespace simulation.memory
+
+@derive(Copy, Eq)
+priv enum Trouble { None, Model, Refusal, TooLong, Database }
+
+priv enum Act {
+    Say { kind: str, size: u64, statement: u64 },
+    /// Many messages at once, to fill the view.
+    Chatter { count: u64 },
+    Summarize { index: u64, trouble: Trouble, statement: u64 },
+    SummarizeAll,
+    Restart,
+}
+
+priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing fails unexpectedly", what) }
+
+priv fn choose(mut r: std.rand.Rng) -> Act needs { simulation.Summaries } {
+    let has_jobs: u64 = if simulation.Summaries.count() > 0 { 1 } else { 0 }
+    match simulation.weighted(mut r, [8, 2, 6 * has_jobs, 4 * has_jobs, 1]) {
+        0 => {
+            let kinds: [str; 4] = ["user", "assistant", "tool", "echo"]
+            let sizes: [u64; 5] = [20, 400, 700, 5000, 65000]
+            .Say { kind: kinds[r.below(4)].clone(), size: sizes[r.below(5)], statement: if r.below(4) == 0 { 1 + r.below(8) } else { 0 } }
+        },
+        1 => .Chatter { count: 20 + r.below(130) },
+        2 => {
+            let trouble = match r.below(8) { 0 => Trouble.Model, 1 => Trouble.Refusal, 2 => Trouble.TooLong, 3 => Trouble.Database, _ => Trouble.None }
+            .Summarize { index: r.below(1000), trouble, statement: 1 + r.below(4) }
+        },
+        3 => .SummarizeAll,
+        _ => .Restart,
+    }
+}
+
+priv fn describe(a: Act) -> simulation.Move {
+    match a {
+        .Say { kind, size, statement } => simulation.Move { who: "someone", does: "says $size bytes as $kind${if statement > 0 { ", and database statement $statement fails" } else { "" }}" },
+        .Chatter { count } => simulation.Move { who: "someone", does: "says $count things" },
+        .Summarize { index, trouble, statement } => simulation.Move { who: "model", does: "writes summary $index${match trouble {
+            .None => "",
+            .Model => ", but fails",
+            .Refusal => ", but refuses",
+            .TooLong => ", far too long",
+            .Database => ", and database statement $statement fails",
+        }}" },
+        .SummarizeAll => simulation.Move { who: "model", does: "writes every summary" },
+        .Restart => simulation.Move { who: "server", does: "restarts" },
+    }
+}
+
+/// Text of a size with a secret callback token in it, which must never be kept.
+priv fn text_of(mut w: World, size: u64) -> str {
+    w.count += 1
+    let start = "Message ${w.count} cbk_0123456789012345678901234567890123456789012 "
+    if start.len() >= size { return start }
+    "$start${"words and lines\n".repeat((size - start.len()) / 16 + 1)}"
+}
+
+priv fn say(mut w: World, kind: str, text: str, statement: u64) -> str needs { sql.Db, memory.Memory, shared.Log, simulation.Faults, std.sys.Clock } fails { simulation.Broken } {
+    if statement > 0 { simulation.Faults.break_database(statement) }
+    let did_work = try { let _ = memory.append(kind, text, .None)?; true } catch { _ => false }
+    let did_fail = simulation.Faults.settle()
+    if !did_work && !did_fail { fail unexpected("A message was refused") }
+    if did_work { for page in memory.pages(text) { w.pages.push(Page { kind: kind.clone(), text: page.clone() }) } }
+    if did_work { "ok: says" } else { "refused: says, the database failed" }
+}
+
+/// Writes one waiting summary.
+priv fn summarize(index: u64, trouble: Trouble, statement: u64) needs { sql.Db, llm.Language, memory.Memory, shared.Log, simulation.Faults, simulation.Summaries, simulation.Tongue, std.sys.Clock, std.tasks.Tasks } {
+    simulation.Summaries.choose(index)
+    let .Some(job) = memory.Memory.next() else { return }
+    match trouble {
+        // A message would wait for its model on the real clock.
+        .Model => simulation.Tongue.fail_next(if job.is_message() { "The model refuses" } else { "The model is down" }),
+        .Refusal => simulation.Tongue.fail_next("The model refuses"),
+        .TooLong => simulation.Tongue.ramble(),
+        .Database => simulation.Faults.break_database(statement),
+        .None => (),
+    }
+    memory.finish(job)
+    let _ = simulation.Faults.settle()
+    simulation.Tongue.calm()
+}
+
+priv fn summarize_all() needs { sql.Db, llm.Language, memory.Memory, shared.Log, simulation.Faults, simulation.Summaries, simulation.Tongue, std.sys.Clock, std.tasks.Tasks } {
+    while simulation.Summaries.count() > 0 { summarize(0, .None, 0) }
+}
+
+priv fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, memory.Memory, shared.Log, simulation.Errors, simulation.Faults, simulation.Summaries, simulation.Tongue, std.sys.Clock, std.tasks.Tasks } fails { simulation.Broken } {
+    match act {
+        .Say { kind, size, statement } => {
+            let text = text_of(mut w, size)
+            say(mut w, kind, text, statement)?
+        },
+        .Chatter { count } => {
+            for _ in 0..count {
+                let text = text_of(mut w, 700)
+                let _ = say(mut w, "user", text, 0)?
+            }
+            summarize_all()
+            "ok: chatters"
+        },
+        .Summarize { index, trouble, statement } => {
+            summarize(index, trouble, statement)
+            if trouble == .None { "ok: summarizes" } else { "ok: summarizes with trouble" }
+        },
+        .SummarizeAll => {
+            summarize_all()
+            check_settled(w)?
+            "ok: catches up"
+        },
+        .Restart => {
+            simulation.Summaries.forget()
+            memory.open() catch { _ => fail unexpected("Memory does not open") }
+            "ok: restarts"
+        },
+    }
+}
+
+pub fn play(run: simulation.Run) -> simulation.Diary needs { sql.Db, native.Assets, llm.Language, memory.Memory, shared.Log, simulation.Errors, simulation.Faults, simulation.Summaries, simulation.Time, simulation.Tongue, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World {}
+    try {
+        try {
+            storage.database.init()?
+            memory.open()?
+        } catch { _ => fail unexpected("Cannot prepare memory") }
+        while diary.goes_on() {
+            let act = choose(mut r)
+            diary.starts(simulation.Time.now(), describe(act))
+            let outcome = make(mut w, act)?
+            diary.ends(outcome)
+            check(w)?
+        }
+    } catch { e => diary.breaks(e) }
+    diary
+}

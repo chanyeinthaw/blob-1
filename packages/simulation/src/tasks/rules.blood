@@ -1,0 +1,38 @@
+/// What must always hold.
+namespace simulation.tasks
+
+/// The chat agent hears of every run once: how it ended, or that it was cut off.
+pub fn check(mut w: World) needs { sql.Db, harness.Board, Script } fails { simulation.Broken } {
+    try {
+        for e in storage.events.pending(w.seen)? {
+            w.seen = e.id
+            let found: Option<u64> = .None
+            for i in 0..w.due.len() { if w.due[i].task == e.name && found.is_none() { found = .Some(i) } }
+            let .Some(i) = found else { fail simulation.broken("a result is told once", "${e.source} came again for ${e.name}: ${e.payload}") }
+            let d = w.due[i].clone()
+            if e.source != "task:${d.status}" { fail simulation.broken("a result says how the task ended", "It was ${d.status}, and ${e.source} came: ${e.payload}") }
+            if !d.text.is_empty() && e.payload != d.text { fail simulation.broken("a result is what the task said", "\"${d.text}\" became \"${e.payload}\"") }
+            let _ = w.due.remove(i) catch { _ => d }
+        }
+        if !w.due.is_empty() { fail simulation.broken("no result is lost", "${w.due[0].task} was ${w.due[0].status}, and nobody heard") }
+        for t in w.tasks { check_transcript(t)? }
+    } catch {
+        simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
+        _ => fail simulation.broken("nothing fails unexpectedly", "Cannot read tasks"),
+    }
+    if Script.complaint() is .Some(problem) { fail simulation.broken("prompts are well formed", problem) }
+    let running = harness.Board.all().len()
+    if running != w.queue.len() { fail simulation.broken("the board shows what runs", "It shows $running, and ${w.queue.len()} wait") }
+}
+
+/// What the task was told is in its chat once, unless it has yet to read it.
+priv fn check_transcript(t: Known) needs { sql.Db } fails { sql.Error, shared.Problem, simulation.Broken } {
+    let waiting = storage.sessions.texts(t.name)?
+    let lines = storage.sessions.transcript(t.name)?
+    for text in t.told {
+        let count: u64 = 0
+        for l in lines { if l.content == text { count += 1 } }
+        for x in waiting { if x == text { count += 1 } }
+        if count != 1 { fail simulation.broken("what a task is told reaches it once", "\"$text\" is there $count times") }
+    }
+}
