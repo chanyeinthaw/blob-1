@@ -11,3 +11,8 @@ apps/server/builtins
 *.tsbuildinfo
 .vite-hooks/_
 /companions/browser/target
+.blood/
+.toolchain/
+native/target/
+packages/native/lib/
+apps/*/bin/

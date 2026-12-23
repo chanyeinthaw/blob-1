@@ -1,0 +1,13 @@
+/// Skills: folders of instructions the agent loads when it needs them.
+Package {
+    name: "skills"
+    src: "src"
+    caps: [.Clock, .Fs, .Random]
+    deps: [
+        Dep { name: "native", caps: [.Clock], allow_ffi: true }
+        Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "storage", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "tar", source: .Blood }
+    ]
+}

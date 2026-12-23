@@ -1,0 +1,5 @@
+/// Wire types shared by the server, its clients and the messengers.
+Package {
+    name: "contracts"
+    src: "src"
+}

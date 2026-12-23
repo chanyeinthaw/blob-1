@@ -1,0 +1,136 @@
+/// The part of S3 that backups use: put, list and delete, signed with AWS Signature Version 4.
+namespace backup
+
+priv const TIMEOUT_MS: u64 = 120_000
+priv const SIGNED: str = "host;x-amz-content-sha256;x-amz-date"
+
+priv struct Bucket {
+    priv endpoint: str
+    priv bucket: str
+    priv r#region: str
+    priv access_key_id: str
+    priv secret: str
+    priv path_style: bool
+    /// Empty, or ends with a slash.
+    priv prefix: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Object { pub key: str, pub size: i64, pub last_modified: Option<str> }
+
+/// `encodeURIComponent`, plus the characters it leaves alone but S3 wants encoded.
+priv fn encode(s: str) -> str {
+    shared.percent_encode(s).replace("!", "%21").replace("'", "%27").replace("(", "%28").replace(")", "%29").replace("*", "%2A")
+}
+
+/// Now, as in `20260102T030405Z`.
+priv fn timestamp() -> str needs { std.sys.Clock } {
+    let now = std.time.format_rfc3339(std.time.Timestamp { ns: shared.now() * 1_000_000_000 })
+    let digits = now[0..19].clone().replace("-", "").replace(":", "")
+    "${digits}Z"
+}
+
+priv fn mac(key: [u8], text: str) -> Vec<u8> {
+    let tag = std.crypto.hmac_sha256(key, std.bytes.of_str(text))
+    [b for b in tag]
+}
+
+priv struct Target { priv url: str, priv host: str, priv path: str }
+
+priv fn target(b: Bucket, key: str) -> Target fails { shared.Problem } {
+    let u = std.url.parse(b.endpoint) catch { _ => fail shared.problem("Invalid S3 endpoint or bucket") }
+    let name = if b.path_style { u.host.clone() } else { "${b.bucket}.${u.host}" }
+    let host = match u.port { .Some(port) => "$name:$port", .None => name }
+    let base = u.path.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    if b.path_style { base = "$base/${encode(b.bucket)}" }
+    let path = "$base/${std.text.join([encode(part) for part in key.split("/")], "/")}"
+    Target { url: "${u.scheme}://$host$path", host, path }
+}
+
+priv fn authorization(b: Bucket, t: Target, method: str, query: str, hash: str, stamp: str) -> str {
+    let request = "$method\n${t.path}\n$query\nhost:${t.host}\nx-amz-content-sha256:$hash\nx-amz-date:$stamp\n\n$SIGNED\n$hash"
+    let scope = "${stamp[0..8]}/${b.r#region}/s3/aws4_request"
+    let text = "AWS4-HMAC-SHA256\n$stamp\n$scope\n${std.enc.hex_str(shared.sha(std.bytes.of_str(request)))}"
+    let key = shared.bytes("AWS4${b.secret}")
+    for part in [stamp[0..8].clone(), b.r#region.clone(), "s3", "aws4_request"] { key = mac(key, part) }
+    "AWS4-HMAC-SHA256 Credential=${b.access_key_id}/$scope, SignedHeaders=$SIGNED, Signature=${std.enc.hex_str(mac(key, text))}"
+}
+
+/// Sends one request, with `file` as its body, and returns the answer's text.
+priv fn send(b: Bucket, method: str, key: str, file: Option<str>, query: str) -> str needs { native.Http, native.Archives, std.sys.Clock } fails { shared.Problem } {
+    let t = target(b, key)?
+    let hash = match file {
+        .Some(path) => native.Archives.digest(path) catch { e => fail shared.problem(e.message) },
+        .None => std.enc.hex_str(shared.sha([])),
+    }
+    let stamp = timestamp()
+    let headers: Vec<(str, str)> = [
+        ("x-amz-date", stamp.clone()),
+        ("x-amz-content-sha256", hash.clone()),
+        ("authorization", authorization(b, t, method, query, hash, stamp)),
+    ]
+    let url = if query.is_empty() { t.url.clone() } else { "${t.url}?$query" }
+    let r = native.Http.send(native.HttpRequest { method: method.clone(), url, headers, body_file: file.clone(), timeout_ms: TIMEOUT_MS }) catch { e => fail shared.problem("Cannot reach the backup storage: ${e.message}") }
+    if r.status < 200 || r.status > 299 {
+        let reason = element(r.text(), "Message") ?? ""
+        fail shared.problem("The backup storage answered HTTP ${r.status}${if reason.is_empty() { "" } else { ": $reason" }}")
+    }
+    r.text()
+}
+
+/// What the first `<name>` in an XML text holds.
+priv fn element(text: str, name: str) -> Option<str> {
+    let at = text.find("<$name>") catch { _ => return .None }
+    let from = at + name.len() + 2
+    let to = text.find_from("</$name>", from) catch { _ => return .None }
+    .Some(xml.decode(shared.bytes(text[from..to])))
+}
+
+priv struct Page { priv objects: Vec<Object>, priv next: str }
+
+priv fn read_page(text: str) -> Page {
+    let objects: Vec<Object> = []
+    for part in text.split("<Contents>").slice(1, text.split("<Contents>").len()) {
+        let item = part.split("</Contents>")[0].clone()
+        let size = std.text.parse_i64(element(item, "Size") ?? "0") catch { _ => 0 }
+        objects.push(Object { key: element(item, "Key") ?? "", size, last_modified: element(item, "LastModified") })
+    }
+    Page { objects, next: element(text, "NextContinuationToken") ?? "" }
+}
+
+/// Whether a name is one that `upload` gives: `blob-1-backup-20260102T030405Z-0a1b2c3d.tar.gz.enc`.
+priv fn is_backup(name: str) -> bool {
+    let rest = name.strip_prefix("blob-1-backup-") catch { _ => return false }
+    let stem = rest.strip_suffix(".tar.gz.enc") catch { _ => return false }
+    if stem.len() != 16 && stem.len() != 25 { return false }
+    let raw: [u8] = stem
+    for i in 0..raw.len() {
+        let is_digit = raw[i] >= '0' && raw[i] <= '9'
+        let fits = match i {
+            8 => raw[i] == 'T',
+            15 => raw[i] == 'Z',
+            16 => raw[i] == '-',
+            _ => is_digit || (i > 16 && raw[i] >= 'a' && raw[i] <= 'f'),
+        }
+        if !fits { return false }
+    }
+    true
+}
+
+/// The bucket's backups, newest first.
+priv fn list_objects(b: Bucket) -> Vec<Object> needs { native.Http, native.Archives, std.sys.Clock } fails { shared.Problem } {
+    let out: Vec<Object> = []
+    let cursor = ""
+    loop {
+        let more = if cursor.is_empty() { "" } else { "continuation-token=${encode(cursor)}&" }
+        let page = read_page(send(b, "GET", "", .None, "${more}list-type=2&prefix=${encode(b.prefix)}")?)
+        for o in page.objects { if o.key.starts_with(b.prefix) && is_backup(o.key[b.prefix.len()..]) { out.push(o.clone()) } }
+        if page.next.is_empty() { break }
+        if page.next == cursor { fail shared.problem("Repeated S3 continuation token") }
+        cursor = page.next.clone()
+    }
+    out.sort_by({ x, y => y.key.cmp(x.key) })
+    out
+}

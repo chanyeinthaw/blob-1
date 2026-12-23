@@ -1,0 +1,205 @@
+/// Backup settings, uploads, and the loop that makes them on time.
+namespace backup
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ConfigView {
+    pub enabled: bool
+    pub endpoint: str
+    pub r#region: str
+    pub bucket: str
+    pub prefix: str
+    pub access_key_id: str
+    pub has_secret_access_key: bool
+    pub path_style: bool
+    pub every: i64
+    pub keep: i64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StatusView {
+    pub last_backup_at: Option<i64>
+    pub last_backup_key: Option<str>
+    pub last_backup_size: Option<i64>
+    pub last_error: Option<str>
+}
+
+@derive(std.Json)
+pub struct View { pub config: Option<ConfigView>, pub status: StatusView }
+
+/// Settings as the dashboard sends them. Without a secret, the saved one stays.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Change {
+    pub enabled: bool
+    pub endpoint: str
+    pub r#region: str
+    pub bucket: str
+    pub prefix: str
+    pub access_key_id: str
+    pub secret_access_key: Option<str>
+    pub path_style: bool
+    pub every: f64
+    pub keep: f64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Uploaded { pub key: str, pub size: i64, pub databases: i64, pub pruned: i64, pub prune_error: Option<str> }
+
+pub fn get() -> View needs { sql.Db } fails { sql.Error } {
+    let .Some(r) = storage.backup.status()? else {
+        return View { config: .None, status: StatusView { last_backup_at: .None, last_backup_key: .None, last_backup_size: .None, last_error: .None } }
+    }
+    View {
+        config: .Some(ConfigView {
+            enabled: r.enabled != 0,
+            endpoint: r.endpoint.clone(),
+            r#region: r.r#region.clone(),
+            bucket: r.bucket.clone(),
+            prefix: r.prefix.clone(),
+            access_key_id: r.access_key_id.clone(),
+            has_secret_access_key: !r.sealed.is_empty(),
+            path_style: r.path_style != 0,
+            every: r.every,
+            keep: r.keep,
+        }),
+        status: StatusView { last_backup_at: r.last_backup_at, last_backup_key: r.last_backup_key.clone(), last_backup_size: r.last_backup_size, last_error: r.last_error.clone() },
+    }
+}
+
+pub fn set(c: Change) needs { sql.Db, native.Crypto, secrets.Keyring, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let given = c.secret_access_key.clone() ?? ""
+    let sealed = if given.is_empty() { match storage.backup.status()? { .Some(r) => r.sealed.clone(), .None => "" } } else { secrets.seal(given)? }
+    if sealed.is_empty() { fail shared.problem("Missing secret access key") }
+    let is_web = c.endpoint.starts_with("http://") || c.endpoint.starts_with("https://")
+    let bad = shared.problem("Invalid S3 endpoint or bucket")
+    let _ = std.url.parse(c.endpoint) catch { _ => fail bad }
+    if !is_web || c.bucket.is_empty() { fail bad }
+    storage.backup.save(storage.backup.Status {
+        enabled: if c.enabled { 1 } else { 0 },
+        endpoint: c.endpoint.clone(),
+        r#region: c.r#region.clone(),
+        bucket: c.bucket.clone(),
+        prefix: c.prefix.clone(),
+        access_key_id: c.access_key_id.clone(),
+        sealed,
+        path_style: if c.path_style { 1 } else { 0 },
+        every: std.num.max(3600.0f64, c.every).to_i64(),
+        keep: std.num.max(0.0f64, c.keep).to_i64(),
+        last_backup_at: .None,
+        last_backup_key: .None,
+        last_backup_size: .None,
+        last_error: .None,
+    })?
+}
+
+pub fn disable() needs { sql.Db } fails { sql.Error } { storage.backup.disable()? }
+
+priv fn trim_slashes(s: str) -> str {
+    let out = s.clone()
+    while out.starts_with("/") { out = out[1..].clone() }
+    while out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+priv fn bucket_of(r: storage.backup.Status) -> Bucket needs { native.Crypto, secrets.Keyring } fails { shared.Problem } {
+    let prefix = trim_slashes(r.prefix)
+    Bucket {
+        endpoint: r.endpoint.clone(),
+        bucket: r.bucket.clone(),
+        r#region: r.r#region.clone(),
+        access_key_id: r.access_key_id.clone(),
+        secret: secrets.open(r.sealed)?,
+        path_style: r.path_style != 0,
+        prefix: if prefix.is_empty() { "" } else { "$prefix/" },
+    }
+}
+
+priv fn configured() -> storage.backup.Status needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let .Some(r) = storage.backup.status()? else { fail shared.problem("Configure S3 backups first") }
+    r
+}
+
+pub fn list() -> Vec<Object> needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    list_objects(bucket_of(configured()?)?)?
+}
+
+/// Deletes all but the newest `keep` backups, always keeping `key`. 0 keeps everything.
+priv fn prune(b: Bucket, key: str, keep: i64) -> i64 needs { native.Http, native.Archives, std.sys.Clock } fails { shared.Problem } {
+    if keep == 0 { return 0 }
+    let others = [o.key.clone() for o in list_objects(b)? if o.key != key]
+    let removed: i64 = 0
+    for i in 0..others.len() {
+        if i.to_i64() < keep - 1 { continue }
+        let _ = send(b, "DELETE", others[i], .None, "")?
+        removed += 1
+    }
+    removed
+}
+
+/// Makes a backup and uploads it, whether or not backups are switched on.
+pub fn upload() -> Uploaded needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let r = configured()?
+    let b = bucket_of(r)?
+    let made = make()?
+    defer remove_temp(made.folder)
+    let size = size_of(made.file)?
+    let key = "${b.prefix}blob-1-backup-${timestamp()}-${shared.token()?[0..8]}.tar.gz.enc"
+    let _ = send(b, "PUT", key, .Some(made.file.clone()), "")?
+    let prune_error: Option<str> = .None
+    let pruned = prune(b, key, r.keep) catch {
+        e => {
+            prune_error = .Some(e.message)
+            0
+        },
+    }
+    storage.backup.complete(shared.now(), key, size, prune_error)?
+    Uploaded { key, size, databases: 1, pruned, prune_error }
+}
+
+/// Lets one backup run at a time.
+pub shareable service Turnstile {
+    fn try_enter() -> bool
+    fn leave()
+}
+
+pub layer Turnstile.Live: Turnstile {
+    let is_busy: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+    fn try_enter() -> bool { is_busy.with { b => if b { false } else { b = true; true } } }
+    fn leave() { is_busy.with { b => b = false } }
+}
+
+/// `upload` for the running server: waits for one in progress, and keeps the error for the dashboard.
+pub fn run_now() -> Uploaded needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Turnstile, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    while !Turnstile.try_enter() { std.tasks.sleep(std.time.millis(100)) catch { _ => fail shared.problem("Cancelled") } }
+    defer Turnstile.leave()
+    defer shared.Changes.publish("backups")
+    upload() catch {
+        shared.Problem { message, status } => {
+            storage.backup.record_error(message)?
+            fail shared.Problem { message, status }
+        },
+        e => {
+            storage.backup.record_error("Database error")?
+            fail e
+        },
+    }
+}
+
+priv fn is_due() -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let .Some(r) = storage.backup.status()? else { return false }
+    r.enabled != 0 && (r.last_backup_at ?? 0) + r.every <= shared.now()
+}
+
+/// Backs up when one is due, checking every minute until cancelled.
+pub fn run() needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, Turnstile, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    loop {
+        try { if is_due()? { let _ = run_now()? } } catch {
+            shared.Problem { message, .. } => shared.Log.error("Backup: $message"),
+            _ => shared.Log.error("Backup: database error"),
+        }
+        std.tasks.sleep(std.time.seconds(60)) catch { _ => return }
+    }
+}

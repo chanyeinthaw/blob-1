@@ -1,0 +1,16 @@
+/// The agent's long-term memory: a tree of one-line summaries over every message, and task checkpoints.
+Package {
+    name: "memory"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Random]
+    ffi: Ffi { symbols: ["blob_*"] }
+    deps: [
+        Dep { name: "contracts" }
+        Dep { name: "llm", caps: [.Clock, .Env, .Fs, .Random], allow_ffi: true }
+        Dep { name: "native", caps: [.Clock], allow_ffi: true }
+        Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "storage", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+    ]
+}

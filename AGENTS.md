@@ -10,6 +10,14 @@
 - Run the server with `pnpm server serve` (`pnpm core serve` remains an alias). Use an isolated `--data-dir` and `--skills-dir` for development checks.
 - Run the web development server with `pnpm dev`.
 
+## Blood port
+
+The server is being rewritten in [Blood](https://blood-lang.org). TypeScript is the reference until the port is complete, and is deleted then.
+
+- Blood code sits next to the TypeScript it replaces: `packages/<name>/package.blood` with sources in `packages/<name>/src/*.blood`. One Rust library in `native/` covers SQLite, crypto, HTTPS, processes, images and archives, and links into the one Blood binary.
+- `scripts/setup.sh` installs the pinned compiler, `scripts/native.sh` builds the Rust library, and `scripts/blood.sh check` checks everything.
+- `scripts/verify.sh` compares both versions on random data. Each script in `verify/` drives TypeScript and the `apps/verify` tool with the same calls and must report 0 differences.
+
 ## Backend packages
 
 - Keep the CLI, service setup, HTTP endpoints, RPC bindings and Effect composition in `apps/server`. Domain packages depend on public package exports and never import from apps.

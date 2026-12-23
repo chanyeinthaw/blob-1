@@ -1,7 +1,0 @@
-/// Small helpers every other package uses: errors, tokens, escaping and time.
-Package {
-    name: "shared"
-    src: "."
-    caps: [.Clock, .Fs, .Random]
-    deps: [Dep { name: "time", source: .Blood, caps: [.Fs] }]
-}

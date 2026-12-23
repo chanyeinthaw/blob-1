@@ -1,0 +1,11 @@
+/// Every SQL query, grouped by the feature that owns the tables.
+Package {
+    name: "storage"
+    src: "src"
+    caps: [.Clock, .Fs, .Random]
+    deps: [
+        Dep { name: "native", caps: [.Clock], allow_ffi: true }
+        Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+}

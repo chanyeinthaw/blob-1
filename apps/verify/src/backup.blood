@@ -1,0 +1,15 @@
+/// Whole backups: archives, uploads and restores.
+namespace verify_app
+
+priv fn call_bak(name: str, a: Args) -> str needs { sql.Db, native.Ffi, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, backup.Turnstile, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match name {
+        "get" => std.json.encode(backup.get()?),
+        "set" => { backup.set(a.decode<backup.Change>(0)?)?; "null" },
+        "disable" => { backup.disable()?; "null" },
+        "list" => std.json.encode(backup.list()?),
+        "run" => std.json.encode(backup.run_now()?),
+        "save" => { backup.save_to(a.text(0)?)?; "null" },
+        "restore" => std.json.encode(backup.restore(a.text(0)?, a.text(1)?, a.text(2)?)?),
+        _ => fail shared.problem("Unknown function $name"),
+    }
+}

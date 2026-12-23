@@ -1,0 +1,139 @@
+/// Making a backup file, and putting one back.
+namespace backup
+
+/// The archive format this version writes. The first one held only the database.
+priv const FORMAT: i64 = 2
+priv const DOCUMENTS: [str; 2] = ["docs/images", "docs/files"]
+
+@derive(std.Json)
+priv struct Database { priv path: str, priv sha256: str, priv size: i64 }
+
+@derive(std.Json)
+priv struct Manifest { priv version: i64, priv created_at: Option<i64>, priv app_version: Option<str>, priv databases: Vec<Database> }
+
+priv fn from_native(e: native.Failure) -> shared.Problem { shared.problem(e.message) }
+
+priv fn from_io(what: str, e: std.sys.IoError) -> shared.Problem { shared.problem("$what: ${shared.io_reason(e)}") }
+
+/// Makes a folder only this user can read. The caller removes it.
+priv fn make_temp(parent: str) -> str needs { std.sys.Fs, std.sys.Random } fails { shared.Problem } {
+    let path = "$parent/.blob-backup-${shared.token()?[0..16]}"
+    std.sys.Fs.create_dir_mode(path, 0o700) catch { e => fail from_io("Cannot create a temporary folder", e) }
+    path
+}
+
+priv fn remove_temp(path: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(path) catch { _ => () } }
+
+priv fn size_of(path: str) -> i64 needs { std.sys.Fs } fails { shared.Problem } {
+    let stat = std.sys.Fs.stat(path) catch { e => fail from_io("Cannot read the backup", e) }
+    stat.len.to_i64()
+}
+
+/// Writes a backup of the server's data to `out`, which must not exist yet.
+priv fn write_archive(out: str) needs { sql.Db, native.Archives, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let pass = secrets.app_key()?
+    let temp = make_temp("/tmp")?
+    defer remove_temp(temp)
+    let copy = "$temp/agent.db"
+    storage.backup.snapshot(copy)?
+    let sha256 = native.Archives.digest(copy) catch { e => fail from_native(e) }
+    let database = Database { path: "agent.db", sha256, size: size_of(copy)? }
+    let list = "$temp/manifest.json"
+    let manifest = std.json.encode(Manifest { version: FORMAT, created_at: .Some(shared.now()), app_version: .Some(shared.VERSION), databases: [database] })
+    std.sys.Fs.write(list, shared.bytes(manifest)) catch { e => fail from_io("Cannot write the backup", e) }
+    let skip = storage.backup.builtin_extension_ids()?
+    skip.push(".sdk")
+    let folders: Vec<native.ArchiveFolder> = [native.ArchiveFolder { name: "extensions", skip }]
+    for name in DOCUMENTS { folders.push(native.ArchiveFolder { name: name.clone(), skip: [] }) }
+    let spec = native.ArchiveSpec {
+        out: out.clone(),
+        directory: shared.Settings.data_dir(),
+        files: [native.ArchiveFile { name: "manifest.json", path: list }, native.ArchiveFile { name: "agent.db", path: copy }],
+        folders,
+    }
+    let salt = shared.random(16)?
+    native.Archives.pack(spec, pass, salt) catch { e => fail from_native(e) }
+}
+
+/// Writes a backup file at `path`, replacing one that is there only once the new one is complete.
+pub fn save_to(path: str) needs { sql.Db, native.Archives, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let parent = std.path.parent(path) ?? "."
+    std.sys.Fs.make_dir_all(parent) catch { e => fail from_io("Cannot create $parent", e) }
+    let temp = make_temp(parent)?
+    defer remove_temp(temp)
+    write_archive("$temp/backup")?
+    std.sys.Fs.rename("$temp/backup", path) catch { e => fail from_io("Cannot write $path", e) }
+}
+
+/// A backup file, read whole, for a download.
+pub struct Archive { pub folder: str, pub file: str }
+
+/// Makes a backup in a temporary folder. The caller sends `file`, then removes `folder`.
+pub fn make() -> Archive needs { sql.Db, native.Archives, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let folder = make_temp("/tmp")?
+    let file = "$folder/backup"
+    write_archive(file) catch { e => { remove_temp(folder); fail e } }
+    Archive { folder, file }
+}
+
+priv fn is_valid_database(path: str) -> bool needs { native.Ffi } {
+    try { provide { native.Sqlite(path, true) } { storage.backup.is_valid()? } } catch { _ => false }
+}
+
+/// Replaces the data in `directory` with a backup's, and returns the backup's format. The server must not be running.
+pub fn restore(directory: str, file: str, pass: str) -> i64 needs { native.Ffi, native.Archives, std.sys.Fs, std.sys.Random } fails { shared.Problem } {
+    if pass.is_empty() || pass.contains("\0") { fail shared.problem("Invalid key or password") }
+    let temp = make_temp(directory)?
+    defer remove_temp(temp)
+    native.Archives.unpack(file, temp, pass) catch { e => fail from_native(e) }
+    let text = std.sys.Fs.read_text("$temp/manifest.json") catch { _ => fail shared.problem("The backup has no manifest") }
+    let m = std.json.decode<Manifest>(text) catch { _ => fail shared.problem("The backup's manifest is invalid") }
+    if m.version != 1 && m.version != FORMAT { fail shared.problem("The backup's manifest is invalid") }
+    if m.databases.len() != 1 || m.databases[0].path != "agent.db" { fail shared.problem("Restore requires a single-core archive") }
+    let source = "$temp/agent.db"
+    let digest = native.Archives.digest(source) catch { e => fail from_native(e) }
+    if m.databases[0].size != size_of(source)? || m.databases[0].sha256 != digest { fail shared.problem("Backup checksum mismatch") }
+    if !is_valid_database(source) { fail shared.problem("Invalid database") }
+    install(directory, temp, m.version == FORMAT)?
+    m.version
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } fails { shared.Problem } {
+    std.sys.Fs.exists(path) catch { e => fail from_io("Cannot read $path", e) }
+}
+
+/// Moves the unpacked data into place. A failure puts back what was there.
+priv fn install(directory: str, temp: str, with_files: bool) needs { std.sys.Fs } fails { shared.Problem } {
+    for suffix in ["-wal", "-shm"] {
+        if there("$directory/agent.db$suffix")? { fail shared.problem("Stop the server and checkpoint the database first") }
+    }
+    let folders: Vec<str> = if with_files { ["extensions"] } else { [] }
+    if with_files { for name in DOCUMENTS { if there("$temp/$name")? { folders.push(name.clone()) } } }
+    // Folders whose old contents moved aside, and folders whose new contents are in place.
+    let aside: Vec<str> = []
+    let placed: Vec<str> = []
+    move_all(directory, temp, folders, mut aside, mut placed) catch {
+        e => {
+            for name in placed { std.sys.Fs.rename("$directory/$name", "$temp/$name") catch { _ => () } }
+            for name in aside { std.sys.Fs.rename(previous(temp, name), "$directory/$name") catch { _ => () } }
+            fail from_io("Cannot restore the backup", e)
+        },
+    }
+}
+
+priv fn previous(temp: str, folder: str) -> str { "$temp/previous-${folder.replace("/", "-")}" }
+
+priv fn move_all(directory: str, temp: str, folders: Vec<str>, mut aside: Vec<str>, mut placed: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in folders {
+        let current = "$directory/$name"
+        std.sys.Fs.make_dir_all(std.path.parent(current) ?? directory)?
+        std.sys.Fs.make_dir_all("$temp/$name")?
+        if std.sys.Fs.exists(current)? {
+            std.sys.Fs.rename(current, previous(temp, name))?
+            aside.push(name.clone())
+        }
+        std.sys.Fs.rename("$temp/$name", current)?
+        placed.push(name.clone())
+    }
+    std.sys.Fs.rename("$temp/agent.db", "$directory/agent.db")?
+}

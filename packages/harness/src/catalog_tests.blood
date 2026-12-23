@@ -1,0 +1,14 @@
+namespace harness
+
+priv fn checked(given: str) -> str {
+    let schema = std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"n\":{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"null\"}]}},\"required\":[\"id\"]}") catch { _ => return "bad schema" }
+    let v = std.json.Value.parse(given) catch { _ => return "bad value" }
+    let out = fit(v, schema) catch { m => return "${m.message} at ${m.path}" }
+    out.encode()
+}
+
+/// The schemas offer `null` for optional fields, which TypeScript then refused.
+test "null means an optional argument was not given" {
+    assert checked("{\"id\":1,\"n\":null}") == "{\"id\":1}"
+    assert checked("{\"id\":null}") == "Expected number at [\"id\"]"
+}

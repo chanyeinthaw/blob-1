@@ -1,0 +1,40 @@
+/// Backup archives and file digests, done by Rust. The format is described in `native/src/backup.rs`.
+namespace native
+
+@derive(std.Json)
+pub struct ArchiveFile { pub name: str, pub path: str }
+
+/// A folder to add whole, except for the names in `skip` directly inside it.
+@derive(std.Json)
+pub struct ArchiveFolder { pub name: str, pub skip: Vec<str> }
+
+@derive(std.Json)
+pub struct ArchiveSpec {
+    /// The file to write. It must not exist.
+    pub out: str
+    /// Where `folders` are.
+    pub directory: str
+    pub files: Vec<ArchiveFile>
+    pub folders: Vec<ArchiveFolder>
+}
+
+pub shareable service Archives {
+    /// Encrypts for `pass`, with 16 random bytes as `salt`.
+    fn pack(spec: ArchiveSpec, pass: str, salt: [u8]) fails { Failure }
+    /// Unpacks into `folder`, refusing files a backup cannot hold.
+    fn unpack(file: str, folder: str, pass: str) fails { Failure }
+    /// A file's SHA-256 in hex.
+    fn digest(path: str) -> str fails { Failure }
+}
+
+pub layer Archives.Live: Archives needs { Ffi, std.sys.Poll } {
+    fn pack(spec: ArchiveSpec, pass: str, salt: [u8]) fails { Failure } {
+        let _ = wait_job(take_reply(Ffi.backup_pack(std.bytes.of_str(std.json.encode(spec)), std.bytes.of_str(pass), salt))?)?
+    }
+    fn unpack(file: str, folder: str, pass: str) fails { Failure } {
+        let _ = wait_job(take_reply(Ffi.backup_unpack(std.bytes.of_str(file), std.bytes.of_str(folder), std.bytes.of_str(pass)))?)?
+    }
+    fn digest(path: str) -> str fails { Failure } {
+        std.text.from_utf8_lossy(wait_job(take_reply(Ffi.file_digest(std.bytes.of_str(path)))?)?)
+    }
+}
