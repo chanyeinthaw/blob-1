@@ -6,6 +6,7 @@
 
 - `pnpm build` builds the dashboard, the Rust library and `apps/server/bin/blob-1`. Set `BLOB_1_VERSION` for a release.
 - `scripts/blood.sh check` checks all Blood code, and `scripts/blood.sh test --release packages/<name>` runs a package's tests. `scripts/setup.sh` installs the pinned compiler into `.toolchain`.
+- `scripts/sim.sh` plays random moves against the real packages and checks rules after each. `SIM_NAME`, `SIM_RUNS` and `SIM_STEPS` choose what runs, and a failure prints the `SIM_SEED` command that replays it. Releases run it too.
 - `scripts/native.sh` rebuilds the Rust library. Run it after changing `native`, a prompt, `schema.sql`, `tools.json`, `features.json` or the dashboard, because the library embeds them. Lint with `cargo clippy --release` in `native`.
 - `scripts/blood.sh pkg lock` updates `package.lock` after a `package.blood` changes.
 - `.github/workflows/release.yml` publishes the Linux build first and adds the Mac files when a Mac machine is free. It reuses the last Mac app unless `scripts/reusable-desktop.sh` finds a change.
@@ -26,6 +27,7 @@
 - Integer overflow and out-of-range indexes end the program. Check sizes that come from outside.
 - Keep SQL and row types in `packages/storage`, model calls in `packages/llm`, and memory in `packages/memory`.
 - Built-in features (`discord`, `webhooks`, `share`) plug in through `harness.Features` and `messenger.Peers` in `apps/server/src/features.blood`. Their tools are described in `apps/server/features.json`.
+- Each simulation is a folder in `packages/simulation/src`: `world` works out what should happen without calling the code under test, `moves` chooses, `rules` checks and `game` plays. Shared fakes and faults are in `fakes.blood`. Plant a bug to see a new rule fail before trusting it.
 - Preserve UTF-8 byte accounting in chat memory and UTF-16 token estimates in task checkpoints.
 
 ## Web conventions

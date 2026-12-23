@@ -1,0 +1,86 @@
+/// Reminders, check-ins and watches: what should happen, worked out apart from the scheduler.
+namespace simulation.schedule
+
+pub const ZONES: [str; 4] = ["UTC", "Asia/Tokyo", "Asia/Yangon", "America/New_York"]
+priv const WEEKDAYS: [str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+/// When a repeating reminder runs. -1 is any hour or weekday.
+@derive(Copy)
+pub struct Pattern { pub minute: i64, pub every: i64 = 0, pub hour: i64 = -1, pub weekday: i64 = -1 }
+
+pub fn Pattern.text(p: Pattern) -> str {
+    let minute = if p.every > 0 { "*/${p.every}" } else { "${p.minute}" }
+    "$minute ${if p.hour < 0 { "*" } else { "${p.hour}" }} * * ${if p.weekday < 0 { "*" } else { WEEKDAYS[p.weekday.to_u64()] }}"
+}
+
+/// A reminder that was set. One without a pattern runs once.
+pub struct Reminder { pub id: str, pub text: str, pub zone: str, pub due: i64, pub pattern: Option<Pattern> }
+
+/// A watch, and when it ends. 0 never does.
+pub struct Watch { pub id: str, pub text: str, pub until: i64 }
+
+pub struct World {
+    pub zone: str = "UTC"
+    pub reminders: Vec<Reminder> = []
+    pub watches: Vec<Watch> = []
+    pub checkin: Option<automation.Checkin> = .None
+    /// Inbox messages the agent has not heard of.
+    pub inbox: Vec<str> = []
+    /// Check-ins up to here happened, or were not due.
+    pub checked: i64 = simulation.START
+    /// What the scheduler keeps between two beats.
+    pub previous: i64 = simulation.START
+    /// The last event the agent took.
+    pub seen: i64 = 0
+    /// Makes every text unlike the others.
+    pub count: u64 = 0
+}
+
+pub fn World.name(mut w: World, kind: str) -> str {
+    w.count += 1
+    "$kind ${w.count}."
+}
+
+/// The date and time shown on a wall in the zone, as if it were UTC.
+pub fn wall(zone: str, at: i64) -> i64 needs { std.sys.Fs } {
+    if zone == "UTC" { return at }
+    let tz = shared.zone(zone) catch { _ => return at }
+    at + tz.offset_at(at).offset_secs.to_i64()
+}
+
+priv fn hour_of(wall: i64) -> i64 { wall / 3600 % 24 }
+
+/// 0 is Sunday. The epoch was a Thursday.
+priv fn weekday_of(wall: i64) -> i64 { (wall / 86400 + 4) % 7 }
+
+/// The next run of a pattern, found by looking at every minute.
+pub fn next_run(p: Pattern, zone: str, after: i64) -> i64 needs { std.sys.Fs } {
+    let at = (after / 60 + 1) * 60
+    loop {
+        let here = wall(zone, at)
+        let minute = here / 60 % 60
+        let is_minute = if p.every > 0 { minute % p.every == 0 } else { minute == p.minute }
+        if is_minute && (p.hour < 0 || hour_of(here) == p.hour) && (p.weekday < 0 || weekday_of(here) == p.weekday) { return at }
+        at += 60
+    }
+}
+
+/// The first check-in after `after` and not after `to`, or 0.
+pub fn checkin_between(w: World, after: i64, to: i64) -> i64 needs { std.sys.Fs } {
+    let .Some(c) = w.checkin else { return 0 }
+    let at = (after / c.every + 1) * c.every
+    while at <= to {
+        let here = wall(w.zone, at)
+        if c.days.contains(WEEKDAYS[weekday_of(here).to_u64()]) && hour_of(here) >= c.start_hour && hour_of(here) < c.end_hour { return at }
+        at += c.every
+    }
+    0
+}
+
+/// The next moment after `after` at which something is due, or `to`.
+pub fn next_moment(w: World, after: i64, to: i64) -> i64 needs { std.sys.Fs } {
+    let at = to
+    for r in w.reminders { if r.due > after && r.due < at { at = r.due } }
+    let checkin = checkin_between(w, after, at)
+    if checkin > 0 { checkin } else { at }
+}

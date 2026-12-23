@@ -1,0 +1,42 @@
+/// What a simulation prints.
+namespace simulation
+
+/// The shortest diary for each broken rule, with the command that replays it. Empty when none broke.
+priv fn failure_report(name: str, diaries: Vec<Diary>) -> str {
+    let rules: Vec<str> = []
+    for d in diaries { if d.broken is .Some(b) && !rules.contains(b.rule) { rules.push(b.rule.clone()) } }
+    let parts: Vec<str> = []
+    for rule in rules {
+        let count: u64 = 0
+        let best: u64 = 0
+        for i in 0..diaries.len() {
+            if diaries[i].broken is .Some(b) && b.rule == rule {
+                if count == 0 || diaries[i].lines.len() < diaries[best].lines.len() { best = i }
+                count += 1
+            }
+        }
+        let shortest = diaries[best].clone()
+        let detail = if shortest.broken is .Some(b) { b.detail.clone() } else { "" }
+        let lines = std.text.join(shortest.lines, "\n  ")
+        parts.push("BROKEN: $rule ($count of ${diaries.len()} runs)\n$detail\n\n  $lines\n\n  Replay: SIM_NAME=$name SIM_SEED=${shortest.run.seed} SIM_STEPS=${shortest.run.steps} scripts/sim.sh")
+    }
+    if parts.is_empty() { "" } else { "\n${std.text.join(parts, "\n\n")}\n" }
+}
+
+/// How often each outcome happened, so a move that never works shows.
+priv fn success_report(name: str, diaries: Vec<Diary>) -> str {
+    let totals: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let moves: u64 = 0
+    for d in diaries {
+        for o in d.outcomes {
+            moves += 1
+            let _ = totals.insert(o.clone(), (totals.get_cloned(o) ?? 0) + 1)
+        }
+    }
+    let out = "$name: ${diaries.len()} runs, $moves moves, no broken rules"
+    for entry in totals.entries_cloned() {
+        let (outcome, count) = entry
+        out = "$out\n  ${pad_start("$count", 6)}  $outcome"
+    }
+    out
+}

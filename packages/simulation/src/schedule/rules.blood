@@ -1,0 +1,80 @@
+/// What must always hold.
+namespace simulation.schedule
+
+priv fn reminder_at(w: World, id: str) -> Option<u64> {
+    for i in 0..w.reminders.len() { if w.reminders[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Checks what the agent was told in one beat. After trouble with the database, work may wait for the next beat.
+/// Without the model, only inbox messages may wait.
+pub fn check_events(mut w: World, events: Vec<storage.events.Event>, now: i64, trouble: Trouble) needs { std.sys.Fs } fails { simulation.Broken } {
+    let checkins: u64 = 0
+    for e in events {
+        w.seen = e.id
+        match e.source {
+            "scheduled" => check_reminder(mut w, e, now)?,
+            "checkin" => {
+                checkins += 1
+                if checkins > 1 { fail simulation.broken("a check-in happens once", "Two check-ins came together") }
+                if checkin_between(w, w.checked, now) == 0 { fail simulation.broken("a check-in happens only when it is due", "None was due since ${w.checked}") }
+                check_checkin(mut w, e, now, trouble)?
+                w.checked = now
+            },
+            _ => fail simulation.broken("nothing else is told", "An event came from ${e.source}"),
+        }
+    }
+    if trouble == .Database { return }
+    for r in w.reminders { if r.due <= now { fail simulation.broken("a reminder is told when it is due", "\"${r.text}\" was due ${now - r.due} s ago") } }
+    let missed = checkin_between(w, w.checked, now)
+    if missed > 0 { fail simulation.broken("no check-in is skipped", "The one due ${now - missed} s ago never came") }
+    w.checked = now
+}
+
+priv fn check_reminder(mut w: World, e: storage.events.Event, now: i64) needs { std.sys.Fs } fails { simulation.Broken } {
+    let .Some(i) = reminder_at(w, e.name) else { fail simulation.broken("a removed or finished reminder stays quiet", "\"${e.payload}\" was told again") }
+    let r = w.reminders[i].clone()
+    if r.due > now { fail simulation.broken("a reminder is told when it is due", "\"${r.text}\" came ${r.due - now} s early") }
+    if e.payload != r.text { fail simulation.broken("a reminder says what was asked", "\"${r.text}\" became \"${e.payload}\"") }
+    let about = e.for_token ?? ""
+    if !about.contains("\"due\":${r.due},") { fail simulation.broken("a reminder says when it was due", "It was ${r.due}, and it says $about") }
+    match r.pattern {
+        .Some(p) => w.reminders[i].due = next_run(p, r.zone, now),
+        .None => w.reminders.retain { x => x.id != r.id },
+    }
+}
+
+priv fn check_checkin(mut w: World, e: storage.events.Event, now: i64, trouble: Trouble) fails { simulation.Broken } {
+    for x in w.watches {
+        let is_over = x.until > 0 && x.until <= now
+        if is_over && e.payload.contains(x.text) { fail simulation.broken("a watch that ended is not mentioned", "\"${x.text}\" ended ${now - x.until} s ago") }
+        if !is_over && !e.payload.contains(x.text) { fail simulation.broken("a check-in mentions every watch", "\"${x.text}\" is missing") }
+    }
+    w.watches.retain { x => x.until == 0 || x.until > now }
+    let left: Vec<str> = []
+    for text in w.inbox { if !e.payload.contains(text) { left.push(text.clone()) } }
+    if trouble != .Model && !left.is_empty() { fail simulation.broken("a check-in tells every inbox message", "\"${left[0]}\" is missing") }
+    let told: u64 = e.payload.split("Letter ").len() - 1
+    let expected = w.inbox.len() - left.len()
+    if told != expected { fail simulation.broken("an inbox message is told once", "$told were told, and $expected waited") }
+    w.inbox = left
+}
+
+/// The calendar page shows what was planned.
+pub fn check_calendar(w: World) needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { simulation.Broken } {
+    let shown = automation.calendar() catch { _ => fail simulation.broken("the calendar opens", "It failed") }
+    if shown.schedules.len() != w.reminders.len() { fail simulation.broken("the calendar shows every reminder", "It shows ${shown.schedules.len()} of ${w.reminders.len()}") }
+    for s in shown.schedules {
+        let .Some(i) = reminder_at(w, s.id) else { fail simulation.broken("the calendar shows every reminder", "\"${s.text}\" is unknown") }
+        let due = w.reminders[i].due
+        if s.next_due != due { fail simulation.broken("the calendar shows the next run", "\"${s.text}\" is due $due, and it shows ${s.next_due}") }
+    }
+    let next = checkin_between(w, shared.now(), shared.now() + 8 * 86400)
+    if next > 0 && shown.next_checkin != .Some(next) { fail simulation.broken("the calendar shows the next check-in", "It is due $next") }
+}
+
+/// Every waiting inbox message is still there, and nothing else.
+pub fn check_inbox(w: World) needs { sql.Db } fails { simulation.Broken } {
+    let kept = sql"select count(*) from inbox_pending".scalar<i64>() catch { _ => fail simulation.broken("the inbox opens", "It failed") }
+    if kept.to_u64() != w.inbox.len() { fail simulation.broken("the inbox keeps what was not told", "$kept are kept, and ${w.inbox.len()} wait") }
+}

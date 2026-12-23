@@ -105,6 +105,11 @@ jobs:
         with:
           platform: linux-x64
       - run: pnpm check
+      - name: Test
+        run: |
+          scripts/blood.sh test --release packages/native
+          scripts/blood.sh test --release packages/harness
+          SIM_RUNS=300 scripts/sim.sh
       - name: Publish
         env:
           DESKTOP: ${{ needs.version.outputs.desktop }}

@@ -1,0 +1,16 @@
+namespace simulation.schedule
+
+/// One run in a world of its own.
+priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.sys.Fs } fails { sql.Error } {
+    provide { simulation.Time.Live, simulation.SimClock, simulation.Faults.Live, simulation.Errors.Live, simulation.KeptLog, simulation.EchoModel, shared.Changes.None, native.Assets.Embedded, native.Sqlite(":memory:", false) } {
+        provide { simulation.FaultyDb } { play(run) }
+    }
+}
+
+test "schedule: reminders and check-ins keep their rules" {
+    provide { native.Ffi, std.sys.Host } {
+        let diaries: Vec<simulation.Diary> = []
+        for run in simulation.runs() { diaries.push(play_one(run)?) }
+        simulation.report("schedule", diaries)
+    }
+}

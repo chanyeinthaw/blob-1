@@ -1,0 +1,170 @@
+/// Plays the moves against the real scheduler.
+namespace simulation.schedule
+
+priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing fails unexpectedly", what) }
+
+/// Lets the scheduler run once, as it does every second, then checks what it told the agent.
+priv fn beat(mut w: World, trouble: Trouble, statement: u64) needs { sql.Db, llm.Language, shared.Changes, shared.Log, simulation.Errors, simulation.Faults, simulation.Time, std.sys.Clock, std.sys.Fs } fails { simulation.Broken } {
+    let now = simulation.Time.now()
+    match trouble {
+        .Model => simulation.Faults.break_model(),
+        .Database => simulation.Faults.break_database(statement),
+        _ => (),
+    }
+    w.previous = automation.beat(w.previous)
+    // A fault that found nothing to break is no excuse.
+    let happened = if simulation.Faults.settle() { trouble } else { Trouble.None }
+    let errors = simulation.Errors.take()
+    if happened == .None && !errors.is_empty() { fail unexpected(errors[0]) }
+    let events = storage.events.pending(w.seen) catch { _ => fail unexpected("Cannot read events") }
+    check_events(mut w, events, now, happened)?
+}
+
+/// Moves time on, stopping whenever something is due.
+priv fn pass(mut w: World, seconds: i64, trouble: Trouble, statement: u64) -> str needs { sql.Db, llm.Language, shared.Changes, shared.Log, simulation.Errors, simulation.Faults, simulation.Time, std.sys.Clock, std.sys.Fs } fails { simulation.Broken } {
+    let to = simulation.Time.now() + seconds
+    let left = trouble
+    while simulation.Time.now() < to {
+        let at = next_moment(w, simulation.Time.now(), to)
+        simulation.Time.set(at)
+        let is_due = checkin_between(w, w.checked, at) > 0
+        let victim = ""
+        for r in w.reminders { if r.due <= at { victim = r.id.clone() } }
+        if left == .None || (!is_due && victim.is_empty()) { beat(mut w, .None, 0)?; continue }
+        if left == .Removed {
+            if victim.is_empty() { beat(mut w, .None, 0)?; continue }
+            simulation.Faults.rival("delete from schedules where 's'||id='$victim'")
+            w.reminders.retain { r => r.id != victim }
+        }
+        beat(mut w, left, statement)?
+        left = .None
+        // The scheduler tries again a second later.
+        simulation.Time.set(at + 1)
+        beat(mut w, .None, 0)?
+    }
+    if trouble != .None && left == .None { "ok: time passes with trouble" } else { "ok: time passes" }
+}
+
+priv fn add_reminder(mut w: World, zone: str, kind: str, when: str, due: i64, pattern: Option<Pattern>) -> str needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { simulation.Broken } {
+    let text = w.name("Reminder")
+    automation.add_schedule(text, kind, when, .Some(zone.clone())) catch {
+        shared.Problem { message, .. } => fail unexpected(message),
+        _ => fail unexpected("Cannot add a reminder"),
+    }
+    for s in storage.automation.schedules() catch { _ => fail unexpected("Cannot read reminders") } {
+        if s.text == text { w.reminders.push(Reminder { id: s.id.clone(), text, zone: zone.clone(), due, pattern }); return "ok: reminder" }
+    }
+    fail simulation.broken("an added reminder is kept", "\"$text\" is gone")
+}
+
+/// `2026-01-05T10:00` on a wall in the zone.
+priv fn local_text(zone: str, at: i64) -> str needs { std.sys.Fs } {
+    let text = std.time.format_rfc3339(std.time.Timestamp { ns: wall(zone, at) * 1_000_000_000 })
+    text[0..16].clone()
+}
+
+pub fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared.Changes, shared.Log, simulation.Errors, simulation.Faults, simulation.Time, std.sys.Clock, std.sys.Fs } fails { simulation.Broken } {
+    let now = simulation.Time.now()
+    try {
+        match act {
+            .Remind { at, zone } => add_reminder(mut w, zone, "at", local_text(zone, at), at, .None)?,
+            .Repeat { pattern, zone } => add_reminder(mut w, zone, "cron", pattern.text(), next_run(pattern, zone, now), .Some(pattern))?,
+            .Nonsense { kind, when, zone } => {
+                let is_taken = try { automation.add_schedule("Nonsense", kind, when, .Some(zone.clone()))?; true } catch { _ => false }
+                if is_taken { fail simulation.broken("nonsense is refused", "$kind \"$when\" was accepted") }
+                "refused: nonsense"
+            },
+            .Forget { id } => {
+                storage.automation.unschedule(id)?
+                w.reminders.retain { r => r.id != id }
+                "ok: removes a reminder"
+            },
+            .MoveTo { zone } => {
+                storage.settings.set_timezone(zone)?
+                w.zone = zone.clone()
+                "ok: moves"
+            },
+            .CheckIn { checkin } => {
+                automation.set_checkin(checkin)?
+                w.checkin = .Some(checkin.clone())
+                if !checkin.discord_inbox { w.inbox = [] }
+                "ok: sets check-ins"
+            },
+            .NoCheckIns => {
+                storage.automation.clear_checkin()?
+                w.checkin = .None
+                w.inbox = []
+                "ok: turns check-ins off"
+            },
+            .Watch { minutes } => {
+                let text = w.name("Watch")
+                let until = if minutes == 0 { 0 } else { (now / 60 + minutes) * 60 }
+                automation.add_watch(text, if minutes == 0 { .None } else { .Some(local_text(w.zone, until)) })?
+                for x in storage.automation.watches()? { if x.text == text { w.watches.push(Watch { id: x.id.clone(), text: text.clone(), until }) } }
+                "ok: watches"
+            },
+            .Unwatch { id } => {
+                storage.automation.unwatch(id)?
+                w.watches.retain { x => x.id != id }
+                "ok: stops watching"
+            },
+            .Letter => {
+                let text = w.name("Letter")
+                let channel = "c${w.count % 3}"
+                let is_kept = storage.extensions.push_inbox(storage.extensions.Pending { messenger: "discord", channel, location: "#general", token: "m${w.count}", author: "friend", date: "2026-01-05", text: text.clone() })?
+                let wants = match w.checkin { .Some(c) => c.discord_inbox, .None => false }
+                if is_kept != wants { fail simulation.broken("the inbox is kept only when it is wanted", "It was ${if is_kept { "kept" } else { "dropped" }}") }
+                if wants { w.inbox.push(text) }
+                if wants { "ok: writes" } else { "ok: writes to no one" }
+            },
+            .Wait { seconds, trouble, statement } => pass(mut w, seconds, trouble, statement)?,
+            .Sleep { seconds } => {
+                simulation.Time.set(now + seconds)
+                beat(mut w, .None, 0)?
+                "ok: wakes up"
+            },
+            .Restart { seconds } => {
+                simulation.Time.set(now + seconds)
+                // Check-ins that came due meanwhile are not made up for.
+                w.previous = simulation.Time.now()
+                w.checked = simulation.Time.now()
+                beat(mut w, .None, 0)?
+                "ok: restarts"
+            },
+        }
+    } catch {
+        simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
+        shared.Problem { message, .. } => fail unexpected(message),
+        _ => fail unexpected("Database error"),
+    }
+}
+
+priv fn begin() needs { sql.Db, native.Assets } fails { simulation.Broken } {
+    try {
+        storage.database.init()?
+        storage.models.put_provider("p", "openai-completions", "http://model.test", .None)?
+        storage.models.put_model("p", "m", .None)?
+        storage.models.enable("p", "m")?
+        storage.models.ensure_slots()?
+        storage.models.set_slot("default", .Some("p"), .Some("m"), .None)?
+    } catch { _ => fail unexpected("Cannot prepare the database") }
+    if (llm.slots() catch { _ => fail unexpected("Cannot read models") }).main.is_none() { fail unexpected("The main model is not set") }
+}
+
+pub fn play(run: simulation.Run) -> simulation.Diary needs { sql.Db, native.Assets, llm.Language, shared.Changes, shared.Log, simulation.Errors, simulation.Faults, simulation.Time, std.sys.Clock, std.sys.Fs } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World {}
+    try {
+        begin()?
+        while diary.goes_on() {
+            let act = choose(mut r, w, simulation.Time.now())
+            diary.starts(simulation.Time.now(), describe(act))
+            let outcome = make(mut w, act)?
+            diary.ends(outcome)
+            check_calendar(w)?
+            check_inbox(w)?
+        }
+    } catch { e => diary.breaks(e) }
+    diary
+}

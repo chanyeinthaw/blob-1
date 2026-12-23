@@ -1,0 +1,116 @@
+/// Stand-ins for what the server cannot control: time, models, and a database that fails or that someone
+/// else changes at a bad moment.
+namespace simulation
+
+/// The clock of a run, in seconds since the Unix epoch.
+pub shareable service Time {
+    fn now() -> i64
+    fn set(now: i64)
+}
+
+pub layer Time.Live: Time {
+    let at: std.sync.Atomic<i64> = std.sync.Atomic.new(START)
+    fn now() -> i64 { at.load(.Acquire) }
+    fn set(now: i64) { at.store(now, .Release) }
+}
+
+pub layer SimClock: std.sys.Clock needs { Time } {
+    fn now() -> u64 { (Time.now() * 1_000_000_000).to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: Time.now() * 1_000_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) { Time.set(Time.now() + d.ns / 1_000_000_000) }
+}
+
+/// What goes wrong next. Each fault happens once.
+pub shareable service Faults {
+    /// The model refuses its next request.
+    fn break_model()
+    /// The database refuses its statement number `count` from now, starting at 1.
+    fn break_database(count: u64)
+    /// Someone runs this statement just before the next transaction begins.
+    fn rival(statement: str)
+    fn is_model_broken() -> bool
+    fn is_statement_broken() -> bool
+    fn take_rival() -> Option<str>
+    /// Forgets faults that did not happen, and answers whether one did.
+    fn settle() -> bool
+}
+
+priv struct Planned { priv model: bool = false, priv statement: u64 = 0, priv rival: Option<str> = .None, priv did_happen: bool = false }
+
+pub layer Faults.Live: Faults {
+    let plan: std.sync.Mutex<Planned> = std.sync.Mutex.new(Planned {})
+    fn break_model() { plan.with { p => p.model = true } }
+    fn break_database(count: u64) { plan.with { p => p.statement = count } }
+    fn rival(statement: str) { plan.with { p => p.rival = .Some(statement.clone()) } }
+    fn is_model_broken() -> bool {
+        plan.with { p =>
+            let is_broken = p.model
+            p.model = false
+            p.did_happen = p.did_happen || is_broken
+            is_broken
+        }
+    }
+    fn is_statement_broken() -> bool {
+        plan.with { p =>
+            if p.statement == 0 { return false }
+            p.statement -= 1
+            p.did_happen = p.did_happen || p.statement == 0
+            p.statement == 0
+        }
+    }
+    fn take_rival() -> Option<str> { plan.with { p => std.mem.replace<Option<str>>(mut p.rival, .None) } }
+    fn settle() -> bool {
+        plan.with { p =>
+            let did_happen = p.did_happen
+            p.model = false
+            p.statement = 0
+            p.rival = .None
+            p.did_happen = false
+            did_happen
+        }
+    }
+}
+
+/// The real database with `Faults`.
+pub layer FaultyDb: sql.Db needs { sql.Db, Faults } {
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        if Faults.is_statement_broken() { fail sql.Error.Busy }
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+    fn exec_script(s: str) fails { sql.Error } { sql.Db.exec_script(s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        if Faults.take_rival() is .Some(rival) { let _ = sql.Db.run(.Auto, .Exec, rival, [], 0)? }
+        sql.Db.begin(mode)?
+    }
+    fn commit(tx_id: u64) fails { sql.Error } { sql.Db.commit(tx_id)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { sql.Db.rollback(tx_id)? }
+}
+
+/// Repeats the last message, so a rule can follow a text through a summary.
+pub layer EchoModel: llm.Language needs { Faults } {
+    fn generate(request: llm.Request) -> llm.Generation fails { shared.Problem } {
+        if Faults.is_model_broken() { fail shared.problem("The model is down") }
+        let said = match request.prompt[request.prompt.len() - 1] { .User { text, .. } => text.clone(), _ => "" }
+        llm.Generation { parts: [llm.Part.Text { text: said, item_id: .None }] }
+    }
+}
+
+/// Keeps what was logged as an error.
+pub shareable service Errors {
+    fn take() -> Vec<str>
+    fn add(message: str)
+}
+
+pub layer Errors.Live: Errors {
+    let all: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
+    fn take() -> Vec<str> { all.with { v => std.mem.replace<Vec<str>>(mut v, []) } }
+    fn add(message: str) { all.with { v => v.push(message.clone()) } }
+}
+
+pub layer KeptLog: shared.Log needs { Errors } {
+    fn info(_message: str) {}
+    fn warn(_message: str) {}
+    fn error(message: str) { Errors.add(message) }
+}

@@ -1,0 +1,104 @@
+/// The engine: seeds, the diary of a run, and choosing by weight. Each area plays its own moves and checks its
+/// own rules, in its folder.
+namespace simulation
+
+/// A rule that no longer holds.
+pub struct Broken { pub rule: str, pub detail: str }
+
+pub fn broken(rule: str, detail: str) -> Broken { Broken { rule: rule.clone(), detail: detail.clone() } }
+
+/// One line of the diary.
+pub struct Move { pub who: str, pub does: str }
+
+/// One game: its seed, and how many moves it has.
+@derive(Copy)
+pub struct Run { pub seed: u64, pub steps: u64 }
+
+/// What happened in one run.
+pub struct Diary {
+    pub run: Run
+    pub lines: Vec<str> = []
+    pub outcomes: Vec<str> = []
+    pub broken: Option<Broken> = .None
+}
+
+/// Every run starts here: Monday, 5 January 2026.
+pub const START: i64 = 1767571200
+
+pub fn Diary.goes_on(d: Diary) -> bool { d.lines.len() < d.run.steps }
+
+/// Notes a move before it is made, so that the diary also shows one that fails.
+pub fn Diary.starts(mut d: Diary, now: i64, next: Move) { d.lines.push("${day_of(now)}  ${pad_end(next.who, 6)} ${next.does}") }
+
+pub fn Diary.ends(mut d: Diary, outcome: str) {
+    let last = d.lines.len() - 1
+    d.lines[last] = "${d.lines[last]} -> $outcome"
+    d.outcomes.push(outcome.clone())
+}
+
+pub fn Diary.breaks(mut d: Diary, by: Broken) {
+    if !d.lines.is_empty() {
+        let last = d.lines.len() - 1
+        d.lines[last] = "${d.lines[last]} <- BROKEN HERE"
+    }
+    d.broken = .Some(by.clone())
+}
+
+/// `day 3 14:05`, in UTC.
+priv fn day_of(now: i64) -> str {
+    let at = now - START
+    let (hour, minute) = ("${at / 3600 % 24 + 100}", "${at / 60 % 60 + 100}")
+    "day ${pad_start("${at / 86400}", 3)} ${hour[1..]}:${minute[1..]}"
+}
+
+priv fn setting(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    let text = std.os.env(name) catch { _ => return fallback }
+    std.text.parse_u64(text) catch { _ => fallback }
+}
+
+/// The runs to play: `SIM_RUNS` of `SIM_STEPS` moves with new seeds, or only the one of `SIM_SEED`.
+pub fn runs() -> Vec<Run> needs { std.sys.Env, std.sys.Random } {
+    let steps = setting("SIM_STEPS", 40)
+    let only = setting("SIM_SEED", 0)
+    if only > 0 { return [Run { seed: only, steps }] }
+    let first: u64 = 1
+    for b in std.sys.Random.bytes(4) ?? [] { first = first * 256 + b.to_u64() }
+    [Run { seed: first + i, steps } for i in 0..setting("SIM_RUNS", 100)]
+}
+
+/// Prints what happened, or fails the test when a rule broke.
+pub fn report(name: str, diaries: Vec<Diary>) needs { std.sys.Stdio, std.test.Asserts } {
+    let failure = failure_report(name, diaries)
+    std.sys.Stdio.eprintln(if failure.is_empty() { success_report(name, diaries) } else { failure })
+    if !failure.is_empty() { std.test.fail_msg("rules broke in $name, see its report") }
+}
+
+/// Mostly one of the sensible choices, and one time in five any.
+pub fn usually(mut r: std.rand.Rng, sensible: Vec<str>, any: Vec<str>) -> str {
+    let pool = if sensible.is_empty() || (!any.is_empty() && r.below(5) == 0) { any } else { sensible }
+    pool[r.below(pool.len())].clone()
+}
+
+/// An index into `weights`, by weight.
+pub fn weighted(mut r: std.rand.Rng, weights: Vec<u64>) -> u64 {
+    let total: u64 = 0
+    for w in weights { total += w }
+    let ticket = r.below(total)
+    for i in 0..weights.len() {
+        if ticket < weights[i] { return i }
+        ticket -= weights[i]
+    }
+    0
+}
+
+priv fn pad_start(text: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_start(mut out, text, width, std.text.Char(32))
+    out
+}
+
+priv fn pad_end(text: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, text, width, std.text.Char(32))
+    out
+}

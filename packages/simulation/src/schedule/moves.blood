@@ -1,0 +1,111 @@
+/// What the owner, the clock and bad luck can do.
+namespace simulation.schedule
+
+@derive(Copy, Eq)
+priv enum Trouble { None, Model, Database, Removed }
+
+/// The next move, with everything chosen.
+priv enum Act {
+    Remind { at: i64, zone: str },
+    Repeat { pattern: Pattern, zone: str },
+    Nonsense { kind: str, when: str, zone: str },
+    Forget { id: str },
+    MoveTo { zone: str },
+    CheckIn { checkin: automation.Checkin },
+    NoCheckIns,
+    Watch { minutes: i64 },
+    Unwatch { id: str },
+    Letter,
+    /// Time passes. `trouble` happens when the next thing is due.
+    Wait { seconds: i64, trouble: Trouble, statement: u64 },
+    /// The computer sleeps, so no beats happen meanwhile.
+    Sleep { seconds: i64 },
+    Restart { seconds: i64 },
+}
+
+priv fn zone_of(mut r: std.rand.Rng) -> str { ZONES[r.below(ZONES.len())].clone() }
+
+priv fn some_seconds(mut r: std.rand.Rng) -> i64 {
+    let longest: [i64; 5] = [60, 3600, 21600, 86400, 259200]
+    1 + r.below(longest[r.below(5)].to_u64()).to_i64()
+}
+
+priv fn pattern_of(mut r: std.rand.Rng) -> Pattern {
+    let steps: [i64; 3] = [15, 20, 30]
+    let minute = r.below(60).to_i64()
+    match r.below(4) {
+        0 => Pattern { minute: 0, every: steps[r.below(3)] },
+        1 => Pattern { minute },
+        2 => Pattern { minute, hour: 6 + r.below(18).to_i64() },
+        _ => Pattern { minute, hour: 6 + r.below(18).to_i64(), weekday: r.below(7).to_i64() },
+    }
+}
+
+priv fn checkin_of(mut r: std.rand.Rng) -> automation.Checkin {
+    let every: [i64; 4] = [3600, 7200, 21600, 86400]
+    let days: Vec<str> = []
+    for d in WEEKDAYS { if r.below(4) > 0 { days.push(d.clone()) } }
+    if days.is_empty() { days.push("mon") }
+    let start = r.below(20).to_i64()
+    automation.Checkin { every: every[r.below(4)], days, start_hour: start, end_hour: start + 1 + r.below(23 - start.to_u64() + 1).to_i64(), discord_inbox: r.below(4) > 0 }
+}
+
+priv fn wait_of(mut r: std.rand.Rng) -> Act {
+    let trouble = match r.below(8) { 0 => Trouble.Model, 1 => Trouble.Database, 2 => Trouble.Removed, _ => Trouble.None }
+    .Wait { seconds: some_seconds(mut r), trouble, statement: 1 + r.below(14) }
+}
+
+/// Chooses the next move for this world.
+pub fn choose(mut r: std.rand.Rng, w: World, now: i64) -> Act {
+    let has_reminders: u64 = if w.reminders.is_empty() { 0 } else { 1 }
+    let has_watches: u64 = if w.watches.is_empty() { 0 } else { 1 }
+    let has_checkin: u64 = if w.checkin.is_none() { 0 } else { 1 }
+    match simulation.weighted(mut r, [3, 3, 1, 2 * has_reminders, 1, 2, has_checkin, 2, has_watches, 3 * has_checkin, 12, 2, 2]) {
+        0 => .Remind { at: (now + some_seconds(mut r)) / 60 * 60, zone: zone_of(mut r) },
+        1 => .Repeat { pattern: pattern_of(mut r), zone: zone_of(mut r) },
+        2 => match r.below(4) {
+            0 => .Nonsense { kind: "cron", when: "61 * * * *", zone: "UTC" },
+            1 => .Nonsense { kind: "cron", when: "0 0 30 2 *", zone: "UTC" },
+            2 => .Nonsense { kind: "at", when: "tomorrow", zone: "UTC" },
+            _ => .Nonsense { kind: "at", when: "2026-02-01T10:00", zone: "Mars/Olympus" },
+        },
+        3 => .Forget { id: simulation.usually(mut r, [x.id.clone() for x in w.reminders], ["s9999"]) },
+        4 => .MoveTo { zone: zone_of(mut r) },
+        5 => .CheckIn { checkin: checkin_of(mut r) },
+        6 => .NoCheckIns,
+        7 => .Watch { minutes: if r.below(3) == 0 { 0 } else { some_seconds(mut r) / 60 + 1 } },
+        8 => .Unwatch { id: w.watches[r.below(w.watches.len())].id.clone() },
+        9 => .Letter,
+        10 => wait_of(mut r),
+        11 => .Sleep { seconds: some_seconds(mut r) },
+        _ => .Restart { seconds: some_seconds(mut r) / 10 + 1 },
+    }
+}
+
+priv fn length(seconds: i64) -> str {
+    if seconds < 120 { "$seconds s" } else if seconds < 7200 { "${seconds / 60} min" } else { "${seconds / 3600} h" }
+}
+
+/// Who makes a move, and what the diary says about it.
+pub fn describe(a: Act) -> simulation.Move {
+    match a {
+        .Remind { at, zone } => simulation.Move { who: "owner", does: "asks for a reminder at $at ($zone)" },
+        .Repeat { pattern, zone } => simulation.Move { who: "owner", does: "asks for a reminder on ${pattern.text()} ($zone)" },
+        .Nonsense { kind, when, zone } => simulation.Move { who: "owner", does: "asks for a reminder with $kind \"$when\" ($zone)" },
+        .Forget { id } => simulation.Move { who: "owner", does: "removes reminder $id" },
+        .MoveTo { zone } => simulation.Move { who: "owner", does: "moves to $zone" },
+        .CheckIn { checkin } => simulation.Move { who: "owner", does: "wants check-ins every ${checkin.every / 3600} h, ${checkin.start_hour} to ${checkin.end_hour}, ${std.text.join(checkin.days, " ")}${if checkin.discord_inbox { ", with inbox" } else { "" }}" },
+        .NoCheckIns => simulation.Move { who: "owner", does: "turns check-ins off" },
+        .Watch { minutes } => simulation.Move { who: "owner", does: if minutes == 0 { "watches something" } else { "watches something for $minutes min" } },
+        .Unwatch { id } => simulation.Move { who: "owner", does: "stops watching $id" },
+        .Letter => simulation.Move { who: "friend", does: "writes on Discord" },
+        .Wait { seconds, trouble, statement } => simulation.Move { who: "time", does: "passes, ${length(seconds)}${match trouble {
+            .None => "",
+            .Model => ", and the model is down",
+            .Database => ", and database statement $statement fails",
+            .Removed => ", and a reminder is removed just as it is due",
+        }}" },
+        .Sleep { seconds } => simulation.Move { who: "server", does: "sleeps for ${length(seconds)}" },
+        .Restart { seconds } => simulation.Move { who: "server", does: "is off for ${length(seconds)}" },
+    }
+}
