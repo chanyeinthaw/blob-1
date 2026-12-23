@@ -1,6 +1,7 @@
 /** Runs calls through the TypeScript packages and through the Blood tool. */
 import { join } from 'node:path'
 import { Clock, ConfigProvider, Effect, Layer, ManagedRuntime, PubSub } from 'effect'
+import { SqlClient } from 'effect/sql'
 import { BunCrypto, BunServices } from '@effect/platform-bun'
 import { Changes, Settings } from '@blob-1/shared'
 import { expandShares, secret, secretOperations, share } from '@blob-1/secrets'
@@ -48,11 +49,12 @@ export const runBlood = async (dir: string, list: PlannedCall[], command = 'stor
   return out.trimEnd().split('\n').filter(Boolean).map(line => JSON.parse(line))
 }
 
-/** Live memory with the fake model. `tick` is how long `idle` waits, in milliseconds: the fake answers at once. */
+/** Live memory with the fake model. `idle` waits until no summary was saved for `tick` milliseconds, three times over. */
 export const runTypeScriptMemory = (dir: string, list: PlannedCall[], tick: number): Promise<any[]> =>
   Effect.runPromise(
     Effect.gen(function* () {
       const memory = yield* openMemory
+      const sql = yield* SqlClient.SqlClient
       const run: Record<string, (...a: any[]) => Effect.Effect<any, any, any>> = {
         open: () => Effect.succeed(null),
         append: (kind, body, m) =>
@@ -61,7 +63,17 @@ export const runTypeScriptMemory = (dir: string, list: PlannedCall[], tick: numb
             Effect.map((a: any) => [a.first, a.meta?.missed?.length ?? -1]),
           ),
         settle: () => memory.settle,
-        idle: () => Effect.sleep(tick).pipe(Effect.as(null)),
+        idle: () =>
+          Effect.gen(function* () {
+            let last = -1
+            for (let still = 0; still < 3; ) {
+              yield* Effect.sleep(tick)
+              const [row] = yield* sql<{ n: number }>`select count(*) n from memory_nodes`
+              still = row!.n === last ? still + 1 : 0
+              last = row!.n
+            }
+            return null
+          }),
         zoom: (id, n, at) => memory.zoom(id, n, at),
       }
       return yield* Effect.forEach(list, ({ fn, args }) =>

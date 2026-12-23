@@ -50,7 +50,7 @@ for (let i = 0; i < count; i++) {
 list.push({ fn: 'idle', args: [] })
 for (let n = 1; n < count; n *= 2) for (let i = 0; i + n <= count; i += n * 7) list.push({ fn: 'zoom', args: [i, n, 0] })
 
-const ts = await runTypeScriptMemory(join(work, 'ts'), list, parallel ? 300 : 2)
+const ts = await runTypeScriptMemory(join(work, 'ts'), list, parallel ? 100 : 1)
 const started = performance.now()
 const blood = await runBlood(join(work, 'blood'), list.map(c => ({ fn: 'mem.' + c.fn, args: c.args })), 'memory', parallel ? 'parallel' : '')
 const took = performance.now() - started

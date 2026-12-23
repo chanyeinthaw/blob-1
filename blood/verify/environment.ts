@@ -42,7 +42,7 @@ const snippet = (name: string) => {
 }
 /** Quick commands, then ones about exit codes, long output, time limits, and what is left running. */
 const commands = [
-  'echo hi', 'pwd | sed "s/.*\\///"', 'echo out; echo err >&2', 'exit 3', 'false', 'printf "no newline"', 'cat a.txt', 'cat bad.txt', 'ls', 'nosuchcommand 2>/dev/null', 'printf "a\\0b"',
+  'echo hi', 'pwd | sed "s/.*\\///"', 'echo out; echo err >&2; echo out again; echo err again >&2', 'exit 3', 'false', 'printf "no newline"', 'cat a.txt', 'cat bad.txt', 'ls', 'nosuchcommand 2>/dev/null', 'printf "a\\0b"',
   'echo "[$BLOB_1_APP_KEY][$BLOB_EXTENSIONS_DIR]" | sed "s#/.*/extensions#EXT#"', 'cat', 'read x; echo "got $x"', 'echo မင်္ဂလာပါ 🎉', 'kill -9 $$', 'kill -TERM $$', 'seq 1 2000', 'seq 1 2001', 'seq 1 5000',
   'head -c 51200 /dev/zero | tr "\\0" x', 'head -c 51201 /dev/zero | tr "\\0" x', 'head -c 200000 /dev/zero | tr "\\0" y; echo end', 'for i in $(seq 9000); do echo 日本語; done', 'echo $((1+1)); exit 300', 'cd dir && ls', '',
   '(sleep 30; echo late > late.txt) > /dev/null 2>&1 & echo started', 'echo made > made.txt', 'trap "echo bye" EXIT; echo go',
@@ -114,8 +114,10 @@ const right = collect(dir)
 /** The tools' own messages must match. File system and schema errors come from the libraries, so failing is enough. */
 const own = /^(Cannot read binary|Offset exceeds|Each edit|Overlapping|No changes)/
 const plain = (v: any) => ('error' in v ? (own.test(v.error) ? 'error ' + v.error : 'error') : show(v.ok))
+/** Blood keeps the order of a command's two output streams. TypeScript reads them separately, so its order varies. */
+const unordered = (c: PlannedCall, v: any) => (c.args[0].includes('>&2') && 'ok' in v ? { ok: v.ok.split('\n').sort().join('\n') } : v)
 const failures = list.flatMap((c, i) => {
-  const [a, b] = [plain(ts[i]), plain(blood[i])]
+  const [a, b] = [plain(unordered(c, ts[i])), plain(unordered(c, blood[i]))]
   if (a === b) return []
   let from = 0
   while (a[from] === b[from]) from++

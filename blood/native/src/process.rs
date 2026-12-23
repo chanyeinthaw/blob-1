@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex as Lock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, watch};
 use tokio::time::{Instant, sleep_until};
@@ -23,9 +24,12 @@ struct Spec {
     timeout_ms: u64,
 }
 
-struct Output {
-    stdout: Option<ChildStdout>,
-    stderr: Option<ChildStderr>,
+/// What a process writes.
+enum Output {
+    /// Both streams through one pipe, which keeps the order they were written in.
+    Merged(Option<Receiver>),
+    /// Separate pipes, for a caller that reads them itself.
+    Split(Option<ChildStdout>, Option<ChildStderr>),
 }
 
 pub struct Process {
@@ -102,23 +106,35 @@ pub fn spawn(spec: &[u8]) -> Result<(u64, Arc<Process>), Failure> {
         .args(&spec.args)
         .current_dir(&spec.cwd)
         .stdin(if spec.stdin { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .process_group(0);
+    let _runtime = job::RUNTIME.enter();
+    // A process with an input is a server that keeps its log apart from its answers.
+    let merged = if spec.stdin {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        None
+    } else {
+        let (reader, writer) = std::io::pipe().map_err(failed)?;
+        command.stdout(writer.try_clone().map_err(failed)?).stderr(writer);
+        Some(Receiver::from_owned_fd(reader.into()).map_err(failed)?)
+    };
     for (name, value) in &spec.env {
         match value {
             Some(value) => command.env(name, value),
             None => command.env_remove(name),
         };
     }
-    let _runtime = job::RUNTIME.enter();
     let mut child = command.spawn().map_err(failed)?;
+    // The command still holds the write end, and reading only ends once every copy is closed.
+    drop(command);
     let group = child.id().map_or(0, |id| id as i32);
     let (tell, ended) = watch::channel(None);
     let process = Arc::new(Process {
         group,
         stdin: Mutex::new(child.stdin.take()),
-        output: Mutex::new(Output { stdout: child.stdout.take(), stderr: child.stderr.take() }),
+        output: Mutex::new(match merged {
+            Some(pipe) => Output::Merged(Some(pipe)),
+            None => Output::Split(child.stdout.take(), child.stderr.take()),
+        }),
         ended,
         deadline: (spec.timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(spec.timeout_ms)),
     });
@@ -137,34 +153,30 @@ pub async fn write(process: &Process, data: &[u8]) -> Result<(), Failure> {
     pipe.flush().await.map_err(failed)
 }
 
-async fn read_pipe(pipe: &mut Option<impl AsyncReadExt + Unpin>, buffer: &mut [u8]) -> usize {
-    match pipe {
-        Some(open) => match open.read(buffer).await {
-            Ok(n) if n > 0 => n,
-            _ => 0,
-        },
-        None => std::future::pending().await,
-    }
-}
-
-/// The next output from either stream, or nothing once both are closed.
-async fn read_any(process: &Process) -> Vec<u8> {
+/// The next output, or nothing once every copy of the pipe is closed.
+async fn read_merged(process: &Process) -> Vec<u8> {
     let mut output = process.output.lock().await;
-    let Output { stdout, stderr } = &mut *output;
-    let (mut a, mut b) = (vec![0; 65536], vec![0; 65536]);
-    while stdout.is_some() || stderr.is_some() {
-        tokio::select! {
-            n = read_pipe(stdout, &mut a) => if n > 0 { a.truncate(n); return a } else { *stdout = None },
-            n = read_pipe(stderr, &mut b) => if n > 0 { b.truncate(n); return b } else { *stderr = None },
+    let Output::Merged(pipe) = &mut *output else { return Vec::new() };
+    let Some(open) = pipe else { return Vec::new() };
+    let mut buffer = vec![0; 65536];
+    match open.read(&mut buffer).await {
+        Ok(n) if n > 0 => {
+            buffer.truncate(n);
+            buffer
+        }
+        _ => {
+            *pipe = None;
+            Vec::new()
         }
     }
-    Vec::new()
 }
 
-/// Takes both pipes, for a caller that reads them itself.
+/// Takes both pipes of a process that was started with an input.
 pub async fn take_output(process: &Process) -> (Option<ChildStdout>, Option<ChildStderr>) {
-    let mut output = process.output.lock().await;
-    (output.stdout.take(), output.stderr.take())
+    match &mut *process.output.lock().await {
+        Output::Split(stdout, stderr) => (stdout.take(), stderr.take()),
+        Output::Merged(_) => (None, None),
+    }
 }
 
 pub fn forget(id: u64) -> Option<Arc<Process>> {
@@ -181,7 +193,7 @@ pub unsafe extern "C" fn blob_process_start(spec: *const u8, len: usize) -> u64 
     reply(|| Ok(spawn(spec)?.0.to_le_bytes().to_vec()))
 }
 
-/// Job: the next output, stdout and stderr together. Empty at the end, or once time is up.
+/// Job: the next output, stdout and stderr in the order they were written. Empty at the end, or once time is up.
 #[unsafe(no_mangle)]
 pub extern "C" fn blob_process_read(id: u64) -> u64 {
     reply(|| {
@@ -190,7 +202,7 @@ pub extern "C" fn blob_process_read(id: u64) -> u64 {
             tokio::select! {
                 biased;
                 () = process.expire() => Ok(Vec::new()),
-                chunk = read_any(&process) => Ok(chunk),
+                chunk = read_merged(&process) => Ok(chunk),
             }
         })
     })
