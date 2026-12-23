@@ -131,7 +131,8 @@ export const skills = Effect.gen(function* () {
   if (yield* fs.exists(skillsDir)) {
     for (const folder of yield* fs.readDirectory(skillsDir)) {
       const file = path.join(skillsDir, folder, 'SKILL.md')
-      if (folder.startsWith('.') || !(yield* fs.exists(file))) continue
+      if (folder.startsWith('.')) continue
+      if (!(yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false)))) continue
       const item = frontmatter([{ path: 'SKILL.md', content: yield* fs.readFile(file), mode: 420 }])
       if (item && !list.some(s => s.name === item.name))
         list.push({ ...item, folder, source: 'detected', mode: modes.get(item.name) ?? 'both' })
