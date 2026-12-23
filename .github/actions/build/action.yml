@@ -1,0 +1,25 @@
+name: Build blob-1
+description: Builds the program and packs it as blob-1-VERSION-PLATFORM.tar.gz
+inputs:
+  platform:
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 26
+        cache: pnpm
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: 1.98.1
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: native
+    - shell: bash
+      run: |
+        pnpm install --frozen-lockfile --ignore-scripts
+        pnpm build
+        test "$(apps/server/bin/blob-1 --version)" = "blob-1 v${BLOB_1_VERSION}"
+        tar -czf "blob-1-${BLOB_1_VERSION}-${{ inputs.platform }}.tar.gz" -C apps/server/bin blob-1

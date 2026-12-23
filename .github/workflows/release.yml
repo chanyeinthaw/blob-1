@@ -28,6 +28,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
+      desktop: ${{ steps.desktop.outputs.tag }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -83,78 +84,37 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-  build:
-    name: Build ${{ matrix.platform }}
-    needs: version
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x64
-            os: ubuntu-24.04
-          - platform: darwin-arm64
-            os: macos-15
-    env:
-      BLOB_1_VERSION: ${{ needs.version.outputs.version }}
-    steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
         with:
-          node-version: 26
-          cache: pnpm
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.98.1
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm check
-      - name: Build release
-        run: |
-          pnpm build
-          test "$(apps/server/bin/blob-1 --version)" = "blob-1 v${BLOB_1_VERSION}"
-          tar -czf "blob-1-${BLOB_1_VERSION}-${{ matrix.platform }}.tar.gz" -C apps/server/bin blob-1
-
-      - name: Build desktop macOS DMG
-        if: matrix.platform == 'darwin-arm64'
-        run: |
-          pnpm --filter @blob-1/desktop package:mac -- --skip-build
-          cp apps/desktop/release/Blob-1-*.dmg .
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-${{ matrix.platform }}
-          path: |
-            blob-1-*.tar.gz
-            Blob-1-*.dmg
-          retention-days: 1
+          fetch-depth: 0
+      - name: Look for a Mac app to reuse
+        id: desktop
+        run: echo "tag=$(scripts/reusable-desktop.sh)" >> "$GITHUB_OUTPUT"
 
   release:
-    name: Publish GitHub Release
-    needs: [version, build]
+    name: Build linux-x64 and publish
+    needs: version
     runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BLOB_1_VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build
         with:
-          pattern: release-*
-          merge-multiple: true
-          path: dist
-
-      - name: Generate checksums
-        working-directory: dist
-        run: sha256sum blob-1-*.tar.gz Blob-1-*.dmg > SHA256SUMS
-
-      - name: Create GitHub Release
+          platform: linux-x64
+      - run: pnpm check
+      - name: Publish
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
+          DESKTOP: ${{ needs.version.outputs.desktop }}
           EVENT_NAME: ${{ github.event_name }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
+          mkdir dist
+          mv blob-1-*.tar.gz dist/
+          if [ -n "$DESKTOP" ]; then gh release download "$DESKTOP" --pattern 'Blob-1-*.dmg' --dir dist; fi
+          (cd dist && sha256sum * > ../SHA256SUMS && mv ../SHA256SUMS .)
           case "$TAG" in
             v*-latest.*) flags=(--prerelease --latest=false) ;;
             *) flags=(--latest) ;;
@@ -164,6 +124,34 @@ jobs:
             target=(--target "$COMMIT_SHA")
           fi
           gh release create "$TAG" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \
             --generate-notes "${flags[@]}" "${target[@]}"
+
+  # Mac machines can take long to arrive, so the release does not wait for them.
+  mac:
+    name: Add darwin-arm64
+    needs: [version, release]
+    runs-on: macos-15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BLOB_1_VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build
+        with:
+          platform: darwin-arm64
+      - name: Build the Mac app
+        if: needs.version.outputs.desktop == ''
+        run: |
+          pnpm --filter @blob-1/desktop build
+          pnpm --filter @blob-1/desktop package:mac --skip-build
+          cp apps/desktop/release/Blob-1-*.dmg .
+      - name: Add to the release
+        run: |
+          shopt -s nullglob
+          files=(blob-1-*.tar.gz Blob-1-*.dmg)
+          gh release download "$TAG" --pattern SHA256SUMS
+          shasum -a 256 "${files[@]}" >> SHA256SUMS
+          sort -u -o SHA256SUMS SHA256SUMS
+          gh release upload "$TAG" "${files[@]}" SHA256SUMS --clobber
