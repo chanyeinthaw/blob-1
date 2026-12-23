@@ -41,7 +41,7 @@ pub shareable service Server {
     /// Listens on an address such as `127.0.0.1:7878`, and returns the port.
     fn start(address: str) -> i64 fails { Failure }
     /// Runs the connections until the task is cancelled.
-    fn run()
+    fn run() fails { Failure }
     /// Lets `next` answer `Stopped` once what already arrived is taken.
     fn stop()
     fn is_stopped() -> bool
@@ -83,10 +83,10 @@ pub layer Server.Live: Server needs { Ffi, std.os.Libc, std.sys.Clock, std.sys.F
             _ => fail Failure { code: 3, message: "Cannot listen on $address: use an IP address and a port" },
         }
     }
-    fn run() { run_server(listener.load(.Acquire), arrivals, orders) }
+    fn run() fails { Failure } { run_server(listener.load(.Acquire), arrivals, orders)? }
     fn stop() { std.sync.Channel.close(arrivals) }
     fn is_stopped() -> bool { std.sync.Channel.is_closed(arrivals) }
-    fn next() -> Arrival { arrivals.recv() catch { _ => .Stopped } }
+    fn next() -> Arrival { arrivals.recv() ?? .Stopped }
     fn answer(id: u64, answer: Answer) { give_order(orders, .Answer { id, answer: with_asset(answer) }) }
     fn send(socket: u64, text: str) { give_order(orders, .Send { id: socket, text: text.clone() }) }
     fn close(socket: u64, code: u32) { give_order(orders, .Close { id: socket, code }) }
@@ -98,7 +98,7 @@ priv struct Orders { priv waiting: Vec<Order> = [], priv bell: i32 = -1 }
 priv fn give_order(orders: std.sync.Mutex<Orders>, order: Order) needs { std.os.Libc } {
     orders.with { o =>
         o.waiting.push(order.clone())
-        if o.bell >= 0 { let _ = std.os.Libc.write(o.bell, b"!") catch { _ => 0 } }
+        if o.bell >= 0 { let _ = std.os.Libc.write(o.bell, b"!") ?? 0 }
     }
 }
 
@@ -106,7 +106,7 @@ priv fn give_order(orders: std.sync.Mutex<Orders>, order: Order) needs { std.os.
 priv fn with_asset(a: Answer) -> Answer needs { Ffi } {
     let out = a.clone()
     let .Some(name) = a.asset else { return out }
-    let raw = take_reply(Ffi.web_file(std.bytes.of_str(name), std.bytes.of_str(a.accepts))) catch { _ => return Answer { status: 404 } }
+    let raw = take_reply(Ffi.web_file(std.bytes.of_str(name), std.bytes.of_str(a.accepts))) catch { native.Failure { .. } => return Answer { status: 404 } }
     let data: [u8] = raw
     let size = data[0].to_u64()
     if size > 0 { out.headers.push(("content-encoding", std.text.from_utf8_lossy(data[1..1 + size]))) }

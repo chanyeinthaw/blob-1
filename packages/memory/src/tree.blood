@@ -121,7 +121,7 @@ pub fn pages(text: str) -> Vec<str> {
     loop {
         let size = char_offset(rest, 30000)
         if size == rest.len() { break }
-        size = try { rest[0..size].rfind("\n")? + 1 } catch { _ => size }
+        if (try rest[0..size].rfind("\n")) is .Ok(at) { size = at + 1 }
         out.push(rest[0..size].clone())
         rest = rest[size..].clone()
     }

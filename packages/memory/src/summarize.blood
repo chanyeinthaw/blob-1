@@ -12,11 +12,11 @@ pub fn is_overflow(message: str) -> bool {
     if m.contains("too many tokens") || m.contains("prompt is too long") { return true }
     let from: u64 = 0
     loop {
-        let at = m.find_from("context", from) catch { _ => return false }
+        let at = m.find_from("context", from) catch { std.NotFound { .. } => return false }
         let line = m[at + 7..]
         line = line[0..line.find("\n") ?? line.len()]
         for word in ["overflow", "exceed", "length", "window", "limit"] {
-            let gap = line.find(word) catch { _ => continue }
+            let gap = line.find(word) catch { std.NotFound { .. } => continue }
             if shared.utf16_len(line[0..gap]) <= 20 { return true }
         }
         from = at + 7

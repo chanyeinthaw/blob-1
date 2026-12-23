@@ -12,7 +12,7 @@ priv fn tools_for(kind: str, has_skills: bool) -> Vec<ToolSpec> needs { native.A
     let all = std.json.decode<Catalog>(text) catch { _ => fail shared.problem("tools.json is invalid") }
     let is_task = kind == "task"
     let out = if is_task { all.task.clone() } else { all.chat.clone() }
-    for t in Features.tools(kind) { out.push(t.clone()) }
+    for t in Features.tools(kind)? { out.push(t.clone()) }
     if has_skills && !is_task { out.push(all.skill.clone()) }
     out
 }

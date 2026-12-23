@@ -59,7 +59,7 @@ pub struct ThreadMatch {
     pub dismissed_id: i64
 }
 
-@derive(sql.Row, std.Json)
+@derive(sql.Row, std.Json, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct ReadCursor { pub last_read_id: i64, pub dismissed_id: i64 }
 
@@ -123,6 +123,7 @@ pub struct NewMessage {
 }
 
 /// Where a chat search looks.
+@derive(Copy)
 pub enum Scope { Everywhere, MainChat, Thread(i64) }
 
 /// Drops queued inbox messages that reached the agent another way.

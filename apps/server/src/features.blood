@@ -5,9 +5,9 @@ namespace server
 priv struct FeatureTools { priv chat: Vec<harness.ToolSpec>, priv task: Vec<harness.ToolSpec> }
 
 /// The tools an agent has. Discord's needs a connected bot.
-priv fn tools_of(kind: str) -> Vec<harness.ToolSpec> needs { native.Assets, discord.State } {
-    let text = native.Assets.text("features.json") catch { _ => return [] }
-    let all = std.json.decode<FeatureTools>(text) catch { _ => return [] }
+priv fn tools_of(kind: str) -> Vec<harness.ToolSpec> needs { native.Assets, discord.State } fails { shared.Problem } {
+    let text = native.Assets.text("features.json") catch { e => fail shared.problem(e.message) }
+    let all = std.json.decode<FeatureTools>(text) catch { _ => fail shared.problem("features.json is invalid") }
     let is_on = discord.is_on()
     [t.clone() for t in if kind == "chat" { all.chat } else { all.task } if t.name != "discord" || is_on]
 }
@@ -25,7 +25,7 @@ priv fn run_feature_tool(name: str, args: str) -> str needs { sql.Db, native.Htt
 
 layer BuiltIn(path: str): harness.Features needs { native.Ffi, native.Assets, native.Http, native.Variables, discord.State, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     fn prompts(kind: str) -> Vec<str> { if kind == "chat" && discord.is_on() { [discord.PROMPT.clone()] } else { [] } }
-    fn tools(kind: str) -> Vec<harness.ToolSpec> { tools_of(kind) }
+    fn tools(kind: str) -> Vec<harness.ToolSpec> fails { shared.Problem } { tools_of(kind)? }
     fn run(name: str, args: str) -> str fails { shared.Problem } {
         try { provide { native.Sqlite(path, false) } { run_feature_tool(name, args)? } } catch {
             shared.Problem { message, status } => fail shared.Problem { message, status },
@@ -46,7 +46,7 @@ layer Messengers: messenger.Peers needs { native.Http, native.Variables, discord
 priv fn prepare_features() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     for f in [("discord", "Discord"), ("webhooks", "Webhooks"), ("share", "Share")] {
         let (id, name) = f
-        if storage.extensions.by_id(id)?.is_none() { storage.extensions.insert_builtin(id, name, "thread", "", shared.now())? }
+        if storage.extensions.by_id(id)?.is_none() { storage.extensions.insert_builtin(id, name, shared.now())? }
     }
 }
 

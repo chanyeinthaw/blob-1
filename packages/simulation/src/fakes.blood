@@ -223,7 +223,7 @@ pub layer Summaries.Live: Summaries {
             if w.jobs.is_empty() { return Option<memory.Job>.None }
             let index = w.chosen % w.jobs.len()
             let job = w.jobs[index].clone()
-            w.jobs.remove(index) catch { _ => return Option<memory.Job>.None }
+            w.jobs.remove(index) catch { std.NotFound { .. } => return Option<memory.Job>.None }
             Option.Some(job)
         }
     }
@@ -284,7 +284,7 @@ pub layer QuietEnvironment: environment.Environment {
 
 pub layer NoFeatures: harness.Features {
     fn prompts(_kind: str) -> Vec<str> { [] }
-    fn tools(_kind: str) -> Vec<harness.ToolSpec> { [] }
+    fn tools(_kind: str) -> Vec<harness.ToolSpec> fails { shared.Problem } { [] }
     fn run(_name: str, _args: str) -> str fails { shared.Problem } { fail shared.problem("Nothing here") }
 }
 

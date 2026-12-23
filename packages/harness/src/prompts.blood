@@ -23,7 +23,7 @@ priv fn fill_template(template: str, fields: Map<str, str>) -> str fails { share
         for i in 1..parts.len() {
             let end = parts[i].find("}}") catch { _ => fail shared.problem("A prompt has an open field") }
             let name = parts[i][0..end].clone()
-            let .Some(value) = fields.get_cloned(name) else { fail shared.problem("Unknown prompt field $name") }
+            let .Some(value) = fields.get_view(name) else { fail shared.problem("Unknown prompt field $name") }
             is_omitted = is_omitted || value.is_empty()
             text.push(value)
             text.push(parts[i][end + 2..])

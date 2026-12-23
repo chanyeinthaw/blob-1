@@ -115,7 +115,7 @@ pub fn refresh(only: Option<str>) -> i64 needs { sql.Db, native.Http, native.Cry
 }
 
 priv fn is_web_url(url: str) -> bool {
-    let rest = url.strip_prefix("https://") catch { _ => url.strip_prefix("http://") catch { _ => return false } }
+    let rest = url.strip_prefix("https://") catch { std.NotFound { .. } => url.strip_prefix("http://") catch { std.NotFound { .. } => return false } }
     !rest.is_empty() && !rest.starts_with("/") && !rest.contains(" ")
 }
 

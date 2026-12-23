@@ -72,7 +72,7 @@ pub struct Preview { pub id: i64, pub body: str, pub kind: str, pub title: str, 
 pub struct Unread { pub main_unread: i64, pub inbox_unread: i64, pub latest: Option<Preview> }
 
 priv fn surface_of(descriptor: Option<str>) -> Option<Surface> {
-    let s = std.json.decode<Surface>(descriptor ?? "") catch { _ => return .None }
+    let s = std.json.decode<Surface>(descriptor ?? "") catch { std.json.Bad { .. } => return .None }
     if s.component == "SecretRequest" { .Some(s) } else { .None }
 }
 
@@ -108,7 +108,7 @@ priv fn hide_shares(text: str) -> str {
     let out = ""
     let rest = text.clone()
     loop {
-        let at = rest.find("[share:") catch { _ => break }
+        let at = rest.find("[share:") catch { std.NotFound { .. } => break }
         let end = rest.skip_bytes(at + 7, { b => (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' })
         if end > at + 7 && rest.matches_at(end, "]") {
             out.push(rest[0..at])

@@ -198,8 +198,8 @@ pub fn run() needs { sql.Db, native.Http, native.Archives, native.Crypto, secret
     loop {
         try { if is_due()? { let _ = run_now()? } } catch {
             shared.Problem { message, .. } => shared.Log.error("Backup: $message"),
-            _ => shared.Log.error("Backup: database error"),
+            e => shared.Log.error("Backup: database error: $e"),
         }
-        std.tasks.sleep(std.time.seconds(60)) catch { _ => return }
+        std.tasks.sleep(std.time.seconds(60)) catch { std.tasks.Cancelled { .. } => return }
     }
 }

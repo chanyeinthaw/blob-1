@@ -70,7 +70,8 @@ pub fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared.
             .Remind { at, zone } => add_reminder(mut w, zone, "at", local_text(zone, at), at, .None)?,
             .Repeat { pattern, zone } => add_reminder(mut w, zone, "cron", pattern.text(), next_run(pattern, zone, now), .Some(pattern))?,
             .Nonsense { kind, when, zone } => {
-                let is_taken = try { automation.add_schedule("Nonsense", kind, when, .Some(zone.clone()))?; true } catch { _ => false }
+                let outcome: Option<()> = try { automation.add_schedule("Nonsense", kind, when, .Some(zone.clone()))? }
+                let is_taken = outcome.is_some()
                 if is_taken { fail simulation.broken("nonsense is refused", "$kind \"$when\" was accepted") }
                 "refused: nonsense"
             },

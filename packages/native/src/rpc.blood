@@ -52,7 +52,7 @@ priv fn answer_server(method: str, id: std.json.Value) -> str {
 /// Hands an answer to its caller, or answers a request from the server.
 priv fn receive(mut l: Link, line: str) {
     if line.trim().is_empty() || !l.closed.is_empty() { return }
-    let message = std.json.Value.parse(line) catch { _ => { l.closed = "Invalid MCP JSON"; return } }
+    let message = std.json.Value.parse(line) catch { std.json.Bad { .. } => { l.closed = "Invalid MCP JSON"; return } }
     let id = message.get_view("id")
     let method = match message.get_view("method") { .Some(m) => m.as_str(), .None => Option<str>.None }
     let has_id = match id { .Some(v) => !v.is_null(), .None => false }
@@ -96,10 +96,10 @@ priv fn pass_lines(links: std.sync.Mutex<Vec<Link>>, id: u64, ns: u64) needs { s
     let sent: u64 = 0
     let is_blocked = false
     let is_over = false
-    if wait_ready(l.output, if l.outbox.is_empty() { -1 } else { l.input }, .Some(ns)) catch { _ => false } {
+    if wait_ready(l.output, if l.outbox.is_empty() { -1 } else { l.input }, .Some(ns)) ?? false {
         // A server that is gone is noticed by the read.
-        if !l.outbox.is_empty() { sent = (std.os.Libc.write(l.input, l.outbox) catch { _ => 0 }).to_u64() }
-        data = read_raw(l.output) catch { _ => { is_blocked = true; [] } }
+        if !l.outbox.is_empty() { sent = (std.os.Libc.write(l.input, l.outbox) ?? 0).to_u64() }
+        data = read_raw(l.output) catch { std.os.Errno { .. } => { is_blocked = true; [] } }
         is_over = data.is_empty() && !is_blocked
     }
     links.with { all =>
@@ -176,10 +176,10 @@ pub layer Rpc.Live: Rpc needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.
         if id == 0 { return "" }
         loop {
             match progress(links, link, id) {
-                .Done { line } => {
+                .Done { line: reply } => {
                     // The server may have asked something along the way.
                     pass_lines(links, link, 0)
-                    return line
+                    return reply
                 },
                 .Lost { why } => fail process_failure(why),
                 .Waiting => (),
@@ -191,7 +191,7 @@ pub layer Rpc.Live: Rpc needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.
             }
             // Someone else may be reading, so this pauses even when the exchange answers at once.
             pass_lines(links, link, left(deadline, 20 * MS))
-            if is_shared(links, link) { std.tasks.sleep(std.time.millis(2)) catch { _ => () } }
+            if is_shared(links, link) { std.tasks.sleep(std.time.millis(2)) ?? () }
         }
     }
     fn close(link: u64) {
@@ -225,7 +225,7 @@ priv fn end_link(mut l: Link, waited: u64) needs { std.os.Libc, std.sys.ProcSys 
     close_raw(l.input)
     l.input = -1
     // A server that still writes could not end while its pipe is full.
-    let _ = read_raw(l.output) catch { _ => [] }
+    let _ = read_raw(l.output) ?? []
     if ended(l.pid).is_some() {
         let _ = signal_group(l.pid, std.sys.SIGKILL)
         reap(l.pid)

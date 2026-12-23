@@ -12,7 +12,7 @@ pub fn check(mut w: World) needs { sql.Db, harness.Board, Script } fails { simul
             let d = w.due[i].clone()
             if e.source != "task:${d.status}" { fail simulation.broken("a result says how the task ended", "It was ${d.status}, and ${e.source} came: ${e.payload}") }
             if !d.text.is_empty() && e.payload != d.text { fail simulation.broken("a result is what the task said", "\"${d.text}\" became \"${e.payload}\"") }
-            let _ = w.due.remove(i) catch { _ => d }
+            let _ = w.due.remove(i) ?? d
         }
         if !w.due.is_empty() { fail simulation.broken("no result is lost", "${w.due[0].task} was ${w.due[0].status}, and nobody heard") }
         for t in w.tasks { check_transcript(t)? }

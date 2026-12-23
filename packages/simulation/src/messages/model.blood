@@ -22,8 +22,8 @@ pub layer Temper.Live: Temper {
 
 /// `Hello 12.` in a text, from where it is found.
 priv fn marked(text: str, word: str) -> Option<str> {
-    let at = text.find("$word ") catch { _ => return .None }
-    let end = text.find_from(".", at) catch { _ => return .None }
+    let at = text.find("$word ") catch { std.NotFound { .. } => return .None }
+    let end = text.find_from(".", at) catch { std.NotFound { .. } => return .None }
     .Some(text[at..end + 1].clone())
 }
 
@@ -45,12 +45,12 @@ priv fn answers(prompt: Vec<llm.Message>) -> Vec<llm.Part> {
     let pieces = asked.split("<message messenger=")
     for i in 1..pieces.len() {
         // Its own text is the last line. Quoted and missed messages come before it.
-        let body = pieces[i][0..pieces[i].rfind("\n</message>") catch { _ => continue }].clone()
-        body = body[body.rfind("\n") catch { _ => 0u64 }..].clone()
+        let body = pieces[i][0..pieces[i].rfind("\n</message>") catch { std.NotFound { .. } => continue }].clone()
+        body = body[body.rfind("\n") ?? 0u64..].clone()
         let .Some(hello) = marked(body, "Hello") else { continue }
         if done.contains("Re: $hello\"") { continue }
-        let at = pieces[i].find(" reply=\"") catch { _ => continue }
-        let end = pieces[i].find_from("\" ", at + 8) catch { _ => continue }
+        let at = pieces[i].find(" reply=\"") catch { std.NotFound { .. } => continue }
+        let end = pieces[i].find_from("\" ", at + 8) catch { std.NotFound { .. } => continue }
         out.push(call(prompt.len() * 100 + out.len(), "send", "{\"reply\":\"${pieces[i][at + 8..end]}\",\"text\":\"Re: $hello\"}"))
     }
     let events = asked.split("<event")

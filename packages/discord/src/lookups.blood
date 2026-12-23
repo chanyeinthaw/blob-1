@@ -33,11 +33,11 @@ priv fn needed(q: LookupRequest) -> Where fails { Refusal } {
 
 priv fn holds(m: Message, query: str) -> bool { std.text.lower(text_of(plain_of(m))).contains(query) }
 
-priv fn search_channel(channel: str, query: str, limit: u64) -> Vec<contracts.Missed> needs { State, native.Http, native.Variables, std.tasks.Tasks } {
+priv fn search_channel(channel: str, query: str, limit: u64) -> Vec<contracts.Missed> needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
     let out: Vec<contracts.Missed> = []
     let before: Option<str> = .None
     for _ in 0..4 {
-        let raw = get_messages(channel, before, 50) catch { _ => break }
+        let raw = get_messages(channel, before, 50)?
         if raw.is_empty() { break }
         for m in raw {
             if holds(m, query) { out.push(shown(m)) }
@@ -49,13 +49,13 @@ priv fn search_channel(channel: str, query: str, limit: u64) -> Vec<contracts.Mi
     out
 }
 
-/// Searches the latest messages of the first twelve channels.
+/// Searches the latest messages of the first twelve channels, except those the bot may not read.
 priv fn search_everywhere(query: str, limit: u64) -> Vec<contracts.Missed> needs { State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
     let out: Vec<contracts.Missed> = []
     let all = directory(false)?.channels
     for c in all.slice(0, std.num.min(12u64, all.len())) {
         if out.len() >= limit { break }
-        for m in get_messages(c.id, .None, 50) catch { _ => Vec.new<Message>() } {
+        for m in get_messages(c.id, .None, 50) ?? Vec.new<Message>() {
             if holds(m, query) { out.push(shown(m)) }
             if out.len() >= limit { break }
         }
@@ -112,7 +112,7 @@ priv fn look_up(method: str, frame: str) -> str needs { State, native.Http, nati
         },
         "search" => {
             let query = std.text.lower(or_text(q.query, ""))
-            std.json.encode(match where_of(q)? { .Some(w) => search_channel(w.channel, query, limit), .None => search_everywhere(query, limit)? })
+            std.json.encode(match where_of(q)? { .Some(w) => search_channel(w.channel, query, limit)?, .None => search_everywhere(query, limit)? })
         },
         "participants" => std.json.encode(find_people(q)?),
         "channels" => std.json.encode(find_channels(q)?),

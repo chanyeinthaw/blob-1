@@ -25,10 +25,10 @@ priv fn first_title(text: str) -> str {
     let out = ""
     let rest = text.clone()
     loop {
-        let at = rest.find("<@") catch { _ => break }
+        let at = rest.find("<@") catch { std.NotFound { .. } => break }
         out.push(rest[0..at])
         let tail = rest[at + 2..].clone()
-        let end = tail.find(">") catch { _ => {
+        let end = tail.find(">") catch { std.NotFound { .. } => {
             out.push(rest[at..])
             rest = ""
             break
@@ -44,7 +44,7 @@ priv fn first_title(text: str) -> str {
 
 /// A message's text, or nothing when it cannot be read.
 priv fn content_of(channel: str, message: str) -> str needs { State, native.Http, native.Variables, std.tasks.Tasks } {
-    let m = get_message(channel, message) catch { _ => return "" }
+    let m = get_message(channel, message) catch { Refusal { .. } => return "" }
     m.content.clone()
 }
 
@@ -64,7 +64,7 @@ priv fn send(q: SendRequest) needs { State, Work, native.Http, native.Variables,
             source = content_of(q.place.channel, reply)
             is_new = start_thread(q.place.channel, reply, first_title(source))?
             remember_thread(q.place.channel, reply)
-            if !author.is_empty() && !mentions.contains(author) { mentions.insert(0, author.clone()) catch { _ => () } }
+            if !author.is_empty() && !mentions.contains(author) { mentions.insert(0, author.clone()) ?? () }
         }
     }
     let is_answer = !threading && !reply.is_empty()
@@ -85,12 +85,12 @@ priv fn send(q: SendRequest) needs { State, Work, native.Http, native.Variables,
 }
 
 /// Names a new thread after the message it began with.
-priv fn name_thread(parent: str, thread: str, source: str) needs { sql.Db, State, llm.Language, native.Http, native.Variables, std.tasks.Tasks } {
+priv fn name_thread(parent: str, thread: str, source: str) needs { sql.Db, State, llm.Language, native.Http, native.Variables, shared.Log, std.tasks.Tasks } {
     let text = source.trim()
     if text.is_empty() { text = content_of(parent, thread).trim() }
     if text.is_empty() { return }
     let title = clean_title(write_short("Write a short title (max 6 words) for a chat thread that starts with this message. Reply with the title only.", name_mentions(text, false, .None), false))
-    if !title.is_empty() { rename_channel(thread, title) catch { _ => () } }
+    if !title.is_empty() { rename_channel(thread, title) catch { r => shared.Log.warn("Cannot name a Discord thread: ${r.message}") } }
 }
 
 @derive(std.Json)
@@ -105,6 +105,6 @@ priv fn forward_home(text: str, mention: Vec<str>, files: str) needs { State, na
         let .Some(owner) = c.owner_user_id else { return }
         to = read<Channel>(call_json("POST", "/users/@me/channels", "{\"recipient_id\":\"$owner\"}")?)?.id.clone()
     }
-    let sent = std.json.decode<Vec<OutFile>>(files) catch { _ => [] }
+    let sent = std.json.decode<Vec<OutFile>>(files) catch { _ => fail Refusal { message: "Its files cannot be read" } }
     post_message(Outgoing { channel: to, content: with_mentions(mention, text), mentions: mention.clone(), files: sent })?
 }

@@ -59,7 +59,7 @@ priv fn parse_sent(args: str) -> Sent fails { shared.Problem } {
 priv fn replied_where(reply: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
     let .Some(token) = reply else { return "chat" }
     if !token.starts_with("m") { return "chat" }
-    let id = std.num.parse_i64(token[1..]) catch { _ => return "chat" }
+    let id = std.num.parse_i64(token[1..]) catch { std.Malformed { .. } | std.Overflow { .. } => return "chat" }
     let meta = sql"select meta from memory_messages where i=$id".query_opt<Meta>()?
     match meta {
         .Some(row) => source_of(row.meta).where.clone(),
@@ -79,7 +79,7 @@ priv fn clip(text: str) -> str {
 /// A `send` or `notify` tool call as a line, unless its arguments are invalid or empty.
 priv fn sent_line(call: str) -> Option<Line> needs { sql.Db } fails { sql.Error } {
     let notify = call.starts_with("notify ")
-    let args = parse_sent(call[(if notify { 7 } else { 5 })..]) catch { _ => return .None }
+    let args = parse_sent(call[(if notify { 7 } else { 5 })..]) catch { shared.Problem { .. } => return .None }
     let body = (args.text ?? "").clone()
     if body.is_empty() { body = args.title ?? "" }
     if body.is_empty() { return .None }

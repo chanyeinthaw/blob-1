@@ -15,6 +15,7 @@ test "sqlite keeps every value type and reports constraint errors" {
     }
 }
 
+@derive(Copy)
 struct Stop {}
 
 fn insert(n: i64, stop: bool) needs { sql.Db } fails { sql.Error, Stop } {
@@ -82,14 +83,12 @@ test "messages and a server's own requests pass over standard input and output" 
             // Asks for a ping, then answers each line with the ping's answer or an empty result.
             let script = "echo '{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\"}'; read a; read b; echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"result\\\":[$$a,$$b]}\"; read c"
             let link = Rpc.open(Spawn { program: "sh", args: ["-c", script], cwd: "/" })?
-            std.tasks.sleep(std.time.millis(100))?
             Rpc.tend()
             let answer = Rpc.send(link, 1, "{\"id\":1}", 5000)?
             assert answer.contains("\"id\":\"p\",\"result\":{}") && answer.contains("{\"id\":1}")
             assert (try Rpc.send(link, 2, "{}", 100)).is_err()
             Rpc.close(link)
             Rpc.tend()
-            std.tasks.sleep(std.time.millis(100))?
             Rpc.tend()
             assert (try Rpc.send(link, 3, "{}", 100)).is_err()
         }

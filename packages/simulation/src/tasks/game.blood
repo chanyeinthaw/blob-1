@@ -76,15 +76,16 @@ priv fn act_as_chat(database: str, name: str, run: u64) needs { native.Ffi, memo
     loop {
         let asked = Script.asked()
         if asked == .Nothing {
-            std.tasks.sleep(std.time.millis(1)) catch { _ => return }
+            std.tasks.sleep(std.time.millis(1)) catch { std.tasks.Cancelled { .. } => return }
             continue
         }
         let text = if asked == .Stop { "Enough of $name." } else { "Told ${Script.told().len()} in run $run." }
-        try {
+        let outcome: Option<()> = try {
             let p = args("{\"action\":\"${if asked == .Stop { "stop" } else { "tell" }}\",\"task\":\"$name\",\"reason\":\"$text\",\"text\":\"$text\"}")?
             provide { native.Sqlite(database, false) } { let _ = harness.task_actions(p)? }
             if asked == .Tell { Script.tell(text) }
-        } catch { _ => Script.complain("A running task cannot be told or stopped") }
+        }
+        if outcome.is_none() { Script.complain("A running task cannot be told or stopped") }
         Script.ask(.Nothing)
         if asked == .Stop { return }
     }
@@ -94,7 +95,7 @@ priv fn act_as_chat(database: str, name: str, run: u64) needs { native.Ffi, memo
 priv fn work(mut w: World, steps: Vec<Step>, statement: u64) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, harness.Board, harness.Features, simulation.Faults, Script, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
     let .Some(name) = harness.Board.next() else { fail unexpected("The queue is closed") }
     if name != w.queue[0] { fail simulation.broken("tasks run in order", "$name came before ${w.queue[0]}") }
-    let _ = w.queue.remove(0) catch { _ => "" }
+    let _ = w.queue.remove(0) ?? ""
     let at = w.at(name)
     w.tasks[at].is_queued = false
     Script.begin(name, steps)
@@ -131,13 +132,13 @@ priv fn last_status(name: str, seen: i64) -> str needs { sql.Db } {
 
 /// The board is empty after a restart. Every task on it was cut off.
 priv fn restart(mut w: World) -> str needs { sql.Db, shared.Changes, harness.Board, std.sys.Clock } fails { simulation.Broken } {
-    while !w.queue.is_empty() {
-        let name = w.queue.remove(0) catch { _ => break }
+    let queue = std.mem.take(mut w.queue)
+    for name in queue {
         let _ = harness.Board.next()
         harness.Board.remove(name)
         let at = w.at(name)
         w.tasks[at].is_queued = false
-        w.due.push(Due { task: name, status: "failed" })
+        w.due.push(Due { task: name.clone(), status: "failed" })
     }
     harness.report_lost() catch { _ => fail unexpected("Cannot report lost tasks") }
     "ok: restarts"
@@ -151,7 +152,8 @@ priv fn make(mut w: World, act: Act) -> str needs { sql.Db, native.Ffi, native.A
             w.count += 1
             let text = "Say ${w.count}."
             let p = args("{\"action\":\"tell\",\"task\":\"$task\",\"text\":\"$text\"}")?
-            let did_work = try { let _ = harness.task_actions(p)?; true } catch { _ => false }
+            let outcome: Option<bool> = try { let _ = harness.task_actions(p)?; true }
+            let did_work = outcome.is_some()
             if did_work != (task != "nobody") { fail simulation.broken("only a task that exists can be told", "$task ${if did_work { "was" } else { "was not" }}") }
             if !did_work { return "refused: tells" }
             let at = w.at(task)
@@ -164,7 +166,8 @@ priv fn make(mut w: World, act: Act) -> str needs { sql.Db, native.Ffi, native.A
         },
         .StopIdle { task } => {
             let p = args("{\"action\":\"stop\",\"task\":\"$task\"}")?
-            let did_work = try { let _ = harness.task_actions(p)?; true } catch { _ => false }
+            let outcome: Option<bool> = try { let _ = harness.task_actions(p)?; true }
+            let did_work = outcome.is_some()
             if did_work { fail simulation.broken("only a running task can be stopped", "$task was stopped") }
             "refused: stops"
         },

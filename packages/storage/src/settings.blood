@@ -9,7 +9,7 @@ pub struct Instructions { pub text: str, pub is_default: bool }
 @std.Json(rename_all: "camelCase")
 pub struct General { pub timezone: str, pub instructions: Instructions, pub auto_respond: bool, pub has_utility_model: bool }
 
-@derive(sql.Row, std.Json)
+@derive(sql.Row, std.Json, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct Totals { pub calls: i64, pub input_tokens: i64, pub cached_tokens: i64, pub output_tokens: i64 }
 

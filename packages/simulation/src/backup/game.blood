@@ -1,6 +1,7 @@
 /// Changes data, backs it up, damages backups and puts them back, on a real disk.
 namespace simulation.backup
 
+@derive(Copy)
 priv enum Damage { Cut, Flipped, Longer }
 
 priv enum Act {
@@ -61,19 +62,20 @@ priv fn read_notes(path: str) -> Vec<str> needs { native.Ffi } fails { sql.Error
 
 /// The secret in the database, which shows that the key belongs to it.
 priv fn opens(w: World, key: str) -> bool needs { native.Ffi, native.Crypto, native.Variables, secrets.Keyring, std.sys.Random } {
-    try {
+    let is_right: Option<bool> = try {
         provide { native.Sqlite(w.database(), false) } {
             secrets.unlock(key, .None, false)?
             secrets.value("NAME")? == "value"
         }
-    } catch { _ => false }
+    }
+    is_right ?? false
 }
 
 /// Every file below `folder` as the world keeps them.
 priv fn read_files(root: str, folder: str, mut out: Vec<Kept>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let pending: Vec<str> = [folder.clone()]
     while !pending.is_empty() {
-        let name = pending.pop() catch { _ => return }
+        let name = pending.pop() catch { std.NotFound { .. } => return }
         if !std.sys.Fs.exists("$root/$name")? { continue }
         for e in std.sys.Fs.list("$root/$name")? {
             let path = "$name/${e.name}"
@@ -93,7 +95,7 @@ priv fn check(w: World, rule: str) needs { native.Ffi, native.Crypto, native.Var
         for e in std.sys.Fs.list(w.data())? { if e.name.starts_with(".blob-backup") { fail simulation.broken("nothing temporary is left", e.name) } }
         for e in std.sys.Fs.list("${w.root}/copies")? { if e.name.starts_with(".blob-backup") { fail simulation.broken("nothing temporary is left", e.name) } }
     } catch {
-        simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
+        simulation.Broken { rule: broken, detail } => fail simulation.Broken { rule: broken, detail },
         _ => fail simulation.broken(rule, "The data cannot be read"),
     }
     let (is, should) = (found.lines(), w.now.lines())
@@ -105,14 +107,15 @@ priv fn check(w: World, rule: str) needs { native.Ffi, native.Crypto, native.Var
 priv fn back_up(mut w: World, over: Option<u64>, change: u64) -> str needs { native.Ffi, native.Archives, native.Crypto, native.Variables, secrets.Keyring, shared.Settings, simulation.Faults, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { simulation.Broken } {
     w.count += 1
     let file = if over is .Some(i) { w.copies[i].file.clone() } else { "${w.root}/copies/${w.count}" }
-    let did_work = try {
+    let outcome: Option<bool> = try {
         provide { native.Sqlite(w.database(), false) } {
             secrets.unlock(w.now.key, .None, false)?
             if change > 0 { simulation.Faults.break_disk(change) }
             backup.save_to(file)?
             true
         }
-    } catch { _ => false }
+    }
+    let did_work = outcome.is_some()
     let did_fail = simulation.Faults.settle()
     if did_work == did_fail { fail simulation.broken("a backup works unless the disk fails", if did_work { "It ignored the failure" } else { "It failed by itself" }) }
     if !did_work {
@@ -140,7 +143,8 @@ priv fn harm(mut w: World, copy: u64, how: Damage) -> str needs { std.sys.Fs } f
 priv fn put_back(mut w: World, copy: u64, is_right: bool, change: u64) -> str needs { native.Ffi, native.Archives, native.Crypto, native.Variables, secrets.Keyring, simulation.Faults, std.sys.Fs, std.sys.Random } fails { simulation.Broken } {
     let c = w.copies[copy].clone()
     if change > 0 { simulation.Faults.break_disk(change) }
-    let did_work = try { let _ = backup.restore(w.data(), c.file, if is_right { c.contents.key } else { "wrong" })?; true } catch { _ => false }
+    let outcome: Option<bool> = try { let _ = backup.restore(w.data(), c.file, if is_right { c.contents.key } else { "wrong" })?; true }
+    let did_work = outcome.is_some()
     let did_fail = simulation.Faults.settle()
     let should_work = is_right && !c.is_damaged && !did_fail
     if did_work != should_work { fail simulation.broken("only a whole backup with its key is restored", "It ${if did_work { "worked" } else { "was refused" }}") }

@@ -22,7 +22,7 @@ priv fn make_temp(parent: str) -> str needs { std.sys.Fs, std.sys.Random } fails
     path
 }
 
-priv fn remove_temp(path: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(path) catch { _ => () } }
+priv fn remove_temp(path: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(path) ?? () }
 
 priv fn size_of(path: str) -> i64 needs { std.sys.Fs } fails { shared.Problem } {
     let stat = std.sys.Fs.stat(path) catch { e => fail from_io("Cannot read the backup", e) }
@@ -77,15 +77,23 @@ pub fn make() -> Archive needs { sql.Db, native.Archives, secrets.Keyring, share
 }
 
 priv fn is_valid_database(path: str) -> bool needs { native.Ffi } {
-    try { provide { native.Sqlite(path, true) } { storage.backup.is_valid()? } } catch { _ => false }
+    let answer: Option<bool> = try { provide { native.Sqlite(path, true) } { storage.backup.is_valid()? } }
+    answer ?? false
 }
 
 /// Replaces the data in `directory` with a backup's, and returns the backup's format. The server must not be running.
 pub fn restore(directory: str, file: str, pass: str) -> i64 needs { native.Ffi, native.Archives, std.sys.Fs, std.sys.Random } fails { shared.Problem } {
     if pass.is_empty() || pass.contains("\0") { fail shared.problem("Invalid key or password") }
     let temp = make_temp(directory)?
-    defer remove_temp(temp)
-    native.Archives.unpack(file, temp, pass) catch { e => fail from_native(e) }
+    native.Archives.unpack(file, temp, pass) catch { e => { remove_temp(temp); fail from_native(e) } }
+    let holds_old = false
+    let result: Result<i64, shared.Problem> = try check_and_install(directory, temp, mut holds_old)
+    if !holds_old { remove_temp(temp) }
+    match result { .Ok(format) => format, .Err(e) => fail e }
+}
+
+/// Sets `holds_old` when `temp` has the only copy of data that was there before.
+priv fn check_and_install(directory: str, temp: str, mut holds_old: bool) -> i64 needs { native.Ffi, native.Archives, std.sys.Fs } fails { shared.Problem } {
     let text = std.sys.Fs.read_text("$temp/manifest.json") catch { _ => fail shared.problem("The backup has no manifest") }
     let m = std.json.decode<Manifest>(text) catch { _ => fail shared.problem("The backup's manifest is invalid") }
     if m.version != 1 && m.version != FORMAT { fail shared.problem("The backup's manifest is invalid") }
@@ -94,7 +102,7 @@ pub fn restore(directory: str, file: str, pass: str) -> i64 needs { native.Ffi, 
     let digest = native.Archives.digest(source) catch { e => fail from_native(e) }
     if m.databases[0].size != size_of(source)? || m.databases[0].sha256 != digest { fail shared.problem("Backup checksum mismatch") }
     if !is_valid_database(source) { fail shared.problem("Invalid database") }
-    install(directory, temp, m.version == FORMAT)?
+    install(directory, temp, m.version == FORMAT, mut holds_old)?
     m.version
 }
 
@@ -102,8 +110,8 @@ priv fn there(path: str) -> bool needs { std.sys.Fs } fails { shared.Problem } {
     std.sys.Fs.exists(path) catch { e => fail from_io("Cannot read $path", e) }
 }
 
-/// Moves the unpacked data into place. A failure puts back what was there.
-priv fn install(directory: str, temp: str, with_files: bool) needs { std.sys.Fs } fails { shared.Problem } {
+/// Moves the unpacked data into place. A failure puts back what was there, or sets `holds_old` when it cannot.
+priv fn install(directory: str, temp: str, with_files: bool, mut holds_old: bool) needs { std.sys.Fs } fails { shared.Problem } {
     for suffix in ["-wal", "-shm"] {
         if there("$directory/agent.db$suffix")? { fail shared.problem("Stop the server and checkpoint the database first") }
     }
@@ -114,11 +122,20 @@ priv fn install(directory: str, temp: str, with_files: bool) needs { std.sys.Fs 
     let placed: Vec<str> = []
     move_all(directory, temp, folders, mut aside, mut placed) catch {
         e => {
-            for name in placed { std.sys.Fs.rename("$directory/$name", "$temp/$name") catch { _ => () } }
-            for name in aside { std.sys.Fs.rename(previous(temp, name), "$directory/$name") catch { _ => () } }
+            put_back(directory, temp, aside, placed) catch {
+                back => {
+                    holds_old = true
+                    fail from_io("Cannot restore the backup, and cannot put back the old files kept in $temp", back)
+                },
+            }
             fail from_io("Cannot restore the backup", e)
         },
     }
+}
+
+priv fn put_back(directory: str, temp: str, aside: Vec<str>, placed: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in placed { std.sys.Fs.rename("$directory/$name", "$temp/$name")? }
+    for name in aside { std.sys.Fs.rename(previous(temp, name), "$directory/$name")? }
 }
 
 priv fn previous(temp: str, folder: str) -> str { "$temp/previous-${folder.replace("/", "-")}" }

@@ -28,7 +28,7 @@ pub layer Inbox.Live: Inbox {
     defer close_inputs(move inputs)
 
     fn offer(move input: Input) { let _ = inputs.try_send(move input) }
-    fn take() -> Option<Input> { let input = inputs.recv() catch { _ => return .None }; .Some(input) }
+    fn take() -> Option<Input> { let input = inputs.recv() catch { std.sync.ChannelClosed { .. } => return .None }; .Some(input) }
     fn try_take() -> Option<Input> { match inputs.try_recv() { .Ok(input) => .Some(input), .Err(_) => .None } }
     fn close() { std.sync.Channel.close(inputs) }
 }
@@ -125,7 +125,7 @@ pub layer Chores.Live: Chores {
     defer close_chores(move chores)
 
     fn queue(move chore: Chore) { let _ = chores.try_send(move chore) }
-    fn next() -> Option<Chore> { let chore = chores.recv() catch { _ => return .None }; .Some(chore) }
+    fn next() -> Option<Chore> { let chore = chores.recv() catch { std.sync.ChannelClosed { .. } => return .None }; .Some(chore) }
     fn close() { std.sync.Channel.close(chores) }
 }
 
@@ -144,8 +144,14 @@ pub fn run(path: str, workers: u64) needs { native.Ffi, native.Http, native.Push
 /// Does one chore. Failures only reach the log, because nobody waits.
 pub fn do_chore(chore: Chore) needs { sql.Db, native.Http, native.PushCrypto, llm.Language, shared.Settings, shared.Changes, shared.Log, std.sys.Clock } {
     match chore {
-        .Push { payload } => { let _ = send_push(payload) catch { _ => { shared.Log.warn("Web push failed"); 0i64 } } },
-        .Title { starter, text } => name_thread(starter, text) catch { _ => shared.Log.warn("Naming a thread failed") },
+        .Push { payload } => { let _ = send_push(payload) catch {
+            shared.Problem { message, .. } => { shared.Log.warn("Web push failed: $message"); 0i64 }
+            e => { shared.Log.warn("Web push failed: $e"); 0i64 }
+        } },
+        .Title { starter, text } => name_thread(starter, text) catch {
+            shared.Problem { message, .. } => shared.Log.warn("Naming a thread failed: $message"),
+            e => shared.Log.warn("Naming a thread failed: $e"),
+        },
     }
 }
 
@@ -154,5 +160,5 @@ priv fn do_chores(path: str) needs { native.Ffi, native.Http, native.PushCrypto,
         provide { native.Sqlite(path, false) } {
             while Chores.next() is .Some(chore) { do_chore(chore) }
         }
-    } catch { _ => shared.Log.error("Messaging cannot open its database") }
+    } catch { e => shared.Log.error("Messaging cannot open its database: $e") }
 }

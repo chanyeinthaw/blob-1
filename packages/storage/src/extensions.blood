@@ -121,12 +121,8 @@ pub fn insert(e: New) needs { sql.Db } fails { sql.Error } {
     let _ = sql"insert into extensions(id,name,kind,origin,command,args,cwd,token_hash,enabled,auto_restart,http_enabled,allowed_secrets,created_at) values(${e.id},${e.name},${e.kind},'agent',${e.command},${e.args},${e.cwd},${e.token},${e.enabled},${e.auto_restart},${e.http},${e.secrets},${e.now})".exec()?
 }
 
-pub fn insert_builtin(id: str, name: str, kind: str, hash: str, now: i64) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"insert into extensions(id,name,kind,origin,builtin_hash,enabled,auto_restart,http_enabled,allowed_secrets,created_at) values($id,$name,$kind,'builtin',$hash,0,1,0,'[]',$now)".exec()?
-}
-
-pub fn update_builtin(id: str, name: str, kind: str, hash: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update extensions set name=$name,kind=$kind,builtin_hash=$hash where id=$id and origin='builtin'".exec()?
+pub fn insert_builtin(id: str, name: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into extensions(id,name,kind,origin,builtin_hash,enabled,auto_restart,http_enabled,allowed_secrets,created_at) values($id,$name,'thread','builtin','',0,1,0,'[]',$now)".exec()?
 }
 
 pub fn seen(now: i64, id: str) needs { sql.Db } fails { sql.Error } {

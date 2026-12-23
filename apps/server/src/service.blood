@@ -77,7 +77,7 @@ priv fn manage_service(action: str, l: Launch) needs { native.Process, native.Va
             },
         }
     }
-    if action == "uninstall" { std.sys.Fs.remove(file) catch { _ => () } }
+    if action == "uninstall" { std.sys.Fs.remove(file) ?? () }
 }
 
 /// Writes a file only this user can read, all at once.

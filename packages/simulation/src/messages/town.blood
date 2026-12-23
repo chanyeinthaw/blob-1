@@ -43,7 +43,7 @@ pub layer Town.Live: Town {
         }
     }
     fn answer(channel: str, body: str) {
-        let v = std.json.Value.parse(body) catch { _ => return }
+        let v = std.json.Value.parse(body) catch { std.json.Bad { .. } => return }
         let text = shared.text_field(v, "content")
         let reply = shared.text_field(shared.field(v, "message_reference"), "message_id")
         let w = Written { id: id_at(streets.with { s => s.written.len() }), channel: channel.clone(), author: BOT.clone(), text, reply }
@@ -68,8 +68,8 @@ priv fn channel_json(id: str) -> str needs { Town } {
 
 /// The newest messages of a channel before one, newest first.
 priv fn list_json(channel: str, query: str) -> str needs { Town } {
-    let before = std.url.query_param(query, "before") catch { _ => "" }
-    let limit = std.text.parse_u64(std.url.query_param(query, "limit") catch { _ => "50" }) catch { _ => 50 }
+    let before = std.url.query_param(query, "before") ?? ""
+    let limit = std.text.parse_u64(std.url.query_param(query, "limit") ?? "50") ?? 50
     let found = [message_json(w) for w in Town.all() if w.channel == channel && (before.is_empty() || w.id.cmp(before) == .Less)]
     found.reverse()
     found.truncate(limit)
@@ -82,7 +82,7 @@ pub layer TownHttp: native.Http needs { Town } {
     fn send(request: native.HttpRequest) -> native.HttpResponse fails { native.Failure } {
         let at = request.url.find("/v10/") catch { _ => fail native.Failure { code: 3, message: "Only Discord is there" } }
         let full = request.url[at + 5..].clone()
-        let cut = full.find("?") catch { _ => full.len() }
+        let cut = full.find("?") ?? full.len()
         let path = full[0..cut].clone()
         let parts: Vec<str> = [p.clone() for p in path.split("/")]
         let query = if cut < full.len() { full[cut + 1..].clone() } else { "" }

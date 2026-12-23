@@ -5,7 +5,7 @@ namespace server
 priv fn stage(dir: str, version: str, channel: str) -> str needs { native.Assets, native.Process, std.sys.Fs, std.sys.Random, std.sys.Signals } fails { shared.Problem } {
     let scratch = "$dir/.update-${shared.token()?[0..12]}"
     make_private(scratch)?
-    defer std.sys.Fs.remove_tree(scratch) catch { _ => () }
+    defer std.sys.Fs.remove_tree(scratch) ?? ()
     let script = "$scratch/install.sh"
     write_file(script, native.Assets.text("install.sh") catch { e => fail shared.problem(e.message) })?
     let failed = shared.problem("Release download or verification failed")
@@ -20,7 +20,7 @@ priv fn stage(dir: str, version: str, channel: str) -> str needs { native.Assets
     let id = native.Process.start(native.Spawn { program: "sh", args: [script], cwd: scratch.clone(), env, inherit: true }) catch { _ => fail failed }
     defer native.Process.kill(id)
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failed }
-    defer std.sys.Signals.close(move signals) catch { _ => () }
+    defer std.sys.Signals.close(move signals) ?? ()
     while native.Process.is_running(id) { if is_asked(signals, 50) { fail shared.problem("Interrupted") } }
     if (native.Process.wait(id) catch { _ => fail failed }).code != 0 { fail failed }
     let found = ""
@@ -31,7 +31,7 @@ priv fn stage(dir: str, version: str, channel: str) -> str needs { native.Assets
     let to = "$dir/versions/$found"
     if !there(to) {
         std.sys.Fs.rename(from, to) catch { _ => fail shared.problem("Cannot install $found") }
-    } else if (std.sys.Fs.read_text("$to/.install-complete") catch { _ => "" }).trim() != found {
+    } else if (std.sys.Fs.read_text("$to/.install-complete") ?? "").trim() != found {
         fail shared.problem("Incomplete release directory")
     }
     found
@@ -66,7 +66,7 @@ priv fn run_update(w: Words, f: Folders) needs { native.Assets, native.Process, 
             if result != "ok" { fail shared.problem(result) }
             return say("Updated to $target")
         }
-        std.tasks.sleep(std.time.millis(250)) catch { _ => return }
+        std.tasks.sleep(std.time.millis(250)) catch { std.tasks.Cancelled { .. } => return }
     }
     fail shared.problem("No launcher acknowledgement. The staged update will be checked on launcher startup.")
 }

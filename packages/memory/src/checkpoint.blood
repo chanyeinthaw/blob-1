@@ -159,9 +159,9 @@ priv struct EditArgs { priv path: str, priv edits: Vec<Edit> }
 /// The file a tool call names, when its arguments are valid.
 priv fn file_path(m: storage.sessions.Entry) -> Option<str> {
     match m.tool_name ?? "" {
-        "read" => { let a = std.json.decode<ReadArgs>(m.content) catch { _ => return .None }; .Some(a.path) },
-        "write" => { let a = std.json.decode<WriteArgs>(m.content) catch { _ => return .None }; .Some(a.path) },
-        "edit" => { let a = std.json.decode<EditArgs>(m.content) catch { _ => return .None }; .Some(a.path) },
+        "read" => { let a = std.json.decode<ReadArgs>(m.content) catch { std.json.Bad { .. } => return .None }; .Some(a.path) },
+        "write" => { let a = std.json.decode<WriteArgs>(m.content) catch { std.json.Bad { .. } => return .None }; .Some(a.path) },
+        "edit" => { let a = std.json.decode<EditArgs>(m.content) catch { std.json.Bad { .. } => return .None }; .Some(a.path) },
         _ => .None,
     }
 }

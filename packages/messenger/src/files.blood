@@ -15,7 +15,7 @@ pub struct WebFile { pub id: str, pub name: str, pub size: i64, pub mime: str }
 priv struct EncodedFile { priv name: str, priv data_base64: str }
 
 priv fn mime_type(name: str) -> str {
-    let dot = name.rfind(".") catch { _ => return "application/octet-stream" }
+    let dot = name.rfind(".") catch { std.NotFound { .. } => return "application/octet-stream" }
     let kind = std.mime.from_extension(std.text.ascii_lower_str(name[dot + 1..].clone())) ?? "application/octet-stream"
     kind.split(";")[0].trim().clone()
 }

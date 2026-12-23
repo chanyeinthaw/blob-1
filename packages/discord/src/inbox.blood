@@ -101,7 +101,7 @@ priv fn batch_header(b: Batch, owner: str) -> str needs { State, std.sys.Clock }
     } else {
         let timing = "last_active=\"unknown\""
         if State.activity(b.channel, .Some(owner.clone())) is .Some(a) {
-            let at = std.time.parse_rfc3339(a.at) catch { _ => std.time.Timestamp { ns: now_ms() * 1_000_000 } }
+            let at = std.time.parse_rfc3339(a.at) ?? std.time.Timestamp { ns: now_ms() * 1_000_000 }
             timing = "last_active=\"${elapsed(now_ms() - at.ns / 1_000_000)}\" messages_since=\"${a.since}\""
         }
         out.push("<owner id=\"${escape(owner)}\" name=\"${escape(or_text(State.user_label(owner), "unknown"))}\" $timing/>")
@@ -128,7 +128,7 @@ priv fn store(channel: str, where_from: str, m: contracts.Missed) needs { sql.Db
     let author = std.json.encode(Author { id: m.author.name.clone(), name: m.author.name.clone(), bot: m.author.bot == .Some(true) })
     if text.is_empty() { return }
     let pending = storage.extensions.Pending { messenger: "discord", channel: channel.clone(), location: where_from.clone(), token: m.message.clone(), author, date: iso(now_ms()), text }
-    let _ = storage.extensions.push_inbox(pending) catch { _ => { shared.Log.warn("Discord inbox storage failed"); false } }
+    let _ = storage.extensions.push_inbox(pending) catch { e => { shared.Log.warn("Discord inbox storage failed: $e"); false } }
 }
 
 @derive(std.Json)
@@ -173,6 +173,6 @@ priv fn settle_batch(b: Batch) needs { sql.Db, State, llm.Language, native.Asset
         if !answers.is_empty() { body = "$body\n${messages_xml(answers, owner)}" }
     }
     let latest = past.slice(past.len() - std.num.min(5u64, past.len()), past.len())
-    let _ = storage.events.add("discord", "discord_inbox", inbox_xml(header, latest, body, owner), .None, shared.now()) catch { _ => return shared.Log.warn("Cannot save a Discord event") }
+    let _ = storage.events.add("discord", "discord_inbox", inbox_xml(header, latest, body, owner), .None, shared.now()) catch { e => return shared.Log.warn("Cannot save a Discord event: $e") }
     shared.Changes.publish("events")
 }

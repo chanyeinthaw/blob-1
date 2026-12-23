@@ -57,8 +57,8 @@ pub fn length(seconds: i64) -> str {
 }
 
 priv fn setting(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
-    let text = std.os.env(name) catch { _ => return fallback }
-    std.text.parse_u64(text) catch { _ => fallback }
+    let text = std.os.env(name) ?? ""
+    std.text.parse_u64(text) ?? fallback
 }
 
 /// The runs to play: `SIM_RUNS` of `SIM_STEPS` moves with new seeds, or only the one of `SIM_SEED`. An area whose
@@ -73,10 +73,10 @@ pub fn runs(share: u64) -> Vec<Run> needs { std.sys.Env, std.sys.Random } {
 }
 
 /// Prints what happened, or fails the test when a rule broke.
-pub fn report(name: str, diaries: Vec<Diary>) needs { std.sys.Stdio, std.test.Asserts } {
+pub fn report(name: str, diaries: Vec<Diary>) -> bool needs { std.sys.Stdio } {
     let failure = failure_report(name, diaries)
     std.sys.Stdio.eprintln(if failure.is_empty() { success_report(name, diaries) } else { failure })
-    if !failure.is_empty() { std.test.fail_msg("rules broke in $name, see its report") }
+    failure.is_empty()
 }
 
 /// Mostly one of the sensible choices, and one time in five any.

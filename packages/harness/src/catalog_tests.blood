@@ -1,8 +1,8 @@
 namespace harness
 
 priv fn checked(given: str) -> str {
-    let schema = std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"n\":{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"null\"}]}},\"required\":[\"id\"]}") catch { _ => return "bad schema" }
-    let v = std.json.Value.parse(given) catch { _ => return "bad value" }
+    let schema = std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"n\":{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"null\"}]}},\"required\":[\"id\"]}") catch { std.json.Bad { .. } => return "bad schema" }
+    let v = std.json.Value.parse(given) catch { std.json.Bad { .. } => return "bad value" }
     let out = fit(v, schema) catch { m => return "${m.message} at ${m.path}" }
     out.encode()
 }

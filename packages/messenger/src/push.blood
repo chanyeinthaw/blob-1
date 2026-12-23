@@ -33,7 +33,7 @@ priv fn identity() -> storage.messenger.Vapid needs { sql.Db, native.PushCrypto 
 /// Who push services can write to. A private address is no use to them.
 priv fn contact(public_url: Option<str>) -> str {
     let fallback = "mailto:notifications@blob-1.app"
-    let u = std.url.parse(public_url ?? "") catch { _ => return fallback }
+    let u = std.url.parse(public_url ?? "") catch { std.Malformed { .. } => return fallback }
     let digits = u.host.replace(".", "")
     let is_ip = !digits.is_empty() && digits.skip_bytes(0, { b => b >= '0' && b <= '9' }) == digits.len()
     if !u.host.contains(".") || u.host.ends_with(".local") || u.host.ends_with(".localhost") || u.host.contains(":") || is_ip { return fallback }

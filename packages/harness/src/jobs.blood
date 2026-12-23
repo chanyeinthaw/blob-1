@@ -67,10 +67,20 @@ priv fn follow(j: Job, process: u64) -> str needs { sql.Db, native.Process, shar
     "exit ${end.code}\n$tail"
 }
 
-priv fn run_job(j: Job) needs { sql.Db, native.Process, environment.Environment, shared.Changes, Jobs, std.sys.Clock } fails { sql.Error } {
+/// Reports how a command ended. A database that is busy for a moment must not cost the report.
+priv fn tell_end(id: str, text: str) needs { sql.Db, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    for attempt in 0..TRIES {
+        pause(attempt)
+        let told: Result<(), sql.Error> = try report("job", id, text, .None)
+        if told.is_ok() { return }
+    }
+    shared.Log.error("Cannot report background command $id")
+}
+
+priv fn run_job(j: Job) needs { sql.Db, native.Process, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock, std.tasks.Tasks } {
     let process = native.Process.start(environment.Environment.command(j.command)) catch {
         e => {
-            if !Jobs.remove(j.id) { report("job", j.id, e.message, .None)? }
+            if !Jobs.remove(j.id) { tell_end(j.id, e.message) }
             return
         },
     }
@@ -78,12 +88,12 @@ priv fn run_job(j: Job) needs { sql.Db, native.Process, environment.Environment,
     if Jobs.started(j.id, process) {
         result = .Some(follow(j, process) catch {
             native.Failure { message, .. } => message,
-            _ => "Database error",
+            e => "Database error: $e",
         })
     }
     native.Process.kill(process)
     let was_stopped = Jobs.remove(j.id)
-    if result is .Some(text) && !was_stopped { report("job", j.id, text, .None)? }
+    if result is .Some(text) && !was_stopped { tell_end(j.id, text) }
 }
 
 /// Runs queued commands until `Jobs` closes, up to `workers` at once.
@@ -98,8 +108,8 @@ pub fn run_jobs(path: str, workers: u64) needs { native.Ffi, native.Process, env
     }
 }
 
-priv fn do_jobs(path: str) needs { native.Ffi, native.Process, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock } {
+priv fn do_jobs(path: str) needs { native.Ffi, native.Process, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock, std.tasks.Tasks } {
     try {
-        provide { native.Sqlite(path, false) } { while Jobs.next() is .Some(j) { run_job(j)? } }
-    } catch { _ => shared.Log.error("Background commands lost their database") }
+        provide { native.Sqlite(path, false) } { while Jobs.next() is .Some(j) { run_job(j) } }
+    } catch { e => shared.Log.error("Background commands cannot open the database: $e") }
 }

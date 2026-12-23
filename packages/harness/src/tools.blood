@@ -23,7 +23,7 @@ priv fn zoom_tool(p: std.json.Value) -> environment.Shown needs { sql.Db, shared
         return environment.Shown { text, images: if names.is_empty() { [] } else { messenger.load_images(names)? } }
     }
     let .Some(id) = given.as_str() else { fail shared.problem("Expected memory ID") }
-    let digits = id.strip_prefix("i") catch { _ => "" }
+    let digits = id.strip_prefix("i") ?? ""
     if !digits.is_empty() && digits.skip_bytes(0, { b => b >= '0' && b <= '9' }) == digits.len() { return shown(storage.events.inbox_batch(digits)?) }
     shown(task_transcript(id, at)?)
 }

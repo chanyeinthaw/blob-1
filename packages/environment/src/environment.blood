@@ -46,7 +46,7 @@ priv fn read_bytes(path: str) -> Vec<u8> needs { shared.Settings, std.sys.Fs } f
 priv fn image_type(path: str) -> Option<str> {
     let parts = path.split("/")
     let name = parts[parts.len() - 1]
-    let dot = name.rfind(".") catch { _ => return .None }
+    let dot = name.rfind(".") catch { std.NotFound { .. } => return .None }
     if dot == 0 { return .None }
     let kind = std.text.ascii_lower_str(name[dot + 1..].clone())
     match kind {

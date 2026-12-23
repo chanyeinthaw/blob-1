@@ -11,6 +11,6 @@ test "schedule: reminders and check-ins keep their rules" {
     provide { native.Ffi, std.sys.Host } {
         let diaries: Vec<simulation.Diary> = []
         for run in simulation.runs(1) { diaries.push(play_one(run)?) }
-        simulation.report("schedule", diaries)
+        assert simulation.report("schedule", diaries)
     }
 }

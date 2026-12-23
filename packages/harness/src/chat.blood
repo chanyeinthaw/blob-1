@@ -44,7 +44,7 @@ pub fn run_feed() needs { sql.Db, messenger.Inbox, shared.Changes, shared.Topics
         if is_due {
             last = drain(last) catch {
                 shared.Problem { message, .. } => { shared.Log.error("Events: $message"); last },
-                _ => { shared.Log.error("Events: database error"); last },
+                e => { shared.Log.error("Events: database error: $e"); last },
             }
         }
         if beat.elapsed_ms() >= 6000 {
@@ -52,10 +52,10 @@ pub fn run_feed() needs { sql.Db, messenger.Inbox, shared.Changes, shared.Topics
             beat = std.time.Timer.start()
         }
         if reminder.elapsed_ms() >= 900000 {
-            remind() catch { _ => shared.Log.error("Reminders: database error") }
+            remind() catch { e => shared.Log.error("Reminders: database error: $e") }
             reminder = std.time.Timer.start()
         }
-        std.tasks.sleep(std.time.millis(20)) catch { _ => return }
+        std.tasks.sleep(std.time.millis(20)) catch { std.tasks.Cancelled { .. } => return }
         let (next, topics) = shared.Topics.since(seen)
         seen = next
         is_due = topics.contains("events") || topics.contains("models")
@@ -73,7 +73,7 @@ priv fn chat_skill(name: str, offset: i64) -> str needs { sql.Db, shared.Setting
     "${std.text.join(lines.slice(from, to), "\n")}$rest"
 }
 
-priv fn chat_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn chat_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "task" => shown(task_actions(p)?),
         "job" => shown(job_actions(p)?),
@@ -86,13 +86,13 @@ priv fn chat_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> e
     }
 }
 
-priv fn run_chat_call(c: Context, call: llm.ToolCall, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn run_chat_call(c: Context, call: llm.ToolCall, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try {
         let p = check_call(c.tools, call)?
         chat_tool(c, call.name, p, origin)?
     } catch {
         shared.Problem { message, .. } => failure_text(message),
-        _ => failure_text("Database error"),
+        e => failure_text("Database error: $e"),
     }
 }
 
@@ -101,7 +101,7 @@ priv fn images_of(i: messenger.Input) -> Vec<str> { if i.meta is .Message { from
 /// How often something that must not be lost is tried, with a pause between.
 priv const TRIES: i64 = 4
 
-priv fn pause(attempt: i64) needs { std.tasks.Tasks } { if attempt > 0 { std.tasks.sleep(std.time.millis(attempt * 250)) catch { _ => () } } }
+priv fn pause(attempt: i64) needs { std.tasks.Tasks } { if attempt > 0 { std.tasks.sleep(std.time.millis(attempt * 250)) ?? () } }
 
 /// Stores an input. A database that is busy for a moment must not cost a message.
 priv fn remember(i: messenger.Input) -> memory.Appended needs { sql.Db, memory.Memory, shared.Log, std.sys.Clock, std.tasks.Tasks } fails { shared.Problem } {
@@ -117,8 +117,8 @@ priv fn remember(i: messenger.Input) -> memory.Appended needs { sql.Db, memory.M
 priv fn forget_event(id: i64) needs { sql.Db, shared.Log, std.tasks.Tasks } {
     for attempt in 0..TRIES {
         pause(attempt)
-        storage.events.consume(id) catch { _ => continue }
-        return
+        let done: Result<(), sql.Error> = try storage.events.consume(id)
+        if done.is_ok() { return }
     }
     shared.Log.error("Cannot remove event $id")
 }
@@ -129,7 +129,8 @@ priv fn is_known(i: messenger.Input) -> bool needs { sql.Db, std.tasks.Tasks } {
     let .Some(id) = from.message.clone() else { return false }
     for attempt in 0..TRIES {
         pause(attempt)
-        return storage.memory.has_message(from.messenger, id) catch { _ => continue }
+        let found: Result<bool, sql.Error> = try storage.memory.has_message(from.messenger, id)
+        if found is .Ok(is_there) { return is_there }
     }
     false
 }
@@ -164,7 +165,7 @@ priv fn take_pending(mut held: Held) -> Vec<messenger.Input> needs { messenger.I
 }
 
 /// Answers one input, and whatever else arrives meanwhile.
-priv fn take_turn(i: messenger.Input, origin: Origin, mut held: Held) needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, native.Http, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn take_turn(i: messenger.Input, origin: Origin, mut held: Held) needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     // The input is stored even when the agent cannot answer now.
     let view = memory.settle() catch { e => { let _ = admit(i)?; fail e } }
     let prompt: Vec<llm.Message> = [admit(i)?]
@@ -206,15 +207,15 @@ priv fn take_turn(i: messenger.Input, origin: Origin, mut held: Held) needs { sq
 }
 
 /// Shows typing in another messenger every eight seconds for up to ten minutes, until cancelled.
-priv fn keep_typing(path: str, to: i64) needs { native.Ffi, messenger.Peers, std.tasks.Tasks } {
+priv fn keep_typing(path: str, to: i64) needs { native.Ffi, messenger.Peers, shared.Log, std.tasks.Tasks } {
     try {
         provide { native.Sqlite(path, false) } {
             for _ in 0..76 {
                 messenger.show_typing(to)?
-                std.tasks.sleep(std.time.seconds(8)) catch { _ => return }
+                std.tasks.sleep(std.time.seconds(8)) catch { std.tasks.Cancelled { .. } => return }
             }
         }
-    } catch { _ => () }
+    } catch { e => shared.Log.warn("Cannot show typing: $e") }
 }
 
 /// Where an input came from.
@@ -226,8 +227,8 @@ priv fn origin_of(i: messenger.Input) -> Origin needs { sql.Db } fails { sql.Err
     Origin { is_web: true, thread }
 }
 
-priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, ChatState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
-    let origin = origin_of(i) catch { _ => Origin {} }
+priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, ChatState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let origin = origin_of(i) ?? Origin {}
     ChatState.set(TurnState { is_busy: true, thread: origin.thread })
     shared.Changes.publish("chat")
     let failure: Option<str> = .None
@@ -236,12 +237,15 @@ priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, n
         let typing: std.tasks.Task<(), std.tasks.NoError> = fork { if to != 0 { keep_typing(path, to) } }
         take_turn(i, origin, mut held) catch {
             shared.Problem { message, .. } => failure = .Some(message),
-            _ => failure = .Some("Database error"),
+            e => failure = .Some("Database error: $e"),
         }
         std.tasks.Task.cancel(move typing)
     }
     if failure is .Some(message) {
-        let _ = messenger.web_message(messenger.NewWebMessage { text: "Error: $message", thread_id: origin.thread }) catch { _ => { shared.Log.error("Cannot show an error: $message"); 0i64 } }
+        let _ = messenger.web_message(messenger.NewWebMessage { text: "Error: $message", thread_id: origin.thread }) catch {
+            shared.Problem { message: why, .. } => { shared.Log.error("Cannot show an error: $message ($why)"); 0i64 }
+            e => { shared.Log.error("Cannot show an error: $message ($e)"); 0i64 }
+        }
     }
     messenger.Turn.end()
     ChatState.set(TurnState {})
@@ -249,16 +253,13 @@ priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, n
 }
 
 /// Answers inputs one after another until `Inbox` closes. `path` is the database.
-pub fn run_chat(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, ChatState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+pub fn run_chat(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, ChatState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let held = Held { input: .None }
     loop {
         let next = if held.input is .Some(i) { Option.Some(i.clone()) } else { messenger.Inbox.take() }
         held.input = .None
         let .Some(input) = next else { return }
         if is_known(input) { continue }
-        process(path, input, mut held) catch {
-            shared.Problem { message, .. } => shared.Log.error("Chat: $message"),
-            _ => shared.Log.error("Chat: database error"),
-        }
+        process(path, input, mut held)
     }
 }

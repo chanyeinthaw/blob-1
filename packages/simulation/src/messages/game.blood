@@ -53,7 +53,7 @@ priv fn describe(a: Act) -> simulation.Move {
     }
 }
 
-priv fn go_online(mut ears: discord.Ears) needs { discord.State, discord.Work, shared.Changes } {
+priv fn go_online(mut ears: discord.Ears) needs { discord.State, discord.Work, shared.Changes, shared.Log } {
     ears.hear("READY", "{\"user\":{\"id\":\"$BOT\",\"username\":\"blob\"},\"session_id\":\"s\"}")
 }
 
@@ -72,7 +72,8 @@ priv fn answer(mut w: World, mut ears: discord.Ears, path: str, trouble: Trouble
         .Database => simulation.Faults.break_database(at),
         .None => (),
     }
-    let is_fed = try { w.drained = harness.drain(w.drained)?; true } catch { _ => false }
+    let outcome: Option<bool> = try { w.drained = harness.drain(w.drained)?; true }
+    let is_fed = outcome.is_some()
     if !is_fed { w.drained = harness.drain(w.drained) catch { _ => fail unexpected("Events cannot be read") } }
     harness.run_chat(path)
     let did_fail = simulation.Faults.settle() || trouble == .Model
@@ -84,7 +85,7 @@ priv fn answer(mut w: World, mut ears: discord.Ears, path: str, trouble: Trouble
     let errors = shown_errors() catch { _ => fail unexpected("Cannot read the web chat") }
     if !did_fail && errors.len() > w.errors.len() { fail unexpected(errors[errors.len() - 1]) }
     w.errors = errors
-    if did_fail { for i in 0..w.events.len() { w.events[i].is_excused = true } }
+    if did_fail { for e in mut w.events { e.is_excused = true } }
     // The bot also hears itself.
     let all = Town.all()
     for x in all.slice(w.echoed, all.len()) { if x.author == BOT { ears.hear("MESSAGE_CREATE", message_json(x)) } }
@@ -149,7 +150,7 @@ priv fn make(mut w: World, mut ears: discord.Ears, path: str, act: Act) -> str n
     }
 }
 
-pub fn play(run: simulation.Run, path: str) -> simulation.Diary needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, native.Variables, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, discord.State, discord.Work, discord.Watch, discord.Bursts, harness.Board, harness.Jobs, harness.Features, harness.ChatState, simulation.Faults, simulation.KeyBox, simulation.Time, Mailbox, Temper, Town, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+pub fn play(run: simulation.Run, path: str) -> simulation.Diary needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, native.Variables, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, discord.State, discord.Work, discord.Watch, discord.Bursts, harness.Board, harness.Jobs, harness.Features, harness.ChatState, simulation.Faults, simulation.Time, Mailbox, Temper, Town, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let diary = simulation.Diary { run }
     let r = std.rand.seeded(run.seed)
     let w = World {}
@@ -158,7 +159,7 @@ pub fn play(run: simulation.Run, path: str) -> simulation.Diary needs { sql.Db, 
         simulation.prepare_model()?
         try {
             storage.models.set_slot("utility", .Some("p"), .Some("m"), .None)?
-            storage.extensions.insert_builtin("discord", "Discord", "thread", "", 1)?
+            storage.extensions.insert_builtin("discord", "Discord", 1)?
             let _ = discord.set_owner(.Some(OWNER.clone()))?
             let _ = discord.set_allowlist([FRIEND.clone()])?
             memory.open()?

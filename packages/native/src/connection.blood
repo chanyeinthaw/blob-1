@@ -55,8 +55,9 @@ priv struct Peer {
 priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / MS }
 
 /// Runs connections until the task is cancelled.
-priv fn run_server(listener: i32, arrivals: std.sync.Channel<Arrival>, orders: std.sync.Mutex<Orders>) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.tasks.Tasks } {
+priv fn run_server(listener: i32, arrivals: std.sync.Channel<Arrival>, orders: std.sync.Mutex<Orders>) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.tasks.Tasks } fails { Failure } {
     let peers: Vec<Peer> = []
+    let failure: Option<str> = .None
     try {
         let poller = std.sys.Poll.open()?
         defer std.sys.Poll.close(mut poller)?
@@ -79,7 +80,7 @@ priv fn run_server(listener: i32, arrivals: std.sync.Channel<Arrival>, orders: s
             let now = now_ms()
             for e in events {
                 if e.token.raw == LISTENER { accept_peers(listener, mut peers, mut next_id, now); continue }
-                if e.token.raw == BELL { let _ = read_raw(bell.read) catch { _ => [] }; continue }
+                if e.token.raw == BELL { let _ = read_raw(bell.read) ?? []; continue }
                 if at_peer(peers, e.token.raw) is .Some(i) {
                     if e.writable { write_peer(mut peers[i]) }
                     if e.readable || e.hangup || e.error { read_peer(mut peers[i], arrivals, now) }
@@ -88,15 +89,19 @@ priv fn run_server(listener: i32, arrivals: std.sync.Channel<Arrival>, orders: s
             for order in take_orders(orders) { follow_order(mut peers, order, arrivals, now) }
             if now - checked >= 1000 {
                 checked = now
-                for i in 0..peers.len() { check_peer(mut peers[i], now) }
+                for p in mut peers { check_peer(mut p, now) }
             }
-            for i in 0..peers.len() { watch_peer(mut poller, mut peers[i]) }
-            for i in 0..peers.len() { if peers[i].is_gone { drop_peer(mut poller, mut peers[i], arrivals) } }
+            for p in mut peers { watch_peer(mut poller, mut p) }
+            for p in mut peers { if p.is_gone { drop_peer(mut poller, mut p, arrivals) } }
             peers.retain { p => !p.is_gone }
         }
-    } catch { _ => () }
-    for i in 0..peers.len() { close_peer(mut peers[i]) }
+    } catch {
+        std.sys.IoError { kind, .. } => failure = .Some("$kind"),
+        e => failure = .Some(e.message()),
+    }
+    for p in mut peers { close_peer(mut p) }
     close_raw(listener)
+    if failure is .Some(why) { fail process_failure(why) }
 }
 
 priv fn at_peer(peers: Vec<Peer>, id: u64) -> Option<u64> {
@@ -115,7 +120,7 @@ priv fn accept_peers(listener: i32, mut peers: Vec<Peer>, mut next_id: u64, now:
             .Ok(fd) => std.os.into_raw(move fd),
             .Err(e) => {
                 // Out of descriptors, for one. The connection stays in line, so this would repeat at once.
-                if e.kind != .WouldBlock { std.tasks.sleep(std.time.millis(50)) catch { _ => () } }
+                if e.kind != .WouldBlock { std.tasks.sleep(std.time.millis(50)) ?? () }
                 break
             },
         }
@@ -131,7 +136,7 @@ priv fn watch_peer(mut poller: std.sys.Poller, mut p: Peer) needs { std.sys.Poll
     let wants_read = p.phase == .Reading || p.phase == .Socket
     let wants_write = !p.output.is_empty() || p.file >= 0
     if !wants_read && !wants_write {
-        if p.is_watched { std.sys.Poll.deregister(mut poller, p.fd) catch { _ => () } }
+        if p.is_watched { std.sys.Poll.deregister(mut poller, p.fd) ?? () }
         p.is_watched = false
         return
     }
@@ -140,13 +145,13 @@ priv fn watch_peer(mut poller: std.sys.Poller, mut p: Peer) needs { std.sys.Poll
     let token = std.sys.Token { raw: p.id }
     try {
         if p.is_watched { std.sys.Poll.modify(mut poller, p.fd, token, interest)? } else { std.sys.Poll.register(mut poller, p.fd, token, interest)? }
-    } catch { _ => { p.is_gone = true; return } }
+    } catch { std.sys.IoError { .. } => { p.is_gone = true; return } }
     p.is_watched = true
     p.wants_write = wants_write
 }
 
 priv fn drop_peer(mut poller: std.sys.Poller, mut p: Peer, arrivals: std.sync.Channel<Arrival>) needs { std.os.Libc, std.sys.Fs, std.sys.Poll } {
-    if p.is_watched { std.sys.Poll.deregister(mut poller, p.fd) catch { _ => () } }
+    if p.is_watched { std.sys.Poll.deregister(mut poller, p.fd) ?? () }
     if p.phase == .Socket { let _ = arrivals.try_send(.Closed { id: p.id }) }
     close_peer(mut p)
 }
@@ -159,7 +164,7 @@ priv fn close_peer(mut p: Peer) needs { std.os.Libc, std.sys.Fs } {
 priv fn end_file(mut p: Peer) needs { std.os.Libc, std.sys.Fs } {
     close_raw(p.file)
     p.file = -1
-    if !p.cleanup.is_empty() { std.sys.Fs.remove_tree(p.cleanup) catch { _ => () } }
+    if !p.cleanup.is_empty() { std.sys.Fs.remove_tree(p.cleanup) ?? () }
     p.cleanup = ""
 }
 
@@ -240,21 +245,22 @@ priv fn read_request(mut p: Peer, arrivals: std.sync.Channel<Arrival>) needs { s
 /// The path and query of a target, which a proxy may send as a whole address.
 priv fn path_of(target: str) -> str {
     if target.starts_with("/") { return target.clone() }
-    let at = target.find("://") catch { _ => return "/" }
+    let at = target.find("://") catch { std.NotFound { .. } => return "/" }
     let rest = target[at + 3..].clone()
-    let slash = rest.find("/") catch { _ => return "/" }
+    let slash = rest.find("/") catch { std.NotFound { .. } => return "/" }
     rest[slash..].clone()
 }
 
 priv fn read_headers(raw: [u8]) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for line in std.text.from_utf8_lossy(raw).split("\n") {
-        let at = line.find(":") catch { _ => continue }
+        let at = line.find(":") catch { std.NotFound { .. } => continue }
         out.push((std.text.lower(line[0..at]), line[at + 1..].trim().clone()))
     }
     out
 }
 
+@derive(Copy)
 priv enum Chunks { More, Done { at: u64 }, Bad, TooLarge }
 
 /// Decodes what arrived of a chunked body: `size in hex CRLF data CRLF` until an empty chunk, then trailers.
@@ -309,7 +315,7 @@ priv fn follow_order(mut peers: Vec<Peer>, order: Order, arrivals: std.sync.Chan
     match order {
         .Answer { id, answer } => {
             let .Some(i) = at_peer(peers, id) else {
-                if answer.cleanup is .Some(folder) { std.sys.Fs.remove_tree(folder) catch { _ => () } }
+                if answer.cleanup is .Some(folder) { std.sys.Fs.remove_tree(folder) ?? () }
                 return
             }
             if peers[i].phase != .Asked { return }
@@ -371,11 +377,12 @@ priv fn begin_answer(mut p: Peer, a: Answer) needs { std.sys.Clock, std.sys.Fs }
 
 /// Opens a file to send, and answers its size too. The descriptor is -1 when there is none.
 priv fn open_file(path: str) -> (i32, u64) needs { std.sys.Fs } {
-    try {
+    let opened: Option<(i32, u64)> = try {
         let fd = std.sys.Fs.open(path, .Read)?
-        let size = std.sys.Fs.stat_fd(fd) catch { _ => { std.sys.Fs.close_quiet(move fd); return (-1, 0) } }
+        let size = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => { std.sys.Fs.close_quiet(move fd); return (-1, 0) } }
         (std.os.into_raw(move fd), size.len)
-    } catch { _ => (-1, 0) }
+    }
+    opened ?? (-1, 0)
 }
 
 priv fn begin_socket(mut p: Peer, arrivals: std.sync.Channel<Arrival>, now: u64) needs { std.sys.Clock, std.sys.Fs } {
@@ -425,7 +432,7 @@ priv fn read_messages(mut p: Peer, arrivals: std.sync.Channel<Arrival>) {
 priv fn write_peer(mut p: Peer) needs { std.os.Libc, std.sys.Fs } {
     while !p.is_gone {
         if p.output.is_empty() && p.file >= 0 && p.file_left > 0 {
-            let piece = read_raw(p.file) catch { _ => [] }
+            let piece = read_raw(p.file) ?? []
             let size = std.num.min(piece.len(), p.file_left)
             // A file that got shorter cannot fill the promised length.
             if size == 0 { p.is_gone = true; return }

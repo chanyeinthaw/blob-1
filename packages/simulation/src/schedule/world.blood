@@ -44,7 +44,7 @@ pub fn World.name(mut w: World, kind: str) -> str {
 /// The date and time shown on a wall in the zone, as if it were UTC.
 pub fn wall(zone: str, at: i64) -> i64 needs { std.sys.Fs } {
     if zone == "UTC" { return at }
-    let tz = shared.zone(zone) catch { _ => return at }
+    let tz = shared.zone(zone) catch { shared.Problem { .. } => return at }
     at + tz.offset_at(at).offset_secs.to_i64()
 }
 

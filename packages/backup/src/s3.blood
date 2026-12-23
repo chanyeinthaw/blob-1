@@ -49,8 +49,12 @@ priv fn target(b: Bucket, key: str) -> Target fails { shared.Problem } {
     Target { url: "${u.scheme}://$host$path", host, path }
 }
 
-priv fn authorization(b: Bucket, t: Target, method: str, query: str, hash: str, stamp: str) -> str {
-    let request = "$method\n${t.path}\n$query\nhost:${t.host}\nx-amz-content-sha256:$hash\nx-amz-date:$stamp\n\n$SIGNED\n$hash"
+/// What a signature covers. `hash` is the body's.
+priv struct Signed { priv method: str, priv query: str, priv hash: str, priv stamp: str }
+
+priv fn authorization(b: Bucket, t: Target, s: Signed) -> str {
+    let stamp = s.stamp.clone()
+    let request = "${s.method}\n${t.path}\n${s.query}\nhost:${t.host}\nx-amz-content-sha256:${s.hash}\nx-amz-date:$stamp\n\n$SIGNED\n${s.hash}"
     let scope = "${stamp[0..8]}/${b.r#region}/s3/aws4_request"
     let text = "AWS4-HMAC-SHA256\n$stamp\n$scope\n${std.enc.hex_str(shared.sha(std.bytes.of_str(request)))}"
     let key = shared.bytes("AWS4${b.secret}")
@@ -69,7 +73,7 @@ priv fn send(b: Bucket, method: str, key: str, file: Option<str>, query: str) ->
     let headers: Vec<(str, str)> = [
         ("x-amz-date", stamp.clone()),
         ("x-amz-content-sha256", hash.clone()),
-        ("authorization", authorization(b, t, method, query, hash, stamp)),
+        ("authorization", authorization(b, t, Signed { method: method.clone(), query: query.clone(), hash, stamp })),
     ]
     let url = if query.is_empty() { t.url.clone() } else { "${t.url}?$query" }
     let r = native.Http.send(native.HttpRequest { method: method.clone(), url, headers, body_file: file.clone(), timeout_ms: TIMEOUT_MS }) catch { e => fail shared.problem("Cannot reach the backup storage: ${e.message}") }
@@ -82,9 +86,9 @@ priv fn send(b: Bucket, method: str, key: str, file: Option<str>, query: str) ->
 
 /// What the first `<name>` in an XML text holds.
 priv fn element(text: str, name: str) -> Option<str> {
-    let at = text.find("<$name>") catch { _ => return .None }
+    let at = text.find("<$name>") catch { std.NotFound { .. } => return .None }
     let from = at + name.len() + 2
-    let to = text.find_from("</$name>", from) catch { _ => return .None }
+    let to = text.find_from("</$name>", from) catch { std.NotFound { .. } => return .None }
     .Some(xml.decode(shared.bytes(text[from..to])))
 }
 
@@ -94,7 +98,7 @@ priv fn read_page(text: str) -> Page {
     let objects: Vec<Object> = []
     for part in text.split("<Contents>").slice(1, text.split("<Contents>").len()) {
         let item = part.split("</Contents>")[0].clone()
-        let size = std.text.parse_i64(element(item, "Size") ?? "0") catch { _ => 0 }
+        let size = std.text.parse_i64(element(item, "Size") ?? "0") ?? 0
         objects.push(Object { key: element(item, "Key") ?? "", size, last_modified: element(item, "LastModified") })
     }
     Page { objects, next: element(text, "NextContinuationToken") ?? "" }
@@ -102,8 +106,8 @@ priv fn read_page(text: str) -> Page {
 
 /// Whether a name is one that `upload` gives: `blob-1-backup-20260102T030405Z-0a1b2c3d.tar.gz.enc`.
 priv fn is_backup(name: str) -> bool {
-    let rest = name.strip_prefix("blob-1-backup-") catch { _ => return false }
-    let stem = rest.strip_suffix(".tar.gz.enc") catch { _ => return false }
+    let rest = name.strip_prefix("blob-1-backup-") catch { std.NotFound { .. } => return false }
+    let stem = rest.strip_suffix(".tar.gz.enc") catch { std.NotFound { .. } => return false }
     if stem.len() != 16 && stem.len() != 25 { return false }
     let raw: [u8] = stem
     for i in 0..raw.len() {

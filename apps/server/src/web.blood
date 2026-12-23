@@ -25,7 +25,7 @@ layer Browsers.Live: Browsers {
 }
 
 /// Handles what arrives until the server stops. Each worker opens the database at `path` for itself.
-priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.ChatState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try {
         provide { native.Sqlite(path, false) } {
             loop {
@@ -40,13 +40,13 @@ priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets,
                 }
             }
         }
-    } catch { _ => shared.Log.error("The web server cannot open its database") }
+    } catch { e => shared.Log.error("The web server cannot open its database: $e") }
 }
 
 priv struct Place { priv path: str, priv query: str }
 
 priv fn place_of(url: str) -> Place {
-    let at = url.find("?") catch { _ => return Place { path: url.clone(), query: "" } }
+    let at = url.find("?") catch { std.NotFound { .. } => return Place { path: url.clone(), query: "" } }
     Place { path: url[0..at].clone(), query: url[at + 1..].clone() }
 }
 
@@ -82,14 +82,17 @@ priv fn redirect(to: str) -> native.Answer { native.Answer { status: 302, header
 /// The desktop app loads its pages from its own address.
 priv fn is_desktop(origin: str) -> bool { origin == "blob1://app" || origin == "blob1-dev://app" }
 
-priv fn answer_request(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn answer_request(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, shared.Log } {
     let origin = header(q, "origin")
     let out = if q.method == "OPTIONS" && is_desktop(origin) {
         empty(204)
     } else {
         route(q) catch {
             shared.Problem { message, status } => json_answer(status.to_i64(), "{\"error\":${std.json.encode(message)}}"),
-            _ => json_answer(500, "{\"error\":\"Database error\"}"),
+            e => {
+                shared.Log.error("Database error: $e")
+                json_answer(500, "{\"error\":\"Database error\"}")
+            },
         }
     }
     if is_desktop(origin) {
@@ -101,7 +104,7 @@ priv fn answer_request(q: native.WebRequest) -> native.Answer needs { sql.Db, na
     out
 }
 
-priv fn route(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn route(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     let at = place_of(q.url)
     let session = session_of(q)
     match "${q.method} ${at.path}" {
@@ -174,7 +177,7 @@ priv fn web_file(path: str, accepts: str) -> native.Answer {
     native.Answer { headers: [("content-type", kind), ("cache-control", caching), ("vary", "accept-encoding")], asset: .Some(name), accepts: accepts.clone() }
 }
 
-priv fn private_route(q: native.WebRequest, at: Place, session: str) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn private_route(q: native.WebRequest, at: Place, session: str) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     if secrets.state(session)? != .Authenticated { return empty(401) }
     let path = at.path
     if path == "/api/images" && q.method == "POST" {
@@ -242,7 +245,7 @@ priv fn attachment(id: str, query: str) -> native.Answer needs { shared.Settings
 }
 
 /// The public page behind a one-time link: a form that saves a secret, or a button that reveals one.
-priv fn secret_page(q: native.WebRequest, id: str, reveal: bool) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn secret_page(q: native.WebRequest, id: str, reveal: bool) -> native.Answer needs { sql.Db, native.Ffi, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
     if q.method == "GET" {
         let link = secrets.look_at_link(id, reveal)?
         let title = (if (link.label ?? "").is_empty() { link.name.clone() } else { link.label ?? "" }).replace("&", "&amp;").replace("<", "&lt;")
@@ -261,8 +264,8 @@ priv fn secret_page(q: native.WebRequest, id: str, reveal: bool) -> native.Answe
 priv fn reply_error(id: str, message: str) -> str { "{\"id\":${std.json.encode(id)},\"ok\":false,\"error\":${std.json.encode(message)}}" }
 
 /// Handles one message from a browser: a sign of life, or a call.
-priv fn handle_frame(socket: u64, message: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
-    let f = std.json.Value.parse(message) catch { _ => return }
+priv fn handle_frame(socket: u64, message: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.ChatState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let f = std.json.Value.parse(message) catch { std.json.Bad { .. } => return }
     let kind = shared.text_field(f, "type")
     if kind == "presence" {
         let state = shared.text_field(f, "state")
@@ -271,14 +274,22 @@ priv fn handle_frame(socket: u64, message: str) needs { sql.Db, native.Ffi, nati
     }
     let id = shared.text_field(f, "id")
     let .Some(session) = Browsers.session(socket) else { return }
-    let state = secrets.state(session) catch { _ => return native.Server.send(socket, reply_error(id, "Database error")) }
+    let state = secrets.state(session) catch {
+        e => {
+            shared.Log.error("Cannot check a session: $e")
+            return native.Server.send(socket, reply_error(id, "Database error"))
+        },
+    }
     if state != .Authenticated { return native.Server.close(socket, 1008) }
     if kind == "chat.send" || kind == "chat.markRead" { messenger.Presence.report("$socket", "active") }
     let given = if shared.has_field(f, "payload") { shared.field(f, "payload") } else { shared.field(f, "params") }
     let p = if given.is_null() { std.json.Value.parse("{}") ?? given } else { given }
     let reply = try { "{\"id\":${std.json.encode(id)},\"ok\":true,\"payload\":${run_call(kind, p)?}}" } catch {
-        shared.Problem { message, .. } => reply_error(id, message),
-        _ => reply_error(id, "Database error"),
+        shared.Problem { message: why, .. } => reply_error(id, why),
+        e => {
+            shared.Log.error("$kind: database error: $e")
+            reply_error(id, "Database error")
+        },
     }
     native.Server.send(socket, reply)
 }
@@ -287,7 +298,7 @@ priv fn handle_frame(socket: u64, message: str) needs { sql.Db, native.Ffi, nati
 priv fn broadcast() needs { native.Server, shared.Topics, Browsers, std.tasks.Tasks } {
     let (seen, _) = shared.Topics.since(0)
     loop {
-        std.tasks.sleep(std.time.millis(25)) catch { _ => return }
+        std.tasks.sleep(std.time.millis(25)) catch { std.tasks.Cancelled { .. } => return }
         let (next, topics) = shared.Topics.since(seen)
         seen = next
         let told: Set<str> = Set.new()

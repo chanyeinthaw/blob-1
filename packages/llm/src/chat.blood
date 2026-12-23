@@ -80,7 +80,7 @@ priv fn chat_assistant(parts: Vec<Part>) -> Option<ChatMessage> {
                 reasoning.push(more)
             },
             .Call { call } => {
-                let extra = match call.extra { .Some(json) => std.json.Value.parse(json) catch { _ => std.json.Value.Null }, .None => std.json.Value.Null }
+                let extra = match call.extra { .Some(json) => std.json.Value.parse(json) ?? std.json.Value.Null, .None => std.json.Value.Null }
                 calls.push(ChatCall {
                     id: call.id.clone(),
                     target: Named { name: call.name.clone(), arguments: compact(call.arguments) },
@@ -103,7 +103,7 @@ priv fn chat_assistant(parts: Vec<Part>) -> Option<ChatMessage> {
 
 /// JSON without the white space a model put in it.
 pub fn compact(json: str) -> str {
-    let v = std.json.Value.parse(json) catch { _ => return json.clone() }
+    let v = std.json.Value.parse(json) catch { std.json.Bad { .. } => return json.clone() }
     v.encode()
 }
 
@@ -140,9 +140,9 @@ priv struct ReplyCall { priv id: Option<str>, @std.Json(rename: "function") priv
 priv struct ReplyMessage { priv content: Option<str>, priv reasoning: Option<str>, priv reasoning_content: Option<str>, priv tool_calls: Option<Vec<ReplyCall>> }
 @derive(std.Json)
 priv struct ReplyChoice { priv message: Option<ReplyMessage> }
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct CachedTokens { priv cached_tokens: Option<i64> }
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct ChatUsage { priv prompt_tokens: i64, priv completion_tokens: i64, priv prompt_tokens_details: Option<CachedTokens> }
 @derive(std.Json)
 priv struct ChatReply { priv id: str, priv model: str, priv choices: Vec<ReplyChoice>, priv usage: Option<ChatUsage> }

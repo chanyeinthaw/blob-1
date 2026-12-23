@@ -4,8 +4,11 @@ namespace discord
 /// What a decision needs to know about one new message.
 priv struct Incoming { priv author_id: str, priv author: str, priv text: str, priv attachments: Vec<str> }
 
-priv fn with_instructions(state: str) -> str needs { sql.Db, native.Assets } {
-    let text = storage.settings.instructions() catch { _ => return state.clone() }
+priv fn with_instructions(state: str) -> str needs { sql.Db, native.Assets, shared.Log } {
+    let text = storage.settings.instructions() catch {
+        native.Failure { message, .. } => { shared.Log.warn("A decision goes without the instructions: $message"); return state.clone() }
+        e => { shared.Log.warn("A decision goes without the instructions: $e"); return state.clone() }
+    }
     let own = text.text.trim()
     if own.is_empty() { state.clone() } else { "Assistant instructions:\n$own\n\n$state" }
 }
@@ -20,8 +23,8 @@ priv fn choose(name: str, state: str, instructions: str, yes: (str, str), no: (s
             shared.Log.warn("$name failed: $message")
             return fallback
         },
-        _ => {
-            shared.Log.warn("$name failed: database error")
+        e => {
+            shared.Log.warn("$name failed: database error: $e")
             return fallback
         },
     }
@@ -55,8 +58,8 @@ priv fn should_respond(me: Me, where_to: str, owner: Option<str>, past: Vec<cont
         speakers.insert(m.author_id.clone(), "${m.author}${role_of(m.author_id, false, me, owner)}")
     }
     let everyone = [speakers.get_cloned(id) ?? "" for id in order]
-    let earlier = storage.conversation.recent(20) catch { _ => Vec.new<storage.conversation.Line>() }
-    let conversation = [ "[${m.where}] ${match m.author { .Some(a) => a.clone(), .None => target.clone() }}: ${short_name(m.text, me)}" for m in earlier]
+    let earlier = storage.conversation.recent(20) ?? Vec.new<storage.conversation.Line>()
+    let conversation = [ "[${m.where}] ${match m.author { .Some(a) => a[0..], .None => target[0..] }}: ${short_name(m.text, me)}" for m in earlier]
     let parts = [
         "Assistant name: $target",
         "Where: $where_to",
@@ -107,9 +110,9 @@ priv fn should_wake(state: str) -> bool needs { sql.Db, llm.Language, native.Ass
 }
 
 /// One answer from the utility model, or from the main one when `or_main` allows it. Empty when neither works.
-priv fn write_short(system: str, prompt: str, or_main: bool) -> str needs { sql.Db, llm.Language } {
-    let slots = llm.slots() catch { _ => return "" }
+priv fn write_short(system: str, prompt: str, or_main: bool) -> str needs { sql.Db, llm.Language, shared.Log } {
+    let slots = llm.slots() catch { e => { shared.Log.warn("Cannot choose a model: $e"); return "" } }
     if slots.utility.is_none() && !or_main { return "" }
-    let g = llm.Language.generate(llm.ask(if slots.utility.is_none() { "chat" } else { "utility" }, system, prompt, .None)) catch { _ => return "" }
+    let g = llm.Language.generate(llm.ask(if slots.utility.is_none() { "chat" } else { "utility" }, system, prompt, .None)) catch { e => { shared.Log.warn("A short text failed: ${e.message}"); return "" } }
     g.text()
 }

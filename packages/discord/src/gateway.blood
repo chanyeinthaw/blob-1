@@ -20,6 +20,7 @@ pub shareable service Pulse {
     fn beat() -> bool
 }
 
+@derive(Copy)
 priv struct Beats { priv seq: Option<i64>, priv is_answered: bool }
 
 pub layer Pulse.Live: Pulse {
@@ -37,7 +38,7 @@ pub layer Pulse.Live: Pulse {
     }
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct Hello { priv heartbeat_interval: i64 }
 @derive(std.Json)
 priv struct Ready { priv user: User, priv session_id: str, priv resume_gateway_url: Option<str> }
@@ -48,17 +49,17 @@ priv struct ThreadSync { priv guild_id: Option<str>, priv threads: Vec<Channel> 
 @derive(std.Json)
 priv struct ChannelRef { priv channel_id: str }
 
-priv fn say(link: u64, text: str) needs { native.Links } { native.Links.send(link, text) catch { _ => () } }
+priv fn say(link: u64, text: str) needs { native.Links } { native.Links.send(link, text) ?? () }
 
 priv fn beat_text(seq: Option<i64>) -> str { "{\"op\":1,\"d\":${match seq { .Some(n) => "$n", .None => "null" }}}" }
 
 /// Beats until cancelled. A missed answer means the connection is dead, so it is closed.
 priv fn keep_beating(link: u64, interval: i64, first: i64) needs { native.Links, Pulse, std.tasks.Tasks } {
-    std.tasks.sleep(std.time.millis(first)) catch { _ => return }
+    std.tasks.sleep(std.time.millis(first)) catch { std.tasks.Cancelled { .. } => return }
     loop {
         if !Pulse.beat() { return native.Links.close(link, 4000) }
         say(link, beat_text(Pulse.seq()))
-        std.tasks.sleep(std.time.millis(interval)) catch { _ => return }
+        std.tasks.sleep(std.time.millis(interval)) catch { std.tasks.Cancelled { .. } => return }
     }
 }
 
@@ -68,10 +69,14 @@ priv fn greeting(token: str, s: Session) -> str {
 }
 
 /// Handles one event. `data` is its JSON.
-priv fn dispatch(kind: str, data: str, mut s: Session) needs { State, Work, shared.Changes } {
+priv fn dispatch(kind: str, data: str, mut s: Session) needs { State, Work, shared.Changes, shared.Log } {
+    handle(kind, data, mut s) catch { e => shared.Log.error("Cannot read a $kind event from Discord: ${e.field ?? "its form"} is not what was expected") }
+}
+
+priv fn handle(kind: str, data: str, mut s: Session) needs { State, Work, shared.Changes } fails { std.json.Bad } {
     match kind {
         "READY" => {
-            let r = std.json.decode<Ready>(data) catch { _ => return }
+            let r = std.json.decode<Ready>(data)?
             let me = Me { id: r.user.id.clone(), name: display_name(r.user) }
             s.id = r.session_id.clone()
             s.resume_url = or_text(r.resume_gateway_url, "")
@@ -86,22 +91,22 @@ priv fn dispatch(kind: str, data: str, mut s: Session) needs { State, Work, shar
             shared.Changes.publish("discord")
         },
         "MESSAGE_CREATE" => {
-            let m = std.json.decode<Message>(data) catch { _ => return }
+            let m = std.json.decode<Message>(data)?
             if s.bot is .Some(me) && Work.claim(m, me) { Work.add(.Message { message: m, bot: me.clone() }) }
         },
         "GUILD_CREATE" => {
-            let g = std.json.decode<GuildCreate>(data) catch { _ => return }
+            let g = std.json.decode<GuildCreate>(data)?
             if g.name is .Some(name) { State.remember_guild(g.id, name) }
             for c in g.channels.clone() ?? [] { remember(c, .Some(g.id.clone())) }
             for c in g.threads.clone() ?? [] { remember(c, .Some(g.id.clone())) }
         },
-        "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => remember(std.json.decode<Channel>(data) catch { _ => return }, .None),
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => remember(std.json.decode<Channel>(data)?, .None),
         "THREAD_LIST_SYNC" => {
-            let t = std.json.decode<ThreadSync>(data) catch { _ => return }
+            let t = std.json.decode<ThreadSync>(data)?
             for c in t.threads { remember(c, t.guild_id) }
         },
         "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" => {
-            let r = std.json.decode<ChannelRef>(data) catch { _ => return }
+            let r = std.json.decode<ChannelRef>(data)?
             State.forget(r.channel_id)
         },
         _ => (),
@@ -109,13 +114,13 @@ priv fn dispatch(kind: str, data: str, mut s: Session) needs { State, Work, shar
 }
 
 /// Listens on one connection until it closes, and returns the close code.
-priv fn listen(link: u64, token: str, mut s: Session) -> i64 needs { native.Links, native.Variables, State, Work, Pulse, shared.Changes, std.sys.Random, std.tasks.Tasks } {
+priv fn listen(link: u64, token: str, mut s: Session) -> i64 needs { native.Links, State, Work, Pulse, shared.Changes, shared.Log, std.sys.Random, std.tasks.Tasks } {
     let code: i64 = 0
     scope {
         let scope_token = std.tasks.scope_token()
         let beats: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         loop {
-            let heard = native.Links.read(link) catch { _ => break }
+            let heard = native.Links.read(link) catch { native.Failure { .. } => break }
             let text = match heard {
                 .Text { text } => text.clone(),
                 .Closed { code: given } => {
@@ -123,7 +128,7 @@ priv fn listen(link: u64, token: str, mut s: Session) -> i64 needs { native.Link
                     break
                 },
             }
-            let f = std.json.Value.parse(text) catch { _ => continue }
+            let f = std.json.Value.parse(text) catch { std.json.Bad { .. } => continue }
             let data = shared.field(f, "d")
             if shared.field(f, "s").as_i64() is .Some(seq) {
                 s.seq = .Some(seq)
@@ -143,10 +148,13 @@ priv fn listen(link: u64, token: str, mut s: Session) -> i64 needs { native.Link
                     native.Links.close(link, 4000)
                 },
                 10 => {
-                    let hello = std.json.decode<Hello>(data.encode()) catch { _ => continue }
+                    let hello = std.json.decode<Hello>(data.encode()) catch { std.json.Bad { .. } => {
+                        shared.Log.error("Cannot read a HELLO event from Discord")
+                        continue
+                    } }
                     let interval = hello.heartbeat_interval
                     // The first beat comes at a random time, so that a restart of Discord does not meet every bot at once.
-                    let dice: Vec<u8> = shared.random(1) catch { _ => Vec.zeroed_u8(1) }
+                    let dice: Vec<u8> = shared.random(1) ?? Vec.zeroed_u8(1)
                     let first = std.num.max(250i64, interval * dice[0].to_i64() / 256)
                     Pulse.reset()
                     let beat: std.tasks.Task<(), std.tasks.NoError> = fork { keep_beating(link, interval, first) }
@@ -184,14 +192,14 @@ priv fn run_gateway(token: str) needs { native.Links, native.Variables, State, W
                 State.set_connection(.Failed { message: if code == 4004 { "Discord refused the token" } else { "Discord gateway closed ($code)" } })
                 shared.Changes.publish("discord")
                 shared.Log.error("Discord refused the bot with code $code")
-                loop { std.tasks.sleep(std.time.seconds(3600)) catch { _ => return } }
+                loop { std.tasks.sleep(std.time.seconds(3600)) catch { std.tasks.Cancelled { .. } => return } }
             }
             // A connection that worked earns quick retries again.
             if State.connection() is .Online { .. } { wait = 1000 }
         }
         State.set_connection(.Connecting)
         shared.Changes.publish("discord")
-        std.tasks.sleep(std.time.millis(wait)) catch { _ => return }
+        std.tasks.sleep(std.time.millis(wait)) catch { std.tasks.Cancelled { .. } => return }
         wait = std.num.min(30000i64, wait * 2)
     }
 }
@@ -202,4 +210,4 @@ pub struct Ears { priv session: Session }
 pub fn Ears.new() -> Ears { Ears { session: Session {} } }
 
 /// Handles one gateway event. `data` is its JSON.
-pub fn Ears.hear(mut e: Ears, kind: str, data: str) needs { State, Work, shared.Changes } { dispatch(kind, data, mut e.session) }
+pub fn Ears.hear(mut e: Ears, kind: str, data: str) needs { State, Work, shared.Changes, shared.Log } { dispatch(kind, data, mut e.session) }

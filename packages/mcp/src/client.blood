@@ -150,7 +150,7 @@ priv fn post(url: str, headers: Vec<(str, str)>, mut c: Connection, line: str, m
 
 /// The message of a JSON-RPC error, when a body is one.
 priv fn error_text(body: str) -> str {
-    let v = std.json.Value.parse(body) catch { _ => return "" }
+    let v = std.json.Value.parse(body) catch { std.json.Bad { .. } => return "" }
     if text_field(v, "jsonrpc") != "2.0" { return "" }
     text_field(field(v, "error"), "message")
 }
@@ -189,12 +189,12 @@ priv fn read_answer(s: native.HttpStream, id: i64, url: str, headers: Vec<(str, 
                 let lines = std.text.from_utf8_lossy(pending.view_of()[0..complete])
                 pending = pending.slice(complete, pending.len())
                 for raw in lines.lines() {
-                    let line = raw.strip_suffix("\r") catch { _ => raw.clone() }
+                    let line = raw.strip_suffix("\r") ?? raw.clone()
                     if line.is_empty() {
                         if !event.is_empty() && is_answer(event, id, url, headers, c)? { return event }
                         event = ""
                     } else if line.starts_with("data:") {
-                        let data = line.strip_prefix("data: ") catch { _ => line[5..].clone() }
+                        let data = line.strip_prefix("data: ") ?? line[5..].clone()
                         event = if event.is_empty() { data } else { "$event\n$data" }
                     }
                 }
@@ -265,7 +265,7 @@ priv fn hang_up(c: Connection) needs { native.Http, native.Rpc } {
     match c.transport {
         .Stdio { link } => native.Rpc.close(link),
         .Http { url, headers } => if !c.session.is_empty() && !c.is_expired {
-            let _ = native.Http.send(native.HttpRequest { method: "DELETE", url: url.clone(), headers: http_headers(headers, c), timeout_ms: 5000 }) catch { _ => return }
+            let _ = native.Http.send(native.HttpRequest { method: "DELETE", url: url.clone(), headers: http_headers(headers, c), timeout_ms: 5000 }) catch { native.Failure { .. } => return }
         },
     }
 }

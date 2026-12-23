@@ -59,7 +59,8 @@ priv fn text_of(mut w: World, size: u64) -> str {
 
 priv fn say(mut w: World, kind: str, text: str, statement: u64) -> str needs { sql.Db, memory.Memory, shared.Log, simulation.Faults, std.sys.Clock } fails { simulation.Broken } {
     if statement > 0 { simulation.Faults.break_database(statement) }
-    let did_work = try { let _ = memory.append(kind, text, .None)?; true } catch { _ => false }
+    let outcome: Option<bool> = try { let _ = memory.append(kind, text, .None)?; true }
+    let did_work = outcome.is_some()
     let did_fail = simulation.Faults.settle()
     if !did_work && !did_fail { fail unexpected("A message was refused") }
     if did_work { for page in memory.pages(text) { w.pages.push(Page { kind: kind.clone(), text: page.clone() }) } }
@@ -87,7 +88,7 @@ priv fn summarize_all() needs { sql.Db, llm.Language, memory.Memory, shared.Log,
     while simulation.Summaries.count() > 0 { summarize(0, .None, 0) }
 }
 
-priv fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, memory.Memory, shared.Log, simulation.Errors, simulation.Faults, simulation.Summaries, simulation.Tongue, std.sys.Clock, std.tasks.Tasks } fails { simulation.Broken } {
+priv fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, memory.Memory, shared.Log, simulation.Faults, simulation.Summaries, simulation.Tongue, std.sys.Clock, std.tasks.Tasks } fails { simulation.Broken } {
     match act {
         .Say { kind, size, statement } => {
             let text = text_of(mut w, size)
@@ -118,7 +119,7 @@ priv fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, memory
     }
 }
 
-pub fn play(run: simulation.Run) -> simulation.Diary needs { sql.Db, native.Assets, llm.Language, memory.Memory, shared.Log, simulation.Errors, simulation.Faults, simulation.Summaries, simulation.Time, simulation.Tongue, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+pub fn play(run: simulation.Run) -> simulation.Diary needs { sql.Db, native.Assets, llm.Language, memory.Memory, shared.Log, simulation.Faults, simulation.Summaries, simulation.Time, simulation.Tongue, std.sys.Clock, std.tasks.Tasks } {
     let diary = simulation.Diary { run }
     let r = std.rand.seeded(run.seed)
     let w = World {}

@@ -130,7 +130,7 @@ priv struct Link { priv channel: str, priv message: Option<str> }
 
 /// The channel and message in a Discord address.
 priv fn parse_link(raw: str) -> Option<Link> {
-    let u = std.url.parse(raw) catch { _ => return .None }
+    let u = std.url.parse(raw) catch { std.Malformed { .. } => return .None }
     if u.host != "discord.com" && u.host != "ptb.discord.com" && u.host != "canary.discord.com" { return .None }
     let parts = [p.clone() for p in u.path.split("/") if !p.is_empty()]
     if parts.len() < 3 || parts[0] != "channels" || !is_digits(parts[2]) { return .None }

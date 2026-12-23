@@ -12,7 +12,7 @@ priv struct LauncherState { priv active_version: str, priv binary: str, priv dat
 
 /// Matches `1.2.3` and `0.0.0-latest.20260102.0304`.
 priv fn is_release(v: str) -> bool {
-    let (core, channel) = match v.find("-") catch { _ => 0u64 } { 0 => (v.clone(), ""), at => (v[0..at].clone(), v[at + 1..].clone()) }
+    let (core, channel) = match v.find("-") ?? 0u64 { 0 => (v.clone(), ""), at => (v[0..at].clone(), v[at + 1..].clone()) }
     let parts = core.split(".")
     if parts.len() != 3 { return false }
     for p in parts { if !is_number(p) { return false } }
@@ -30,8 +30,8 @@ priv fn is_number(s: str) -> bool {
 /// A version as numbers in order of weight. A release without a channel is newer than one with.
 priv fn weights(v: str) -> Vec<i64> {
     let out: Vec<i64> = []
-    for p in v.replace("-latest", "").split(".") { out.push(std.text.parse_i64(p) catch { _ => 0 }) }
-    while out.len() < 5 { out.push(std.i64.MAX) }
+    for p in v.replace("-latest", "").split(".") { out.push(std.text.parse_i64(p) ?? 0) }
+    for _ in out.len()..5 { out.push(std.i64.MAX) }
     out
 }
 
@@ -45,7 +45,7 @@ priv fn is_older_version(a: str, b: str) -> bool {
 priv fn runtime_folder() -> str needs { native.Variables, std.sys.Fs } fails { shared.Problem } {
     let given = native.Variables.get("BLOB_1_HOME") ?? ""
     let root = if given.is_empty() { "${native.Variables.get("HOME") ?? ""}/.blob-1" } else { given }
-    let here = std.sys.Fs.resolve(".") catch { _ => "/" }
+    let here = std.sys.Fs.resolve(".") ?? "/"
     let dir = "${shared.resolve(here, root)}/runtime"
     make_private(dir)?
     make_private("$dir/versions")?
@@ -59,7 +59,12 @@ priv fn read_json<T: std.Json>(path: str) -> T needs { std.sys.Fs } fails { shar
     std.json.decode<T>(text) catch { _ => fail shared.problem("$path is invalid") }
 }
 
-priv fn delete(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) catch { _ => () } }
+priv fn delete(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? () }
+
+/// Removes a file that must not stay.
+priv fn clear(path: str) needs { std.sys.Fs } fails { shared.Problem } {
+    if there(path) { std.sys.Fs.remove(path) catch { _ => fail shared.problem("Cannot remove $path") } }
+}
 
 priv fn version_file(dir: str, v: str) -> str { "$dir/versions/$v/blob-1" }
 
@@ -75,10 +80,10 @@ priv fn save_state(dir: str, s: LauncherState) needs { std.sys.Fs } fails { shar
 
 /// Points the installed `blob-1` links at a version.
 priv fn point_links(dir: str, target: str) needs { std.sys.Fs } fails { shared.Problem } {
-    let list = std.sys.Fs.read_text("$dir/launchers") catch { _ => return }
+    let list = std.sys.Fs.read_text("$dir/launchers") catch { std.sys.IoError { .. } | std.Malformed { .. } => return }
     for link in list.split("\n") {
         if link.is_empty() { continue }
-        let _ = std.sys.Fs.read_link(link) catch { _ => continue }
+        let _ = std.sys.Fs.read_link(link) catch { std.sys.IoError { .. } => continue }
         let next = "$link.blob-update"
         delete(next)
         let bad = shared.problem("Cannot update $link")
@@ -88,22 +93,22 @@ priv fn point_links(dir: str, target: str) needs { std.sys.Fs } fails { shared.P
 }
 
 priv fn copy(from: str, to: str) needs { std.sys.Fs } fails { shared.Problem } {
-    delete(to)
+    clear(to)?
     let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {}) catch { _ => fail shared.problem("Cannot copy $from") }
 }
 
-/// Copies the database aside before an update, or puts it back.
+/// Copies the database aside before an update, or puts it back. Files of another copy would damage it, so none may stay.
 priv fn copy_database(dir: str, data: str, back: bool) needs { std.sys.Fs } fails { shared.Problem } {
     let guard = hold_lock("$data/agent.db.lock")?
     defer std.sys.Fs.close_quiet(move guard)
     let saved = "$dir/db-backup"
     if !back {
-        std.sys.Fs.remove_tree(saved) catch { _ => () }
+        if there(saved) { std.sys.Fs.remove_tree(saved) catch { _ => fail shared.problem("Cannot remove $saved") } }
         make_private(saved)?
     }
     for name in ["agent.db", "agent.db-wal", "agent.db-shm"] {
         let (from, to) = if back { ("$saved/$name", "$data/$name") } else { ("$data/$name", "$saved/$name") }
-        if there(from) { copy(from, to)? } else if back { delete(to) }
+        if there(from) { copy(from, to)? } else if back { clear(to)? }
     }
 }
 
@@ -127,13 +132,13 @@ priv fn end_trial(dir: str, s: LauncherState, works: bool) -> LauncherState need
     let result = if works { "ok" } else { "Startup failed. Rolled back to ${next.active_version}" }
     write_file("$dir/result-${t.id}", std.json.encode(result))?
     say(if works { "Activated ${next.active_version}" } else { result })
-    std.sys.Fs.remove_tree("$dir/db-backup") catch { _ => () }
+    std.sys.Fs.remove_tree("$dir/db-backup") ?? ()
     next
 }
 
 /// Whether this process was asked to end, waiting up to `ms` for it.
 priv fn is_asked(signals: std.sys.SignalWatcher, ms: u64) -> bool needs { std.sys.Signals } {
-    (std.sys.Signals.wait(signals, .Some(ms * 1000000)) catch { _ => .None }).is_some()
+    (std.sys.Signals.wait(signals, .Some(ms * 1000000)) ?? .None).is_some()
 }
 
 /// Why the server is no longer running.
@@ -171,9 +176,9 @@ priv fn run_launcher(l: Launch) needs { native.Process, native.Variables, std.sy
     // A trial that is still open means the launcher itself was interrupted.
     if s.trial.is_some() { s = end_trial(dir, s, false)? }
     save_state(dir, s)?
-    if there("$dir/staged.json") { std.sys.Fs.rename("$dir/staged.json", "$dir/update.json") catch { _ => () } }
+    if there("$dir/staged.json") { std.sys.Fs.rename("$dir/staged.json", "$dir/update.json") catch { e => std.sys.Stdio.eprintln("Cannot start the staged update: ${e.kind}") } }
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail shared.problem("Cannot wait for signals") }
-    defer std.sys.Signals.close(move signals) catch { _ => () }
+    defer std.sys.Signals.close(move signals) ?? ()
     loop {
         if there("$dir/update.json") { s = begin_trial(dir, s)? }
         let end = run_child(dir, s, l, signals) catch {

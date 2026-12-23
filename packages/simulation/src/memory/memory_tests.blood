@@ -1,7 +1,7 @@
 namespace simulation.memory
 
 /// One run in a world of its own.
-priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.sys.Fs, std.tasks.Tasks } fails { sql.Error } {
+priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.tasks.Tasks } fails { sql.Error } {
     provide { simulation.Time.Live, simulation.SimClock, simulation.Faults.Live, simulation.Errors.Live, simulation.KeptLog, simulation.Tongue.Live, simulation.SummaryModel, simulation.Summaries.Live, simulation.SimMemory, native.Assets.Embedded, native.Sqlite(":memory:", false) } {
         provide { simulation.FaultyDb } { play(run) }
     }
@@ -11,6 +11,6 @@ test "memory: every message is remembered once, within the limit" {
     provide { native.Ffi, std.sys.Host, std.tasks.PoolTasks } {
         let diaries: Vec<simulation.Diary> = []
         for run in simulation.runs(4) { diaries.push(play_one(run)?) }
-        simulation.report("memory", diaries)
+        assert simulation.report("memory", diaries)
     }
 }

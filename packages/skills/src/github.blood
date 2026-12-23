@@ -41,7 +41,7 @@ priv fn parse_address(url: str) -> (str, Vec<str>) fails { shared.Problem } {
     let parts = segments(u.path)
     let bad = shared.problem("Invalid GitHub repository")
     if (u.host != "github.com" && u.host != "www.github.com") || parts.len() < 2 { fail bad }
-    let name = parts[1].strip_suffix(".git") catch { _ => parts[1].clone() }
+    let name = parts[1].strip_suffix(".git") ?? parts[1].clone()
     let repo = "${parts[0]}/$name"
     if !is_repo(repo) { fail bad }
     if parts.len() > 2 && parts[2] != "tree" && parts[2] != "blob" { fail shared.problem("Use a repo URL or tree/blob URL") }
@@ -77,7 +77,7 @@ pub fn resolve_github(url: str, folder: str) -> Source needs { native.Http } fai
 
 /// Without a trailing `SKILL.md` or outer slashes.
 priv fn folder_of(path: str) -> str {
-    let p = if path == "SKILL.md" { "" } else { path.strip_suffix("/SKILL.md") catch { _ => path.clone() } }
+    let p = if path == "SKILL.md" { "" } else { path.strip_suffix("/SKILL.md") ?? path.clone() }
     std.text.join(segments_kept(p), "/")
 }
 
@@ -98,7 +98,7 @@ priv fn is_safe_path(path: str) -> bool {
 }
 
 priv fn without_root(path: str) -> str {
-    let at = path.find("/") catch { _ => return path.clone() }
+    let at = path.find("/") catch { std.NotFound { .. } => return path.clone() }
     path[at + 1..].clone()
 }
 

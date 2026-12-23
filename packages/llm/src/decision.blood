@@ -26,7 +26,7 @@ priv struct DecisionBody { priv model: str, priv state: str, priv questions: Que
 priv struct Picked { priv choice: str, priv probabilities: Map<str, f64> }
 @derive(std.Json)
 priv struct Answers { priv decision: Picked }
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct DecisionUsage { priv input_tokens: Option<i64>, priv output_tokens: Option<i64> }
 @derive(std.Json)
 priv struct DecisionAnswer { priv answers: Answers, priv usage: Option<DecisionUsage> }

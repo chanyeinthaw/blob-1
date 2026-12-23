@@ -10,9 +10,9 @@ pub fn destination(messenger: str, place: contracts.Place) -> i64 needs { sql.Db
 
 /// The number in a token such as `m12`.
 priv fn token_number(token: str, letter: str) -> Option<i64> {
-    let digits = token.strip_prefix(letter) catch { _ => return .None }
+    let digits = token.strip_prefix(letter) catch { std.NotFound { .. } => return .None }
     if digits.is_empty() || digits.skip_bytes(0, { b => b >= '0' && b <= '9' }) != digits.len() { return .None }
-    let n = std.text.parse_i64(digits) catch { _ => return .None }
+    let n = std.text.parse_i64(digits) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
     .Some(n)
 }
 

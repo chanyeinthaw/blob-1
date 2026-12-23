@@ -10,7 +10,7 @@ priv const UNKNOWN_CHANNEL: i64 = 10003
 @derive(std.Json)
 priv struct ErrorBody { priv code: Option<i64>, priv message: Option<str>, priv retry_after: Option<f64> }
 
-priv fn error_body(text: str) -> ErrorBody { std.json.decode<ErrorBody>(text) catch { _ => ErrorBody { code: .None, message: .None, retry_after: .None } } }
+priv fn error_body(text: str) -> ErrorBody { std.json.decode<ErrorBody>(text) ?? ErrorBody { code: .None, message: .None, retry_after: .None } }
 
 priv fn api_base() -> str needs { native.Variables } { or_text(native.Variables.get("BLOB_1_DISCORD_API"), "https://discord.com/api/v10") }
 
@@ -27,7 +27,7 @@ priv fn call(method: str, path: str, kind: str, body: Vec<u8>) -> str needs { St
         let text = r.text()
         if r.status == 429 && attempt < 3 {
             attempt += 1
-            let given = match error_body(text).retry_after { .Some(s) => s, .None => std.num.parse_f64(or_text(r.header("retry-after"), "1")) catch { _ => 1.0 } }
+            let given = match error_body(text).retry_after { .Some(s) => s, .None => std.num.parse_f64(or_text(r.header("retry-after"), "1")) ?? 1.0 }
             let wait = std.num.clamp(std.f64.ceil(given * 1000.0).to_i64(), 250i64, 10000i64)
             std.tasks.sleep(std.time.millis(wait)) catch { _ => fail Refusal { message: "Cancelled" } }
             continue
@@ -151,8 +151,9 @@ priv fn directory(force: bool) -> Directory needs { State, native.Http, native.V
     let places: Map<str, u64> = Map.new()
     for g in guilds {
         State.remember_guild(g.id, g.name)
-        let found = get<Vec<Channel>>("/guilds/${g.id}/channels") catch { _ => Vec.new<Channel>() }
-        let active = get<Threads>("/guilds/${g.id}/threads/active") catch { _ => Threads { threads: [] } }
+        // Discord may refuse one of these lists, and the rest is still useful.
+        let found = get<Vec<Channel>>("/guilds/${g.id}/channels") ?? Vec.new<Channel>()
+        let active = get<Threads>("/guilds/${g.id}/threads/active") ?? Threads { threads: [] }
         for c in active.threads { found.push(c.clone()) }
         for c in found {
             if !is_text(c.kind) { continue }
@@ -160,7 +161,7 @@ priv fn directory(force: bool) -> Directory needs { State, native.Http, native.V
             let in_thread = is_thread(c.kind)
             channels.push(Listed { kind: c.kind, id: c.id.clone(), name: match c.name { .Some(n) => n.clone(), .None => c.id.clone() }, server: g.name.clone(), guild: g.id.clone(), parent: if in_thread { c.parent_id.clone() } else { .None }, is_thread: in_thread })
         }
-        for m in get<Vec<Member>>("/guilds/${g.id}/members?limit=1000") catch { _ => Vec.new<Member>() } {
+        for m in get<Vec<Member>>("/guilds/${g.id}/members?limit=1000") ?? Vec.new<Member>() {
             let .Some(u) = m.user else { continue }
             let name = or_text(m.nick, display_name(u))
             State.remember_user(u.id, name, u.username)

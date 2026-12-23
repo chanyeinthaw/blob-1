@@ -59,7 +59,7 @@ priv fn wait_job(started: std.bytes.Bytes) -> std.bytes.Bytes needs { Ffi, std.s
     let r = std.bytes.Reader.new(started)
     let id = r.u64_le() ?? 0
     let fd = (r.u32_le() ?? 0).to_i32()
-    let _ = wait_ready(fd, -1, .None) catch { _ => false }
+    let _ = wait_ready(fd, -1, .None) ?? false
     take_reply(Ffi.job_take(id))?
 }
 

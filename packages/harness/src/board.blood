@@ -103,9 +103,9 @@ pub layer Board.Live: Board {
             out
         }
     }
-    fn remove(name: str) { tasks.with { all => if at_name(all, name) is .Some(i) { let _ = all.swap_remove(i) catch { _ => return } } } }
+    fn remove(name: str) { tasks.with { all => if at_name(all, name) is .Some(i) { let _ = all.swap_remove(i) catch { std.NotFound { .. } => return } } } }
     fn queue(name: str) { let _ = names.try_send(name.clone()) }
-    fn next() -> Option<str> { let name = names.recv() catch { _ => return .None }; .Some(name) }
+    fn next() -> Option<str> { let name = names.recv() catch { std.sync.ChannelClosed { .. } => return .None }; .Some(name) }
     fn close() { std.sync.Channel.close(names) }
 }
 
@@ -161,11 +161,11 @@ pub layer Jobs.Live: Jobs {
         jobs.with { all =>
             let .Some(i) = at_job(all, id) else { return true }
             let was_stopped = all[i].is_stopped
-            let _ = all.remove(i) catch { _ => return was_stopped }
+            let _ = all.remove(i) catch { std.NotFound { .. } => return was_stopped }
             was_stopped
         }
     }
-    fn next() -> Option<Job> { let job = waiting.recv() catch { _ => return .None }; .Some(job) }
+    fn next() -> Option<Job> { let job = waiting.recv() catch { std.sync.ChannelClosed { .. } => return .None }; .Some(job) }
     fn close() { std.sync.Channel.close(waiting) }
 }
 
@@ -184,7 +184,7 @@ pub layer ChatState.Live: ChatState {
     fn set(next: TurnState) { state.with { s => s = next } }
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct Status { pub working: bool, pub working_tasks: i64, pub typing_until: Option<i64>, pub typing_thread_id: Option<i64> }
 

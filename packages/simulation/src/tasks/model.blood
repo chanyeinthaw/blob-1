@@ -132,7 +132,7 @@ priv fn act(aside: Aside) needs { Script, harness.Board, std.tasks.Tasks } {
             for _ in 0..2000 {
                 let has_stopped = match harness.Board.get(Script.task()) { .Some(t) => t.is_stopped, .None => false }
                 if Script.asked() == .Nothing || has_stopped { return }
-                std.tasks.sleep(std.time.millis(1)) catch { _ => return }
+                std.tasks.sleep(std.time.millis(1)) catch { std.tasks.Cancelled { .. } => return }
             }
             Script.complain("The chat agent could not do it")
         },

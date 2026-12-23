@@ -86,8 +86,12 @@ priv fn is_quick(id: i64, text: str, images: u64, quote: Option<contracts.Quote>
             shared.Log.warn("Web chat routing failed: $message")
             return true
         },
-        _ => {
-            shared.Log.warn("Web chat routing failed")
+        std.tasks.Timeout { .. } => {
+            shared.Log.warn("Web chat routing took too long")
+            return true
+        },
+        e => {
+            shared.Log.warn("Web chat routing failed: $e")
             return true
         },
     }
@@ -113,7 +117,7 @@ pub fn receive_web(p: WebInput) needs { sql.Db, llm.Language, native.Http, nativ
 }
 
 /// Queues a stored message for the agent. `is_first` is for the first reply in a thread.
-priv fn offer_web(id: i64, p: WebInput, starter: Option<storage.messenger.RawMessage>, quoted: Option<storage.messenger.RawMessage>, is_first: bool) needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn offer_web(id: i64, p: WebInput, starter: Option<storage.messenger.RawMessage>, quoted: Option<storage.messenger.RawMessage>, is_first: bool) needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
     let images = p.images.clone() ?? []
     let quote: Option<contracts.Quote> = match quoted { .Some(q) => .Some(quote_of(q)), .None => Option<contracts.Quote>.None }
     let r#where = "web chat"

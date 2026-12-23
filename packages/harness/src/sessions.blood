@@ -107,6 +107,6 @@ priv fn run_task_call(c: Context, call: llm.ToolCall) -> environment.Shown needs
         task_tool(c, call.name, p)?
     } catch {
         shared.Problem { message, .. } => failure_text(message),
-        _ => failure_text("Database error"),
+        e => failure_text("Database error: $e"),
     }
 }

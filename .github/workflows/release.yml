@@ -107,6 +107,7 @@ jobs:
       - run: pnpm check
       - name: Test
         run: |
+          scripts/lint.sh
           scripts/blood.sh test --release packages/native
           scripts/blood.sh test --release packages/harness
           SIM_RUNS=300 scripts/sim.sh

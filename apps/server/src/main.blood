@@ -94,7 +94,7 @@ priv fn read_line() -> str needs { std.sys.Stdio } {
 
 /// Asks for a secret without showing what is typed.
 priv fn ask(prompt: str) -> str needs { std.sys.Stdio, std.sys.Tty } {
-    std.text.from_utf8_lossy(std.sys.Tty.prompt_no_echo("$prompt: ", 65536) catch { _ => return "" })
+    std.text.from_utf8_lossy(std.sys.Tty.prompt_no_echo("$prompt: ", 65536) catch { std.sys.IoError { .. } => return "" })
 }
 
 priv fn app_key() -> str needs { native.Variables, std.sys.Stdio, std.sys.Tty } fails { shared.Problem } {
@@ -105,10 +105,10 @@ priv fn app_key() -> str needs { native.Variables, std.sys.Stdio, std.sys.Tty } 
     key
 }
 
-priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) catch { _ => () } }
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) ?? () }
 
 priv fn is_web_url(url: str) -> bool {
-    let _ = std.url.parse(url) catch { _ => return false }
+    let _ = std.url.parse(url) catch { std.Malformed { .. } => return false }
     url.starts_with("http://") || url.starts_with("https://")
 }
 
@@ -131,10 +131,10 @@ priv fn run_server(w: Words, f: Folders) needs { native.Ffi, native.Variables, s
     }
 }
 
-priv fn run_backup(w: Words, f: Folders) needs { native.Ffi, native.Variables, std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+priv fn run_backup(w: Words, f: Folders) needs { native.Ffi, native.Variables, std.os.Libc, std.sys.Host, std.sys.ProcSys } fails { sql.Error, shared.Problem, native.Failure } {
     let path = "${f.data}/agent.db"
     if !(std.sys.Fs.exists(path) ?? false) { fail shared.problem("No database to back up") }
-    provide { native.Archives.Live, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, native.Process.Live, secrets.Keyring.Memory, shared.Settings.Fixed(f.data, f.workspace, f.skills, .None), native.Sqlite(path, false) } {
+    provide { native.Archives.Live, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, secrets.Keyring.Memory, shared.Settings.Fixed(f.data, f.workspace, f.skills, .None), native.Sqlite(path, false) } {
         storage.database.init()?
         secrets.unlock(app_key()?, .None, false)?
         if w.rest.len() < 2 { return say(backup.upload()?.key) }
@@ -143,18 +143,18 @@ priv fn run_backup(w: Words, f: Folders) needs { native.Ffi, native.Variables, s
     }
 }
 
-priv fn run_restore(w: Words, f: Folders) needs { native.Ffi, native.Variables, std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.Tasks } fails { shared.Problem } {
+priv fn run_restore(w: Words, f: Folders) needs { native.Ffi, native.Variables, std.os.Libc, std.sys.Host, std.sys.ProcSys } fails { shared.Problem } {
     if w.rest.len() < 2 { fail shared.problem("Name the backup file to restore") }
     let guard = hold_lock("${f.data}/agent.db.lock")?
     defer std.sys.Fs.close_quiet(move guard)
-    provide { native.Archives.Live, native.Process.Live } {
+    provide { native.Archives.Live } {
         let format = backup.restore(f.data, w.rest[1], app_key()?)?
         say(if format == 2 { "Restored agent.db and files" } else { "Restored agent.db" })
     }
 }
 
-priv fn run_rekey(w: Words, f: Folders) needs { native.Ffi, native.Variables, std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
-    provide { native.Process.Live, native.Crypto.Live, native.Assets.Embedded, secrets.Keyring.Memory } {
+priv fn run_rekey(w: Words, f: Folders) needs { native.Ffi, native.Variables, std.os.Libc, std.sys.Host, std.sys.ProcSys } fails { sql.Error, shared.Problem, native.Failure } {
+    provide { native.Crypto.Live, native.Assets.Embedded, secrets.Keyring.Memory } {
         let is_piped = w.options.contains("--stdin")
         let old = if is_piped { read_line() } else { app_key()? }
         let next = if is_piped { read_line() } else { ask("New encryption key") }
@@ -173,7 +173,7 @@ priv fn run(args: Vec<str>) needs { native.Ffi, std.os.Libc, std.sys.Host, std.s
     let w = read_words(args)?
     if w.options.contains("--version") || w.options.contains("-v") { return say("blob-1 v${shared.VERSION}") }
     if w.rest.is_empty() || w.options.contains("--help") || w.options.contains("-h") { return say(USAGE) }
-    provide { native.Variables.Live(std.sys.Process.self_path() catch { _ => "blob-1" }) } {
+    provide { native.Variables.Live(std.sys.Process.self_path() ?? "blob-1") } {
         let f = folders(w)?
         match w.rest[0] {
             "serve" => run_server(w, f)?,
@@ -200,7 +200,7 @@ pub fn main() -> u8 {
         run(args) catch {
             shared.Problem { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }
             native.Failure { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }
-            _ => { std.sys.Stdio.eprintln("Database error"); return 1 }
+            e => { std.sys.Stdio.eprintln("Database error: $e"); return 1 }
         }
         0
     }

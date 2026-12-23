@@ -14,7 +14,7 @@ priv fn report(source: str, name: str, payload: str, reply: Option<str>) needs {
 }
 
 /// Ends a run and tells the chat agent how, in one step, so that every run is told once.
-priv fn end_run(name: str, status: str, text: str, reply: Option<str>) needs { sql.Db, shared.Changes, Board, std.sys.Clock } fails { sql.Error } {
+priv fn end_run(name: str, status: str, text: str, reply: Option<str>) needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
             // What the task was told but never read, for when it goes on.
@@ -26,7 +26,7 @@ priv fn end_run(name: str, status: str, text: str, reply: Option<str>) needs { s
 }
 
 /// Tells the chat agent of tasks that a restart cut off. Call it once, before anything runs.
-pub fn report_lost() needs { sql.Db, shared.Changes, Board, std.sys.Clock } fails { sql.Error } {
+pub fn report_lost() needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
     for r in storage.sessions.runs()? { end_run(r.id, "failed", "The server restarted before this task ended. Tell it to go on, or start it again.", r.reply)? }
 }
 
@@ -156,19 +156,19 @@ priv fn supervise(path: str, name: str) needs { native.Ffi, native.Assets, nativ
         let work: std.tasks.Task<Outcome, std.tasks.NoError> = fork { attempt_task(path, name) }
         loop {
             let .Some(t) = Board.get(name) else { break }
-            for file in Board.expired(name, shared.now()) { std.sys.Fs.remove(file) catch { _ => () } }
+            for file in Board.expired(name, shared.now()) { std.sys.Fs.remove(file) ?? () }
             if t.is_stopped { token.cancel() }
             if t.is_stopped || t.is_done { break }
-            std.tasks.sleep(std.time.millis(20)) catch { _ => break }
+            std.tasks.sleep(std.time.millis(20)) catch { std.tasks.Cancelled { .. } => break }
         }
         outcome = std.tasks.Task.join_ok<Outcome>(move work)
     }
-    try { provide { native.Sqlite(path, false) } { conclude(name, outcome) } } catch { _ => shared.Log.error("Cannot report task $name") }
+    try { provide { native.Sqlite(path, false) } { conclude(name, outcome) } } catch { e => shared.Log.error("Cannot report task $name: $e") }
 }
 
 /// Takes a task off the board and tells the chat agent how it went. One that was stopped is told by `stop_task`.
-priv fn conclude(name: str, o: Outcome) needs { sql.Db, shared.Changes, shared.Log, Board, Features, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
-    for file in Board.expired(name, std.i64.MAX) { std.sys.Fs.remove(file) catch { _ => () } }
+priv fn conclude(name: str, o: Outcome) needs { sql.Db, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    for file in Board.expired(name, std.i64.MAX) { std.sys.Fs.remove(file) ?? () }
     let t = Board.get(name)
     if t is .Some(ended) && !ended.is_stopped { tell_outcome(ended, o) }
     Board.remove(name)
@@ -183,9 +183,9 @@ pub fn work(name: str) needs { sql.Db, native.Assets, native.Crypto, native.Http
 
 priv fn attempt_task(path: str, name: str) -> Outcome needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try { provide { native.Sqlite(path, false) } { attempt(name) } } catch {
-        _ => {
+        e => {
             Board.end(name)
-            Outcome { status: "failed", text: "Database error" }
+            Outcome { status: "failed", text: "Database error: $e" }
         },
     }
 }
@@ -194,18 +194,18 @@ priv fn attempt(name: str) -> Outcome needs { sql.Db, native.Assets, native.Cryp
     let choice = match Board.get(name) { .Some(t) => t.choice.clone(), .None => return Outcome { status: "failed", text: "Unknown task" } }
     let result = try { Outcome { status: "done", text: run_task(name, choice)? } } catch {
         shared.Problem { message, .. } => Outcome { status: "failed", text: message },
-        _ => Outcome { status: "failed", text: "Database error" },
+        e => Outcome { status: "failed", text: "Database error: $e" },
     }
     Board.end(name)
     result
 }
 
 /// Tries for a few seconds. If that is not enough, `report_lost` tells it after the next start.
-priv fn tell_outcome(t: Running, o: Outcome) needs { sql.Db, shared.Changes, shared.Log, Board, std.sys.Clock, std.tasks.Tasks } {
+priv fn tell_outcome(t: Running, o: Outcome) needs { sql.Db, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     for attempt in 0i64..5 {
-        if attempt > 0 { std.tasks.sleep(std.time.millis(attempt * 200)) catch { _ => () } }
-        let is_told = try { end_run(t.name, o.status, o.text, t.reply)?; true } catch { _ => false }
-        if is_told { return }
+        if attempt > 0 { std.tasks.sleep(std.time.millis(attempt * 200)) ?? () }
+        let told: Result<(), sql.Error> = try end_run(t.name, o.status, o.text, t.reply)
+        if told.is_ok() { return }
     }
     shared.Log.error("Cannot report task ${t.name}")
 }

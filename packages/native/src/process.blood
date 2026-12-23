@@ -37,6 +37,7 @@ pub shareable service Process {
     fn stop(id: u64, grace: i64)
 }
 
+@derive(Copy)
 priv struct Running {
     priv id: u64
     priv pid: i32
@@ -71,7 +72,7 @@ priv fn await_end(pid: i32, ms: i64) -> Option<Exit> needs { std.sys.ProcSys, st
     loop {
         if ended(pid) is .Some(end) { return .Some(end) }
         if ms >= 0 && waited >= ms { return .None }
-        std.tasks.sleep(std.time.millis(pause)) catch { _ => return .None }
+        std.tasks.sleep(std.time.millis(pause)) catch { std.tasks.Cancelled { .. } => return .None }
         waited += pause
         pause = std.num.min(pause * 2, 25i64)
     }
@@ -92,7 +93,7 @@ pub layer Process.Live: Process needs { std.os.Libc, std.sys.Clock, std.sys.Fs, 
         let found = running.with { all =>
             let .Some(i) = at_process(all, id) else { return Option<Running>.None }
             all[i].is_reading = true
-            Option.Some(all[i].clone())
+            Option.Some(all[i])
         }
         let .Some(p) = found else { fail process_failure("unknown process") }
         let out: Vec<u8> = []
@@ -100,8 +101,8 @@ pub layer Process.Live: Process needs { std.os.Libc, std.sys.Clock, std.sys.Fs, 
         while is_open {
             let ns = left(p.deadline, 100 * MS)
             if ns == 0 { break }
-            if wait_ready(p.output, -1, .Some(ns)) catch { _ => true } {
-                out = read_raw(p.output) catch { _ => [] }
+            if wait_ready(p.output, -1, .Some(ns)) ?? true {
+                out = read_raw(p.output) ?? []
                 is_open = !out.is_empty()
                 break
             }
@@ -114,14 +115,14 @@ pub layer Process.Live: Process needs { std.os.Libc, std.sys.Clock, std.sys.Fs, 
             all[i].is_reading = false
             if !is_open { all[i].output = -1 }
             if !all[i].is_dropped { return false }
-            let _ = all.swap_remove(i) catch { _ => return true }
+            let _ = all.swap_remove(i) catch { std.NotFound { .. } => return true }
             true
         }
         if p.output >= 0 && (is_dropped || !is_open) { close_raw(p.output) }
         out
     }
     fn wait(id: u64) -> Exit fails { Failure } {
-        let found = running.with { all => if at_process(all, id) is .Some(i) { Option.Some(all[i].clone()) } else { Option<Running>.None } }
+        let found = running.with { all => if at_process(all, id) is .Some(i) { Option.Some(all[i]) } else { Option<Running>.None } }
         let .Some(p) = found else { fail process_failure("unknown process") }
         let ms = if p.deadline == 0 { -1 } else { (left(p.deadline, std.i64.MAX.to_u64()) / MS).to_i64() }
         let .Some(end) = await_end(p.pid, ms) else { return Exit { code: OUT_OF_TIME, signal: 0 } }
@@ -139,7 +140,7 @@ pub layer Process.Live: Process needs { std.os.Libc, std.sys.Clock, std.sys.Fs, 
             reap(pid)
             // Nothing is left of most commands. A server that one started with `setsid … &` survives.
             if !signal_group(pid, 0) { return }
-            std.tasks.sleep(std.time.millis(DETACH)) catch { _ => () }
+            std.tasks.sleep(std.time.millis(DETACH)) ?? ()
             let _ = signal_group(pid, std.sys.SIGKILL)
             return
         }
@@ -165,7 +166,7 @@ priv fn forget(running: std.sync.Mutex<Vec<Running>>, id: u64) -> i32 needs { st
             all[i].is_dropped = true
             return all[i].pid
         }
-        let p = all.swap_remove(i) catch { _ => return 0 }
+        let p = all.swap_remove(i) catch { std.NotFound { .. } => return 0 }
         close_raw(p.output)
         p.pid
     }

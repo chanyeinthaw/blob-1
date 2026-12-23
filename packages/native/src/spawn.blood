@@ -27,10 +27,8 @@ priv fn close_raw(fd: i32) needs { std.os.Libc } { if fd >= 0 { std.sys.close_ra
 
 /// Makes reads and writes answer at once.
 priv fn set_nonblocking(fd: i32) needs { std.os.Libc } {
-    let _ = try {
-        let flags = std.os.Libc.fcntl(fd, std.os.F_GETFL, 0)?
-        std.os.Libc.fcntl(fd, std.os.F_SETFL, flags | std.os.O_NONBLOCK)?
-    } catch { _ => 0 }
+    let flags = std.os.Libc.fcntl(fd, std.os.F_GETFL, 0) catch { std.os.Errno { .. } => return }
+    let _ = std.os.Libc.fcntl(fd, std.os.F_SETFL, flags | std.os.O_NONBLOCK) ?? 0
 }
 
 /// A pipe that programs started later do not inherit.
@@ -67,14 +65,15 @@ priv fn locate(program: str, env: Vec<str>) -> str needs { std.sys.Fs } fails { 
         for folder in folders.split(":") {
             let path = "${if folder.is_empty() { "." } else { folder }}/$program"
             // `stat` answers for a link itself, and many programs are links.
-            let real = std.sys.Fs.resolve(path) catch { _ => continue }
-            let stat = std.sys.Fs.stat(real) catch { _ => continue }
+            let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => continue }
+            let stat = std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => continue }
             if stat.kind == .File && (stat.mode & 0o111) != 0 { return path }
         }
     }
     fail process_failure("No such file or directory (os error 2)")
 }
 
+@derive(Copy)
 priv struct Child { priv pid: i32, priv input: i32, priv output: i32 }
 
 /// Starts a program at the head of its own process group. With `input`, it gets a pipe to read from and its log
@@ -127,7 +126,7 @@ priv fn signal_group(pid: i32, signal: i32) -> bool needs { std.sys.ProcSys } { 
 
 /// How a process ended, or nothing while it runs. Its number stays taken until `reap`.
 priv fn ended(pid: i32) -> Option<Exit> needs { std.sys.ProcSys } {
-    match std.sys.peek_child_exit(pid) catch { _ => return .Some(Exit { code: -1, signal: 0 }) } {
+    match std.sys.peek_child_exit(pid) catch { std.sys.IoError { .. } => return .Some(Exit { code: -1, signal: 0 }) } {
         .Some(.Code { code }) => .Some(Exit { code: code.to_i64(), signal: 0 }),
         .Some(.Signal { number }) => .Some(Exit { code: -1, signal: number.to_i64() }),
         .Some(_) => .Some(Exit { code: -1, signal: 0 }),
@@ -138,7 +137,7 @@ priv fn ended(pid: i32) -> Option<Exit> needs { std.sys.ProcSys } {
 /// Frees the number of a process that ended or was killed.
 priv fn reap(pid: i32) needs { std.sys.ProcSys } {
     let status = std.sys.SpawnStatus { value: 0 }
-    let _ = std.sys.ProcSys.wait(pid, mut status, 0) catch { _ => 0 }
+    let _ = std.sys.ProcSys.wait(pid, mut status, 0) ?? 0
 }
 
 /// Reads what a ready descriptor holds. Empty at the end.

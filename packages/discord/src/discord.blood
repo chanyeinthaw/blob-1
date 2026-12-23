@@ -36,9 +36,9 @@ priv fn save(c: Config) -> Config needs { sql.Db, State, std.sys.Clock } fails {
     c.clone()
 }
 
-priv fn load() needs { sql.Db, State } fails { sql.Error } {
+priv fn load() needs { sql.Db, State } fails { sql.Error, shared.Problem } {
     let .Some(text) = storage.extensions.get(ME, CONFIG)? else { return }
-    let c = std.json.decode<Config>(text) catch { _ => return }
+    let c = std.json.decode<Config>(text) catch { _ => fail shared.problem("they are damaged") }
     let owner = or_text(c.owner_user_id, "").trim()
     let home = or_text(c.home, "").trim()
     State.set_config(Config {
@@ -144,7 +144,7 @@ pub fn status(refresh: bool) -> Status needs { sql.Db, State, native.Http, nativ
             out.connection = "online"
             out.bot_id = .Some(bot.clone())
             out.bot_name = .Some(name.clone())
-            let d = directory(refresh) catch { _ => return out }
+            let d = directory(refresh) catch { Refusal { .. } => return out }
             out.guilds = d.guilds.clone()
             out.channels = [HomeChoice { id: x.id.clone(), name: x.name.clone(), guild_id: x.guild.clone() } for x in d.channels if x.kind == 0 || x.kind == 5]
             out.people = d.people.clone()
@@ -238,7 +238,7 @@ priv fn with_quote(m: Message) -> Message needs { State, native.Http, native.Var
 
 priv fn channel_of(id: str, guild: str) -> Option<Known> needs { State, native.Http, native.Variables, std.tasks.Tasks } {
     if State.channel(id) is .Some(c) { return .Some(c.clone()) }
-    remember(get<Channel>("/channels/$id") catch { _ => return .None }, .Some(guild.clone()))
+    remember(get<Channel>("/channels/$id") catch { Refusal { .. } => return .None }, .Some(guild.clone()))
     State.channel(id)
 }
 
@@ -283,7 +283,7 @@ priv fn deliver(a: Arrival, addressed: bool, in_line: bool) needs { sql.Db, Stat
     }
     let _ = messenger.receive(ME, inbound) catch {
         shared.Problem { message, .. } => return shared.Log.warn("Discord message dropped: $message"),
-        _ => return shared.Log.warn("Discord message dropped: database error"),
+        e => return shared.Log.warn("Discord message dropped: database error: $e"),
     }
 }
 
@@ -333,7 +333,7 @@ priv fn on_message(raw: Message, bot: Me) needs { sql.Db, State, Watch, Bursts, 
         decide_burst(b)
         Bursts.done(m.channel_id)
     }
-    while Bursts.is_running(m.channel_id) { std.tasks.sleep(std.time.millis(50)) catch { _ => return } }
+    while Bursts.is_running(m.channel_id) { std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => return } }
     deliver(a, true, belongs_inline(a, text))
 }
 
@@ -360,7 +360,7 @@ priv fn do_item(item: Item) needs { sql.Db, native.Assets, native.Http, native.V
 }
 
 priv fn do_work(path: str) needs { native.Ffi, native.Assets, native.Http, native.Variables, native.Crypto, State, Work, Watch, Bursts, messenger.Inbox, llm.Language, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    try { provide { native.Sqlite(path, false) } { while Work.next() is .Some(item) { do_item(item) } } } catch { _ => shared.Log.error("Discord cannot open the database") }
+    try { provide { native.Sqlite(path, false) } { while Work.next() is .Some(item) { do_item(item) } } } catch { e => shared.Log.error("Discord cannot open the database: $e") }
 }
 
 /// Does everything that waits or is due now, and returns when nothing is left.
@@ -388,45 +388,68 @@ priv fn do_bursts(path: str) needs { native.Ffi, native.Assets, native.Http, nat
                     Bursts.done(b.channel)
                     continue
                 }
-                std.tasks.sleep(std.time.millis(100)) catch { _ => return }
+                std.tasks.sleep(std.time.millis(100)) catch { std.tasks.Cancelled { .. } => return }
             }
         }
-    } catch { _ => shared.Log.error("Discord cannot open the database") }
+    } catch { e => shared.Log.error("Discord cannot open the database: $e") }
 }
 
 /// Hands over inbox batches every five seconds, until cancelled.
 priv fn do_inbox() needs { Watch, Work, std.sys.Clock, std.tasks.Tasks } {
     loop {
         for b in Watch.take_due(now_ms()) { Work.add(.Batch { batch: b.clone() }) }
-        std.tasks.sleep(std.time.seconds(5)) catch { _ => return }
+        std.tasks.sleep(std.time.seconds(5)) catch { std.tasks.Cancelled { .. } => return }
     }
 }
 
-priv fn saved_token(path: str) -> str needs { native.Ffi, native.Crypto, secrets.Keyring } {
-    try { provide { native.Sqlite(path, false) } { secrets.open(storage.secrets.bot_token(ME)? ?? "")? } } catch { _ => "" }
+/// The saved token, empty when there is none that can be used. Nothing when the database does not answer.
+priv fn saved_token(path: str) -> Option<str> needs { native.Ffi, native.Crypto, secrets.Keyring, shared.Log } {
+    try { provide { native.Sqlite(path, false) } { .Some(secrets.open(storage.secrets.bot_token(ME)? ?? "")?) } } catch {
+        shared.Problem { message, .. } => {
+            shared.Log.error("Cannot open the Discord token: $message")
+            .Some("")
+        },
+        e => {
+            shared.Log.warn("Cannot read the Discord token: $e")
+            .None
+        },
+    }
 }
 
 /// Keeps the bot connected with whatever token is saved, until cancelled.
 priv fn supervise(path: str) needs { native.Ffi, native.Crypto, native.Links, native.Variables, State, Work, Pulse, secrets.Keyring, shared.Topics, shared.Changes, shared.Log, std.sys.Random, std.tasks.Tasks } {
     let (seen, _) = shared.Topics.since(0)
+    let token = ""
+    let is_read = false
     loop {
-        let token = saved_token(path)
+        if !is_read && saved_token(path) is .Some(saved) {
+            token = saved
+            is_read = true
+        }
         State.set_token(if token.is_empty() { .None } else { .Some(token.clone()) })
         if token.is_empty() {
             State.set_connection(.Off)
             shared.Changes.publish("discord")
         }
         let is_over = false
+        let current = token.clone()
         scope {
-            let line: std.tasks.Task<(), std.tasks.NoError> = fork { if !token.is_empty() { run_gateway(token) } }
+            let line: std.tasks.Task<(), std.tasks.NoError> = fork { if !current.is_empty() { run_gateway(current) } }
             loop {
-                std.tasks.sleep(std.time.millis(250)) catch { _ => {
+                std.tasks.sleep(std.time.millis(250)) catch { std.tasks.Cancelled { .. } => {
                     is_over = true
                     break
                 } }
                 let (next, topics) = shared.Topics.since(seen)
                 seen = next
-                if topics.contains("discord") && saved_token(path) != token { break }
+                // While the database does not answer, the bot stays as it is and this asks again.
+                if is_read && !topics.contains("discord") { continue }
+                let saved = saved_token(path)
+                is_read = saved.is_some()
+                if saved is .Some(next_token) && next_token != token {
+                    token = next_token
+                    break
+                }
             }
             std.tasks.Task.cancel(move line)
         }
@@ -439,7 +462,10 @@ pub fn run(path: str) needs { native.Ffi, native.Assets, native.Http, native.Lin
     try { provide { native.Sqlite(path, false) } {
         move_token()?
         load()?
-    } } catch { _ => shared.Log.error("Cannot read the Discord settings") }
+    } } catch {
+        shared.Problem { message, .. } => shared.Log.error("Cannot read the Discord settings: $message"),
+        e => shared.Log.error("Cannot read the Discord settings: $e"),
+    }
     scope {
         let token = std.tasks.scope_token()
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()

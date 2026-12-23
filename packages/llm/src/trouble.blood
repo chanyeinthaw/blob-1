@@ -32,7 +32,7 @@ priv fn rate_limited(wait: Option<i64>) -> Trouble {
 }
 
 priv fn bad_reply(body: str) -> Trouble {
-    let _ = std.json.Value.parse(body) catch { _ => return other("Invalid output: Failed to decode response") }
+    let _ = std.json.Value.parse(body) catch { std.json.Bad { .. } => return other("Invalid output: Failed to decode response") }
     other("Invalid response: The provider's reply is missing a field")
 }
 
@@ -73,7 +73,7 @@ priv fn read_response_error(body: str) -> Reported {
         let code = match b.error.code { .Some(v) => if v.is_null() { "" } else { v.as_str() ?? { return SILENT } }, .None => "" }
         return Reported { message: .Some(b.error.message.clone()), code, kind: b.error.kind.clone() ?? "" }
     }
-    let plain = std.json.decode<PlainErrorBody>(body) catch { _ => return SILENT }
+    let plain = std.json.decode<PlainErrorBody>(body) catch { std.json.Bad { .. } => return SILENT }
     Reported { message: .Some(plain.error.clone()), code: plain.code.clone() ?? "", kind: "" }
 }
 
@@ -91,7 +91,7 @@ priv fn status_trouble(url: str, r: native.HttpResponse, is_responses: bool) -> 
         402 => if is_responses { out_of_quota() } else { unknown(e) },
         429 => {
             if is_broke { return out_of_quota() }
-            let wait = std.text.parse_i64((r.header("retry-after") ?? "").trim()) catch { _ => return rate_limited(.None) }
+            let wait = std.text.parse_i64((r.header("retry-after") ?? "").trim()) catch { std.Malformed { .. } | std.Overflow { .. } => return rate_limited(.None) }
             rate_limited(.Some(wait))
         },
         _ => if r.status >= 500 { other("Internal provider error: ${e.message ?? "Server error"}") } else { unknown(e) },

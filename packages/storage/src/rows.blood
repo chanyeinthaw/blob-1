@@ -4,5 +4,5 @@ namespace storage
 @derive(sql.Row)
 pub struct Name { pub id: str }
 
-@derive(sql.Row)
+@derive(sql.Row, Copy)
 pub struct Id { pub id: i64 }

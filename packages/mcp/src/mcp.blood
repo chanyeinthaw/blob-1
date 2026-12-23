@@ -116,18 +116,19 @@ pub fn run(path: str, workers: u64) needs { native.Ffi, native.Http, native.Rpc,
 priv fn tend() needs { native.Rpc, std.tasks.Tasks } {
     loop {
         native.Rpc.tend()
-        std.tasks.sleep(std.time.millis(200)) catch { _ => return }
+        std.tasks.sleep(std.time.millis(200)) catch { std.tasks.Cancelled { .. } => return }
     }
 }
 
 priv fn work(path: str) needs { native.Ffi, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, Links, std.sys.Clock, std.sys.Random } {
     try {
         provide { native.Sqlite(path, false) } { while Links.next_job() is .Some(job) { attempt(job) } }
-    } catch { _ => shared.Log.error("MCP cannot open its database") }
+    } catch { e => shared.Log.error("MCP cannot open its database: $e") }
 }
 
 priv fn attempt(job: Job) needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } {
-    for s in storage.mcp.list() ?? [] {
+    let servers = storage.mcp.list() catch { e => return Links.failed(job.id, job.generation, "Database error: $e") }
+    for s in servers {
         if s.id != job.id { continue }
         let result: Result<Connection, shared.Problem> = try connect(s, job.is_rejected)
         match result {
@@ -184,7 +185,7 @@ pub fn list() -> Vec<ServerStatus> needs { sql.Db, Links } fails { sql.Error, sh
 
 priv fn is_web_url(url: str) -> bool {
     if !url.starts_with("http://") && !url.starts_with("https://") { return false }
-    let u = std.url.parse(url) catch { _ => return false }
+    let u = std.url.parse(url) catch { std.Malformed { .. } => return false }
     !u.host.is_empty()
 }
 
@@ -259,7 +260,7 @@ priv fn not_renewed(id: str, s: Status, is_rejected: bool) -> shared.Problem {
 }
 
 priv fn wait_until_renewed(id: str) needs { Links, std.tasks.Tasks } {
-    while Links.is_renewing(id) { std.tasks.sleep(std.time.millis(20)) catch { _ => return } }
+    while Links.is_renewing(id) { std.tasks.sleep(std.time.millis(20)) catch { std.tasks.Cancelled { .. } => return } }
 }
 
 /// Replaces connection `old`, which the server refused or forgot. A refused one gets a new token.
@@ -271,7 +272,7 @@ priv fn renew(id: str, old: i64, is_rejected: bool) -> Connection needs { sql.Db
         if Links.status(id).connection is .Some(c) && c.generation != old { return c.clone() }
         reconnect_as(.Some(id.clone()), is_rejected)?
         let timer = std.time.Timer.start()
-        while Links.status(id).is_connecting && timer.elapsed_ms() < 30000 { std.tasks.sleep(std.time.millis(20)) catch { _ => break } }
+        while Links.status(id).is_connecting && timer.elapsed_ms() < 30000 { std.tasks.sleep(std.time.millis(20)) catch { std.tasks.Cancelled { .. } => break } }
     } else {
         wait_until_renewed(id)
     }

@@ -25,10 +25,10 @@ priv fn times(texts: Vec<str>, wanted: str) -> u64 {
 pub fn check(w: World) needs { sql.Db, Town } fails { simulation.Broken } {
     check_all(w) catch {
         e => {
-            let count = storage.memory.count() catch { _ => 0 }
+            let count = storage.memory.count() ?? 0
             let lines: Vec<str> = []
             for i in std.num.max(0i64, count - 12)..count {
-                let found = storage.memory.message(i) catch { _ => continue }
+                let found = storage.memory.message(i) ?? .None
                 if found is .Some(m) { lines.push("  $i ${m.kind}: ${m.text}") }
             }
             fail simulation.broken(e.rule, "${e.detail}\nMemory:\n${std.text.join(lines, "\n")}")

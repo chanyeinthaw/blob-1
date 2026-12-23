@@ -56,7 +56,7 @@ priv fn read_meta(content: Vec<u8>) -> Option<Meta> {
     let text = shared.text(content).replace("\r\n", "\n")
     if !text.starts_with("---\n") { return .None }
     // The closing line may directly follow the opening one.
-    let end = "$text\n".find_from("\n---\n", 4) catch { _ => return .None }
+    let end = "$text\n".find_from("\n---\n", 4) catch { std.NotFound { .. } => return .None }
     let name = ""
     let description = ""
     let has_name = false
@@ -121,7 +121,7 @@ priv fn install(name: str, files: Vec<storage.skills.Asset>) needs { shared.Sett
     let staging = "$home/.${std.enc.hex_str(shared.random(8)?)}"
     place(files, staging, "$home/$name") catch {
         e => {
-            remove_folder(staging) catch { _ => () }
+            remove_folder(staging) ?? ()
             fail failed("Cannot install $name", e)
         },
     }

@@ -143,7 +143,7 @@ priv struct Output {
     priv arguments: Option<str>
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct ResponseUsage { priv input_tokens: i64, priv output_tokens: i64, priv input_tokens_details: Option<CachedTokens> }
 
 @derive(std.Json)

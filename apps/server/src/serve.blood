@@ -10,7 +10,7 @@ priv const JOB_WORKERS: u64 = 24
 @derive(Copy, Eq)
 priv enum Part { Memory, Mcp, Chores, Tasks, Jobs, Schedule, Feed, Chat, Backups, Discord }
 
-priv fn run_part(part: Part, path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn run_part(part: Part, path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     match part {
         .Discord => return discord.run(path),
         .Memory => return memory.run(path, memory.WORKERS),
@@ -30,12 +30,12 @@ priv fn run_part(part: Part, path: str) needs { native.Ffi, native.Archives, nat
                 _ => (),
             }
         }
-    } catch { _ => shared.Log.error("Cannot open the database") }
+    } catch { e => shared.Log.error("Cannot open the database: $e") }
 }
 
 /// Waits for the vault to open, then runs the agent until cancelled.
-priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
-    while secrets.Keyring.get().is_none() { std.tasks.sleep(std.time.millis(100)) catch { _ => return } }
+priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    while secrets.Keyring.get().is_none() { std.tasks.sleep(std.time.millis(100)) catch { std.tasks.Cancelled { .. } => return } }
     try {
         provide { native.Sqlite(path, false) } {
             prepare_features()?
@@ -47,7 +47,7 @@ priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets,
         }
     } catch {
         shared.Problem { message, .. } => return shared.Log.error("Cannot start the agent: $message"),
-        _ => return shared.Log.error("Cannot start the agent: database error"),
+        e => return shared.Log.error("Cannot start the agent: database error: $e"),
     }
     scope {
         let token = std.tasks.scope_token()
@@ -73,7 +73,7 @@ priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets,
         parts.push_linear(move backups_part)
         let discord_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Discord, path) }
         parts.push_linear(move discord_part)
-        loop { std.tasks.sleep(std.time.seconds(3600)) catch { _ => break } }
+        loop { std.tasks.sleep(std.time.seconds(3600)) catch { std.tasks.Cancelled { .. } => break } }
         memory.Memory.close()
         messenger.Inbox.close()
         messenger.Chores.close()
@@ -92,11 +92,11 @@ priv fn serve(path: str, address: str) needs { sql.Db, native.Ffi, native.Archiv
     let port = native.Server.start(address)?
     shared.Log.info("Listening on port $port")
     let ready = native.Variables.get("BLOB_1_READY_FILE") ?? ""
-    if !ready.is_empty() { std.sys.Fs.write(ready, shared.bytes("ready\n")) catch { _ => shared.Log.error("Cannot write $ready") } }
+    if !ready.is_empty() { std.sys.Fs.write(ready, shared.bytes("ready\n")) catch { std.sys.IoError { .. } => shared.Log.error("Cannot write $ready") } }
     scope {
         let agent: std.tasks.Task<(), std.tasks.NoError> = fork { run_agent(path) }
         let news: std.tasks.Task<(), std.tasks.NoError> = fork { broadcast() }
-        let front: std.tasks.Task<(), std.tasks.NoError> = fork { native.Server.run() }
+        let front: std.tasks.Task<(), std.tasks.NoError> = fork { run_front() }
         let limit: std.tasks.Task<(), std.tasks.NoError> = fork { limit_stopping(10) }
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WEB_WORKERS {
@@ -114,19 +114,27 @@ priv fn serve(path: str, address: str) needs { sql.Db, native.Ffi, native.Archiv
     }
 }
 
+/// Runs the web server's connections. Without them this process is of no use, so it ends and the launcher starts it again.
+priv fn run_front() needs { native.Server, shared.Log, std.sys.ProcSys } {
+    native.Server.run() catch { e => {
+        shared.Log.error("The web server failed: ${e.message}")
+        if !native.Server.is_stopped() { native.leave() }
+    } }
+}
+
 /// Waits until this process is asked to end. Another signal after that ends it at once.
 priv fn await_signal() needs { shared.Log, std.sys.ProcSys, std.sys.Signals } {
     try {
         let signals = std.sys.Signals.open([.Int, .Term])?
-        defer std.sys.Signals.close(move signals) catch { _ => () }
+        defer std.sys.Signals.close(move signals) ?? ()
         while std.sys.Signals.wait(signals, .None)?.is_none() {}
-    } catch { _ => shared.Log.error("Cannot wait for signals") }
+    } catch { std.sys.IoError { kind, .. } => shared.Log.error("Cannot wait for signals: $kind") }
     native.release_signals()
 }
 
 /// Ends this process when stopping takes longer than `seconds`.
 priv fn limit_stopping(seconds: i64) needs { native.Server, std.sys.ProcSys, std.tasks.Tasks } {
-    while !native.Server.is_stopped() { std.tasks.sleep(std.time.millis(250)) catch { _ => return } }
-    std.tasks.sleep(std.time.seconds(seconds)) catch { _ => return }
+    while !native.Server.is_stopped() { std.tasks.sleep(std.time.millis(250)) catch { std.tasks.Cancelled { .. } => return } }
+    std.tasks.sleep(std.time.seconds(seconds)) catch { std.tasks.Cancelled { .. } => return }
     native.leave()
 }

@@ -31,7 +31,7 @@ priv fn opens_thread(t: Target, key: str) -> bool needs { Turn } {
 }
 
 /// Sends a short message and says where it went.
-pub fn send(p: std.json.Value) -> str needs { sql.Db, llm.Language, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, Turn, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
+pub fn send(p: std.json.Value) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, Turn, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
     if shared.text_field(p, "to") == "home" && !shared.has_field(p, "reply") { fail shared.problem("Use notify to send Inbox notifications") }
     if shared.char_count(shared.text_field(p, "text")) > 300 { fail shared.problem("Text exceeds 300 characters. Shorten the reply.") }
     let t = resolve_target(p)?
@@ -79,5 +79,5 @@ priv fn send_peer(t: Target, p: std.json.Value, fit: Fit) -> str needs { sql.Db,
 pub fn show_typing(to: i64) needs { sql.Db, Peers } fails { sql.Error } {
     let .Some(d) = storage.messenger.resolve(to)? else { return }
     if d.messenger == "web" || !Peers.ids().contains(d.messenger) { return }
-    let _ = Peers.request(d.messenger, std.json.encode(TypingFrame { kind: "messenger.typing", place: place_of(d) })) catch { _ => return }
+    let _ = Peers.request(d.messenger, std.json.encode(TypingFrame { kind: "messenger.typing", place: place_of(d) })) catch { shared.Problem { .. } => return }
 }

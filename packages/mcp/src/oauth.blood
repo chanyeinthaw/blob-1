@@ -42,7 +42,7 @@ priv fn send(q: native.HttpRequest, what: str) -> str needs { native.Http } fail
     r.text()
 }
 
-priv fn without_slash(path: str) -> str { path.strip_suffix("/") catch { _ => path.clone() } }
+priv fn without_slash(path: str) -> str { path.strip_suffix("/") ?? path.clone() }
 
 priv struct Discovery { priv server: AuthServer, priv info: Protected }
 

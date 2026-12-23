@@ -23,7 +23,7 @@ pub struct Slot { pub provider: str, pub model: str, pub reasoning: str }
 @derive(sql.Row, std.Json)
 pub struct Choice { pub id: str, pub provider: str, pub model: str, pub reasoning: str }
 
-@derive(sql.Row, std.Json)
+@derive(sql.Row, std.Json, Copy)
 pub struct Usage { pub tokens: i64, pub boundary: i64 }
 
 @derive(sql.Row, std.Json)

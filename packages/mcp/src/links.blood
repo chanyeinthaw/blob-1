@@ -118,7 +118,7 @@ pub layer Links.Live: Links {
     fn is_renewing(id: str) -> bool { state.with { s => s.renewing.contains(id) } }
     fn stop_renewing(id: str) { state.with { s => { let _ = s.renewing.remove(id) } } }
     fn queue(move job: Job) { let _ = jobs.try_send(move job) }
-    fn next_job() -> Option<Job> { let job = jobs.recv() catch { _ => return .None }; .Some(job) }
+    fn next_job() -> Option<Job> { let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return .None }; .Some(job) }
     fn close() { std.sync.Channel.close(jobs) }
 }
 

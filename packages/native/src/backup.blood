@@ -130,7 +130,7 @@ priv fn add_folder(mut w: tar.Writer, mut p: Packing, fd: std.os.Fd, root: str, 
     if !(std.sys.Fs.exists("$root/${folder.name}") catch { e => fail file_failure(e) }) { return }
     let pending: Vec<str> = [folder.name.clone()]
     while !pending.is_empty() {
-        let name = pending.pop() catch { _ => return }
+        let name = pending.pop() catch { std.NotFound { .. } => return }
         w.write_entry(tar.Header { path: "$name/", kind: .Directory, mode: 0o700 }, b"", mut p.plain) catch { e => fail tar_failure(e) }
         let is_top = name == folder.name
         for entry in std.sys.Fs.list("$root/$name") catch { e => fail file_failure(e) } {
@@ -233,9 +233,9 @@ priv fn write_out(mut u: Unpacking, plain: Vec<u8>) needs { std.sys.Fs } fails {
             .Data { at, len } => {
                 if u.file < 0 { fail bad_archive("Unexpected backup entry") }
                 let fd = std.os.from_raw(u.file)
-                let is_written = try { std.sys.Fs.write_all(fd, u.tar.buffer()[at..at + len])?; true } catch { _ => false }
+                let written: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, u.tar.buffer()[at..at + len])
                 let _ = std.os.into_raw(move fd)
-                if !is_written { fail bad_archive("Cannot write the unpacked files") }
+                if written.is_err() { fail bad_archive("Cannot write the unpacked files") }
             },
             .EntryEnd => end_entry(mut u),
             .End | .NeedMore => return,

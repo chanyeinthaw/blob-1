@@ -5,7 +5,7 @@
 ## Commands
 
 - `pnpm build` builds the dashboard, the Rust library and `apps/server/bin/blob-1`. Set `BLOB_1_VERSION` for a release.
-- `scripts/blood.sh check` checks all Blood code, and `scripts/blood.sh test --release packages/<name>` runs a package's tests. `scripts/setup.sh` installs the pinned compiler into `.toolchain`.
+- `scripts/blood.sh check` checks all Blood code, and `scripts/blood.sh test --release packages/<name>` runs a package's tests. `scripts/lint.sh` lints it and has to stay clean, because releases run it. `scripts/setup.sh` installs the pinned compiler into `.toolchain`.
 - `scripts/sim.sh` plays random moves against the real packages and checks rules after each. `SIM_NAME`, `SIM_RUNS` and `SIM_STEPS` choose what runs, and a failure prints the `SIM_SEED` command that replays it. Releases run it too.
 - `scripts/native.sh` rebuilds the Rust library. Run it after changing `native`, a prompt, `schema.sql`, `tools.json`, `features.json` or the dashboard, because the library embeds them. Lint with `cargo clippy --release` in `native`.
 - `scripts/blood.sh pkg lock` updates `package.lock` after a `package.blood` changes.
@@ -24,6 +24,7 @@
 - `Server.run` owns every connection in one task. Callers take requests with `Server.next` and answer by id. `Rpc.tend` must run a few times a second for local MCP servers.
 - `main` holds back `SIGINT` and `SIGTERM` for `serve`, `launcher` and `update`, which wait for them with `std.sys.Signals`.
 - `std.sys.Fs.stat` does not follow links. Use `resolve` first when a link is fine.
+- When an error is dropped on purpose, use `?? value` or name the error, such as `catch { std.NotFound { .. } => return }`. Anything else is logged or passed on.
 - Integer overflow and out-of-range indexes end the program. Check sizes that come from outside.
 - Keep SQL and row types in `packages/storage`, model calls in `packages/llm`, and memory in `packages/memory`.
 - Built-in features (`discord`, `webhooks`, `share`) plug in through `harness.Features` and `messenger.Peers` in `apps/server/src/features.blood`. Their tools are described in `apps/server/features.json`.

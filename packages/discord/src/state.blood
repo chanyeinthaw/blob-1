@@ -91,7 +91,7 @@ priv fn add_message(mut r: Recent, m: contracts.Missed) {
         if r.messages[i].message == m.message { return }
         if at == r.messages.len() && is_older(m.message, r.messages[i].message) { at = i }
     }
-    r.messages.insert(at, m.clone()) catch { _ => return }
+    r.messages.insert(at, m.clone()) catch { std.NotFound { .. } => return }
     if r.messages.len() > RECENT_MESSAGES {
         r.messages = r.messages.slice(r.messages.len() - RECENT_MESSAGES, r.messages.len())
         r.is_complete = false
@@ -99,12 +99,12 @@ priv fn add_message(mut r: Recent, m: contracts.Missed) {
 }
 
 priv fn seed_recent(mut m: Memory, channel: str, messages: Vec<contracts.Missed>, is_complete: bool, is_thread: bool, now: i64) {
-    let stale = [k.clone() for k in m.recent.keys() if (match m.recent.get_cloned(k) { .Some(r) => now >= r.expires, .None => false })]
+    let stale = [k.clone() for k in m.recent.keys() if (match m.recent.get_view(k) { .Some(r) => now >= r.expires, .None => false })]
     for k in stale { let _ = m.recent.remove(k) }
     if !m.recent.contains(channel) && m.recent.len() >= RECENT_CHANNELS {
         let oldest = ""
         let at = std.i64.MAX
-        for k in m.recent.keys() { if m.recent.get_cloned(k) is .Some(r) && r.expires < at {
+        for k in m.recent.keys() { if m.recent.get_view(k) is .Some(r) && r.expires < at {
             at = r.expires
             oldest = k.clone()
         } }
@@ -164,7 +164,7 @@ pub layer State.Live: State {
                 is_known = true
             }
             if !is_known {
-                let in_thread = match m.channels.get_cloned(channel) { .Some(c) => c.is_thread, .None => false }
+                let in_thread = match m.channels.get_view(channel) { .Some(c) => c.is_thread, .None => false }
                 seed_recent(mut m, channel, [message.clone()], false, in_thread, now)
             }
             if owner == .Some(message.author.id.clone()) {
@@ -249,10 +249,10 @@ priv fn name_mentions(text: str, keep_ids: bool, bot: Option<(str, str)>) -> str
     let out = ""
     let rest = text.clone()
     loop {
-        let at = rest.find("<") catch { _ => break }
+        let at = rest.find("<") catch { std.NotFound { .. } => break }
         out.push(rest[0..at])
         rest = rest[at..].clone()
-        let end = rest.find(">") catch { _ => break }
+        let end = rest.find(">") catch { std.NotFound { .. } => break }
         let raw = rest[0..end + 1].clone()
         let inner = raw[1..end].clone()
         let is_channel = inner.starts_with("#")
