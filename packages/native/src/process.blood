@@ -57,6 +57,8 @@ pub shareable service Variables {
     fn get(name: str) -> Option<str>
     /// The path of this program.
     fn executable() -> str
+    /// Shows or hides what is typed at the terminal.
+    fn set_echo(on: bool)
 }
 
 pub layer Variables.Live: Variables needs { Ffi } {
@@ -66,6 +68,7 @@ pub layer Variables.Live: Variables needs { Ffi } {
         if raw.len() == 0 || raw[0] == 0 { return .None }
         .Some(std.text.from_utf8_lossy(raw[1..]))
     }
+    fn set_echo(on: bool) { Ffi.terminal_echo(if on { 1 } else { 0 }) }
     fn executable() -> str { std.text.from_utf8_lossy(take_reply(Ffi.executable()) catch { _ => return "blob-1" }) }
 }
 

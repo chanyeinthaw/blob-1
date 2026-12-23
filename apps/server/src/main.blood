@@ -92,23 +92,17 @@ priv fn read_line() -> str needs { std.sys.Stdio } {
     std.text.from_utf8_lossy(raw).trim_end()
 }
 
-priv fn set_terminal(mode: str) needs { native.Process } {
-    let id = native.Process.start(native.Spawn { program: "sh", args: ["-c", "stty $mode < /dev/tty"], cwd: "/" }) catch { _ => return }
-    let _ = native.Process.wait(id) catch { _ => native.Exit { code: -1, signal: 0 } }
-    native.Process.kill(id)
-}
-
 /// Asks for a secret without showing what is typed.
-priv fn ask(prompt: str) -> str needs { native.Process, std.sys.Stdio } {
+priv fn ask(prompt: str) -> str needs { native.Variables, std.sys.Stdio } {
     std.sys.Stdio.write_out(std.bytes.of_str("$prompt: ")) catch { _ => () }
-    set_terminal("-echo")
+    native.Variables.set_echo(false)
     let line = read_line()
-    set_terminal("echo")
+    native.Variables.set_echo(true)
     std.sys.Stdio.write_out(std.bytes.of_str("\n")) catch { _ => () }
     line
 }
 
-priv fn app_key() -> str needs { native.Process, native.Variables, std.sys.Stdio } fails { shared.Problem } {
+priv fn app_key() -> str needs { native.Variables, std.sys.Stdio } fails { shared.Problem } {
     let given = native.Variables.get("BLOB_1_APP_KEY") ?? ""
     if !given.is_empty() { return given }
     let key = if std.sys.Stdio.is_tty(0) { ask("Encryption key") } else { read_line() }

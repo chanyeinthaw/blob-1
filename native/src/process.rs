@@ -42,6 +42,20 @@ pub unsafe extern "C" fn blob_variable(name: *const u8, len: usize) -> u64 {
     })
 }
 
+/// Shows or hides what is typed on standard input's terminal. This process does it itself, because a terminal
+/// pauses helpers in another process group that try.
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_terminal_echo(on: u32) {
+    // SAFETY: `state` is only read after tcgetattr filled it, and both calls just fail without a terminal.
+    unsafe {
+        let mut state = std::mem::zeroed::<libc::termios>();
+        if libc::tcgetattr(0, &mut state) == 0 {
+            if on != 0 { state.c_lflag |= libc::ECHO } else { state.c_lflag &= !libc::ECHO }
+            libc::tcsetattr(0, libc::TCSANOW, &state);
+        }
+    }
+}
+
 /// The path of this program.
 #[unsafe(no_mangle)]
 pub extern "C" fn blob_executable() -> u64 {

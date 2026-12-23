@@ -31,6 +31,7 @@ pub shareable extern service Ffi {
     priv fn backup_unpack(file: [u8], folder: [u8], pass: [u8]) -> u64 = "blob_backup_unpack";
     priv fn file_digest(path: [u8]) -> u64 = "blob_file_digest";
     priv fn variable(name: [u8]) -> u64 = "blob_variable";
+    priv fn terminal_echo(on: u32) = "blob_terminal_echo";
     priv fn executable() -> u64 = "blob_executable";
     priv fn server_start(address: [u8]) -> u64 = "blob_server_start";
     priv fn server_next() -> u64 = "blob_server_next";
