@@ -1,7 +1,9 @@
 /// The bot: its settings, what it does with each message, and the tools it gives the agent.
 namespace discord
 
-priv const TOKEN: str = "DISCORD_BOT_TOKEN"
+/// The named secret that held the token before it had its own field.
+priv const OLD_TOKEN: str = "DISCORD_BOT_TOKEN"
+priv const MOVED: str = "discord:token-moved"
 priv const ME: str = "discord"
 priv const CONFIG: str = "discord:config"
 priv const WORKERS: u64 = 8
@@ -42,6 +44,28 @@ priv fn load() needs { sql.Db, State } fails { sql.Error } {
         home: if is_id(home) || (home == "dm" && is_id(owner)) { .Some(home) } else { .None },
         allowed_user_ids: distinct_ids(c.allowed_user_ids),
     })
+}
+
+/// Copies the token from the named secret once. It replaces what a much older version may have left.
+priv fn move_token() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            if storage.extensions.get(ME, MOVED)?.is_some() { return }
+            match storage.secrets.get(OLD_TOKEN)? {
+                .Some(sealed) => storage.secrets.put_bot_token(ME, sealed)?,
+                .None => storage.secrets.remove_bot_token(ME)?,
+            }
+            storage.extensions.set(ME, MOVED, "true", shared.now())?
+        }
+    }?
+}
+
+/// Saves the bot's token, or removes it. `supervise` then connects with it.
+pub fn set_token(token: Option<str>) needs { sql.Db, native.Crypto, secrets.Keyring, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let .Some(given) = token else { return storage.secrets.remove_bot_token(ME)? }
+    let text = given.trim()
+    if text.is_empty() || text.contains(" ") || text.contains("\n") { fail shared.problem("Paste the bot token from the Discord developer portal") }
+    storage.secrets.put_bot_token(ME, secrets.seal(text)?)?
 }
 
 priv fn distinct_ids(ids: Vec<str>) -> Vec<str> {
@@ -106,7 +130,7 @@ pub struct Status {
 /// What the settings page shows. `refresh` reads servers and members again.
 pub fn status(refresh: bool) -> Status needs { sql.Db, State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
     let c = State.config()
-    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: storage.secrets.get(TOKEN)?.is_some(), owner_user_id: c.owner_user_id.clone(), home: c.home.clone(), allowed_user_ids: c.allowed_user_ids.clone(), guilds: [], channels: [], people: [] }
+    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: storage.secrets.bot_token(ME)?.is_some(), owner_user_id: c.owner_user_id.clone(), home: c.home.clone(), allowed_user_ids: c.allowed_user_ids.clone(), guilds: [], channels: [], people: [] }
     match State.connection() {
         .Off => (),
         .Connecting => out.connection = "connecting",
@@ -362,10 +386,10 @@ priv fn do_inbox() needs { Watch, Work, std.sys.Clock, std.tasks.Tasks } {
 }
 
 priv fn saved_token(path: str) -> str needs { native.Ffi, native.Crypto, secrets.Keyring } {
-    try { provide { native.Sqlite(path, false) } { secrets.value(TOKEN)?.trim() } } catch { _ => "" }
+    try { provide { native.Sqlite(path, false) } { secrets.open(storage.secrets.bot_token(ME)? ?? "")? } } catch { _ => "" }
 }
 
-/// Keeps the bot connected with whatever token the secrets hold, until cancelled.
+/// Keeps the bot connected with whatever token is saved, until cancelled.
 priv fn supervise(path: str) needs { native.Ffi, native.Crypto, native.Links, native.Variables, State, Work, Pulse, secrets.Keyring, shared.Topics, shared.Changes, shared.Log, std.sys.Random, std.tasks.Tasks } {
     let (seen, _) = shared.Topics.since(0)
     loop {
@@ -385,7 +409,7 @@ priv fn supervise(path: str) needs { native.Ffi, native.Crypto, native.Links, na
                 } }
                 let (next, topics) = shared.Topics.since(seen)
                 seen = next
-                if topics.contains("secrets") && saved_token(path) != token { break }
+                if topics.contains("discord") && saved_token(path) != token { break }
             }
             std.tasks.Task.cancel(move line)
         }
@@ -395,7 +419,10 @@ priv fn supervise(path: str) needs { native.Ffi, native.Crypto, native.Links, na
 
 /// Runs the bot until cancelled. `path` is the database.
 pub fn run(path: str) needs { native.Ffi, native.Assets, native.Http, native.Links, native.Variables, native.Crypto, State, Work, Watch, Bursts, Pulse, messenger.Inbox, llm.Language, secrets.Keyring, shared.Topics, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    try { provide { native.Sqlite(path, false) } { load()? } } catch { _ => shared.Log.error("Cannot read the Discord settings") }
+    try { provide { native.Sqlite(path, false) } {
+        move_token()?
+        load()?
+    } } catch { _ => shared.Log.error("Cannot read the Discord settings") }
     scope {
         let token = std.tasks.scope_token()
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()

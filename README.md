@@ -31,7 +31,7 @@ Open the address in a browser, set the encryption key and password, then add a m
 
 Data lives in `$XDG_DATA_HOME/blob-1` (default `~/.local/share/blob-1`). Override it with `--data-dir`. Logs are written to `<data-dir>/logs`.
 
-To connect Discord, save the bot's token as the secret `DISCORD_BOT_TOKEN` and open Settings → Discord.
+To connect Discord, paste the bot's token in Settings → Discord.
 
 ## Develop
 

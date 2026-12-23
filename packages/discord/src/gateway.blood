@@ -181,7 +181,7 @@ priv fn run_gateway(token: str) needs { native.Links, native.Variables, State, W
             let code = listen(link, token, mut s)
             if is_fatal(code) {
                 State.set_token(.None)
-                State.set_connection(.Failed { message: "Discord gateway closed ($code)" })
+                State.set_connection(.Failed { message: if code == 4004 { "Discord refused the token" } else { "Discord gateway closed ($code)" } })
                 shared.Changes.publish("discord")
                 shared.Log.error("Discord refused the bot with code $code")
                 loop { std.tasks.sleep(std.time.seconds(3600)) catch { _ => return } }

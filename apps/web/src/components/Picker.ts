@@ -210,7 +210,13 @@ export const Picker = Html.component({
                 .children(
                   combo
                     .empty(h.div)
-                    .class('py-4 text-center text-xs text-muted-foreground')
+                    .class(
+                      cn(
+                        'text-center text-xs text-muted-foreground',
+                        // The element stays in place for screen readers, so only its text may take space.
+                        filteredItems.length === 0 && 'py-4',
+                      ),
+                    )
                     .children(h.props.emptyText ?? 'No matches'),
                   combo.list(h.div).children(
                     distinctGroups.size >= 2

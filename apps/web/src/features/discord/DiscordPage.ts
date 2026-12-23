@@ -1,4 +1,4 @@
-import { Api } from '@blob-1/client/api'
+import { Api, type ApiError } from '@blob-1/client/api'
 import type { DiscordPerson, DiscordStatus } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
@@ -7,17 +7,18 @@ import { Html } from 'effect/ui/html'
 
 import { EmptyLine, FieldError, Page, PageError, Section } from '~/components/layout/Page'
 import { Picker, type PickerOption } from '~/components/Picker'
+import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { TipButton } from '~/components/ui/TipButton'
-import { buttonClass } from '~/components/ui/styles'
+import { buttonClass, inputClass } from '~/components/ui/styles'
 import { DiscordQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
-import { AppRoute } from '~/routes'
 
 const HOME_OFF = 'off'
 const USER_ID = '^[0-9]{15,22}$'
 
 const Change = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('token'), token: Schema.NullOr(Schema.String) }),
   Schema.Struct({ kind: Schema.Literal('owner'), userId: Schema.NullOr(Schema.String) }),
   Schema.Struct({ kind: Schema.Literal('home'), home: Schema.NullOr(Schema.String) }),
   Schema.Struct({ kind: Schema.Literal('allowlist'), userIds: Schema.Array(Schema.String) }),
@@ -25,6 +26,8 @@ const Change = Schema.Union([
 
 const DiscordMessage = UiSchema.TaggedEnum({
   RefreshRequested: {},
+  TypedToken: { value: Schema.String },
+  SubmittedToken: {},
   Changed: { change: Change },
   Done: { error: Schema.NullOr(Schema.String) },
 })
@@ -37,8 +40,10 @@ export class ChangeDiscord extends Command.Service<ChangeDiscord>()('discord/Cha
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      const send = (change: typeof Change.Type) => {
+      const send = (change: typeof Change.Type): Effect.Effect<unknown, ApiError> => {
         switch (change.kind) {
+          case 'token':
+            return api.request('discord.setToken', { token: change.token })
           case 'owner':
             return api.request('discord.setOwner', { userId: change.userId })
           case 'home':
@@ -161,6 +166,56 @@ function personRow(
 
 const changed = (value: typeof Change.Type) => DiscordMessage.Changed({ change: value })
 
+function tokenSection(
+  h: Html.H<typeof DiscordMessage.Type>,
+  options: { readonly hasToken: boolean; readonly busy: boolean; readonly token: string },
+) {
+  return Section(
+    h,
+    'Bot token',
+    h.form
+      .class('flex items-center gap-2')
+      .on('submit', DiscordMessage.SubmittedToken())
+      .children(
+        h.input
+          .attrs({
+            type: 'password',
+            autocomplete: 'off',
+            'aria-label': 'Bot token',
+            placeholder: options.hasToken ? 'Replace token' : 'Paste token',
+          })
+          .value(options.token)
+          .disabled(options.busy)
+          .class(cn(inputClass(), 'flex-1'))
+          .on('input', ({ value }) => DiscordMessage.TypedToken({ value })),
+        h.button
+          .attrs({ type: 'submit' })
+          .disabled(options.busy || options.token.trim() === '')
+          .class(buttonClass())
+          .children('Save'),
+        options.hasToken
+          ? ConfirmDialog(h, {
+              key: 'remove-token',
+              props: {
+                title: 'Remove the bot token?',
+                detail: 'Discord disconnects.',
+                confirmLabel: 'Remove',
+                triggerAriaLabel: 'Remove bot token',
+                triggerVariant: 'ghost',
+                triggerSize: 'icon',
+                icon: 'trash-2',
+                tooltip: 'Remove token',
+                disabled: options.busy,
+                triggerClassName:
+                  'text-muted-foreground hover:bg-destructive/10 hover:text-destructive',
+              },
+              onEmit: { Confirmed: () => changed({ kind: 'token', token: null }) },
+            })
+          : null,
+      ),
+  )
+}
+
 const listClassName =
   'mb-2 divide-y divide-border rounded-[10px] border border-border bg-card shadow-[var(--shadow-card)]'
 
@@ -168,6 +223,7 @@ export const DiscordPage = Html.component({
   name: 'DiscordPage',
   model: Schema.Struct({
     busy: Schema.Boolean,
+    token: Schema.String,
     error: Schema.NullOr(Schema.String),
   }),
   message: DiscordMessage,
@@ -178,12 +234,21 @@ export const DiscordPage = Html.component({
     },
   },
 }).make({
-  init: () => ({ busy: false, error: null }),
+  init: () => ({ busy: false, token: '', error: null }),
   update: {
-    RefreshRequested: $ => $.set({ busy: true, error: null }).run(RefreshDiscord.make()),
+    RefreshRequested: $ => $.evolve({ busy: true, error: null }).run(RefreshDiscord.make()),
+    TypedToken: ($, { value }) => $.evolve({ token: value, error: null }),
+    SubmittedToken: $ => {
+      const token = $.model.token.trim()
+      if (token === '') return $.model
+      return $.evolve({ busy: true, error: null }).run(
+        ChangeDiscord.make({ change: { kind: 'token', token } }),
+      )
+    },
     Changed: ($, { change }) =>
-      $.set({ busy: true, error: null }).run(ChangeDiscord.make({ change })),
-    Done: ($, { error }) => $.set({ busy: false, error }),
+      $.evolve({ busy: true, error: null }).run(ChangeDiscord.make({ change })),
+    Done: ($, { error }) =>
+      $.evolve({ busy: false, error, token: error === null ? '' : $.model.token }),
   },
   view: (h, model) => {
     const result = h.queries.discord
@@ -225,27 +290,20 @@ export const DiscordPage = Html.component({
       }),
     )
 
+    const token = tokenSection(h, { ...model, hasToken: status.hasToken })
+    const error =
+      model.error !== null ? h.div.class('mb-4').children(FieldError(h, model.error)) : null
+
     if (!status.hasToken) {
-      return Page(
-        h,
-        { title: 'Discord', actions },
-        h.div.class('flex flex-col items-start gap-3 py-2').children(
-          h.p
-            .class('text-[15px] text-muted-foreground md:text-[13px]')
-            .children('Add the secret DISCORD_BOT_TOKEN to connect a bot.'),
-          h.a
-            .attrs({ href: AppRoute.SettingsSecrets.href() })
-            .class(buttonClass({ variant: 'outline' }))
-            .children('Open Secrets'),
-        ),
-      )
+      return Page(h, { title: 'Discord', actions }, h.div.class('contents').children(error, token))
     }
 
     return Page(
       h,
       { title: 'Discord', actions },
       h.div.class('contents').children(
-        model.error !== null ? h.div.class('mb-4').children(FieldError(h, model.error)) : null,
+        error,
+        token,
         Section(
           h,
           'Your account',

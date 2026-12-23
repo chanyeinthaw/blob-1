@@ -55,6 +55,10 @@ export const featureRequests = {
     request: Schema.Struct({ refresh: Schema.optional(Schema.Boolean) }),
     reply: DiscordStatus,
   },
+  'discord.setToken': {
+    request: Schema.Struct({ token: Schema.NullOr(Schema.String) }),
+    reply: OkReply,
+  },
   'discord.setOwner': {
     request: Schema.Struct({ userId: Schema.NullOr(Schema.String) }),
     reply: DiscordSettings,
