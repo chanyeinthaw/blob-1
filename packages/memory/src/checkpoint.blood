@@ -88,7 +88,7 @@ priv fn summarize(messages: [storage.sessions.Entry], prefix: str, suffix: str, 
         if available < 0 { fail shared.problem("Summarization instructions and previous summary exceed the summarizer context window") }
         let selected = select(messages, from, available)
         let omitted = if selected > 0 && units(MARKER) <= available { MARKER } else { "" }
-        let request = llm.ask("compaction", SYSTEM, "$prefix$omitted${render_parts(messages, selected)}$suffix", .Some(choice.clone()))
+        let request = llm.Request { cache_key: .Some("checkpoint"), ..llm.ask("compaction", SYSTEM, "$prefix$omitted${render_parts(messages, selected)}$suffix", .Some(choice.clone())) }
         let output = llm.Language.generate(request) catch {
             e => {
                 let remaining = messages.len() - selected

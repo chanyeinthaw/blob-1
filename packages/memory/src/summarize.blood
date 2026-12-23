@@ -74,7 +74,7 @@ pub fn summarize_node(p: storage.memory.Part, source: str, view: str, main: Opti
     let prompt = base.clone()
     let shortest: Option<str> = .None
     for attempt in 0..5 {
-        let request = llm.ask("compaction", COMPACTION_PROMPT, prompt, .None)
+        let request = llm.Request { cache_key: .Some("compaction"), ..llm.ask("compaction", COMPACTION_PROMPT, prompt, .None) }
         let result = (if attempt == 0 { first_answer(p, request, main)? } else { llm.Language.generate(request)? }) catch {
             e => {
                 if shortest.is_none() && !is_terminal(e.message) {

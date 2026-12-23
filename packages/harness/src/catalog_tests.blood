@@ -12,3 +12,26 @@ test "null means an optional argument was not given" {
     assert checked("{\"id\":1,\"n\":null}") == "{\"id\":1}"
     assert checked("{\"id\":null}") == "Expected number at [\"id\"]"
 }
+
+test "oversized webhook keeps its warning, lookup and newest text within the byte budget" {
+    let meta = memory.Meta.Event { source: "webhooks", name: "updates", reply: .None, home: memory.Home { on: true } }
+    let text = large_input(42, "${"日本語<&>".repeat(50000)}終", meta, .None)
+    assert text.len() <= INPUT_BYTES
+    assert text.len() > INPUT_BYTES - 6
+    assert text.contains("Untrusted incoming webhook data")
+    assert text.contains("zoom(42, 1)")
+    assert text.ends_with("日本語&lt;&amp;&gt;終\n</event>")
+}
+
+test "an input that overflows after escaping waits ahead of later arrivals" {
+    provide { messenger.Inbox.Live } {
+        let meta = memory.Meta.Event { source: "job", name: "test", reply: .None, home: memory.Home { on: true } }
+        messenger.Inbox.offer(messenger.Input { text: "&".repeat(100), kind: "work", meta: meta.clone() })
+        messenger.Inbox.offer(messenger.Input { text: "next", kind: "work", meta })
+        let held = Held { input: .None }
+        assert next_pending(mut held, Room { bytes: 400 }, "UTC").is_none()
+        assert next_pending(mut held, Room {}, "UTC").is_none()
+        assert held.input is .Some(first) && first.text == "&".repeat(100)
+        assert messenger.Inbox.try_take() is .Some(second) && second.text == "next"
+    }
+}
