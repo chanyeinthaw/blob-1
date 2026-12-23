@@ -1,0 +1,88 @@
+/// Files the agent attaches to messages. They come from the workspace, and copies stay in `DATA/docs/files`.
+namespace messenger
+
+priv const MAX_FILES: u64 = 10
+priv const MAX_FILE: u64 = 10485760
+priv const MAX_TOTAL: u64 = 26214400
+
+pub struct OutFile { pub name: str, pub data: Vec<u8>, pub mime: str }
+
+/// A stored copy, as the web app sees it.
+@derive(std.Json, Eq)
+pub struct WebFile { pub id: str, pub name: str, pub size: i64, pub mime: str }
+
+@derive(std.Json)
+priv struct EncodedFile { priv name: str, priv data_base64: str }
+
+priv fn mime_type(name: str) -> str {
+    let dot = name.rfind(".") catch { _ => return "application/octet-stream" }
+    let kind = std.mime.from_extension(std.text.ascii_lower_str(name[dot + 1..].clone())) ?? "application/octet-stream"
+    kind.split(";")[0].trim().clone()
+}
+
+priv fn read_file(workspace: str, raw: str) -> OutFile needs { std.sys.Fs } fails { shared.Problem } {
+    let path = std.sys.Fs.resolve(shared.resolve(workspace, raw)) catch { _ => fail shared.problem("Cannot attach file: $raw") }
+    if path != workspace && !path.starts_with(if workspace == "/" { "/" } else { "$workspace/" }) { fail shared.problem("File path must stay within workspace: $raw") }
+    let stat = std.sys.Fs.stat(path) catch { _ => fail shared.problem("Cannot attach file: $raw") }
+    if stat.kind != .File { fail shared.problem("Attachment must be a regular file: $raw") }
+    if stat.len > MAX_FILE { fail shared.problem("File exceeds 10 MiB limit: $raw") }
+    let data = std.sys.Fs.read(path) catch { _ => fail shared.problem("Cannot read file: $raw") }
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].clone()
+    OutFile { mime: mime_type(name), name, data }
+}
+
+/// Reads files for sending. Links may not lead outside the workspace.
+priv fn read_files(paths: Vec<str>) -> Vec<OutFile> needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    if paths.is_empty() { return [] }
+    if paths.len() > MAX_FILES { fail shared.problem("At most $MAX_FILES files can be attached") }
+    let workspace = std.sys.Fs.resolve(shared.Settings.workspace()) catch { _ => fail shared.problem("The workspace is missing") }
+    let out: Vec<OutFile> = []
+    let total: u64 = 0
+    for p in paths {
+        let f = read_file(workspace, p)?
+        total += f.data.len()
+        if total > MAX_TOTAL { fail shared.problem("Total attachments exceed 25 MiB limit") }
+        out.push(f)
+    }
+    out
+}
+
+/// Files as messengers take them, as a JSON list.
+priv fn encode_files(files: Vec<OutFile>) -> str {
+    std.json.encode([EncodedFile { name: f.name.clone(), data_base64: std.enc.base64_str(f.data, .Standard) } for f in files])
+}
+
+/// Writes a file only the owner can read.
+priv fn write_private(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { shared.Problem } {
+    let bad = shared.problem("Cannot save a file")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 384) catch { _ => fail bad }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data) catch { _ => fail bad }
+}
+
+/// Creates a folder in `DATA/docs` and returns its path.
+priv fn docs_folder(name: str) -> str needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    let docs = "${shared.Settings.data_dir()}/docs"
+    let dir = "$docs/$name"
+    std.sys.Fs.make_dir_all(docs) catch { _ => fail shared.problem("Cannot save a file") }
+    if !(std.sys.Fs.exists(dir) ?? false) { std.sys.Fs.create_dir_mode(dir, 448) catch { _ => fail shared.problem("Cannot save a file") } }
+    dir
+}
+
+/// Keeps copies for the inbox, named by their content.
+priv fn store_files(files: Vec<OutFile>) -> Vec<WebFile> needs { native.Images, shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    if files.is_empty() { return [] }
+    let dir = docs_folder("files")?
+    let out: Vec<WebFile> = []
+    for f in files {
+        let info: Option<native.ImageInfo> = try native.Images.probe(f.data)
+        let format = match info { .Some(i) => i.format.clone(), .None => "" }
+        let hash = std.enc.hex_str(shared.sha(f.data))
+        let id = "${hash[0..32]}.${if format.is_empty() { "bin" } else { format }}"
+        let path = "$dir/$id"
+        if !(std.sys.Fs.exists(path) ?? false) { write_private(path, f.data)? }
+        out.push(WebFile { id, name: f.name.clone(), size: f.data.len().to_i64(), mime: if format.is_empty() { f.mime.clone() } else { "image/$format" } })
+    }
+    out
+}

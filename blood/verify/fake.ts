@@ -22,6 +22,8 @@ export const fakeAnswer = (kind: string, prompt: any, _tools?: unknown, choice?:
   seen.push(hex)
   if (user.length > 60000) return Effect.fail(problem('Prompt is too long for this model'))
   const [pick, size] = [digest[0]!, digest[1]!]
+  if (system.includes('Return only one label from') && system.includes('INLINE'))
+    return Effect.succeed({ output: { text: pick % 2 === 0 ? 'THREAD' : 'INLINE', content: [], toolCalls: [] }, usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0 } })
   if (pick < 12) return Effect.fail(problem('Refused by content policy'))
   const usage = { inputTokens: 0, cachedTokens: 0, outputTokens: 0 }
   if (pick < 20) return Effect.succeed({ output: { text: '  ', content: [], toolCalls: [] }, usage })

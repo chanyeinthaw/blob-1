@@ -1,0 +1,69 @@
+/// Finding who a message goes to. The agent names a message `m12` or a conversation `d3`.
+namespace messenger
+
+pub struct Target { pub messenger: str, pub place: contracts.Place, pub original: Option<memory.Incoming> }
+
+/// The number of a conversation, saved on first sight.
+pub fn destination(messenger: str, place: contracts.Place) -> i64 needs { sql.Db } fails { sql.Error } {
+    storage.messenger.destination(messenger, place.channel, place.thread.clone() ?? "", if place.dm { 1 } else { 0 })?
+}
+
+/// The number in a token such as `m12`.
+priv fn token_number(token: str, letter: str) -> Option<i64> {
+    let digits = token.strip_prefix(letter) catch { _ => return .None }
+    if digits.is_empty() || digits.skip_bytes(0, { b => b >= '0' && b <= '9' }) != digits.len() { return .None }
+    let n = std.text.parse_i64(digits) catch { _ => return .None }
+    .Some(n)
+}
+
+/// Where `reply` or `to` leads. Exactly one of them is given.
+pub fn resolve_target(p: std.json.Value) -> Target needs { sql.Db } fails { sql.Error, shared.Problem } {
+    if shared.has_field(p, "reply") == shared.has_field(p, "to") { fail shared.problem("Supply exactly one of reply or to") }
+    let original: Option<memory.Incoming> = .None
+    let id: i64 = 0
+    if shared.has_field(p, "reply") {
+        let .Some(n) = token_number(shared.text_field(p, "reply"), "m") else { fail shared.problem("Expected reply m<number>") }
+        let .Some(.Message { from }) = memory.read(n)?.meta else { fail shared.problem("Reply token is not a message") }
+        id = from.to
+        original = .Some(from.clone())
+    } else {
+        let .Some(n) = token_number(shared.text_field(p, "to"), "d") else { fail shared.problem("Expected to d<number> or home") }
+        id = n
+    }
+    let unknown = shared.problem("Unknown conversation")
+    let .Some(d) = storage.messenger.resolve(id)? else { fail unknown }
+    if original is .Some(o) && o.messenger != d.messenger { fail unknown }
+    Target { messenger: d.messenger.clone(), place: place_of(d), original }
+}
+
+priv fn place_of(d: storage.messenger.Destination) -> contracts.Place {
+    contracts.Place { channel: d.channel.clone(), thread: if d.thread.is_empty() { .None } else { .Some(d.thread.clone()) }, dm: d.dm != 0 }
+}
+
+/// Queues a message another messenger received, and returns its conversation's number.
+pub fn receive(id: str, m: contracts.Inbound) -> i64 needs { sql.Db, Inbox } fails { sql.Error, shared.Problem } {
+    if llm.slots()?.main.is_none() { fail shared.problem("Configure a main model first") }
+    let attachments = m.attachments.clone() ?? []
+    if m.text.trim().is_empty() && attachments.is_empty() { fail shared.problem("Supply text or attachments") }
+    let to = destination(id, m.place)?
+    let seen: Vec<str> = [m.message.clone()]
+    for x in m.missed.clone() ?? [] { seen.push(x.message.clone()) }
+    storage.messenger.forget_inbox("extension:$id", seen)?
+    let from = memory.Incoming {
+        messenger: id.clone(),
+        author: m.author.clone(),
+        r#where: m.r#where.clone(),
+        earlier: m.earlier,
+        r#inline: m.r#inline,
+        unaddressed: m.unaddressed,
+        quote: m.quote.clone(),
+        attachments,
+        ordered: m.ordered,
+        missed: m.missed.clone(),
+        message: .Some(m.message.clone()),
+        to,
+        place: .Some(m.place.clone()),
+    }
+    Inbox.offer(Input { text: m.text.clone(), kind: "user", meta: .Message { from } })
+    to
+}

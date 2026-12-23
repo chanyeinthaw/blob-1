@@ -36,3 +36,38 @@ pub struct Missed {
     @std.Json(omit_empty: true) pub reply_to: Option<str> = .None
     @std.Json(omit_empty: true) pub quote: Option<Quote> = .None
 }
+
+/// Where a conversation happens.
+@derive(std.Json, Eq)
+pub struct Place { pub channel: str, pub thread: Option<str>, pub dm: bool }
+
+/// A message a messenger received for the agent.
+@derive(std.Json, Eq)
+pub struct Inbound {
+    pub author: Person
+    pub r#where: str
+    pub earlier: Option<i64> = .None
+    pub r#inline: Option<bool> = .None
+    pub unaddressed: Option<bool> = .None
+    pub quote: Option<Quote> = .None
+    pub attachments: Option<Vec<Attachment>> = .None
+    pub ordered: Option<bool> = .None
+    pub missed: Option<Vec<Missed>> = .None
+    pub place: Place
+    pub message: str
+    pub text: str
+}
+
+/// A channel a messenger can see.
+@derive(std.Json, Eq)
+pub struct Channel {
+    pub id: str
+    pub name: str
+    pub server: str
+    pub guild_id: str
+    pub thread: bool
+    pub url: str
+    @std.Json(omit_empty: true) pub place: Option<Place> = .None
+    /// The agent's token for it, added by `messenger`.
+    @std.Json(omit_empty: true) pub to: Option<str> = .None
+}

@@ -390,9 +390,18 @@ importers:
       '@blob-1/automation':
         specifier: workspace:*
         version: link:../../packages/automation
+      '@blob-1/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@blob-1/environment':
         specifier: workspace:*
         version: link:../../packages/environment
+      '@blob-1/extensions':
+        specifier: workspace:*
+        version: link:../../packages/extensions
+      '@blob-1/harness':
+        specifier: workspace:*
+        version: link:../../packages/harness
       '@blob-1/llm':
         specifier: workspace:*
         version: link:../../packages/llm
@@ -402,6 +411,9 @@ importers:
       '@blob-1/memory':
         specifier: workspace:*
         version: link:../../packages/memory
+      '@blob-1/messenger':
+        specifier: workspace:*
+        version: link:../../packages/messenger
       '@blob-1/secrets':
         specifier: workspace:*
         version: link:../../packages/secrets

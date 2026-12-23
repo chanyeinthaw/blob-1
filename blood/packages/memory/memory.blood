@@ -373,7 +373,7 @@ pub fn zoom(id: i64, n: i64, at: i64) -> str needs { sql.Db, std.sys.Fs } fails 
 priv fn zoom_leaf(id: i64, at: u64) -> str needs { sql.Db, std.sys.Fs } fails { shared.Problem } {
     let item = read(id)?
     let m = item.row
-    let size = char_count(m.text)
+    let size = shared.char_count(m.text)
     let page = m.text[char_offset(m.text, at)..char_offset(m.text, at + 30000)].clone()
     let zone = storage.settings.timezone() catch { _ => fail database() }
     let time = local_date(m.date, zone)?

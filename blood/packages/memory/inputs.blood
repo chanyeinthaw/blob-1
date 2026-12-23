@@ -30,6 +30,7 @@ pub struct Incoming {
     @std.Json(omit_empty: true) pub missed: Option<Vec<contracts.Missed>> = .None
     @std.Json(omit_empty: true) pub message: Option<str> = .None
     pub to: i64
+    @std.Json(omit_empty: true) pub place: Option<contracts.Place> = .None
 }
 
 @derive(std.Json, Eq)

@@ -1,0 +1,83 @@
+/// The agent's `send` and `notify` tools, for the web chat and every other messenger.
+namespace messenger
+
+/// How a reply fits into its turn.
+@derive(Copy)
+priv struct Fit { priv is_first: bool, priv in_thread: bool }
+
+@derive(std.Json)
+priv struct SendFrame {
+    @std.Json(rename: "type") priv kind: str
+    priv place: contracts.Place
+    priv text: str
+    priv reply: Option<str>
+    priv r#inline: bool
+    priv first: bool
+    priv thread: bool
+    priv mention: Vec<str>
+    /// JSON.
+    @std.Json(raw: true) priv files: str
+    @std.Json(omit_empty: true) priv author: Option<str>
+}
+
+@derive(std.Json)
+priv struct TypingFrame { @std.Json(rename: "type") priv kind: str, priv place: contracts.Place }
+
+/// Whether a reply opens a thread by itself: outside private chats, unless it was meant inline.
+priv fn opens_thread(t: Target, key: str) -> bool needs { Turn } {
+    let .Some(o) = t.original else { return false }
+    if t.place.thread.is_some() || (t.messenger != "web" && t.place.dm) { return false }
+    !(o.r#inline ?? false) || (!key.is_empty() && Turn.has_moved(key))
+}
+
+/// Sends a short message and says where it went.
+pub fn send(p: std.json.Value) -> str needs { sql.Db, llm.Language, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, Turn, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    if shared.text_field(p, "to") == "home" && !shared.has_field(p, "reply") { fail shared.problem("Use notify to send Inbox notifications") }
+    if shared.char_count(shared.text_field(p, "text")) > 300 { fail shared.problem("Text exceeds 300 characters. Shorten the reply.") }
+    let t = resolve_target(p)?
+    let is_web = t.messenger == "web"
+    if !is_web && !Peers.ids().contains(t.messenger) { fail shared.problem("Messenger unavailable: ${t.messenger}") }
+    let original = match t.original { .Some(o) => o.message.clone() ?? "", .None => "" }
+    let key = if original.is_empty() { "" } else { "${t.messenger}:${t.place.channel}:$original" }
+    let in_thread = shared.field(p, "thread").as_bool() == .Some(true) || opens_thread(t, key)
+    let fit = Fit { is_first: key.is_empty() || !Turn.is_answered(key), in_thread }
+    let out = if is_web { send_web(t, p, fit)? } else { send_peer(t, p, fit)? }
+    if !key.is_empty() { Turn.answered(key, in_thread) }
+    out
+}
+
+/// Tells the owner something in the inbox.
+pub fn notify_owner(p: std.json.Value) -> str needs { sql.Db, native.Crypto, native.Images, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } { notify_message(p)? }
+
+priv fn send_peer(t: Target, p: std.json.Value, fit: Fit) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, Peers, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let text = shared.text_field(p, "text")
+    let mention = shared.texts_field(p, "mention")?
+    let paths = shared.texts_field(p, "files")?
+    if t.original is .Some(o) && (o.message.clone() ?? "").is_empty() { fail shared.problem("Missing original message ID") }
+    if shared.has_field(p, "ui") { fail shared.problem("UI is supported in web chat only") }
+    if text.trim().is_empty() && paths.is_empty() { fail shared.problem("Supply message text or files to attach") }
+    if !t.place.dm && text.contains("[share:") { fail shared.problem("Share secrets only in a DM or web chat") }
+    let files = encode_files(read_files(paths)?)
+    let author = match t.original { .Some(o) => o.author.id.clone(), .None => "" }
+    let frame = SendFrame {
+        kind: "messenger.send",
+        place: t.place.clone(),
+        text: if text.is_empty() { "" } else { secrets.expand_shares(text)? },
+        reply: match t.original { .Some(o) => o.message.clone(), .None => Option<str>.None },
+        r#inline: match t.original { .Some(o) => o.r#inline ?? false, .None => false },
+        first: fit.is_first,
+        thread: fit.in_thread,
+        mention,
+        files,
+        author: if author.is_empty() { .None } else { .Some(author) },
+    }
+    let _ = Peers.request(t.messenger, std.json.encode(frame))?
+    "Sent via ${t.messenger}"
+}
+
+/// Shows the agent as typing in a conversation outside the web chat.
+pub fn show_typing(to: i64) needs { sql.Db, Peers } fails { sql.Error } {
+    let .Some(d) = storage.messenger.resolve(to)? else { return }
+    if d.messenger == "web" || !Peers.ids().contains(d.messenger) { return }
+    let _ = Peers.request(d.messenger, std.json.encode(TypingFrame { kind: "messenger.typing", place: place_of(d) })) catch { _ => return }
+}

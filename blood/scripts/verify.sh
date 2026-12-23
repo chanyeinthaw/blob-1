@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/blood.sh build verify_app.main -o apps/verify/bin/verify
 status=0
+bun verify/catalog.ts --check || status=1
 bun verify/upgrade.ts & upgrade=$!
 bun verify/vault.ts & vault=$!
 seeds=${SEEDS:-24}
@@ -17,7 +18,7 @@ many() {
 }
 scripts/blood.sh test --release packages/native | tail -1 || status=1
 (many storage verify/storage.ts --count=6000; many memory verify/memory.ts; many engine verify/engine.ts; many parallel verify/engine.ts --parallel=1; exit $status) & stores=$!
-(many llm verify/llm.ts; many environment verify/environment.ts; many skills verify/skills.ts; many mcp verify/mcp.ts; many automation verify/automation.ts; exit $status) & services=$!
+(many llm verify/llm.ts; many environment verify/environment.ts; many skills verify/skills.ts; many mcp verify/mcp.ts; many messenger verify/messenger.ts; many automation verify/automation.ts; exit $status) & services=$!
 wait $stores || status=1
 wait $services || status=1
 wait $upgrade || status=1

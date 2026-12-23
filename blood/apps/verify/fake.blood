@@ -41,6 +41,7 @@ priv fn fake_answer(request: llm.Request, blind: bool) -> llm.Generation needs {
     Seen.add(hex)
     if shared.utf16_len(user) > 60000 { fail shared.problem("Prompt is too long for this model") }
     let pick = digest[0]
+    if system.contains("Return only one label from") && system.contains("INLINE") { return said(if pick % 2 == 0 { "THREAD" } else { "INLINE" }) }
     if pick < 12 { fail shared.problem("Refused by content policy") }
     if pick < 20 { return said("  ") }
     if pick < 24 { return llm.Generation { parts: [.Call { call: llm.ToolCall { id: "c", name: "bash", arguments: "{}" } }] } }

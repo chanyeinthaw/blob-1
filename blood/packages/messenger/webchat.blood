@@ -1,0 +1,161 @@
+/// The web chat as a messenger: what the owner sends, and what the agent answers.
+namespace messenger
+
+priv const TITLE_PROMPT: str = "Write a short title (max 6 words) for a chat thread that starts with this message. Reply with the title only."
+priv const ROUTE_PROMPT: str = "Decide whether to reply inline in main web chat or open a reply thread from the message. Choose INLINE for quick things that fit in one or two messages. Choose THREAD for anything that needs sustained back-and-forth or asks to do work, so main chat stays uncluttered. Judge by the work the request implies, not by how short the message is."
+
+/// A message the owner typed.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct WebInput { pub text: str, pub images: Option<Vec<str>> = .None, pub quote_id: Option<i64> = .None, pub thread_id: Option<i64> = .None }
+
+priv fn web_place(thread: Option<i64>) -> contracts.Place {
+    contracts.Place { channel: "web", thread: match thread { .Some(id) => .Some("$id"), .None => Option<str>.None }, dm: true }
+}
+
+priv fn web_id(text: str) -> i64 fails { shared.Problem } {
+    let .Some(id) = token_number(text, "") else { fail shared.problem("Expected a web message ID") }
+    if id > NEWEST { fail shared.problem("Expected a web message ID") }
+    id
+}
+
+/// A thread's name, or the start of its first message.
+priv fn thread_label(text: str, title: Option<str>, id: i64) -> str {
+    let named = trimmed(title)
+    if !named.is_empty() { return named }
+    let plain = squeeze(text)
+    if plain.is_empty() { return "Thread #$id" }
+    if shared.utf16_len(plain) > 60 { "${shared.utf16_prefix(plain, 57)}…" } else { plain }
+}
+
+/// Names a thread with the utility model.
+priv fn name_thread(starter: i64, text: str) needs { sql.Db, llm.Language, shared.Changes } fails { sql.Error, shared.Problem } {
+    if text.trim().is_empty() || llm.slots()?.utility.is_none() { return }
+    let answer = llm.Language.generate(llm.ask("utility", TITLE_PROMPT, shared.utf16_prefix(text, 1500), .None))?.text()
+    let plain = answer.trim().trim_bytes({ b => b == '"' || b == '\'' }).clone()
+    let words = [w.clone() for w in squeeze(plain).split(" ") if !w.is_empty()]
+    words.truncate(6)
+    let title = shared.utf16_prefix(std.text.join(words, " "), 100)
+    if title.is_empty() { return }
+    storage.messenger.set_title(starter, title)?
+    shared.Changes.publish("chat")
+}
+
+/// The first message of the thread that message `id` is in, or could start.
+priv fn starter_of(id: i64) -> storage.messenger.RawMessage needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let missing = shared.problem("Thread message not found")
+    let .Some(m) = storage.messenger.message(id)? else { fail missing }
+    if m.home != 0 { fail missing }
+    let .Some(parent) = m.thread_id else { return m.clone() }
+    let .Some(s) = storage.messenger.message(parent)? else { fail missing }
+    if s.home != 0 { fail missing }
+    s
+}
+
+priv fn quote_of(m: storage.messenger.RawMessage) -> contracts.Quote {
+    let is_bot = m.bot != 0
+    contracts.Quote {
+        author: contracts.Person { id: if is_bot { "blob-1" } else { "owner" }, name: if is_bot { "Blob-1" } else { "Owner" }, bot: .Some(is_bot) },
+        message: "${m.id}",
+        text: m.text.clone(),
+    }
+}
+
+/// Whether a quick reply will do. Without an answer in six seconds it will.
+priv fn is_quick(id: i64, text: str, images: u64, quote: Option<contracts.Quote>) -> bool needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
+    let recent = storage.messenger.history(id, 5)?
+    let lines: Vec<str> = []
+    for i in 0..recent.len() {
+        let m = recent[recent.len() - 1 - i]
+        lines.push("[${if m.bot != 0 { "Blob-1 (bot)" } else { "Owner" }}]: ${m.text}")
+    }
+    let parts: Vec<str> = ["Channel: web chat"]
+    parts.push(if lines.is_empty() { "Recent messages: (none)" } else { "Recent messages:\n${std.text.join(lines, "\n")}" })
+    if quote is .Some(q) { parts.push("Quoting [${q.author.name}]: ${q.text}") }
+    parts.push("Message from Owner: $text${if images > 0 { " [$images image(s) attached]" } else { "" }}")
+    let question = llm.Question {
+        state: std.text.join(parts, "\n\n"),
+        instructions: ROUTE_PROMPT,
+        criteria: [
+            llm.Criterion { label: "INLINE", description: "Only needs a quick answer, status check, lookup, reminder, translation, acknowledgement or casual chat." },
+            llm.Criterion { label: "THREAD", description: "Asks to do work such as changing code, config or content, pushing or opening a PR, fixing, debugging, investigating, researching, drafting, or explaining at length." },
+        ],
+    }
+    let d = with_timeout(std.time.seconds(6)) { llm.decide(question)? } catch {
+        shared.Problem { message, .. } => {
+            shared.Log.warn("Web chat routing failed: $message")
+            return true
+        },
+        _ => {
+            shared.Log.warn("Web chat routing failed")
+            return true
+        },
+    }
+    shared.Log.info("Web chat routing: ${d.choice} from ${d.source}")
+    d.choice == "INLINE"
+}
+
+/// Stores a message from the owner and queues it for the agent.
+pub fn receive_web(p: WebInput) needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, Presence, Chores, Inbox, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    if llm.slots()?.main.is_none() { fail shared.problem("Configure a main model first") }
+    let images = p.images.clone() ?? []
+    check_images(images)?
+    let starter: Option<storage.messenger.RawMessage> = if p.thread_id is .Some(id) { .Some(starter_of(id)?) } else { .None }
+    let replies = if starter is .Some(s) { storage.messenger.thread_reply_count(s.id)? } else { 0 }
+    let quote: Option<contracts.Quote> = .None
+    let quotes_home = false
+    if p.quote_id is .Some(id) {
+        let .Some(q) = storage.messenger.message(id)? else { fail shared.problem("Quoted message not found") }
+        quote = .Some(quote_of(q))
+        quotes_home = q.home != 0
+    }
+    let thread: Option<i64> = match starter { .Some(s) => .Some(s.id), .None => Option<i64>.None }
+    let id = web_message(NewWebMessage { text: p.text.clone(), is_bot: false, images: images.clone(), quote_id: p.quote_id, thread_id: thread })?
+    if quotes_home { shared.Changes.publish("inbox") }
+    let r#where = "web chat"
+    let is_inline = true
+    if starter is .Some(s) {
+        if trimmed(s.title).is_empty() && (s.title.clone() ?? "").is_empty() { Chores.queue(.Title { starter: s.id, text: s.text.clone() }) }
+        r#where = "web thread \"${thread_label(s.text, s.title, s.id)}\""
+        if quote.is_none() && replies == 0 { quote = .Some(quote_of(s)) }
+    } else {
+        is_inline = is_quick(id, p.text, images.len(), quote)?
+    }
+    let place = web_place(thread)
+    let from = memory.Incoming {
+        messenger: "web",
+        images: .Some(images.clone()),
+        author: contracts.Person { id: "owner", name: "Owner", bot: .Some(false) },
+        r#where,
+        r#inline: .Some(is_inline),
+        unaddressed: .Some(false),
+        quote,
+        missed: .Some([]),
+        message: .Some("$id"),
+        to: destination("web", place)?,
+        place: .Some(place),
+    }
+    let text = p.text.clone()
+    for name in images { text.push("\n[image docs/images/$name]") }
+    Inbox.offer(Input { text, kind: "user", meta: .Message { from } })
+}
+
+priv fn say_web(p: std.json.Value, thread: Option<i64>) -> i64 needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    let files = shared.field(p, "files")
+    if files.is_array() && files.len() > 0 { fail shared.problem("Web chat cannot send files") }
+    web_message(NewWebMessage { text: shared.text_field(p, "text"), thread_id: thread })?
+}
+
+priv fn send_web(t: Target, p: std.json.Value, fit: Fit) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    if t.place.thread.is_none() && !fit.in_thread { return "Sent m${say_web(p, .None)?}" }
+    let from = if t.place.thread is .Some(thread) { thread.clone() } else {
+        let original = match t.original { .Some(o) => o.message.clone() ?? "", .None => "" }
+        if original.is_empty() { fail shared.problem("Use reply (m-token) with thread: true to start a thread from a message") }
+        original
+    }
+    let s = starter_of(web_id(from)?)?
+    let id = say_web(p, .Some(s.id))?
+    if (s.title.clone() ?? "").is_empty() { Chores.queue(.Title { starter: s.id, text: s.text.clone() }) }
+    if t.place.thread.is_some() { return "Sent m$id" }
+    "Sent m$id in thread d${destination("web", web_place(.Some(s.id)))?}"
+}

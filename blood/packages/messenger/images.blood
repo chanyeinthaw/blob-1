@@ -1,0 +1,59 @@
+/// Images the owner sends in the web chat, kept in `DATA/docs/images`.
+namespace messenger
+
+/// The longest side a model needs to see.
+priv const LONGEST: i64 = 1568
+priv const LARGE_FILE: u64 = 1048576
+priv const LARGE_IMAGE: i64 = 268435456
+
+/// Saves an upload and returns its name. A large one also gets a smaller copy for models.
+pub fn save_image(data: Vec<u8>) -> str needs { native.Images, shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    let info = native.Images.probe(data) catch { _ => fail shared.problem("Use JPEG, PNG, WebP or GIF") }
+    let hash = std.enc.hex_str(shared.sha(data))
+    let name = "${hash[0..16]}.${info.format}"
+    let path = "${docs_folder("images")?}/$name"
+    let is_large = info.width > LONGEST || info.height > LONGEST || data.len() > LARGE_FILE
+    if is_large && info.width * info.height <= LARGE_IMAGE {
+        let small = native.Images.shrink(data, LONGEST.to_u32()) catch { _ => fail shared.problem("Could not resize image") }
+        write_private("$path.jpg", small)?
+    }
+    write_private(path, data)?
+    name
+}
+
+/// Whether a name is one `save_image` gives, so it cannot lead elsewhere.
+pub fn is_image_name(name: str) -> bool {
+    let parts = name.split(".")
+    if parts.len() != 2 || parts[0].len() != 16 { return false }
+    let bytes: [u8] = parts[0]
+    for b in bytes { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    match parts[1] { "jpeg" | "png" | "webp" | "gif" => true, _ => false }
+}
+
+/// Whether the main model can look at images.
+pub fn accepts_images() -> bool needs { sql.Db } fails { sql.Error } {
+    match llm.slots()?.main { .Some(m) => storage.models.accepts_images(m.provider, m.model)?, .None => false }
+}
+
+pub fn load_images(names: Vec<str>) -> Vec<storage.sessions.Image> needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    let dir = "${shared.Settings.data_dir()}/docs/images"
+    let out: Vec<storage.sessions.Image> = []
+    for name in names {
+        if !is_image_name(name) { fail shared.problem("Image unavailable") }
+        let path = "$dir/$name"
+        let has_small = std.sys.Fs.exists("$path.jpg") ?? false
+        let data = std.sys.Fs.read(if has_small { "$path.jpg" } else { path }) catch { _ => fail shared.problem("Image unavailable") }
+        out.push(storage.sessions.Image { mime: if has_small { "image/jpeg" } else { "image/${name.split(".")[1]}" }, data })
+    }
+    out
+}
+
+priv fn check_images(names: Vec<str>) needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    if names.is_empty() { return }
+    if names.len() > 20 { fail shared.problem("At most 20 images can be sent") }
+    if !accepts_images()? { fail shared.problem("Enable image input for the main model in Models first.") }
+    for name in names {
+        let is_there = is_image_name(name) && (std.sys.Fs.exists("${shared.Settings.data_dir()}/docs/images/$name") ?? false)
+        if !is_there { fail shared.problem("Image unavailable") }
+    }
+}

@@ -1,0 +1,92 @@
+/// The web chat, other messengers and push, with a made-up messenger named `chatty`.
+namespace verify_app
+
+/// Chores wait here until a call runs them, so their order is fixed.
+shareable service ChoreList { fn add(move chore: messenger.Chore)
+    fn take() -> Vec<messenger.Chore> }
+
+layer ChoreList.Live: ChoreList {
+    let all: std.sync.Mutex<Vec<messenger.Chore>> = std.sync.Mutex.new(Vec.new<messenger.Chore>())
+    fn add(move chore: messenger.Chore) { all.with { v => v.push(chore.clone()) } }
+    fn take() -> Vec<messenger.Chore> { all.with { v => std.mem.take(mut v) } }
+}
+
+layer ListedChores: messenger.Chores needs { ChoreList } {
+    fn queue(move chore: messenger.Chore) { ChoreList.add(move chore) }
+    fn next() -> Option<messenger.Chore> { .None }
+    fn close() {}
+}
+
+shareable service PeerLog { fn add(line: str)
+    fn take() -> Vec<str> }
+
+layer PeerLog.Live: PeerLog {
+    let all: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
+    fn add(line: str) { all.with { v => v.push(line.clone()) } }
+    fn take() -> Vec<str> { all.with { v => std.mem.take(mut v) } }
+}
+
+priv const PLACE: str = "{\"channel\":\"c1\",\"thread\":null,\"dm\":false}"
+priv const MESSAGE: str = "{\"author\":{\"name\":\"Ann\",\"id\":\"7\"},\"message\":\"900\",\"text\":\"found\",\"date\":\"2026-01-01\"}"
+
+layer FakePeers: messenger.Peers needs { PeerLog } {
+    fn ids() -> Vec<str> { ["chatty"] }
+    fn origins(id: str) -> Vec<str> { if id == "chatty" { ["https://chatty.test"] } else { [] } }
+    fn request(id: str, frame: str) -> str fails { shared.Problem } {
+        PeerLog.add(frame)
+        let v = std.json.Value.parse(frame) catch { _ => fail shared.problem("Bad frame") }
+        if shared.text_field(v, "text") == "explode" { fail shared.problem("Chatty is down") }
+        match shared.text_field(v, "type") {
+            "messenger.message" => MESSAGE,
+            "messenger.history" | "messenger.search" => "[$MESSAGE]",
+            "messenger.participants" => "[{\"name\":\"Ann\",\"id\":\"7\",\"extra\":1}]",
+            "messenger.channels" => "[{\"id\":\"c1\",\"name\":\"general\",\"server\":\"S\",\"guild_id\":\"g\",\"thread\":false,\"url\":\"u\",\"place\":$PLACE},{\"id\":\"c2\",\"name\":\"plain\",\"server\":\"S\",\"guild_id\":\"g\",\"thread\":true,\"url\":\"u\"}]",
+            _ => "null",
+        }
+    }
+    fn notify_home(message: i64, text: str, mention: Vec<str>, files: str) {
+        PeerLog.add("{\"home\":$message,\"text\":${std.json.encode(text)},\"mention\":${std.json.encode(mention)},\"files\":$files}")
+    }
+}
+
+@derive(std.Json)
+priv struct ShownInput { priv text: str, priv kind: str, priv meta: memory.Meta }
+
+priv fn call_messages(name: str, a: Args) -> str needs { sql.Db, llm.Language, native.Http, native.Crypto, native.Images, native.PushCrypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Turn, ChoreList, PeerLog, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match name {
+        "say" => { messenger.receive_web(a.decode<messenger.WebInput>(0)?)?; "null" },
+        "receive" => std.json.encode(messenger.receive("chatty", a.decode<contracts.Inbound>(0)?)?),
+        "inputs" => {
+            let out: Vec<ShownInput> = []
+            while messenger.Inbox.try_take() is .Some(i) { out.push(ShownInput { text: i.text.clone(), kind: i.kind.clone(), meta: i.meta.clone() }) }
+            std.json.encode(out)
+        },
+        "chores" => {
+            for c in ChoreList.take() { messenger.do_chore(c) }
+            "null"
+        },
+        "frames" => "[${std.text.join(PeerLog.take(), ",")}]",
+        "send" => std.json.encode(messenger.send(a.at(0)?)?),
+        "notify" => std.json.encode(messenger.notify_owner(a.at(0)?)?),
+        "typing" => { messenger.show_typing(a.int(0)?)?; "null" },
+        "endTurn" => { messenger.Turn.end(); "null" },
+        "lookup" => messenger.lookup(a.text(0)?, a.at(1)?)?,
+        "secretForm" => std.json.encode(messenger.secret_form(a.text(0)?, a.text(1)?, a.opt_int(2)?)?),
+        "history" => std.json.encode(messenger.web_history(a.opt_int(0)?, a.opt_int(1)?)?),
+        "thread" => std.json.encode(messenger.web_thread(a.int(0)?, a.opt_int(1)?, a.opt_int(2)?)?),
+        "markRead" => { messenger.mark_chat_read(a.opt_int(0)?, a.int(1)?, a.flag(2)?)?; "null" },
+        "unread" => std.json.encode(messenger.web_unread()?),
+        "inbox" => std.json.encode(messenger.web_inbox(a.opt_int(0)?, a.opt_int(1)?, a.text(2)?, a.text(3)?)?),
+        "item" => std.json.encode(messenger.web_inbox_item(a.int(0)?)?),
+        "mark" => { messenger.mark_inbox(a.int(0)?, match a.text(1)? { "seen" => .Seen, "done" => .Done, _ => .Open })?; "null" },
+        "finish" => { messenger.finish_inbox()?; "null" },
+        "presence" => {
+            match a.text(1)? { "connect" => messenger.Presence.connect(a.text(0)?), "gone" => messenger.Presence.disconnect(a.text(0)?), state => messenger.Presence.report(a.text(0)?, state) }
+            "null"
+        },
+        "pushStatus" => std.json.encode(messenger.push_status()?),
+        "pushTest" => std.json.encode(messenger.test_push()?),
+        "image" => std.json.encode(messenger.save_image(a.bytes(0)?)?),
+        _ => fail shared.problem("Unknown function $name"),
+    }
+}

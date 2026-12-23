@@ -6,6 +6,9 @@ fn asset(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "schema.sql" => include_bytes!("../../../packages/storage/src/sqlite/schema.sql"),
         "identity.txt" => include_bytes!("../../../packages/storage/src/identity.txt"),
+        "chat.txt" => include_bytes!("../../../packages/harness/src/prompts/chat.txt"),
+        "task.txt" => include_bytes!("../../../packages/harness/src/prompts/task.txt"),
+        "tools.json" => include_bytes!("../../packages/harness/tools.json"),
         _ => return None,
     })
 }

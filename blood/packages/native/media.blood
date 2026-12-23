@@ -1,0 +1,45 @@
+/// Images and web push, done by Rust.
+namespace native
+
+pub struct ImageInfo {
+    /// `jpeg`, `png`, `webp` or `gif`.
+    pub format: str
+    pub width: i64
+    pub height: i64
+}
+
+pub shareable service Images {
+    fn probe(data: Vec<u8>) -> ImageInfo fails { Failure }
+    /// A JPEG at most `longest` pixels wide and high.
+    fn shrink(data: Vec<u8>, longest: u32) -> Vec<u8> fails { Failure }
+}
+
+pub layer Images.Live: Images needs { Ffi } {
+    fn probe(data: Vec<u8>) -> ImageInfo fails { Failure } {
+        let answer = take_reply(Ffi.image_probe(data))?
+        let raw: [u8] = answer
+        let r = std.bytes.Reader.new(answer)
+        ImageInfo { width: (r.u32_le() ?? 0).to_i64(), height: (r.u32_le() ?? 0).to_i64(), format: std.text.from_utf8_lossy(raw[8..]) }
+    }
+    fn shrink(data: Vec<u8>, longest: u32) -> Vec<u8> fails { Failure } { take_reply(Ffi.image_shrink(data, longest))?.view_of().to_vec() }
+}
+
+/// An identity for push services: a 65-byte public key and a PKCS #8 private key.
+pub struct PushKeys { pub public: Vec<u8>, pub private: Vec<u8> }
+
+pub shareable service PushCrypto {
+    fn keys() -> PushKeys fails { Failure }
+    /// An ES256 signature.
+    fn sign(private: Vec<u8>, text: str) -> Vec<u8> fails { Failure }
+    /// The body of a message only the browser with these keys can read.
+    fn encrypt(browser: Vec<u8>, auth: Vec<u8>, text: str) -> Vec<u8> fails { Failure }
+}
+
+pub layer PushCrypto.Live: PushCrypto needs { Ffi } {
+    fn keys() -> PushKeys fails { Failure } {
+        let raw = take_reply(Ffi.push_keys())?.view_of().to_vec()
+        PushKeys { public: raw.slice(0, 65), private: raw.slice(65, raw.len()) }
+    }
+    fn sign(private: Vec<u8>, text: str) -> Vec<u8> fails { Failure } { take_reply(Ffi.push_sign(private, std.bytes.of_str(text)))?.view_of().to_vec() }
+    fn encrypt(browser: Vec<u8>, auth: Vec<u8>, text: str) -> Vec<u8> fails { Failure } { take_reply(Ffi.push_encrypt(browser, auth, std.bytes.of_str(text)))?.view_of().to_vec() }
+}

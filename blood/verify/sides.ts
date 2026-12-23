@@ -146,7 +146,7 @@ export const typescript = (dir: string): Side => {
 
 /** The Blood tool, kept open so that other things can happen between two calls. Names are `group.function`. */
 export const spawnTool = (dir: string, command: string): Side => {
-  const p = Bun.spawn([blood, command, join(dir, 'agent.db'), command === 'vault' ? dir : ''], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' })
+  const p = Bun.spawn([blood, command, join(dir, 'agent.db'), command === 'vault' ? dir : ''], { stdin: 'pipe', stdout: 'pipe', stderr: process.env.LOGS ? 'inherit' : 'ignore' })
   const reader = p.stdout.getReader()
   const decoder = new TextDecoder()
   let text = ''

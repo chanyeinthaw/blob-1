@@ -1,0 +1,32 @@
+/// Reading loosely shaped JSON arguments.
+namespace shared
+
+/// A field, or `null` when it is missing.
+pub fn field(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+}
+
+/// A text field, or `""`.
+pub fn text_field(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+pub fn int_field(v: std.json.Value, key: str, fallback: i64) -> i64 {
+    match v.get_view(key) { .Some(x) => x.as_i64() ?? fallback, .None => fallback }
+}
+
+pub fn has_field(v: std.json.Value, key: str) -> bool { v.get_view(key).is_some() }
+
+/// A list of texts, none of them empty. A missing field is an empty list.
+pub fn texts_field(v: std.json.Value, key: str) -> Vec<str> fails { Problem } {
+    let .Some(x) = v.get_view(key) else { return [] }
+    let bad = problem("Invalid $key: expected a list of text")
+    if !x.is_array() { fail bad }
+    let out: Vec<str> = []
+    for i in 0..x.len() {
+        let text = match x.at_view(i) { .Some(item) => item.as_str() ?? "", .None => "" }
+        if text.is_empty() { fail bad }
+        out.push(text)
+    }
+    out
+}

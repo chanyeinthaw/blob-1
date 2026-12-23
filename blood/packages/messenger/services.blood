@@ -1,0 +1,158 @@
+/// What the parts of messaging share while the server runs.
+namespace messenger
+
+/// Something for the chat agent to answer or handle.
+pub struct Input {
+    pub text: str
+    /// `user` or `work`.
+    pub kind: str
+    pub meta: memory.Meta
+    /// The stored event behind it, removed once memory has it.
+    pub event_id: Option<i64> = .None
+}
+
+/// Messages waiting for the chat agent.
+pub shareable service Inbox {
+    fn offer(move input: Input)
+    /// Waits for the next one. Nothing once closed.
+    fn take() -> Option<Input>
+    fn try_take() -> Option<Input>
+    fn close()
+}
+
+priv fn open_inputs() -> std.sync.Channel<Input> { std.sync.Channel.unbounded<Input>() }
+priv fn close_inputs(move c: std.sync.Channel<Input>) { std.sync.Channel.release<Input>(move c) }
+
+pub layer Inbox.Live: Inbox {
+    let inputs: std.sync.Channel<Input> = open_inputs()
+    defer close_inputs(move inputs)
+
+    fn offer(move input: Input) { let _ = inputs.try_send(move input) }
+    fn take() -> Option<Input> { let input = inputs.recv() catch { _ => return .None }; .Some(input) }
+    fn try_take() -> Option<Input> { match inputs.try_recv() { .Ok(input) => .Some(input), .Err(_) => .None } }
+    fn close() { std.sync.Channel.close(inputs) }
+}
+
+/// Messengers besides the web chat, such as Discord. They speak JSON frames: `messenger.send`,
+/// `messenger.typing`, and one per lookup.
+pub shareable service Peers {
+    /// Those connected now.
+    fn ids() -> Vec<str>
+    /// The web addresses whose links belong to a messenger.
+    fn origins(id: str) -> Vec<str>
+    fn request(id: str, frame: str) -> str fails { shared.Problem }
+    /// Copies an inbox notification to every home channel. `files` is a JSON list.
+    fn notify_home(message: i64, text: str, mention: Vec<str>, files: str)
+}
+
+@derive(Copy, Eq)
+priv struct Client { priv is_active: bool, priv last_active: i64 }
+
+/// Which browsers are open, so that a visible one keeps notifications off the phone.
+pub shareable service Presence {
+    fn connect(id: str)
+    /// `active` or `idle`.
+    fn report(id: str, state: str)
+    fn disconnect(id: str)
+    fn has_active(within_seconds: i64) -> bool
+}
+
+pub layer Presence.Live: Presence needs { std.sys.Clock } {
+    let clients: std.sync.Mutex<Map<str, Client>> = std.sync.Mutex.new(Map.new<str, Client>())
+
+    fn connect(id: str) {
+        let now = shared.now()
+        clients.with { c => c.insert(id.clone(), Client { is_active: true, last_active: now }) }
+    }
+    fn report(id: str, state: str) {
+        let now = shared.now()
+        clients.with { c =>
+            let before = match c.get_cloned(id) { .Some(x) => x.last_active, .None => 0i64 }
+            let is_active = state == "active"
+            c.insert(id.clone(), Client { is_active, last_active: if is_active { now } else { before } })
+        }
+    }
+    fn disconnect(id: str) { clients.with { c => { let _ = c.remove(id) } } }
+    fn has_active(within_seconds: i64) -> bool {
+        let now = shared.now()
+        clients.with { c =>
+            let found = false
+            for x in c.values() { found = found || (x.is_active && x.last_active > now - within_seconds) }
+            found
+        }
+    }
+}
+
+/// Which messages this turn already answered, and which moved to a thread.
+pub shareable service Turn {
+    fn is_answered(key: str) -> bool
+    fn has_moved(key: str) -> bool
+    fn answered(key: str, moved: bool)
+    fn end()
+}
+
+pub layer Turn.Live: Turn {
+    let done: std.sync.Mutex<Set<str>> = std.sync.Mutex.new(Set.new<str>())
+    let moved: std.sync.Mutex<Set<str>> = std.sync.Mutex.new(Set.new<str>())
+
+    fn is_answered(key: str) -> bool { done.with { s => s.contains(key) } }
+    fn has_moved(key: str) -> bool { moved.with { s => s.contains(key) } }
+    fn answered(key: str, has_moved: bool) {
+        done.with { s => { let _ = s.insert(key.clone()) } }
+        if has_moved { moved.with { s => { let _ = s.insert(key.clone()) } } }
+    }
+    fn end() { done.with { s => s.clear() } }
+}
+
+/// Work nobody waits for.
+pub enum Chore {
+    Push { payload: PushPayload },
+    /// Names a thread after its first message.
+    Title { starter: i64, text: str },
+}
+
+pub shareable service Chores {
+    fn queue(move chore: Chore)
+    fn next() -> Option<Chore>
+    fn close()
+}
+
+priv fn open_chores() -> std.sync.Channel<Chore> { std.sync.Channel.unbounded<Chore>() }
+priv fn close_chores(move c: std.sync.Channel<Chore>) { std.sync.Channel.release<Chore>(move c) }
+
+pub layer Chores.Live: Chores {
+    let chores: std.sync.Channel<Chore> = open_chores()
+    defer close_chores(move chores)
+
+    fn queue(move chore: Chore) { let _ = chores.try_send(move chore) }
+    fn next() -> Option<Chore> { let chore = chores.recv() catch { _ => return .None }; .Some(chore) }
+    fn close() { std.sync.Channel.close(chores) }
+}
+
+/// Does chores until `Chores` closes. Each worker opens the database at `path` for itself.
+pub fn run(path: str, workers: u64) needs { native.Ffi, native.Http, native.PushCrypto, llm.Language, shared.Settings, shared.Changes, shared.Log, Chores, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..workers {
+            let task: std.tasks.Task<(), std.tasks.NoError> = fork { do_chores(path) }
+            tasks.push_linear(move task)
+        }
+        for t in move tasks { std.tasks.Task.join_ok<()>(move t) }
+    }
+}
+
+/// Does one chore. Failures only reach the log, because nobody waits.
+pub fn do_chore(chore: Chore) needs { sql.Db, native.Http, native.PushCrypto, llm.Language, shared.Settings, shared.Changes, shared.Log, std.sys.Clock } {
+    match chore {
+        .Push { payload } => { let _ = send_push(payload) catch { _ => { shared.Log.warn("Web push failed"); 0i64 } } },
+        .Title { starter, text } => name_thread(starter, text) catch { _ => shared.Log.warn("Naming a thread failed") },
+    }
+}
+
+priv fn do_chores(path: str) needs { native.Ffi, native.Http, native.PushCrypto, llm.Language, shared.Settings, shared.Changes, shared.Log, Chores, std.sys.Clock } {
+    try {
+        provide { native.Sqlite(path, false) } {
+            while Chores.next() is .Some(chore) { do_chore(chore) }
+        }
+    } catch { _ => shared.Log.error("Messaging cannot open its database") }
+}

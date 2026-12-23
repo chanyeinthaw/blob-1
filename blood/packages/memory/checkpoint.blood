@@ -45,7 +45,7 @@ priv fn part(m: storage.sessions.Entry) -> Option<str> {
         "summary" => .Some("[Summary]: $s"),
         "tool_call" => .Some("${m.tool_name ?? "null"}($s)"),
         _ => {
-            let n = char_count(s)
+            let n = shared.char_count(s)
             let more = if n > 2000 { "\n\n[... ${n - 2000} more characters truncated]" } else { "" }
             .Some("[Tool result]: ${s[0..char_offset(s, 2000)]}$more")
         },

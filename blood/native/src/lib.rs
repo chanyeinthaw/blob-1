@@ -4,8 +4,10 @@
 mod assets;
 mod crypto;
 mod http;
+mod image;
 mod job;
 mod process;
+mod push;
 mod rpc;
 mod sqlite;
 

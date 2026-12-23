@@ -1,0 +1,1624 @@
+{
+  "chat": [
+    {
+      "name": "zoom",
+      "description": "Open the line id+n of the view into the two lines of n/2 under it; n = 1 gives the message whole. With a task id, give that task's chat as stored, with older parts summarized if compacted. With an inbox id like i12, give that batch's full messages. Single-message zoom at offset zero also returns attached images. A long text comes in pages from character at, saying where to go on.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "Numeric memory id, task id, or inbox id like i12"
+          },
+          "n": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Line span to open (1 for full message)"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Character offset for long text paging"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "date",
+      "description": "The date and time of message id.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Numeric memory message id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "send",
+      "description": "Send a short chat message (up to 300 characters) and/or workspace files. Supply exactly one of reply (m-token) or to (d-token). Use notify for Inbox notifications. Use thread: true to escalate an inline reply into a thread. Pass messenger user IDs in mention instead of writing <@id> in text.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Message text (at most 300 characters; optional when files are attached)"
+          },
+          "reply": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "m-token of the message to reply to"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A d-token destination"
+          },
+          "mention": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Messenger user IDs to mention (pass raw IDs here; do not write <@id> tags in text)"
+          },
+          "thread": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Move an inline reply into a thread started from the replied message"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Relative workspace file paths to attach (max 10 files, 10 MiB each, 25 MiB total)"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "notify",
+      "description": "Send a notification to the owner's Inbox and registered home extensions. No 300-character limit (supports full Markdown up to 20,000 characters and workspace file attachments). Use for untargeted check-ins, scheduled updates, digests, and background alerts.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "Short notification title shown in Inbox"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Notification body in Markdown (up to 20,000 characters; include text for registered home extensions; do not write <@id> mentions in text)"
+          },
+          "mention": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Messenger user IDs to mention in registered home extensions (pass raw IDs here; do not write <@id> in text — extensions format mentions automatically)"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Relative workspace file paths to attach (max 10 files, 10 MiB each, 25 MiB total)"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "task",
+      "description": "Manage background tasks: spawn one or more tasks (tasks[]), list tasks, tell a task a message (task, text — restarts finished tasks), stop a running task (task, optional reason), or list available models (optional search). Never wait or poll for a task.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "spawn",
+              "list",
+              "tell",
+              "stop",
+              "models"
+            ],
+            "description": "Operation to perform"
+          },
+          "tasks": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "task": {
+                      "type": "string",
+                      "description": "Task brief"
+                    },
+                    "for": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Originating message reply token"
+                    },
+                    "provider": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "model": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reasoning": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "off",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "task"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tasks to spawn (for action=\"spawn\")"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Task id (for tell and stop)"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Message to send to the task (for tell)"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stop reason (for stop)"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Filter string for action=\"models\""
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "job",
+      "description": "Manage background shell commands in the workspace. start runs command and returns its job id (reports once on exit, or wakes on every stdout line when stream is true; stops after 1 hour or >30 lines/min when streaming). list shows running jobs; stop kills a job by id.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "list",
+              "stop"
+            ],
+            "description": "Operation to perform"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Shell command to run (for start)"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this job does or watches for (for start)"
+          },
+          "stream": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Wake on every stdout line instead of once at exit (for start)"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Job id (for stop)"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "schedule",
+      "description": "Manage scheduled reminders/messages: add (text with at or cron, optional tz), list, or remove (id).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "list",
+              "remove"
+            ],
+            "description": "Operation to perform"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Schedule text (for add)"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One-shot ISO timestamp (for add)"
+          },
+          "cron": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cron expression (for add)"
+          },
+          "tz": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional IANA timezone (for add)"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Schedule id (for remove)"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "watch",
+      "description": "Manage passive watches checked during check-ins: add (text, optional until), list, or remove (id).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "list",
+              "remove"
+            ],
+            "description": "Operation to perform"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What to watch for (for add)"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional ISO expiry timestamp (for add)"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Watch id (for remove)"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "secret",
+      "description": "Manage secrets without exposing values in chat. list returns stored secret names. request asks the user for a secret (posts an inline form in web chat or returns a 60-minute link elsewhere). share creates a one-time link for a stored secret and returns a [share:<handle>] placeholder to include in send; delegate file sharing to a task.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "request",
+              "share"
+            ],
+            "description": "Operation to perform"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Secret name (required for request and share)"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Human-readable label shown on the form or share page"
+          },
+          "ttl_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1440
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Minutes until a share link expires (default 5, max 1440)"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "pin",
+      "description": "Pin, list or remove temporary owner instructions. Pins appear in <pinned> on every turn until removed or until their expiry passes. Only add or remove pins when the owner asks.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "list",
+              "remove"
+            ]
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Instruction to pin for add, such as interruption preferences"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional ISO timestamp with offset. Omit for no expiry."
+          },
+          "ids": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pin IDs to remove"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "settings",
+      "description": "Show or update bot settings, recurring check-ins, and recent usage status. Actions: show, set_timezone (timezone), set_auto_respond (enabled), checkin_show, checkin_set (every, days, hours, discord_inbox), checkin_off, status (since_hours). Only mutate when requested from a DM, web chat, or the bot home channel.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "show",
+              "set_timezone",
+              "set_auto_respond",
+              "checkin_show",
+              "checkin_set",
+              "checkin_off",
+              "status"
+            ],
+            "description": "What to do"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "IANA timezone such as Asia/Tokyo or UTC (for set_timezone)"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether Auto-respond is enabled (for set_auto_respond)"
+          },
+          "every": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer",
+                "minimum": 300,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Check-in interval such as 30m, 1h, or seconds >= 300 (for checkin_set)"
+          },
+          "days": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Comma-separated days (mon,tue,...), daily, or weekdays (for checkin_set)"
+          },
+          "hours": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Active local hours as HH-HH, such as 09-22 (for checkin_set)"
+          },
+          "discord_inbox": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Include passive extension inbox (for checkin_set)"
+          },
+          "since_hours": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8760
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Lookback window in hours for status (default 24, max 8760)"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "ext_search",
+      "description": "Search tools exposed by connected extensions. Returns up to 10 matching tools per page with extension id, tool name, description, and JSON input schema (use offset for pagination); call tools with ext_execute.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "extension": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Extension id; omit to search all connected extensions"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Keywords matched against extension, tool name, and description"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Zero-based match offset for pagination (default 0)"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "ext_execute",
+      "description": "Execute a tool exposed by a connected extension. Use ext_search first to discover extension id, tool name, and arguments.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "extension": {
+            "type": "string",
+            "description": "Extension id"
+          },
+          "tool": {
+            "type": "string",
+            "description": "Exact tool name from ext_search"
+          },
+          "arguments": {
+            "anyOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tool input arguments as a JSON object"
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 86400
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Timeout in seconds (default 300, max 86400)"
+          }
+        },
+        "required": [
+          "extension",
+          "tool"
+        ],
+        "additionalProperties": true
+      }
+    }
+  ],
+  "skill": {
+    "name": "skill",
+    "description": "Load a skill's instructions by name from chat_skills. A long skill comes in parts; pass the offset it names to continue.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Skill name from chat_skills"
+        },
+        "offset": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "1-based line offset to continue"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "task": [
+    {
+      "name": "zoom",
+      "description": "Open the line id+n of the view into the two lines of n/2 under it; n = 1 gives the message whole. With a task id, give that task's chat as stored, with older parts summarized if compacted. With an inbox id like i12, give that batch's full messages. Single-message zoom at offset zero also returns attached images. A long text comes in pages from character at, saying where to go on.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "Numeric memory id, task id, or inbox id like i12"
+          },
+          "n": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Line span to open (1 for full message)"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Character offset for long text paging"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "date",
+      "description": "The date and time of message id.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Numeric memory message id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "read",
+      "description": "Read a text or image file. Text output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large text files. When you need the full file, continue with offset until complete.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path to the file to read (relative or absolute)"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Line number to start reading from (1-indexed)"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Maximum number of lines to read"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "write",
+      "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path to the file to write (relative or absolute)"
+          },
+          "content": {
+            "type": "string",
+            "description": "Content to write to the file"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "edit",
+      "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path to the file to edit (relative or absolute)"
+          },
+          "edits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "oldText": {
+                  "type": "string",
+                  "description": "Exact text for one targeted replacement. Must be unique in the original file and non-overlapping."
+                },
+                "newText": {
+                  "type": "string",
+                  "description": "Replacement text for this targeted edit."
+                }
+              },
+              "required": [
+                "oldText",
+                "newText"
+              ],
+              "additionalProperties": true
+            },
+            "description": "One or more targeted replacements matched against the original file, not incrementally."
+          }
+        },
+        "required": [
+          "path",
+          "edits"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "bash",
+      "description": "Execute a bash command in the workspace directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). Optionally provide a timeout in seconds.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "Shell command to execute"
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Timeout in seconds (optional, no default timeout)"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "secret",
+      "description": "Manage secrets without values entering conversation. list returns stored names. read writes a stored secret to a short-lived 0600 temp file and returns its path (ttl_minutes default 15, max 60; never echo/cat it). request returns a one-time link for the user to submit a secret. share creates a one-time link for a stored secret (name) or text file (path, deleted once shared) and returns a [share:<handle>] placeholder.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "read",
+              "request",
+              "share"
+            ],
+            "description": "Operation to perform"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Secret name (for read, request, or sharing a stored secret)"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Text file path to share instead of name (<= 64 KiB; deleted once shared)"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Human-readable label shown on the form or share page"
+          },
+          "ttl_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1440
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Minutes until expiry (read: default 15, max 60; share: default 5, max 1440)"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "messenger",
+      "description": "Read-only messenger lookups. message: read one message by link or by to + message id. history: read earlier messages of a conversation (to, optional before/limit 1-50). search: search messages (query, plus to or messenger, optional limit). participants: list users and ids (to, or messenger + query). channels: list visible servers/channels/threads (optional messenger, server, query). Set channel: true to target the parent channel of a d-token thread.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "message",
+              "history",
+              "search",
+              "participants",
+              "channels"
+            ],
+            "description": "Lookup operation"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Message URL (for message)"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Conversation destination d-token or messenger URL"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Message id (for action=\"message\" with to)"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Use the parent channel instead of the thread (d-token to only)"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Message id to page before (for history)"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Result limit 1-50 (default 20)"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Search text or name fragment"
+          },
+          "messenger": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Messenger name for messenger-wide lookups"
+          },
+          "server": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Server name fragment or exact server id (for channels)"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "mcp_search",
+      "description": "Search tools, resources, or prompts exposed by connected MCP servers (default kind=\"tools\"). Returns up to 10 matches per page with server, name/uri, description, and schema; invoke with mcp_execute.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "MCP server id; omit to search all connected servers"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Keywords to filter matches"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "tools",
+                  "resources",
+                  "prompts"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What to list/search (default \"tools\")"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Zero-based match offset for pagination (default 0)"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "mcp_execute",
+      "description": "Execute an MCP tool, read an MCP resource, or fetch an MCP prompt on a connected server. Use mcp_search first to discover server id, name/uri, and arguments.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "description": "MCP server id"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "tool",
+                  "resource",
+                  "prompt"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Operation kind (default \"tool\", or \"resource\" when uri is given)"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact MCP tool or prompt name"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "MCP resource URI (for kind=\"resource\")"
+          },
+          "arguments": {
+            "anyOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tool or prompt input arguments as a JSON object"
+          }
+        },
+        "required": [
+          "server"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "manage_skills",
+      "description": "Manage this bot's skills: list or read them, save a workspace folder containing SKILL.md as a managed skill, adopt a detected skill, remove one, set where it may be used, or preview/import skills from GitHub. Mutations (save, adopt, remove, set_mode, github_import) should only be performed when requested from a DM, web chat, or the bot's home channel.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "read",
+              "save",
+              "adopt",
+              "remove",
+              "set_mode",
+              "github_preview",
+              "github_import"
+            ],
+            "description": "What to do"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Skill name (for read, adopt, remove and set_mode)"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Workspace folder path containing SKILL.md (for save)"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "both",
+                  "chat",
+                  "task",
+                  "off"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the skill may be used (for set_mode)"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "GitHub repo, tree or blob URL (for github_preview and github_import)"
+          },
+          "subpath": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional subdirectory for a GitHub import"
+          },
+          "skills": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Skill names to import with github_import; omit to import all found"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "ext_search",
+      "description": "Search tools exposed by connected extensions. Returns up to 10 matching tools per page with extension id, tool name, description, and JSON input schema (use offset for pagination); call tools with ext_execute.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "extension": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Extension id; omit to search all connected extensions"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Keywords matched against extension, tool name, and description"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Zero-based match offset for pagination (default 0)"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "ext_execute",
+      "description": "Execute a tool exposed by a connected extension. Use ext_search first to discover extension id, tool name, and arguments.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "extension": {
+            "type": "string",
+            "description": "Extension id"
+          },
+          "tool": {
+            "type": "string",
+            "description": "Exact tool name from ext_search"
+          },
+          "arguments": {
+            "anyOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tool input arguments as a JSON object"
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 86400
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Timeout in seconds (default 300, max 86400)"
+          }
+        },
+        "required": [
+          "extension",
+          "tool"
+        ],
+        "additionalProperties": true
+      }
+    }
+  ]
+}

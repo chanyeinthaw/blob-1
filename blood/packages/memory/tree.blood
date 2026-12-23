@@ -98,16 +98,9 @@ priv fn char_offset(s: str, n: u64) -> u64 {
     bytes.len()
 }
 
-priv fn char_count(s: str) -> u64 {
-    let n: u64 = 0
-    let bytes: [u8] = s
-    for b in bytes { if b & 0xc0 != 0x80 { n += 1 } }
-    n
-}
-
 /// Cuts the middle out of tool output over 30,000 characters.
 pub fn clip_tool(s: str) -> str {
-    let n = char_count(s)
+    let n = shared.char_count(s)
     if n <= 30000 { return s.clone() }
     let head = s[0..char_offset(s, 15000)]
     let tail = s[char_offset(s, n - 14936)..]

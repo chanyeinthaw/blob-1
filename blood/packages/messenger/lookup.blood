@@ -1,0 +1,157 @@
+/// Reading conversations: single messages, history, search, people and channels.
+namespace messenger
+
+@derive(std.Json)
+priv struct LookupArgs {
+    priv to: Option<str>
+    priv messenger: Option<str>
+    priv link: Option<str>
+    priv message: Option<str>
+    priv before: Option<str>
+    priv query: Option<str>
+    priv server: Option<str>
+    priv channel: Option<bool>
+    priv limit: Option<i64>
+}
+
+/// Where to look. `place` is JSON: a place, an address, or `null` for everywhere.
+priv struct Scope { priv messenger: str, priv place: str }
+
+@derive(std.Json)
+priv struct LookupFrame {
+    @std.Json(rename: "type") priv kind: str
+    @std.Json(omit_empty: true) priv link: Option<str> = .None
+    /// JSON, or missing.
+    @std.Json(omit_empty: true) priv place: Option<std.json.Value> = .None
+    @std.Json(omit_empty: true) priv message: Option<str> = .None
+    @std.Json(omit_empty: true) priv before: Option<str> = .None
+    @std.Json(omit_empty: true) priv query: Option<str> = .None
+    @std.Json(omit_empty: true) priv server: Option<str> = .None
+    @std.Json(omit_empty: true) priv limit: Option<i64> = .None
+}
+
+@derive(std.Json)
+priv struct WebChannel { priv name: str, priv to: str, priv thread: bool, priv place: contracts.Place }
+
+/// The messenger a link belongs to.
+priv fn link_scope(link: str) -> Scope needs { Peers } fails { shared.Problem } {
+    let u = std.url.parse(link) catch { _ => fail shared.problem("Expected a destination token or messenger URL") }
+    if u.host.is_empty() { fail shared.problem("Expected a destination token or messenger URL") }
+    let owners = [id.clone() for id in Peers.ids() if Peers.origins(id).contains(u.origin())]
+    if owners.len() != 1 { fail shared.problem("Expected one messenger registered for ${u.origin()}") }
+    Scope { messenger: owners[0].clone(), place: std.json.encode(link) }
+}
+
+priv fn conversation_scope(a: LookupArgs) -> Scope needs { sql.Db, Peers } fails { sql.Error, shared.Problem } {
+    let to = a.to.clone() ?? ""
+    let wants_parent = a.channel ?? false
+    if token_number(to, "d").is_none() {
+        if wants_parent { fail shared.problem("Parent channel requires a d-token") }
+        return link_scope(to)?
+    }
+    let t = resolve_target(std.json.Value.parse("{\"to\":${std.json.encode(to)}}") catch { _ => fail shared.problem("Unknown conversation") })?
+    let place = if wants_parent { contracts.Place { thread: .None, ..t.place.clone() } } else { t.place.clone() }
+    Scope { messenger: t.messenger.clone(), place: std.json.encode(place) }
+}
+
+priv fn default_messenger() -> str needs { Peers } fails { shared.Problem } {
+    let ids = Peers.ids()
+    if ids.is_empty() { return "web" }
+    if ids.contains("discord") { return "discord" }
+    if ids.len() == 1 { return ids[0].clone() }
+    fail shared.problem("Specify messenger: web, ${std.text.join(ids, ", ")}")
+}
+
+priv fn scope_of(method: str, a: LookupArgs) -> Scope needs { sql.Db, Peers } fails { sql.Error, shared.Problem } {
+    let named = a.messenger.clone() ?? ""
+    if method == "channels" { return Scope { messenger: if named.is_empty() { default_messenger()? } else { named }, place: "null" } }
+    if method == "message" && a.link is .Some(link) {
+        if a.to.is_some() || a.message.is_some() { fail shared.problem("Supply link alone or to and message") }
+        return link_scope(link)?
+    }
+    if method == "history" || method == "message" { return conversation_scope(a)? }
+    if a.to.is_some() == a.messenger.is_some() { fail shared.problem("Specify exactly one of to or messenger") }
+    if a.to.is_some() { conversation_scope(a)? } else { Scope { messenger: named, place: "null" } }
+}
+
+/// Runs `message`, `history`, `search`, `participants` or `channels`, and answers with JSON.
+pub fn lookup(method: str, p: std.json.Value) -> str needs { sql.Db, Peers } fails { sql.Error, shared.Problem } {
+    let a = std.json.decode<LookupArgs>(p.encode()) catch { e => fail shared.bad_arguments(e) }
+    for given in [a.to.clone(), a.messenger.clone(), a.link.clone(), a.message.clone(), a.before.clone()] { if given == .Some("") { fail shared.problem("Invalid arguments: text cannot be empty") } }
+    let limit = a.limit ?? 20
+    if limit < 1 || limit > 50 { fail shared.problem("Invalid arguments: limit goes from 1 to 50") }
+    if method == "search" && (a.query.clone() ?? "").is_empty() { fail shared.problem("Specify a search query") }
+    let s = scope_of(method, a)?
+    if s.messenger == "web" { return lookup_web(method, a, s.place, limit)? }
+    if !Peers.ids().contains(s.messenger) { fail shared.problem("Messenger unavailable: ${s.messenger}") }
+    lookup_peer(method, a, s, limit)?
+}
+
+priv fn lookup_peer(method: str, a: LookupArgs, s: Scope, limit: i64) -> str needs { sql.Db, Peers } fails { sql.Error, shared.Problem } {
+    let place = std.json.Value.parse(s.place) catch { _ => fail shared.problem("Unknown conversation") }
+    let kind = "messenger.$method"
+    let frame = match method {
+        "message" => if a.link.is_some() { LookupFrame { kind, link: a.link.clone() } } else {
+            if a.message.is_none() { fail shared.problem("Specify a message") }
+            LookupFrame { kind, place: .Some(place), message: a.message.clone() }
+        },
+        "history" => LookupFrame { kind, place: .Some(place), before: a.before.clone(), limit: .Some(limit) },
+        "search" => LookupFrame { kind, place: .Some(place), query: a.query.clone(), limit: .Some(limit) },
+        "participants" => LookupFrame { kind, place: .Some(place), query: a.query.clone() },
+        _ => LookupFrame { kind, server: a.server.clone(), query: a.query.clone() },
+    }
+    let answer = Peers.request(s.messenger, std.json.encode(frame))?
+    let bad = shared.problem("${s.messenger} sent an unexpected answer")
+    match method {
+        "message" => std.json.encode(std.json.decode<contracts.Missed>(answer) catch { _ => fail bad }),
+        "participants" => std.json.encode(std.json.decode<Vec<contracts.Person>>(answer) catch { _ => fail bad }),
+        "channels" => {
+            let out: Vec<contracts.Channel> = []
+            for c in std.json.decode<Vec<contracts.Channel>>(answer) catch { _ => fail bad } {
+                let to: Option<str> = if c.place is .Some(where_to) { .Some("d${destination(s.messenger, where_to)?}") } else { .None }
+                out.push(contracts.Channel { to, ..c.clone() })
+            }
+            std.json.encode(out)
+        },
+        _ => std.json.encode(std.json.decode<Vec<contracts.Missed>>(answer) catch { _ => fail bad }),
+    }
+}
+
+priv fn lookup_web(method: str, a: LookupArgs, place_json: str, limit: i64) -> str needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let query = std.text.lower(a.query.clone() ?? "")
+    let place: Option<contracts.Place> = try std.json.decode<contracts.Place>(place_json)
+    let thread: Option<i64> = if place is .Some(p) && p.thread is .Some(id) { .Some(web_id(id)?) } else { .None }
+    match method {
+        "channels" => web_channels(query, !(a.server.clone() ?? "").is_empty(), limit)?,
+        "participants" => if "owner".contains(query) { "[{\"id\":\"owner\",\"name\":\"Owner\",\"bot\":false}]" } else { "[]" },
+        "history" => {
+            let before: Option<i64> = if a.before is .Some(id) { .Some(web_id(id)?) } else { .None }
+            if thread is .Some(id) { std.json.encode(web_thread_history(id, before, .Some(limit))?) } else { std.json.encode(web_history(before, .Some(limit))?) }
+        },
+        "search" => {
+            let scope: storage.messenger.Scope = if place.is_none() { .Everywhere } else if thread is .Some(id) { .Thread(id) } else { .MainChat }
+            std.json.encode(storage.messenger.search(query, limit, scope)?)
+        },
+        _ => {
+            let out: Vec<storage.messenger.RawMessage> = []
+            if storage.messenger.message(web_id(a.message.clone() ?? "")?)? is .Some(m) { out.push(m.clone()) }
+            std.json.encode(out)
+        },
+    }
+}
+
+priv fn web_channels(query: str, has_server: bool, limit: i64) -> str needs { sql.Db } fails { sql.Error } {
+    if has_server { return "[]" }
+    let out: Vec<WebChannel> = []
+    if "web chat".contains(query) {
+        let place = web_place(.None)
+        out.push(WebChannel { name: "Web chat", to: "d${destination("web", place)?}", thread: false, place })
+    }
+    for t in storage.messenger.threads(limit)? {
+        let name = thread_label(t.text, t.title, t.id)
+        if !std.text.lower(name).contains(query) { continue }
+        let place = web_place(.Some(t.id))
+        out.push(WebChannel { name, to: "d${destination("web", place)?}", thread: true, place })
+    }
+    std.json.encode(out)
+}

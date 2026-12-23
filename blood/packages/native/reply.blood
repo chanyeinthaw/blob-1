@@ -20,6 +20,11 @@ pub shareable extern service Ffi {
     priv fn rpc_open(spec: [u8]) -> u64 = "blob_rpc_open";
     priv fn rpc_send(id: u64, request: i64, timeout_ms: u64, line: [u8]) -> u64 = "blob_rpc_send";
     priv fn rpc_close(id: u64) = "blob_rpc_close";
+    priv fn image_probe(data: [u8]) -> u64 = "blob_image_probe";
+    priv fn image_shrink(data: [u8], longest: u32) -> u64 = "blob_image_shrink";
+    priv fn push_keys() -> u64 = "blob_push_keys";
+    priv fn push_sign(key: [u8], text: [u8]) -> u64 = "blob_push_sign";
+    priv fn push_encrypt(browser: [u8], auth: [u8], text: [u8]) -> u64 = "blob_push_encrypt";
     priv fn job_take(id: u64) -> u64 = "blob_job_take";
     priv fn sqlite_open(path: [u8], readonly: u32) -> u64 = "blob_sqlite_open";
     priv fn sqlite_close(handle: u64) = "blob_sqlite_close";

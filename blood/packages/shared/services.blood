@@ -28,12 +28,14 @@ pub layer Changes.None: Changes {
 
 /// Where the server writes what went wrong.
 pub shareable service Log {
+    fn info(message: str)
     fn warn(message: str)
     fn error(message: str)
 }
 
 /// Writes to standard error, where Docker and systemd collect it.
 pub layer Log.Stderr: Log needs { std.sys.Stdio } {
+    fn info(message: str) { std.sys.Stdio.eprintln("INFO $message") }
     fn warn(message: str) { std.sys.Stdio.eprintln("WARN $message") }
     fn error(message: str) { std.sys.Stdio.eprintln("ERROR $message") }
 }

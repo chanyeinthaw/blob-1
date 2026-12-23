@@ -1,0 +1,402 @@
+/// The web app's chat, threads and inbox.
+namespace messenger
+
+/// JavaScript's largest exact number, which pages use as "from the newest".
+priv const NEWEST: i64 = 9007199254740991
+
+/// A form in the chat where the owner enters a secret.
+@derive(std.Json, Eq)
+pub struct Surface { pub component: str, pub request: str, pub name: str, pub label: str }
+
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct ShownQuote { pub id: i64, pub bot: bool, pub home: bool, pub title: Option<str>, pub text: str, pub created_at: i64 }
+
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct ChatMessage {
+    pub id: i64
+    pub text: str
+    pub created_at: i64
+    pub thread_id: Option<i64>
+    pub thread_title: Option<str>
+    pub reply_count: i64
+    pub unread_count: i64
+    pub last_reply_at: Option<i64>
+    pub quote: Option<ShownQuote>
+    pub bot: bool
+    pub images: Vec<str>
+    @std.Json(omit_empty: true) pub ui: Option<Surface>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ChatPage { pub messages: Vec<ChatMessage>, pub has_more: bool, pub last_read_id: i64, pub unread_count: i64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MessagePage { pub messages: Vec<ChatMessage>, pub has_more: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ThreadPage { pub starter: ChatMessage, pub messages: Vec<ChatMessage>, pub has_more: bool, pub last_read_id: i64 }
+
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct InboxItem {
+    pub id: i64
+    /// `notify` or `thread`.
+    pub kind: str
+    pub title: Option<str>
+    pub text: str
+    pub created_at: i64
+    pub read_at: Option<i64>
+    pub reply_count: i64
+    @std.Json(omit_empty: true) pub unread_count: Option<i64>
+    pub archived: bool
+    pub bot: bool
+    pub images: Vec<str>
+    @std.Json(omit_empty: true) pub files: Vec<WebFile>
+    @std.Json(omit_empty: true) pub ui: Option<Surface>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct InboxPage { pub items: Vec<InboxItem>, pub has_more: bool, pub unread_count: i64 }
+
+@derive(std.Json, Eq)
+pub struct Preview { pub id: i64, pub body: str, pub kind: str, pub title: str, pub url: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Unread { pub main_unread: i64, pub inbox_unread: i64, pub latest: Option<Preview> }
+
+priv fn surface_of(descriptor: Option<str>) -> Option<Surface> {
+    let s = std.json.decode<Surface>(descriptor ?? "") catch { _ => return .None }
+    if s.component == "SecretRequest" { .Some(s) } else { .None }
+}
+
+priv fn names_of(json: Option<str>) -> Vec<str> fails { shared.Problem } {
+    let .Some(text) = json else { return [] }
+    if text.is_empty() { return [] }
+    std.json.decode<Vec<str>>(text) catch { _ => fail shared.problem("Invalid stored images") }
+}
+
+priv fn show_message(m: storage.messenger.WebMessage) -> ChatMessage fails { shared.Problem } {
+    let quote: Option<ShownQuote> = .None
+    if m.quote_id is .Some(id) && m.quote_bot is .Some(bot) && m.quote_home is .Some(home) && m.quote_text is .Some(text) && m.quote_created_at is .Some(at) {
+        quote = .Some(ShownQuote { id, bot: bot != 0, home: home != 0, title: m.quote_title.clone(), text: text.clone(), created_at: at })
+    }
+    ChatMessage {
+        id: m.id,
+        text: m.text.clone(),
+        created_at: m.created_at,
+        thread_id: m.thread_id,
+        thread_title: m.thread_title.clone(),
+        reply_count: m.reply_count,
+        unread_count: m.unread_count,
+        last_reply_at: m.last_reply_at,
+        quote,
+        bot: m.bot != 0,
+        images: names_of(m.names)?,
+        ui: surface_of(m.descriptor),
+    }
+}
+
+/// Replaces reveal links' placeholders, which only the reader of a private chat may open.
+priv fn hide_shares(text: str) -> str {
+    let out = ""
+    let rest = text.clone()
+    loop {
+        let at = rest.find("[share:") catch { _ => break }
+        let end = rest.skip_bytes(at + 7, { b => (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' })
+        if end > at + 7 && rest.matches_at(end, "]") {
+            out.push(rest[0..at])
+            out.push("[private]")
+            rest = rest[end + 1..].clone()
+        } else {
+            out.push(rest[0..at + 7])
+            rest = rest[at + 7..].clone()
+        }
+    }
+    "$out$rest"
+}
+
+/// Text with every run of white space as one space.
+priv fn squeeze(text: str) -> str {
+    let out = ""
+    let gap = false
+    for c in text.chars() {
+        if std.text.is_whitespace(c) {
+            gap = true
+            continue
+        }
+        if gap && !out.is_empty() { out.push(" ") }
+        gap = false
+        out.push_char(c)
+    }
+    out
+}
+
+/// One plain line for a notification or a list, at most `limit` UTF-16 units.
+priv fn preview(text: str, limit: u64) -> str {
+    let plain = squeeze(hide_shares(text).replace("*", "").replace("_", "").replace("`", "").replace("~", "").replace("#", ""))
+    if shared.utf16_len(plain) <= limit { return plain }
+    let cut = shared.utf16_prefix(plain, limit - 1)
+    "${cut.trim_end()}…"
+}
+
+priv fn trimmed(text: Option<str>) -> str { (text.clone() ?? "").trim().clone() }
+priv fn or_else(text: str, fallback: str) -> str { if text.is_empty() { fallback.clone() } else { text.clone() } }
+
+priv fn show_notification(m: storage.messenger.InboxMessage) -> InboxItem fails { shared.Problem } {
+    InboxItem {
+        id: m.id,
+        kind: "notify",
+        title: m.title.clone(),
+        text: m.text.clone(),
+        created_at: m.created_at,
+        read_at: m.seen_at,
+        reply_count: m.reply_count,
+        unread_count: .None,
+        archived: m.read_at.is_some(),
+        bot: m.bot != 0,
+        images: names_of(m.names)?,
+        files: std.json.decode<Vec<WebFile>>(m.files.clone() ?? "") ?? [],
+        ui: surface_of(m.descriptor),
+    }
+}
+
+priv fn show_thread(id: i64, title: Option<str>, starter: str, latest: str, at: i64, replies: i64, unread: i64, archived: bool) -> InboxItem {
+    InboxItem {
+        id,
+        kind: "thread",
+        title: .Some(or_else(trimmed(title), or_else(preview(starter, 80), "Thread"))),
+        text: latest.clone(),
+        created_at: at,
+        read_at: if unread > 0 { .None } else { .Some(at) },
+        reply_count: replies,
+        unread_count: .Some(unread),
+        archived,
+        bot: true,
+        images: [],
+        files: [],
+        ui: .None,
+    }
+}
+
+priv fn show_unread(t: storage.messenger.UnreadThread, archived: bool) -> InboxItem { show_thread(t.id, t.title, t.starter_text, t.latest_text, t.latest_at, t.reply_count, t.unread_count, archived) }
+priv fn show_match(t: storage.messenger.ThreadMatch) -> InboxItem { show_thread(t.id, t.title, t.starter_text, t.latest_text, t.latest_at, t.reply_count, t.unread_count, t.dismissed_id >= t.latest_id) }
+
+/// A message to store. `descriptor` adds a form.
+pub struct NewWebMessage {
+    pub text: str
+    pub is_bot: bool = true
+    pub title: Option<str> = .None
+    pub descriptor: Option<str> = .None
+    pub images: Vec<str> = []
+    pub files: Vec<WebFile> = []
+    pub is_home: bool = false
+    pub quote_id: Option<i64> = .None
+    pub thread_id: Option<i64> = .None
+}
+
+priv fn save_all(m: NewWebMessage, text: str, title: Option<str>, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            let id = storage.messenger.save_message(storage.messenger.NewMessage { bot: if m.is_bot { 1 } else { 0 }, text: text.clone(), now, home: if m.is_home { 1 } else { 0 }, quote_id: m.quote_id, title: title.clone(), thread_id: m.thread_id })?
+            if !m.images.is_empty() { storage.messenger.attach_images(id, std.json.encode(m.images))? }
+            if !m.files.is_empty() { storage.messenger.attach_files(id, std.json.encode(m.files))? }
+            if m.descriptor is .Some(d) { storage.events.attach_surface(id, d, .None)? }
+            if !m.is_bot && !m.is_home { storage.messenger.mark_chat_read(m.thread_id ?? 0, id)? }
+            id
+        }
+    }?
+}
+
+/// Stores a message, tells the web app, and notifies the owner of one from the agent.
+pub fn web_message(m: NewWebMessage) -> i64 needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    let named = trimmed(m.title)
+    if shared.char_count(named) > 120 { fail shared.problem("Title exceeds 120 characters") }
+    let title: Option<str> = if named.is_empty() { .None } else { .Some(named) }
+    let is_empty = m.text.trim().is_empty() && m.descriptor.is_none() && m.images.is_empty() && m.files.is_empty()
+    if is_empty || shared.char_count(m.text) > 20000 { fail shared.problem("Supply text up to 20000 characters, files, or images") }
+    let text = if m.is_bot { secrets.expand_shares(m.text)? } else { m.text.clone() }
+    let id = save_all(m, text, title, shared.now())?
+    shared.Changes.publish(if m.is_home { "inbox" } else { "chat" })
+    if !m.is_home && m.thread_id.is_some() { shared.Changes.publish("inbox") }
+    if m.is_bot && !Presence.has_active(inactive_timeout()?) { notify(id, text, title, m)? }
+    id
+}
+
+priv fn notify(id: i64, text: str, title: Option<str>, m: NewWebMessage) needs { sql.Db, Chores } fails { sql.Error } {
+    let heading = "Blob-1"
+    let url = "/"
+    if m.is_home {
+        heading = or_else(title ?? "", "Blob-1")
+        url = "/inbox/$id"
+    } else if m.thread_id is .Some(thread) {
+        let starter = storage.messenger.message(thread)?
+        heading = or_else(trimmed(match starter { .Some(s) => s.title.clone(), .None => Option<str>.None }), "Thread reply")
+        url = "/t/$thread"
+    }
+    Chores.queue(.Push { payload: PushPayload { title: heading, body: or_else(preview(text, 140), "New message"), url, tag: "blob-1-$id" } })
+}
+
+/// Posts a form that asks for a secret.
+pub fn secret_form(name: str, label: str, thread_id: Option<i64>) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let request = secrets.request(name, .Some(label.clone()))?
+    let form = std.json.encode(Surface { component: "SecretRequest", request: request.id.clone(), name: name.clone(), label: label.clone() })
+    let id = web_message(NewWebMessage { text: "", descriptor: .Some(form), thread_id })?
+    "Posted secret form m$id. An event follows when the user submits it."
+}
+
+/// The `notify` tool: an inbox item, and a copy for the owner's home channels.
+priv fn notify_message(p: std.json.Value) -> str needs { sql.Db, native.Crypto, native.Images, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let text = shared.text_field(p, "text")
+    let files = read_files(shared.texts_field(p, "files")?)?
+    let title: Option<str> = if shared.has_field(p, "title") { .Some(shared.text_field(p, "title")) } else { .None }
+    let id = web_message(NewWebMessage { text: text.clone(), title: title.clone(), files: store_files(files)?, is_home: true })?
+    let body = hide_shares(text.trim())
+    let heading = trimmed(title)
+    let shown = if heading.is_empty() { body } else if body.is_empty() { heading } else { "**$heading**\n$body" }
+    if !shown.is_empty() || !files.is_empty() {
+        let mention = std.json.decode<Vec<str>>(shared.field(p, "mention").encode()) ?? []
+        Peers.notify_home(id, shown, mention, encode_files(files))
+    }
+    "Notified m$id"
+}
+
+priv fn page_size(limit: Option<i64>) -> i64 { std.num.max(1i64, std.num.min(limit ?? 50, 200i64)) }
+
+/// The newest `size` rows, oldest first.
+priv fn show_page(rows: Vec<storage.messenger.WebMessage>, size: i64) -> MessagePage fails { shared.Problem } {
+    let count = std.num.min(rows.len(), size.to_u64())
+    let messages: Vec<ChatMessage> = []
+    for i in 0..count { messages.push(show_message(rows[count - 1 - i])?) }
+    MessagePage { messages, has_more: rows.len() > count }
+}
+
+pub fn web_history(before: Option<i64>, limit: Option<i64>) -> ChatPage needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let size = page_size(limit)
+    let page = show_page(storage.messenger.history(before ?? NEWEST, size + 1)?, size)?
+    ChatPage { messages: page.messages.clone(), has_more: page.has_more, last_read_id: last_read(0)?, unread_count: storage.messenger.unread_main_chat_count()? }
+}
+
+priv fn last_read(thread: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    match storage.messenger.read_cursor(thread)? { .Some(c) => c.last_read_id, .None => 0i64 }
+}
+
+pub fn web_thread_history(thread: i64, before: Option<i64>, limit: Option<i64>) -> MessagePage needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let size = page_size(limit)
+    show_page(storage.messenger.thread_history(thread, before ?? NEWEST, size + 1)?, size)?
+}
+
+/// A thread with the message that started it. `id` may also be one of its replies.
+pub fn web_thread(id: i64, before: Option<i64>, limit: Option<i64>) -> ThreadPage needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let missing = shared.problem("Thread not found")
+    let .Some(found) = storage.messenger.chat_message(id)? else { fail missing }
+    let starter = if found.thread_id is .Some(parent) { storage.messenger.chat_message(parent)? } else { Option.Some(found.clone()) }
+    let .Some(s) = starter else { fail missing }
+    let page = web_thread_history(s.id, before, limit)?
+    ThreadPage { starter: show_message(s)?, messages: page.messages.clone(), has_more: page.has_more, last_read_id: last_read(s.id)? }
+}
+
+/// Moves the owner's place in the chat or a thread forward. `dismiss` also takes the thread out of the inbox.
+pub fn mark_chat_read(thread: Option<i64>, up_to: i64, dismiss: bool) needs { sql.Db, shared.Changes } fails { sql.Error } {
+    let key = thread ?? 0
+    let c = storage.messenger.read_cursor(key)? ?? storage.messenger.ReadCursor { last_read_id: 0, dismissed_id: 0 }
+    let should_dismiss = dismiss && thread.is_some()
+    if c.last_read_id >= up_to && (!should_dismiss || c.dismissed_id >= up_to) { return }
+    if should_dismiss { storage.messenger.dismiss_thread(key, up_to)? } else { storage.messenger.mark_chat_read(key, up_to)? }
+    shared.Changes.publish("chat")
+    if thread.is_some() { shared.Changes.publish("inbox") }
+}
+
+priv fn inbox_unread() -> i64 needs { sql.Db } fails { sql.Error } { storage.messenger.unread_inbox_count()? + storage.messenger.unread_thread_count()? }
+
+pub fn web_unread() -> Unread needs { sql.Db } fails { sql.Error } {
+    let latest: Option<Preview> = .None
+    if storage.messenger.latest_bot_notification()? is .Some(m) {
+        let form = match surface_of(m.descriptor) { .Some(s) => s.label.clone(), .None => "" }
+        let (kind, title, url) = if m.home != 0 {
+            ("notify", or_else(trimmed(m.title), "Blob-1"), "/inbox/${m.id}")
+        } else if m.thread_id is .Some(thread) {
+            ("thread", or_else(trimmed(m.thread_title), "Thread reply"), "/t/$thread")
+        } else {
+            ("chat", "Blob-1", "/")
+        }
+        latest = .Some(Preview { id: m.id, body: or_else(preview(m.text, 140), or_else(form, "New message")), kind, title, url })
+    }
+    Unread { main_unread: storage.messenger.unread_main_chat_count()?, inbox_unread: inbox_unread()?, latest }
+}
+
+priv fn newest_first(mut items: Vec<InboxItem>) { items.sort_by { a, b => std.Ord.cmp((0 - a.created_at, 0 - a.id), (0 - b.created_at, 0 - b.id)) } }
+
+/// The inbox: notifications and threads with replies. `status` is `open`, `done` or `all`.
+pub fn web_inbox(before: Option<i64>, limit: Option<i64>, status: str, query: str) -> InboxPage needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let size = page_size(limit)
+    let items: Vec<InboxItem> = []
+    let wanted = std.text.lower(query.trim())
+    if !wanted.is_empty() {
+        for t in storage.messenger.search_inbox_threads(wanted, size)? { items.push(show_match(t)) }
+        for m in storage.messenger.search_inbox_notify(wanted, size)? { items.push(show_notification(m)?) }
+        newest_first(mut items)
+        items.truncate(size.to_u64())
+        return InboxPage { items, has_more: false, unread_count: inbox_unread()? }
+    }
+    let from = before ?? NEWEST
+    let is_done = status == "done"
+    if from == NEWEST {
+        for t in (if is_done { storage.messenger.done_threads()? } else { storage.messenger.inbox_threads()? }) { items.push(show_unread(t, is_done)) }
+    }
+    let rows = if is_done { storage.messenger.done_inbox(from, size + 1)? } else { storage.messenger.inbox(from, size + 1)? }
+    let has_more = rows.len() > size.to_u64()
+    rows.truncate(size.to_u64())
+    for m in rows { items.push(show_notification(m)?) }
+    newest_first(mut items)
+    InboxPage { items, has_more, unread_count: inbox_unread()? }
+}
+
+pub fn web_inbox_item(id: i64) -> Option<InboxItem> needs { sql.Db } fails { sql.Error, shared.Problem } {
+    if storage.messenger.inbox_item(id)? is .Some(m) { return .Some(show_notification(m)?) }
+    match storage.messenger.unread_thread_by_id(id)? { .Some(t) => .Some(show_match(t)), .None => .None }
+}
+
+/// What to do with an inbox item.
+@derive(Copy, Eq)
+pub enum Mark {
+    /// The owner saw it.
+    Seen,
+    /// The owner is done with it.
+    Done,
+    /// Back to the open ones.
+    Open,
+}
+
+pub fn mark_inbox(id: i64, mark: Mark) needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
+    let .Some(m) = storage.messenger.message(id)? else { return }
+    if m.home != 0 {
+        match mark {
+            .Seen => storage.messenger.mark_inbox_seen(id, shared.now())?,
+            .Done => storage.messenger.mark_inbox_read(id, shared.now())?,
+            .Open => storage.messenger.reopen_inbox(id)?,
+        }
+    } else {
+        let last = std.num.max(id, storage.messenger.thread_max_id(id)?)
+        match mark {
+            .Seen => storage.messenger.mark_chat_read(id, last)?,
+            .Done => storage.messenger.dismiss_thread(id, last)?,
+            .Open => storage.messenger.reopen_thread(id)?,
+        }
+        shared.Changes.publish("chat")
+    }
+    shared.Changes.publish("inbox")
+}
+
+pub fn finish_inbox() needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
+    storage.messenger.mark_all_inbox_read(shared.now())?
+    storage.messenger.dismiss_all_threads()?
+    shared.Changes.publish("inbox")
+    shared.Changes.publish("chat")
+}
