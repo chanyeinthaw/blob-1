@@ -8,6 +8,11 @@ Commands:
   backup [FILE]                              Write an encrypted backup, or upload one without FILE
   restore FILE                               Replace the data with a backup's
   rekey [--stdin]                            Change the encryption key
+  launcher [--web ADDRESS] [--public-url URL]
+                                             Run the server, restart it and try updates
+  update [VERSION] [--channel latest|stable] [--allow-downgrade] [--no-restart]
+                                             Install a release
+  service install|restart|uninstall          Run at login through systemd or launchd
 
   --version                                  Show the version"
 
@@ -118,8 +123,12 @@ priv fn is_web_url(url: str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
+priv fn web_address(w: Words) -> str { if option(w, "--web").is_empty() { "127.0.0.1:7878" } else { option(w, "--web") } }
+
+priv fn launch_of(w: Words, f: Folders) -> Launch { Launch { folders: f.clone(), web: web_address(w), public_url: option(w, "--public-url") } }
+
 priv fn run_server(w: Words, f: Folders) needs { native.Ffi, native.Variables, std.sys.Host, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
-    let address = if option(w, "--web").is_empty() { "127.0.0.1:7878" } else { option(w, "--web") }
+    let address = web_address(w)
     let url = option(w, "--public-url")
     if !url.is_empty() && !is_web_url(url) { fail shared.problem("Invalid public URL") }
     while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
@@ -182,6 +191,13 @@ priv fn run(args: Vec<str>) needs { native.Ffi, std.sys.Host, std.tasks.Tasks } 
             "backup" => run_backup(w, f)?,
             "restore" => run_restore(w, f)?,
             "rekey" => run_rekey(w, f)?,
+            "launcher" => provide { native.Process.Live } { run_launcher(launch_of(w, f))? },
+            "update" => provide { native.Assets.Embedded, native.Process.Live } { run_update(w, f)? },
+            "service" => {
+                let action = if w.rest.len() > 1 { w.rest[1].clone() } else { "" }
+                if action != "install" && action != "restart" && action != "uninstall" { fail shared.problem("Use service install, restart or uninstall") }
+                provide { native.Process.Live } { manage_service(action, launch_of(w, f))? }
+            },
             _ => fail shared.problem("Unknown command ${w.rest[0]}. Try blob-1 --help"),
         }
     }

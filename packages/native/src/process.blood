@@ -11,6 +11,8 @@ pub struct Spawn {
     /// Changes to this process's environment. `None` removes a variable.
     pub env: Vec<EnvChange> = []
     pub timeout_ms: u64 = 0
+    /// Writes to this process's own output, and ends when this process is asked to.
+    pub inherit: bool = false
 }
 
 pub struct EnvChange { pub name: str, pub value: Option<str> }
@@ -28,8 +30,11 @@ pub shareable service Process {
     /// The next output, stdout and stderr together. Empty at the end, or once time is up.
     fn read(id: u64) -> Vec<u8> fails { Failure }
     fn wait(id: u64) -> Exit fails { Failure }
+    fn is_running(id: u64) -> bool
     /// Ends the process and everything it started, except what left its group.
     fn kill(id: u64)
+    /// Asks the process to end, and kills it when it has not after five seconds.
+    fn stop(id: u64)
 }
 
 pub layer Process.Live: Process needs { Ffi, std.sys.Poll } {
@@ -42,7 +47,9 @@ pub layer Process.Live: Process needs { Ffi, std.sys.Poll } {
         let r = std.bytes.Reader.new(wait_job(take_reply(Ffi.process_wait(id))?)?)
         Exit { code: (r.i32_le() ?? -1).to_i64(), signal: (r.i32_le() ?? 0).to_i64() }
     }
+    fn is_running(id: u64) -> bool { Ffi.process_running(id) == 1 }
     fn kill(id: u64) { Ffi.process_kill(id) }
+    fn stop(id: u64) { let _ = wait_job(take_reply(Ffi.process_stop(id)) catch { _ => return }) catch { _ => return } }
 }
 
 /// This process's environment, which `std.sys.Env` cannot share between tasks.
@@ -80,10 +87,10 @@ pub layer Rpc.Live: Rpc needs { Ffi, std.sys.Poll } {
 }
 
 @derive(std.Json)
-priv struct SpawnJson { priv program: str, priv args: Vec<str>, priv cwd: str, @std.Json(raw: true) priv env: str, priv stdin: bool, priv timeout_ms: u64 }
+priv struct SpawnJson { priv program: str, priv args: Vec<str>, priv cwd: str, @std.Json(raw: true) priv env: str, priv stdin: bool, priv timeout_ms: u64, priv inherit: bool }
 
 priv fn spec_json(s: Spawn, stdin: bool) -> str {
     let env: Vec<str> = []
     for e in s.env { env.push("[${std.json.encode(e.name)},${std.json.encode(e.value)}]") }
-    std.json.encode(SpawnJson { program: s.program.clone(), args: s.args.clone(), cwd: s.cwd.clone(), env: "[${std.text.join(env, ",")}]", stdin, timeout_ms: s.timeout_ms })
+    std.json.encode(SpawnJson { program: s.program.clone(), args: s.args.clone(), cwd: s.cwd.clone(), env: "[${std.text.join(env, ",")}]", stdin, timeout_ms: s.timeout_ms, inherit: s.inherit })
 }

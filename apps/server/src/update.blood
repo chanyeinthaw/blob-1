@@ -1,0 +1,69 @@
+/// `blob-1 update`: downloads a release and hands it to the launcher.
+namespace server
+
+/// Downloads and checks a release, and returns its version.
+priv fn stage(dir: str, version: str, channel: str, with_browser: bool) -> str needs { native.Assets, native.Process, std.sys.Fs, std.sys.Random } fails { shared.Problem } {
+    let scratch = "$dir/.update-${shared.token()?[0..12]}"
+    make_private(scratch)?
+    defer std.sys.Fs.remove_tree(scratch) catch { _ => () }
+    let script = "$scratch/install.sh"
+    write_file(script, native.Assets.text("install.sh") catch { e => fail shared.problem(e.message) })?
+    let failed = shared.problem("Release download or verification failed")
+    let env: Vec<native.EnvChange> = [
+        native.EnvChange { name: "BLOB_1_APP_KEY", value: .None },
+        native.EnvChange { name: "BLOB_1_HOME", value: .Some(scratch.clone()) },
+        native.EnvChange { name: "BLOB_1_INSTALL_BIN_DIR", value: .Some("$scratch/bin") },
+        native.EnvChange { name: "BLOB_1_VERSION", value: .Some(version.clone()) },
+        native.EnvChange { name: "BLOB_1_CHANNEL", value: .Some(channel.clone()) },
+        native.EnvChange { name: "BLOB_1_INSTALL_BROWSER", value: if with_browser { .Some("1") } else { .None } },
+        native.EnvChange { name: "TERM", value: .Some("dumb") },
+    ]
+    let id = native.Process.start(native.Spawn { program: "sh", args: [script], cwd: scratch.clone(), env, inherit: true }) catch { _ => fail failed }
+    defer native.Process.kill(id)
+    if (native.Process.wait(id) catch { _ => fail failed }).code != 0 { fail failed }
+    let found = ""
+    for e in std.sys.Fs.list("$scratch/runtime/versions") catch { _ => fail failed } { if is_release(e.name) { found = e.name.clone() } }
+    if found.is_empty() { fail shared.problem("Missing release version") }
+    let from = "$scratch/runtime/versions/$found"
+    if run_program("$from/blob-1", ["--version"])? != "blob-1 v$found" { fail shared.problem("Release version mismatch") }
+    let to = "$dir/versions/$found"
+    if !there(to) {
+        std.sys.Fs.rename(from, to) catch { _ => fail shared.problem("Cannot install $found") }
+    } else if (std.sys.Fs.read_text("$to/.install-complete") catch { _ => "" }).trim() != found {
+        fail shared.problem("Incomplete release directory")
+    }
+    found
+}
+
+priv fn run_update(w: Words, f: Folders) needs { native.Assets, native.Process, native.Variables, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { shared.Problem } {
+    let channel = if option(w, "--channel").is_empty() { "latest" } else { option(w, "--channel") }
+    if channel != "latest" && channel != "stable" { fail shared.problem("The channel is latest or stable") }
+    let dir = runtime_folder()?
+    let guard = hold_lock("$dir/update.lock") catch { _ => fail shared.problem("Another update is running") }
+    defer std.sys.Fs.close_quiet(move guard)
+    let s = launcher_state(dir, f.data)?
+    if s.trial.is_some() || there("$dir/update.json") || there("$dir/staged.json") { fail shared.problem("An update is pending. Start the launcher to finish it.") }
+    let target = stage(dir, if w.rest.len() > 1 { w.rest[1].clone() } else { "" }, channel, there("$dir/versions/${s.active_version}/browser"))?
+    if target == s.active_version { return say("Already on $target") }
+    if !w.options.contains("--allow-downgrade") && s.active_version != "0.0.0" && is_older_version(target, s.active_version) { fail shared.problem("Use --allow-downgrade to install an older version") }
+    if !there("$dir/service-state.json") {
+        if !there("$dir/launchers") { fail shared.problem("Start blob-1 launcher first or install using scripts/install.sh") }
+        point_links(dir, version_file(dir, target))?
+        return say("Updated CLI to $target. Start blob-1 launcher for supervised updates.")
+    }
+    let waits = w.options.contains("--no-restart")
+    let id = shared.uuid()?
+    write_file("$dir/${if waits { "staged" } else { "update" }}.json", std.json.encode(UpdateRequest { version: target.clone(), id: id.clone(), allow_downgrade: w.options.contains("--allow-downgrade") }))?
+    if waits { return say("Staged $target for the next launcher start") }
+    let file = "$dir/result-$id"
+    for _ in 0..360 {
+        if there(file) {
+            let result = read_json<str>(file)?
+            delete(file)
+            if result != "ok" { fail shared.problem(result) }
+            return say("Updated to $target")
+        }
+        std.tasks.sleep(std.time.millis(250)) catch { _ => return }
+    }
+    fail shared.problem("No launcher acknowledgement. The staged update will be checked on launcher startup.")
+}

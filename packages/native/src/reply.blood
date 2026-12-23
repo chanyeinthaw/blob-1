@@ -16,6 +16,8 @@ pub shareable extern service Ffi {
     priv fn process_start(spec: [u8]) -> u64 = "blob_process_start";
     priv fn process_read(id: u64) -> u64 = "blob_process_read";
     priv fn process_wait(id: u64) -> u64 = "blob_process_wait";
+    priv fn process_running(id: u64) -> u64 = "blob_process_running";
+    priv fn process_stop(id: u64) -> u64 = "blob_process_stop";
     priv fn process_kill(id: u64) = "blob_process_kill";
     priv fn rpc_open(spec: [u8]) -> u64 = "blob_rpc_open";
     priv fn rpc_send(id: u64, request: i64, timeout_ms: u64, line: [u8]) -> u64 = "blob_rpc_send";

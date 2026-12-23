@@ -22,6 +22,9 @@ struct Spec {
     stdin: bool,
     /// Output and waiting end after this long. 0 never does.
     timeout_ms: u64,
+    /// Writes to this process's own output, and gets the signals that ask this process to end.
+    #[serde(default)]
+    inherit: bool,
 }
 
 /// An environment variable of this process as `[1][value]`, or `[0]` when it is not set.
@@ -120,6 +123,22 @@ async fn watch_exit(mut child: Child, group: i32, tell: watch::Sender<Option<(i3
     let _ = tell.send(Some(end));
 }
 
+/// Ends the group when this process is asked to end, then this process.
+async fn pass_signals(group: i32, mut ended: watch::Receiver<Option<(i32, i32)>>) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else { return };
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = int.recv() => {}
+        // Another child may still need the signal, so this one leaves it alone.
+        _ = ended.wait_for(Option::is_some) => return,
+    }
+    // SAFETY: as in `Process::signal`.
+    unsafe { libc::kill(-group, libc::SIGTERM) };
+    let _ = tokio::time::timeout(Duration::from_secs(12), ended.wait_for(Option::is_some)).await;
+    std::process::exit(0);
+}
+
 pub fn spawn(spec: &[u8]) -> Result<(u64, Arc<Process>), Failure> {
     let spec: Spec = serde_json::from_slice(spec).map_err(|e| Failure::new(ERR_INTERNAL, e.to_string()))?;
     let mut command = Command::new(&spec.program);
@@ -132,6 +151,9 @@ pub fn spawn(spec: &[u8]) -> Result<(u64, Arc<Process>), Failure> {
     // A process with an input is a server that keeps its log apart from its answers.
     let merged = if spec.stdin {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        None
+    } else if spec.inherit {
+        command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
         None
     } else {
         let (reader, writer) = std::io::pipe().map_err(failed)?;
@@ -149,6 +171,9 @@ pub fn spawn(spec: &[u8]) -> Result<(u64, Arc<Process>), Failure> {
     drop(command);
     let group = child.id().map_or(0, |id| id as i32);
     let (tell, ended) = watch::channel(None);
+    if spec.inherit {
+        job::RUNTIME.spawn(pass_signals(group, ended.clone()));
+    }
     let process = Arc::new(Process {
         group,
         stdin: Mutex::new(child.stdin.take()),
@@ -243,6 +268,28 @@ pub extern "C" fn blob_process_wait(id: u64) -> u64 {
             let mut out = code.to_le_bytes().to_vec();
             out.extend_from_slice(&signal.to_le_bytes());
             Ok(out)
+        })
+    })
+}
+
+/// 1 while a process runs, else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_process_running(id: u64) -> u64 {
+    find(id).is_ok_and(|p| p.ended.borrow().is_none()) as u64
+}
+
+/// Job: asks a process to end, kills it after five seconds, and forgets the handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_process_stop(id: u64) -> u64 {
+    reply(|| {
+        let process = forget(id);
+        job::start(async move {
+            if let Some(process) = process {
+                process.signal(libc::SIGTERM);
+                let _ = tokio::time::timeout(Duration::from_secs(5), process.end()).await;
+                process.signal(libc::SIGKILL);
+            }
+            Ok(Vec::new())
         })
     })
 }

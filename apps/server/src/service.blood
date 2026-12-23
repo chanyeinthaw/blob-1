@@ -1,0 +1,95 @@
+/// Running as a service of systemd or launchd, always through the launcher.
+namespace server
+
+/// What the server runs with.
+priv struct Launch { priv folders: Folders, priv web: str, priv public_url: str }
+
+/// Runs a program and returns what it wrote.
+priv fn run_program(program: str, args: Vec<str>) -> str needs { native.Process } fails { shared.Problem } {
+    let bad = shared.problem("Cannot run $program")
+    let id = native.Process.start(native.Spawn { program: program.clone(), args: args.clone(), cwd: "/", env: [native.EnvChange { name: "BLOB_1_APP_KEY", value: .None }] }) catch { _ => fail bad }
+    defer native.Process.kill(id)
+    let out: Vec<u8> = []
+    loop {
+        let piece = native.Process.read(id) catch { _ => fail bad }
+        if piece.is_empty() { break }
+        out.push_bytes(piece)
+    }
+    let text = std.text.from_utf8_lossy(out).trim()
+    if (native.Process.wait(id) catch { _ => fail bad }).code != 0 { fail shared.problem("$program failed: $text") }
+    text
+}
+
+/// The arguments that start `command` with these settings.
+priv fn launch_args(l: Launch, command: str) -> Vec<str> {
+    let out: Vec<str> = ["--data-dir", l.folders.data.clone(), "--workspace", l.folders.workspace.clone(), "--skills-dir", l.folders.skills.clone(), command.clone(), "--web", l.web.clone()]
+    if !l.public_url.is_empty() {
+        out.push("--public-url")
+        out.push(l.public_url.clone())
+    }
+    out
+}
+
+priv fn quote_unit(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%").replace("$", "$$")}\"" }
+
+priv fn unit_file(line: Vec<str>, path: str) -> str {
+    "[Unit]\nDescription=Blob-1\nAfter=network-online.target\n[Service]\nExecStart=${std.text.join([quote_unit(a) for a in line], " ")}\nEnvironment=${quote_unit("PATH=$path")}\nRestart=on-failure\n[Install]\nWantedBy=default.target\n"
+}
+
+priv fn plist_file(line: Vec<str>, path: str) -> str {
+    let args = std.text.join(["<string>${shared.escape(a)}</string>" for a in line], "")
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>Label</key><string>ai.blob1.blob-1</string><key>ProgramArguments</key><array>$args</array><key>EnvironmentVariables</key><dict><key>PATH</key><string>${shared.escape(path)}</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>"
+}
+
+priv fn systemctl(args: Vec<str>) needs { native.Process } fails { shared.Problem } {
+    let all: Vec<str> = ["--user"]
+    for a in args { all.push(a.clone()) }
+    let _ = run_program("systemctl", all)?
+}
+
+/// Installs, restarts or removes the service.
+priv fn manage_service(action: str, l: Launch) needs { native.Process, native.Variables, std.sys.Fs } fails { shared.Problem } {
+    let is_mac = run_program("uname", [])? == "Darwin"
+    let home = native.Variables.get("HOME") ?? ""
+    let file = "$home/${if is_mac { "Library/LaunchAgents/ai.blob1.blob-1.plist" } else { ".config/systemd/user/blob-1.service" }}"
+    if action == "install" {
+        let line: Vec<str> = [native.Variables.executable()]
+        for a in launch_args(l, "launcher") { line.push(a.clone()) }
+        let path = native.Variables.get("PATH") ?? ""
+        write_file(file, if is_mac { plist_file(line, path) } else { unit_file(line, path) })?
+    }
+    if is_mac {
+        let domain = "gui/${run_program("id", ["-u"])?}"
+        let _ = run_program("launchctl", match action {
+            "restart" => ["kickstart", "-k", "$domain/ai.blob1.blob-1"],
+            "install" => ["bootstrap", domain, file.clone()],
+            _ => ["bootout", domain, file.clone()],
+        })?
+    } else {
+        match action {
+            "uninstall" => systemctl(["disable", "--now", "blob-1.service"])?,
+            _ => {
+                if action == "install" {
+                    systemctl(["daemon-reload"])?
+                    systemctl(["enable", "blob-1.service"])?
+                }
+                systemctl(["restart", "blob-1.service"])?
+            },
+        }
+    }
+    if action == "uninstall" { std.sys.Fs.remove(file) catch { _ => () } }
+}
+
+/// Writes a file only this user can read, all at once.
+priv fn write_file(path: str, content: str) needs { std.sys.Fs } fails { shared.Problem } {
+    let bad = shared.problem("Cannot write $path")
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/") catch { _ => fail bad }
+    write_private("$path.tmp", content) catch { _ => fail bad }
+    std.sys.Fs.rename("$path.tmp", path) catch { _ => fail bad }
+}
+
+priv fn write_private(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(content))?
+}
