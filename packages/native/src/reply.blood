@@ -28,6 +28,17 @@ pub shareable extern service Ffi {
     priv fn backup_pack(spec: [u8], pass: [u8], salt: [u8]) -> u64 = "blob_backup_pack";
     priv fn backup_unpack(file: [u8], folder: [u8], pass: [u8]) -> u64 = "blob_backup_unpack";
     priv fn file_digest(path: [u8]) -> u64 = "blob_file_digest";
+    priv fn variable(name: [u8]) -> u64 = "blob_variable";
+    priv fn executable() -> u64 = "blob_executable";
+    priv fn server_start(address: [u8]) -> u64 = "blob_server_start";
+    priv fn server_next() -> u64 = "blob_server_next";
+    priv fn server_answer(id: u64, head: [u8], body: [u8]) -> u64 = "blob_server_answer";
+    priv fn socket_send(id: u64, text: [u8]) = "blob_socket_send";
+    priv fn socket_close(id: u64, code: u32) = "blob_socket_close";
+    priv fn websocket_open(url: [u8]) -> u64 = "blob_websocket_open";
+    priv fn websocket_read(id: u64) -> u64 = "blob_websocket_read";
+    priv fn websocket_send(id: u64, text: [u8]) -> u64 = "blob_websocket_send";
+    priv fn websocket_close(id: u64, code: u32) = "blob_websocket_close";
     priv fn job_take(id: u64) -> u64 = "blob_job_take";
     priv fn sqlite_open(path: [u8], readonly: u32) -> u64 = "blob_sqlite_open";
     priv fn sqlite_close(handle: u64) = "blob_sqlite_close";

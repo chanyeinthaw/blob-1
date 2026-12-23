@@ -12,7 +12,7 @@ priv struct Fault { priv error: str, priv status: u32 }
 
 priv fn problem_line(message: str, status: u32) -> str { std.json.encode(Fault { error: message.clone(), status }) }
 
-priv fn answer(line: str) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, Script, backup.Turnstile, native.Archives, native.Process, harness.Board, harness.Jobs, harness.ChatState, harness.Features, shared.Topics, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks } {
+priv fn answer(line: str) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, Script, backup.Turnstile, native.Archives, native.Process, harness.Board, harness.Jobs, harness.ChatState, harness.Features, shared.Topics, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, native.Variables, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks } {
     let v = std.json.Value.parse(line) catch { _ => return problem_line("Invalid JSON", 400) }
     let .Some(name) = v.get_view("fn") else { return problem_line("Missing fn", 400) }
     let .Some(items) = v.get_view("args") else { return problem_line("Missing args", 400) }
@@ -30,7 +30,7 @@ priv fn write_line(line: str) needs { std.sys.Stdio } {
 }
 
 /// Answers calls as they arrive, so the other server can use the same database between two calls.
-priv fn serve() needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, Script, backup.Turnstile, native.Archives, native.Process, harness.Board, harness.Jobs, harness.ChatState, harness.Features, shared.Topics, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
+priv fn serve() needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, Script, backup.Turnstile, native.Archives, native.Process, harness.Board, harness.Jobs, harness.ChatState, harness.Features, shared.Topics, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, native.Variables, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
     let raw = std.bytes.Bytes.new()
     while (std.sys.Stdio.read_in(mut raw) ?? 0) > 0 {
         let text = std.text.from_utf8_lossy(raw)
@@ -41,7 +41,7 @@ priv fn serve() needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native
 }
 
 /// Serves calls with memory's workers in the background.
-priv fn serve_memory(path: str, workers: u64) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, Script, backup.Turnstile, native.Archives, native.Process, harness.Board, harness.Jobs, harness.ChatState, harness.Features, shared.Topics, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
+priv fn serve_memory(path: str, workers: u64) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, Script, backup.Turnstile, native.Archives, native.Process, harness.Board, harness.Jobs, harness.ChatState, harness.Features, shared.Topics, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, native.Variables, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
     scope {
         let workers: std.tasks.Task<(), std.tasks.NoError> = fork { memory.run(path, workers) }
         serve()
@@ -51,7 +51,7 @@ priv fn serve_memory(path: str, workers: u64) needs { sql.Db, native.Ffi, native
 }
 
 /// Serves calls with MCP connections in the background.
-priv fn serve_mcp(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, Script, backup.Turnstile, native.Archives, native.Process, harness.Board, harness.Jobs, harness.ChatState, harness.Features, shared.Topics, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
+priv fn serve_mcp(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, Script, backup.Turnstile, native.Archives, native.Process, harness.Board, harness.Jobs, harness.ChatState, harness.Features, shared.Topics, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, native.Variables, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
     scope {
         let workers: std.tasks.Task<(), std.tasks.NoError> = fork { mcp.run(path, 4) }
         serve()
@@ -61,7 +61,7 @@ priv fn serve_mcp(path: str) needs { sql.Db, native.Ffi, native.Assets, native.C
 }
 
 /// Serves calls while the whole agent runs beside them.
-priv fn serve_agent(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, Script, backup.Turnstile, native.Archives, native.Process, harness.Board, harness.Jobs, harness.ChatState, harness.Features, shared.Topics, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
+priv fn serve_agent(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, Script, backup.Turnstile, native.Archives, native.Process, harness.Board, harness.Jobs, harness.ChatState, harness.Features, shared.Topics, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, native.Variables, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks, std.sys.Stdio } {
     memory.open() catch { _ => return }
     scope {
         let token = std.tasks.scope_token()
@@ -96,7 +96,7 @@ priv fn run(command: str, path: str, option: str) needs { std.sys.Host, std.task
     let folder = if command == "vault" || command == "env" { option.clone() } else { std.path.parent(path) ?? "." }
     let workspace = if command == "skills" || command == "messages" || command == "agent" { "$folder/workspace" } else { folder.clone() }
     let own = if command == "skills" || command == "agent" { "$folder/own" } else { folder.clone() }
-    provide { native.Images.Live, native.PushCrypto.Live, messenger.Inbox.Live, messenger.Presence.Live, messenger.Turn.Live, ChoreList.Live, ListedChores, PeerLog.Live, FakePeers, Script.Live, backup.Turnstile.Live, native.Archives.Live, harness.Board.Live, harness.Jobs.Live, harness.ChatState.Live, FakeFeatures, shared.Topics.Live, SetTime.Live, EchoActions, native.Process.Live, native.Rpc.Live, mcp.Links.Live, environment.Environment.Local("/server", "/tmp"), memory.Memory.Live, Seen.Log, shared.Log.Stderr, shared.Changes.Live, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, secrets.Keyring.Memory, shared.Settings.Fixed(folder, workspace, own, .Some("https://blob.test")) } {
+    provide { native.Images.Live, native.PushCrypto.Live, messenger.Inbox.Live, messenger.Presence.Live, messenger.Turn.Live, ChoreList.Live, ListedChores, PeerLog.Live, FakePeers, Script.Live, backup.Turnstile.Live, native.Archives.Live, native.Variables.Live, harness.Board.Live, harness.Jobs.Live, harness.ChatState.Live, FakeFeatures, shared.Topics.Live, SetTime.Live, EchoActions, native.Process.Live, native.Rpc.Live, mcp.Links.Live, environment.Environment.Local("/server", "/tmp"), memory.Memory.Live, Seen.Log, shared.Log.Stderr, shared.Changes.Live, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, secrets.Keyring.Memory, shared.Settings.Fixed(folder, workspace, own, .Some("https://blob.test")) } {
         provide { native.Sqlite(path, false), TestClock } {
             storage.database.init()?
             match command {

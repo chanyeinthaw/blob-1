@@ -45,6 +45,23 @@ pub layer Process.Live: Process needs { Ffi, std.sys.Poll } {
     fn kill(id: u64) { Ffi.process_kill(id) }
 }
 
+/// This process's environment, which `std.sys.Env` cannot share between tasks.
+pub shareable service Variables {
+    fn get(name: str) -> Option<str>
+    /// The path of this program.
+    fn executable() -> str
+}
+
+pub layer Variables.Live: Variables needs { Ffi } {
+    fn get(name: str) -> Option<str> {
+        let answer = take_reply(Ffi.variable(std.bytes.of_str(name))) catch { _ => return .None }
+        let raw: [u8] = answer
+        if raw.len() == 0 || raw[0] == 0 { return .None }
+        .Some(std.text.from_utf8_lossy(raw[1..]))
+    }
+    fn executable() -> str { std.text.from_utf8_lossy(take_reply(Ffi.executable()) catch { _ => return "blob-1" }) }
+}
+
 /// JSON-RPC over a child process's stdin and stdout.
 pub shareable service Rpc {
     fn open(spec: Spawn) -> u64 fails { Failure }

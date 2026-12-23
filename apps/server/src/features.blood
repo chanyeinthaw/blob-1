@@ -1,0 +1,19 @@
+/// The built-in features: Discord, webhooks and sharing.
+namespace server
+
+layer BuiltIn: harness.Features {
+    fn prompts(_kind: str) -> Vec<(str, str)> { [] }
+    fn with_tools(_kind: str) -> Vec<str> { [] }
+    fn search(_kind: str, _args: str) -> str fails { shared.Problem } { "No matching extension tools." }
+    fn execute(_kind: str, _args: str, _task: Option<str>) -> str fails { shared.Problem } { fail shared.problem("Unknown tool") }
+    fn end_task(_task: str) {}
+}
+
+layer Messengers: messenger.Peers {
+    fn ids() -> Vec<str> { [] }
+    fn origins(_id: str) -> Vec<str> { [] }
+    fn request(id: str, _frame: str) -> str fails { shared.Problem } { fail shared.problem("Messenger unavailable: $id") }
+    fn notify_home(_message: i64, _text: str, _mention: Vec<str>, _files: str) {}
+}
+
+priv fn public_feature(_q: native.WebRequest, _at: Place) -> native.Answer { empty(404) }

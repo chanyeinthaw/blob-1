@@ -1,6 +1,12 @@
-//! Files compiled into the binary, read by name. Paths point at the TypeScript sources while both servers exist.
+//! Files compiled into the binary, read by name.
 
 use crate::{ERR_INTERNAL, Failure, reply, slice, utf8};
+use bytes::Bytes;
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::sync::{LazyLock, Mutex};
 
 fn asset(name: &str) -> Option<&'static [u8]> {
     Some(match name {
@@ -9,8 +15,50 @@ fn asset(name: &str) -> Option<&'static [u8]> {
         "chat.txt" => include_bytes!("../../packages/harness/src/prompts/chat.txt"),
         "task.txt" => include_bytes!("../../packages/harness/src/prompts/task.txt"),
         "tools.json" => include_bytes!("../../packages/harness/tools.json"),
+        "install.sh" => include_bytes!("../../scripts/install.sh"),
         _ => return None,
     })
+}
+
+// `WEB: &[(&str, &[u8])]`, the built web app sorted by name. `build.rs` writes it.
+include!(concat!(env!("OUT_DIR"), "/web.rs"));
+
+pub struct WebFile {
+    pub data: Bytes,
+    pub encoding: Option<&'static str>,
+}
+
+/// Compressed web files by name and encoding, made on first use.
+static COMPRESSED: LazyLock<Mutex<HashMap<(&'static str, &'static str), Bytes>>> = LazyLock::new(Default::default);
+
+fn compress(data: &[u8], encoding: &str) -> std::io::Result<Vec<u8>> {
+    if encoding == "br" {
+        let mut out = Vec::new();
+        brotli::CompressorReader::new(data, 4096, 9, 22).read_to_end(&mut out)?;
+        return Ok(out);
+    }
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    gzip.write_all(data)?;
+    gzip.finish()
+}
+
+/// A file of the web app, compressed when the browser takes that and it helps.
+pub fn web_file(name: &str, accepts: &str) -> Option<WebFile> {
+    let (name, data) = WEB[WEB.binary_search_by(|(n, _)| (*n).cmp(name)).ok()?];
+    let helps = [".html", ".js", ".css", ".svg", ".json"].iter().any(|e| name.ends_with(e));
+    let takes = |wanted: &str| accepts.split(',').any(|e| e.split(';').next().is_some_and(|e| e.trim() == wanted));
+    let encoding = match helps {
+        true if takes("br") => "br",
+        true if takes("gzip") => "gzip",
+        _ => return Some(WebFile { data: Bytes::from_static(data), encoding: None }),
+    };
+    let mut cache = COMPRESSED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(data) = cache.get(&(name, encoding)) {
+        return Some(WebFile { data: data.clone(), encoding: Some(encoding) });
+    }
+    let made = Bytes::from(compress(data, encoding).ok()?);
+    cache.insert((name, encoding), made.clone());
+    Some(WebFile { data: made, encoding: Some(encoding) })
 }
 
 /// # Safety

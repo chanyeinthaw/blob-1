@@ -10,7 +10,9 @@ mod job;
 mod process;
 mod push;
 mod rpc;
+mod server;
 mod sqlite;
+mod websocket;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};

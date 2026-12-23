@@ -1,0 +1,292 @@
+/// The dashboard's calls. Each takes and returns JSON, as `packages/contracts` describes.
+namespace server
+
+priv const OK: str = "{\"ok\":true}"
+
+priv fn read<T: std.Json>(p: std.json.Value) -> T fails { shared.Problem } {
+    std.json.decode<T>(p.encode()) catch { e => fail shared.bad_arguments(e) }
+}
+
+priv fn text(p: std.json.Value, key: str) -> str fails { shared.Problem } {
+    let .Some(v) = shared.field(p, key).as_str() else { fail shared.problem("Invalid arguments: expected text in \"$key\"") }
+    v
+}
+
+priv fn flag(p: std.json.Value, key: str) -> bool fails { shared.Problem } {
+    let .Some(v) = shared.field(p, key).as_bool() else { fail shared.problem("Invalid arguments: expected true or false in \"$key\"") }
+    v
+}
+
+priv fn int(p: std.json.Value, key: str) -> i64 fails { shared.Problem } {
+    let .Some(v) = opt_int(p, key)? else { fail shared.problem("Invalid arguments: expected a whole number in \"$key\"") }
+    v
+}
+
+/// A text that may be missing or `null`.
+priv fn opt_text(p: std.json.Value, key: str) -> Option<str> fails { shared.Problem } {
+    if shared.field(p, key).is_null() { .None } else { .Some(text(p, key)?) }
+}
+
+priv fn opt_int(p: std.json.Value, key: str) -> Option<i64> fails { shared.Problem } {
+    let v = shared.field(p, key)
+    if v.is_null() { return .None }
+    let .Some(n) = v.as_i64() else { fail shared.problem("Invalid arguments: expected a whole number in \"$key\"") }
+    .Some(n)
+}
+
+priv fn one_of(value: str, allowed: Vec<str>) fails { shared.Problem } {
+    if !allowed.contains(value) { fail shared.problem("Invalid arguments: \"$value\" is not one of ${std.text.join(allowed, ", ")}") }
+}
+
+/// What changed after a call, for the browsers that show it.
+priv fn topic_of(name: str) -> Option<str> {
+    let parts = name.split(".")
+    match parts[parts.len() - 1] {
+        "get" | "list" | "history" | "thread" | "unread" | "status" | "read" | "occurrences" | "githubPreview" | "send" | "markRead" => return .None,
+        _ => (),
+    }
+    if name == "general.setTimezone" { return .Some("schedule") }
+    match parts[0] {
+        "schedules" | "watches" | "checkin" => .Some("schedule"),
+        "models" | "providers" | "general" => .Some("models"),
+        _ => .Some(parts[0].clone()),
+    }
+}
+
+/// Runs a call and tells browsers what it changed.
+priv fn run_call(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let out = match name.split(".")[0] {
+        "general" | "usage" | "schedules" | "watches" | "checkin" | "skills" => call_shared(name, p)?,
+        "backups" => call_backups(name, p)?,
+        "chat" | "inbox" | "push" => call_messages(name, p)?,
+        "mcp" => call_mcp(name, p)?,
+        "models" | "providers" => call_models(name, p)?,
+        "secrets" | "security" => call_secrets(name, p)?,
+        _ => fail unknown(name),
+    }
+    if topic_of(name) is .Some(topic) { shared.Changes.publish(topic) }
+    out
+}
+
+priv fn unknown(name: str) -> shared.Problem { shared.problem("Unknown method $name") }
+
+@derive(std.Json)
+priv struct SkillView { priv name: str, priv description: str, priv folder: str, priv source: str, priv mode: str }
+@derive(std.Json)
+priv struct SkillDetail { priv name: str, priv description: str, priv source: str, priv content: str, priv files: Vec<str> }
+@derive(std.Json)
+priv struct SkillList { priv skills: Vec<SkillView> }
+@derive(std.Json)
+priv struct Import { priv repo: str, priv commit: str, priv folders: Vec<str> }
+
+/// The calls the agent's own tools make too.
+priv fn call_shared(name: str, p: std.json.Value) -> str needs { sql.Db, native.Assets, native.Http, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    match name {
+        "general.get" => {
+            let g = storage.settings.general() catch {
+                native.Failure { message, .. } => fail shared.problem(message),
+                _ => ?,
+            }
+            return std.json.encode(g)
+        },
+        "general.setInstructions" => storage.settings.set_instructions(text(p, "text")?)?,
+        "general.resetInstructions" => storage.settings.reset_instructions()?,
+        "general.setAutoRespond" => storage.settings.set_auto_respond(flag(p, "enabled")?)?,
+        "general.setTimezone" => {
+            let zone = text(p, "timezone")?
+            let _ = shared.zone(zone)?
+            storage.settings.set_timezone(zone)?
+        },
+        "usage.get" => return std.json.encode(storage.settings.usage(opt_int(p, "days")? ?? 7, shared.now())?),
+        "schedules.get" => return std.json.encode(automation.calendar()?),
+        "schedules.occurrences" => return std.json.encode(automation.occurrences(int(p, "from")?, int(p, "to")?)?),
+        "schedules.add" => {
+            let kind = text(p, "kind")?
+            one_of(kind, ["at", "cron"])?
+            automation.add_schedule(text(p, "text")?, kind, text(p, "when")?, opt_text(p, "timezone")?)?
+        },
+        "schedules.remove" => storage.automation.unschedule(text(p, "id")?)?,
+        "watches.add" => automation.add_watch(text(p, "text")?, opt_text(p, "until")?)?,
+        "watches.remove" => storage.automation.unwatch(text(p, "id")?)?,
+        "checkin.set" => {
+            let c = read<automation.Checkin>(p)?
+            for d in c.days { one_of(d, ["mon", "tue", "wed", "thu", "fri", "sat", "sun"])? }
+            automation.set_checkin(c)?
+        },
+        "checkin.clear" => storage.automation.clear_checkin()?,
+        "skills.list" => return std.json.encode(SkillList { skills: [SkillView { name: s.name.clone(), description: s.description.clone(), folder: s.folder.clone(), source: s.source.clone(), mode: s.mode.clone() } for s in skills.list()?] }),
+        "skills.read" => {
+            let d = skills.read(text(p, "name")?)?
+            return std.json.encode(SkillDetail { name: d.name.clone(), description: d.description.clone(), source: d.source.clone(), content: d.content.clone(), files: d.files.clone() })
+        },
+        "skills.adopt" => return "{\"name\":${std.json.encode(skills.adopt(text(p, "name")?)?)}}",
+        "skills.remove" => skills.remove(text(p, "name")?)?,
+        "skills.setMode" => {
+            let mode = text(p, "mode")?
+            one_of(mode, ["both", "chat", "task", "off"])?
+            skills.set_mode(text(p, "name")?, mode)?
+        },
+        "skills.githubPreview" => return std.json.encode(skills.preview(text(p, "url")?, text(p, "path")?)?),
+        "skills.githubImport" => {
+            let i = read<Import>(p)?
+            return "{\"imported\":${std.json.encode(skills.import_github(i.repo, i.commit, i.folders)?)}}"
+        },
+        _ => fail shared.problem("Unsupported action $name"),
+    }
+    OK
+}
+
+priv fn call_backups(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match name {
+        "backups.get" => return std.json.encode(backup.get()?),
+        "backups.set" => backup.set(read<backup.Change>(p)?)?,
+        "backups.disable" => backup.disable()?,
+        "backups.run" => return std.json.encode(backup.run_now()?),
+        "backups.list" => return "{\"objects\":${std.json.encode(backup.list()?)}}",
+        _ => fail unknown(name),
+    }
+    OK
+}
+
+/// Two JSON objects as one.
+priv fn merged(a: str, b: str) -> str { "${a[0..a.len() - 1]},${b[1..]}" }
+
+priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match name {
+        "chat.history" => return merged(std.json.encode(messenger.web_history(opt_int(p, "before")?, opt_int(p, "limit")?)?), std.json.encode(harness.status())),
+        "chat.thread" => return merged(std.json.encode(messenger.web_thread(int(p, "threadId")?, opt_int(p, "before")?, opt_int(p, "limit")?)?), std.json.encode(harness.status())),
+        "chat.send" => messenger.receive_web(read<messenger.WebInput>(p)?)?,
+        "chat.markRead" => messenger.mark_chat_read(opt_int(p, "threadId")?, int(p, "upToId")?, shared.field(p, "dismiss").as_bool() ?? false)?,
+        "chat.unread" => return std.json.encode(messenger.web_unread()?),
+        "inbox.list" => {
+            let status = opt_text(p, "status")? ?? "open"
+            one_of(status, ["open", "done", "all"])?
+            return std.json.encode(messenger.web_inbox(opt_int(p, "before")?, opt_int(p, "limit")?, status, opt_text(p, "query")? ?? "")?)
+        },
+        "inbox.get" => return "{\"item\":${std.json.encode(messenger.web_inbox_item(int(p, "id")?)?)}}",
+        "inbox.seen" => messenger.mark_inbox(int(p, "id")?, .Seen)?,
+        "inbox.read" => messenger.mark_inbox(int(p, "id")?, .Done)?,
+        "inbox.reopen" => messenger.mark_inbox(int(p, "id")?, .Open)?,
+        "inbox.readAll" => messenger.finish_inbox()?,
+        "push.status" => return std.json.encode(messenger.push_status()?),
+        "push.subscribe" => {
+            let (endpoint, key, auth) = (text(p, "endpoint")?, text(p, "p256dh")?, text(p, "auth")?)
+            if endpoint.is_empty() || key.is_empty() || auth.is_empty() { fail shared.problem("Invalid push subscription") }
+            storage.messenger.save_push_subscription(endpoint, key, auth, shared.now())?
+        },
+        "push.unsubscribe" => storage.messenger.delete_push_subscription(text(p, "endpoint")?)?,
+        "push.test" => return "{\"sent\":${messenger.test_push()?}}",
+        "push.setInactiveTimeout" => {
+            let seconds = int(p, "seconds")?
+            if seconds != 60 && seconds != 120 && seconds != 300 && seconds != 600 { fail shared.problem("Use 60, 120, 300 or 600 seconds") }
+            storage.messenger.set_push_inactive_timeout(seconds)?
+        },
+        _ => fail unknown(name),
+    }
+    OK
+}
+
+/// A JSON object whose values are all text, as JSON. Missing means empty.
+priv fn text_record(p: std.json.Value, key: str) -> str fails { shared.Problem } {
+    let v = shared.field(p, key)
+    if v.is_null() { return "{}" }
+    let std.json.Value.Object { values, .. } = v else { fail shared.problem("Invalid arguments: expected an object in \"$key\"") }
+    for i in 0..values.len() { if values[i].as_str().is_none() { fail shared.problem("Invalid arguments: expected text values in \"$key\"") } }
+    v.encode()
+}
+
+priv fn call_mcp(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match name {
+        "mcp.list" => return "{\"servers\":${std.json.encode(mcp.list()?)}}",
+        "mcp.add" => {
+            let transport = text(p, "transport")?
+            one_of(transport, ["stdio", "http"])?
+            let args = shared.field(p, "args")
+            mcp.add(mcp.NewServer {
+                id: text(p, "id")?,
+                transport,
+                command: opt_text(p, "command")?,
+                args: if args.is_null() { [] } else { read<Vec<str>>(args)? },
+                env: text_record(p, "env")?,
+                url: opt_text(p, "url")?,
+                headers: text_record(p, "headers")?,
+                is_enabled: shared.field(p, "enabled").as_bool() ?? true,
+            })?
+        },
+        "mcp.setEnabled" => mcp.set_enabled(text(p, "id")?, flag(p, "enabled")?)?,
+        "mcp.reconnect" => mcp.reconnect(opt_text(p, "id")?)?,
+        "mcp.remove" => mcp.remove(text(p, "id")?)?,
+        "mcp.logout" => mcp.logout(text(p, "id")?)?,
+        _ => fail unknown(name),
+    }
+    OK
+}
+
+priv fn check_reasoning(value: Option<str>) fails { shared.Problem } {
+    if value is .Some(v) { one_of(v, ["off", "low", "medium", "high", "xhigh", "max"])? }
+}
+
+priv fn check_api(value: str) -> str fails { shared.Problem } {
+    one_of(value, ["responses", "completions", "opencode-go", "decision"])?
+    value.clone()
+}
+
+priv fn set_slot(slot: str, p: std.json.Value) needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let reasoning = opt_text(p, "reasoning")?
+    check_reasoning(reasoning)?
+    llm.set_slot(slot, opt_text(p, "provider")?, opt_text(p, "model")?, reasoning)?
+}
+
+priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match name {
+        "models.get" => return std.json.encode(llm.models()?),
+        "models.setMain" => {
+            let _ = (text(p, "provider")?, text(p, "model")?)
+            set_slot("default", p)?
+        },
+        "models.setUtility" => set_slot("utility", p)?,
+        "models.setCompaction" => set_slot("compaction", p)?,
+        "models.setDecision" => set_slot("decision", p)?,
+        "models.setLimit" => storage.models.set_limit(opt_int(p, "limit")?, text(p, "provider")?, text(p, "model")?)?,
+        "models.setEnabled" => if flag(p, "enabled")? { storage.models.enable(text(p, "provider")?, text(p, "model")?)? } else { storage.models.disable(text(p, "provider")?, text(p, "model")?)? },
+        "models.setImages" => if flag(p, "images")? { storage.models.enable_images(text(p, "provider")?, text(p, "model")?)? } else { storage.models.disable_images(text(p, "provider")?, text(p, "model")?)? },
+        "providers.list" => return "{\"providers\":${std.json.encode(storage.models.list_providers()?)}}",
+        "providers.add" => {
+            let names = shared.field(p, "models")
+            llm.add_provider(text(p, "id")?, check_api(text(p, "api")?)?, text(p, "baseUrl")?, opt_text(p, "apiKey")?, if names.is_null() { [] } else { read<Vec<str>>(names)? })?
+        },
+        "providers.setApi" => llm.set_api(text(p, "id")?, check_api(text(p, "api")?)?)?,
+        "providers.setKey" => llm.set_key(text(p, "id")?, text(p, "apiKey")?)?,
+        "providers.clearKey" => storage.models.clear_key(text(p, "id")?)?,
+        "providers.remove" => llm.remove_provider(text(p, "id")?)?,
+        "providers.refresh" => return "{\"count\":${llm.refresh(opt_text(p, "id")?)?}}",
+        _ => fail unknown(name),
+    }
+    OK
+}
+
+priv fn call_secrets(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match name {
+        "secrets.list" => return std.json.encode(secrets.list()?),
+        "secrets.set" => secrets.save(text(p, "name")?, text(p, "value")?)?,
+        "secrets.remove" => storage.secrets.remove(text(p, "name")?)?,
+        "secrets.requestLink" => return std.json.encode(secrets.request_link(text(p, "name")?, opt_text(p, "label")?)?),
+        "security.setPassword" => secrets.change_password(text(p, "currentPassword")?, text(p, "newPassword")?)?,
+        "security.rekey" => return "{\"reencryptedRows\":${secrets.rekey(text(p, "currentKey")?, text(p, "newKey")?)?}}",
+        _ => fail unknown(name),
+    }
+    OK
+}
+
+/// The calls the agent's tools may make, each on its own look at the database at `path`.
+layer AgentActions(path: str): shared.Actions needs { native.Ffi, native.Assets, native.Http, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    fn run(name: str, args: str) -> str fails { shared.Problem } {
+        let p = std.json.Value.parse(args) catch { _ => fail shared.problem("Invalid arguments: not JSON") }
+        let out = try { provide { native.Sqlite(path, false) } { call_shared(name, p)? } } catch {
+            shared.Problem { message, status } => fail shared.Problem { message, status },
+            _ => fail shared.problem("Database error"),
+        }
+        if topic_of(name) is .Some(topic) { shared.Changes.publish(topic) }
+        out
+    }
+}

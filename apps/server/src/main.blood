@@ -1,0 +1,199 @@
+/// The `blob-1` command.
+namespace server
+
+priv const USAGE: str = "Usage: blob-1 [--data-dir DIR] [--workspace DIR] [--skills-dir DIR] COMMAND
+
+Commands:
+  serve [--web ADDRESS] [--public-url URL]   Run the server
+  backup [FILE]                              Write an encrypted backup, or upload one without FILE
+  restore FILE                               Replace the data with a backup's
+  rekey [--stdin]                            Change the encryption key
+
+  --version                                  Show the version"
+
+/// Command line words, split into options and the rest.
+priv struct Words { priv options: Map<str, str>, priv rest: Vec<str> }
+
+/// Options that take no value.
+priv fn is_flag(word: str) -> bool {
+    match word { "--stdin" | "--allow-downgrade" | "--no-restart" | "--version" | "--help" | "-h" | "-v" => true, _ => false }
+}
+
+priv fn read_words(args: Vec<str>) -> Words fails { shared.Problem } {
+    let out = Words { options: Map.new(), rest: [] }
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if !word.starts_with("-") || word == "-" {
+            out.rest.push(word)
+        } else if is_flag(word) {
+            out.options.insert(word, "yes")
+        } else if word.contains("=") {
+            let at = word.find("=") ?? 0
+            out.options.insert(word[0..at].clone(), word[at + 1..].clone())
+        } else {
+            if i >= args.len() { fail shared.problem("Missing value for $word") }
+            out.options.insert(word, args[i].clone())
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn option(w: Words, name: str) -> str { w.options.get_cloned(name) ?? "" }
+
+pub struct Folders { pub data: str, pub workspace: str, pub skills: str }
+
+priv fn folder(here: str, given: str, fallback: str) -> str { if given.is_empty() { fallback.clone() } else { shared.resolve(here, given) } }
+
+priv fn folders(w: Words) -> Folders needs { native.Variables, std.sys.Fs } fails { shared.Problem } {
+    let here = std.sys.Fs.resolve(".") catch { _ => fail shared.problem("Cannot read the current folder") }
+    let home = native.Variables.get("HOME") ?? ""
+    if home.is_empty() { fail shared.problem("HOME is not set") }
+    let xdg = native.Variables.get("XDG_DATA_HOME") ?? ""
+    let data = folder(here, option(w, "--data-dir"), "${if xdg.is_empty() { "$home/.local/share" } else { xdg }}/blob-1")
+    make_private(data)?
+    Folders { workspace: folder(here, option(w, "--workspace"), "$data/workspace"), skills: folder(here, option(w, "--skills-dir"), "$home/.agents/skills"), data }
+}
+
+/// Makes a folder only this user can open.
+priv fn make_private(path: str) needs { std.sys.Fs } fails { shared.Problem } {
+    let bad = shared.problem("Cannot create $path")
+    if std.sys.Fs.exists(path) ?? false { return }
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/") catch { _ => fail bad }
+    std.sys.Fs.create_dir_mode(path, 0o700) catch { _ => fail bad }
+}
+
+/// Holds a lock file until the process ends, so that two servers never share one database.
+priv fn hold_lock(path: str) -> std.os.Fd from {} needs { std.sys.Fs } fails { shared.Problem } {
+    let bad = shared.problem("Cannot lock agent.db. Stop the other instance first.")
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { _ => fail bad }
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch {
+        _ => {
+            std.sys.Fs.close_quiet(move fd)
+            fail bad
+        },
+    }
+    fd
+}
+
+priv fn read_line() -> str needs { std.sys.Stdio } {
+    let raw = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in_max(mut raw, 1) ?? 0) > 0 {
+        let text = std.text.from_utf8_lossy(raw)
+        if text.ends_with("\n") { return text.trim_end() }
+    }
+    std.text.from_utf8_lossy(raw).trim_end()
+}
+
+priv fn set_terminal(mode: str) needs { native.Process } {
+    let id = native.Process.start(native.Spawn { program: "sh", args: ["-c", "stty $mode < /dev/tty"], cwd: "/" }) catch { _ => return }
+    let _ = native.Process.wait(id) catch { _ => native.Exit { code: -1, signal: 0 } }
+    native.Process.kill(id)
+}
+
+/// Asks for a secret without showing what is typed.
+priv fn ask(prompt: str) -> str needs { native.Process, std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str("$prompt: ")) catch { _ => () }
+    set_terminal("-echo")
+    let line = read_line()
+    set_terminal("echo")
+    std.sys.Stdio.write_out(std.bytes.of_str("\n")) catch { _ => () }
+    line
+}
+
+priv fn app_key() -> str needs { native.Process, native.Variables, std.sys.Stdio } fails { shared.Problem } {
+    let given = native.Variables.get("BLOB_1_APP_KEY") ?? ""
+    if !given.is_empty() { return given }
+    let key = if std.sys.Stdio.is_tty(0) { ask("Encryption key") } else { read_line() }
+    if key.is_empty() { fail shared.problem("Missing encryption key") }
+    key
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) catch { _ => () } }
+
+priv fn is_web_url(url: str) -> bool {
+    let _ = std.url.parse(url) catch { _ => return false }
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+priv fn run_server(w: Words, f: Folders) needs { native.Ffi, native.Variables, std.sys.Host, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+    let address = if option(w, "--web").is_empty() { "127.0.0.1:7878" } else { option(w, "--web") }
+    let url = option(w, "--public-url")
+    if !url.is_empty() && !is_web_url(url) { fail shared.problem("Invalid public URL") }
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    std.sys.Fs.make_dir_all(f.workspace) catch { _ => fail shared.problem("Cannot create ${f.workspace}") }
+    make_private("${f.data}/logs")?
+    let guard = hold_lock("${f.data}/agent.db.lock")?
+    defer std.sys.Fs.close_quiet(move guard)
+    let path = "${f.data}/agent.db"
+    provide { FileLog("${f.data}/logs/server.ndjson"), shared.Settings.Fixed(f.data, f.workspace, f.skills, if url.is_empty() { .None } else { .Some(url) }), shared.Topics.Live, shared.Changes.Live, native.Archives.Live, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, native.Images.Live, native.Process.Live, native.PushCrypto.Live, native.Rpc.Live, native.Server.Live, secrets.Keyring.Memory, backup.Turnstile.Live, environment.Environment.Local(native.Variables.executable(), "/tmp"), harness.Board.Live, harness.ChatState.Live, harness.Jobs.Live, BuiltIn, Messengers, llm.Language.Live, mcp.Links.Live, memory.Memory.Live, messenger.Chores.Live, messenger.Inbox.Live, messenger.Presence.Live, messenger.Turn.Live, Browsers.Live, AgentActions(path) } {
+        provide { native.Sqlite(path, false) } { serve(path, address)? }
+    }
+}
+
+priv fn run_backup(w: Words, f: Folders) needs { native.Ffi, native.Variables, std.sys.Host, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+    let path = "${f.data}/agent.db"
+    if !(std.sys.Fs.exists(path) ?? false) { fail shared.problem("No database to back up") }
+    provide { native.Archives.Live, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, native.Process.Live, secrets.Keyring.Memory, shared.Settings.Fixed(f.data, f.workspace, f.skills, .None), native.Sqlite(path, false) } {
+        storage.database.init()?
+        secrets.unlock(app_key()?, .None, false)?
+        if w.rest.len() < 2 { return say(backup.upload()?.key) }
+        backup.save_to(w.rest[1])?
+        say("Wrote encrypted backup to ${w.rest[1]}")
+    }
+}
+
+priv fn run_restore(w: Words, f: Folders) needs { native.Ffi, native.Variables, std.sys.Host, std.tasks.Tasks } fails { shared.Problem } {
+    if w.rest.len() < 2 { fail shared.problem("Name the backup file to restore") }
+    let guard = hold_lock("${f.data}/agent.db.lock")?
+    defer std.sys.Fs.close_quiet(move guard)
+    provide { native.Archives.Live, native.Process.Live } {
+        let format = backup.restore(f.data, w.rest[1], app_key()?)?
+        say(if format == 2 { "Restored agent.db and files" } else { "Restored agent.db" })
+    }
+}
+
+priv fn run_rekey(w: Words, f: Folders) needs { native.Ffi, native.Variables, std.sys.Host, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+    provide { native.Process.Live, native.Crypto.Live, native.Assets.Embedded, secrets.Keyring.Memory } {
+        let is_piped = w.options.contains("--stdin")
+        let old = if is_piped { read_line() } else { app_key()? }
+        let next = if is_piped { read_line() } else { ask("New encryption key") }
+        if !is_piped && next != ask("Confirm new encryption key") { fail shared.problem("Keys do not match") }
+        if old.is_empty() || next.is_empty() { fail shared.problem("Both keys are required") }
+        let guard = hold_lock("${f.data}/agent.db.lock")?
+        defer std.sys.Fs.close_quiet(move guard)
+        provide { native.Sqlite("${f.data}/agent.db", false) } {
+            storage.database.init()?
+            say("Re-encrypted ${secrets.rekey(old, next)?} values")
+        }
+    }
+}
+
+priv fn run(args: Vec<str>) needs { native.Ffi, std.sys.Host, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+    let w = read_words(args)?
+    if w.options.contains("--version") || w.options.contains("-v") { return say("blob-1 v${shared.VERSION}") }
+    if w.rest.is_empty() || w.options.contains("--help") || w.options.contains("-h") { return say(USAGE) }
+    provide { native.Variables.Live } {
+        let f = folders(w)?
+        match w.rest[0] {
+            "serve" => run_server(w, f)?,
+            "backup" => run_backup(w, f)?,
+            "restore" => run_restore(w, f)?,
+            "rekey" => run_rekey(w, f)?,
+            _ => fail shared.problem("Unknown command ${w.rest[0]}. Try blob-1 --help"),
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, native.Ffi } {
+        run(std.os.args()) catch {
+            shared.Problem { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }
+            native.Failure { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }
+            _ => { std.sys.Stdio.eprintln("Database error"); return 1 }
+        }
+        0
+    }
+}

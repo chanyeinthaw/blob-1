@@ -86,3 +86,12 @@ priv fn store_files(files: Vec<OutFile>) -> Vec<WebFile> needs { native.Images, 
     }
     out
 }
+
+/// Whether an id is one `store_files` gives, so it cannot lead elsewhere.
+pub fn is_file_id(id: str) -> bool {
+    let parts = id.split(".")
+    if parts.len() != 2 || parts[0].len() != 32 { return false }
+    let bytes: [u8] = parts[0]
+    for b in bytes { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    match parts[1] { "jpeg" | "png" | "webp" | "gif" | "bin" => true, _ => false }
+}

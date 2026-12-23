@@ -24,6 +24,27 @@ struct Spec {
     timeout_ms: u64,
 }
 
+/// An environment variable of this process as `[1][value]`, or `[0]` when it is not set.
+///
+/// # Safety
+/// `name` must be readable for its length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blob_variable(name: *const u8, len: usize) -> u64 {
+    let name = unsafe { slice(name, len) };
+    reply(|| {
+        Ok(match std::env::var(crate::utf8(name)?) {
+            Ok(value) => [&[1u8][..], value.as_bytes()].concat(),
+            Err(_) => vec![0],
+        })
+    })
+}
+
+/// The path of this program.
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_executable() -> u64 {
+    reply(|| Ok(std::env::current_exe().map_err(failed)?.to_string_lossy().into_owned().into_bytes()))
+}
+
 /// What a process writes.
 enum Output {
     /// Both streams through one pipe, which keeps the order they were written in.

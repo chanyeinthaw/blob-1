@@ -1,0 +1,24 @@
+/// Blob-1: the server and its command line, as one program.
+Package {
+    name: "server"
+    src: "src"
+    entry: "server.main"
+    ffi: Ffi { symbols: ["blob_*"] }
+    deps: [
+        Dep { name: "automation", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "backup", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "contracts" }
+        Dep { name: "environment", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "harness", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "llm", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "mcp", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "memory", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "messenger", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "native", caps: [.Clock], allow_ffi: true }
+        Dep { name: "secrets", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
+        Dep { name: "skills", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "storage", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+    ]
+}

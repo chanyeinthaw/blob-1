@@ -1,0 +1,103 @@
+/// The running server: web workers from the start, and the agent once the vault is open.
+namespace server
+
+/// Calls that wait for something, such as a backup, hold a worker, so there are plenty.
+priv const WEB_WORKERS: u64 = 48
+priv const TASK_WORKERS: u64 = 24
+priv const JOB_WORKERS: u64 = 24
+
+/// The parts that run beside each other. Each opens the database for itself.
+@derive(Copy, Eq)
+priv enum Part { Memory, Mcp, Chores, Tasks, Jobs, Schedule, Feed, Chat, Backups }
+
+priv fn run_part(part: Part, path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    match part {
+        .Memory => return memory.run(path, memory.WORKERS),
+        .Mcp => return mcp.run(path, 8),
+        .Chores => return messenger.run(path, 4),
+        .Tasks => return harness.run_tasks(path, TASK_WORKERS),
+        .Jobs => return harness.run_jobs(path, JOB_WORKERS),
+        _ => (),
+    }
+    try {
+        provide { native.Sqlite(path, false) } {
+            match part {
+                .Schedule => automation.run(),
+                .Feed => harness.run_feed(),
+                .Chat => harness.run_chat(path),
+                .Backups => backup.run(),
+                _ => (),
+            }
+        }
+    } catch { _ => shared.Log.error("Cannot open the database") }
+}
+
+/// Waits for the vault to open, then runs the agent until cancelled.
+priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    while secrets.Keyring.get().is_none() { std.tasks.sleep(std.time.millis(100)) catch { _ => return } }
+    try {
+        provide { native.Sqlite(path, false) } {
+            skills.restore()?
+            memory.open()?
+            mcp.reconnect(.None)?
+        }
+    } catch {
+        shared.Problem { message, .. } => return shared.Log.error("Cannot start the agent: $message"),
+        _ => return shared.Log.error("Cannot start the agent: database error"),
+    }
+    scope {
+        let token = std.tasks.scope_token()
+        let parts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        // A fork cannot borrow a loop variable, so each part has its own line.
+        let memory_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Memory, path) }
+        parts.push_linear(move memory_part)
+        let mcp_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Mcp, path) }
+        parts.push_linear(move mcp_part)
+        let chores_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Chores, path) }
+        parts.push_linear(move chores_part)
+        let tasks_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Tasks, path) }
+        parts.push_linear(move tasks_part)
+        let jobs_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Jobs, path) }
+        parts.push_linear(move jobs_part)
+        let schedule_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Schedule, path) }
+        parts.push_linear(move schedule_part)
+        let feed_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Feed, path) }
+        parts.push_linear(move feed_part)
+        let chat_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Chat, path) }
+        parts.push_linear(move chat_part)
+        let backups_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Backups, path) }
+        parts.push_linear(move backups_part)
+        loop { std.tasks.sleep(std.time.seconds(3600)) catch { _ => break } }
+        memory.Memory.close()
+        messenger.Inbox.close()
+        messenger.Chores.close()
+        harness.Board.close()
+        harness.Jobs.close()
+        mcp.Links.close()
+        token.cancel()
+        for t in move parts { std.tasks.Task.join_ok<()>(move t) }
+    }
+}
+
+priv fn serve(path: str, address: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+    storage.database.init()?
+    let key = native.Variables.get("BLOB_1_APP_KEY") ?? ""
+    if !key.is_empty() { secrets.unlock(key, .None, true)? }
+    let port = native.Server.start(address)?
+    shared.Log.info("Listening on port $port")
+    let ready = native.Variables.get("BLOB_1_READY_FILE") ?? ""
+    if !ready.is_empty() { std.sys.Fs.write(ready, shared.bytes("ready\n")) catch { _ => shared.Log.error("Cannot write $ready") } }
+    scope {
+        let agent: std.tasks.Task<(), std.tasks.NoError> = fork { run_agent(path) }
+        let news: std.tasks.Task<(), std.tasks.NoError> = fork { broadcast() }
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..WEB_WORKERS {
+            let task: std.tasks.Task<(), std.tasks.NoError> = fork { serve_web(path) }
+            workers.push_linear(move task)
+        }
+        for t in move workers { std.tasks.Task.join_ok<()>(move t) }
+        shared.Log.info("Stopping")
+        std.tasks.Task.cancel(move news)
+        std.tasks.Task.cancel(move agent)
+    }
+}

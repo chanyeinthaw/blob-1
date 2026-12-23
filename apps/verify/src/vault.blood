@@ -1,7 +1,7 @@
 /// The vault and named secrets, called the way the server will call them.
 namespace verify_app
 
-priv fn call_vault(name: str, a: Args) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+priv fn call_vault(name: str, a: Args) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, native.Variables, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     match name {
         "unlock" => { secrets.unlock(a.text(0)?, a.opt_text(1)?, a.flag(2)?)?; "null" },
         "rekey" => std.json.encode(secrets.rekey(a.text(0)?, a.text(1)?)?),

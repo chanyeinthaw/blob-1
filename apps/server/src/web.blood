@@ -1,0 +1,310 @@
+/// HTTP routes and the dashboard's socket.
+namespace server
+
+/// Browsers connected to the dashboard.
+pub struct Browser { pub id: u64, pub session: str, pub wants_changes: bool }
+
+pub shareable service Browsers {
+    fn add(browser: Browser)
+    fn session(id: u64) -> Option<str>
+    fn all() -> Vec<Browser>
+    fn remove(id: u64)
+}
+
+layer Browsers.Live: Browsers {
+    let open: std.sync.Mutex<Vec<Browser>> = std.sync.Mutex.new(Vec.new<Browser>())
+    fn add(browser: Browser) { open.with { v => v.push(browser.clone()) } }
+    fn session(id: u64) -> Option<str> {
+        open.with { v =>
+            for b in v { if b.id == id { return .Some(b.session.clone()) } }
+            Option<str>.None
+        }
+    }
+    fn all() -> Vec<Browser> { open.with { v => v.clone() } }
+    fn remove(id: u64) { open.with { v => v.retain { b => b.id != id } } }
+}
+
+/// Handles what arrives until the server stops. Each worker opens the database at `path` for itself.
+priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    try {
+        provide { native.Sqlite(path, false) } {
+            loop {
+                match native.Server.next() {
+                    .Request { request } => native.Server.answer(request.id, answer_request(request)),
+                    .Message { id, text } => handle_frame(id, text),
+                    .Closed { id } => {
+                        Browsers.remove(id)
+                        messenger.Presence.disconnect("$id")
+                    },
+                    .Stopped => return,
+                }
+            }
+        }
+    } catch { _ => shared.Log.error("The web server cannot open its database") }
+}
+
+priv struct Place { priv path: str, priv query: str }
+
+priv fn place_of(url: str) -> Place {
+    let at = url.find("?") catch { _ => return Place { path: url.clone(), query: "" } }
+    Place { path: url[0..at].clone(), query: url[at + 1..].clone() }
+}
+
+priv fn param(query: str, name: str) -> Option<str> { try std.url.query_param(query, name) }
+
+priv fn header(q: native.WebRequest, name: str) -> str {
+    for h in q.headers {
+        let (key, value) = h
+        if key == name { return value.clone() }
+    }
+    ""
+}
+
+/// The session from the cookie, or from the desktop app's bearer token.
+priv fn session_of(q: native.WebRequest) -> str {
+    let auth = header(q, "authorization").trim()
+    if auth.len() > 7 && std.text.lower(auth[0..7]) == "bearer " { return auth[7..].trim() }
+    for part in header(q, "cookie").split(";") {
+        let pair = part.trim()
+        if pair.starts_with("blob_session=") { return pair[13..].clone() }
+    }
+    ""
+}
+
+priv fn json_answer(status: i64, body: str) -> native.Answer {
+    native.Answer { status, headers: [("content-type", "application/json")], body: shared.bytes(body) }
+}
+
+priv fn empty(status: i64) -> native.Answer { native.Answer { status } }
+
+priv fn redirect(to: str) -> native.Answer { native.Answer { status: 302, headers: [("location", to.clone())] } }
+
+/// The desktop app loads its pages from its own address.
+priv fn is_desktop(origin: str) -> bool { origin == "blob1://app" || origin == "blob1-dev://app" }
+
+priv fn answer_request(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let origin = header(q, "origin")
+    let out = if q.method == "OPTIONS" && is_desktop(origin) {
+        empty(204)
+    } else {
+        route(q) catch {
+            shared.Problem { message, status } => json_answer(status.to_i64(), "{\"error\":${std.json.encode(message)}}"),
+            _ => json_answer(500, "{\"error\":\"Database error\"}"),
+        }
+    }
+    if is_desktop(origin) {
+        out.headers.push(("access-control-allow-origin", origin))
+        out.headers.push(("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS"))
+        out.headers.push(("access-control-allow-headers", "authorization, content-type, b3, traceparent, tracestate"))
+        out.headers.push(("vary", "origin"))
+    }
+    out
+}
+
+priv fn route(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let at = place_of(q.url)
+    let session = session_of(q)
+    match "${q.method} ${at.path}" {
+        "GET /api/session" => {
+            let state = secrets.state(session)?
+            let out = json_answer(200, "{\"state\":\"${state.name()}\",\"authenticated\":${state == .Authenticated}}")
+            return if state == .Authenticated { with_session(out, session) } else { out }
+        },
+        "POST /api/setup" => {
+            let p = body_of(q)?
+            secrets.unlock(text(p, "appKey")?, .Some(text(p, "password")?), false)?
+            return sign_in(text(p, "password")?)?
+        },
+        "POST /api/unlock" => {
+            secrets.unlock(text(body_of(q)?, "appKey")?, .None, false)?
+            return json_answer(200, "{\"ok\":true,\"state\":\"${secrets.state(session)?.name()}\"}")
+        },
+        "POST /api/login" => return sign_in(text(body_of(q)?, "password")?)?,
+        "POST /api/logout" => {
+            secrets.logout(session)?
+            return with_session(json_answer(200, OK), "")
+        },
+        _ => (),
+    }
+    if at.path.starts_with("/secret/") { return secret_page(q, at.path[8..], false)? }
+    if at.path.starts_with("/reveal/") { return secret_page(q, at.path[8..], true)? }
+    if at.path.starts_with("/e/") { return public_feature(q, at) }
+    if at.path.starts_with("/api/") || at.path == "/ws" { return private_route(q, at, session)? }
+    web_file(at.path)
+}
+
+priv fn body_of(q: native.WebRequest) -> std.json.Value fails { shared.Problem } {
+    std.json.Value.parse(std.text.from_utf8_lossy(q.body)) catch { _ => fail shared.problem("Expected a JSON body") }
+}
+
+/// Keeps a session in the browser for 30 days, or forgets it when it is empty.
+priv fn with_session(a: native.Answer, session: str) -> native.Answer needs { shared.Settings } {
+    let is_secure = (shared.Settings.public_url() ?? "").starts_with("https:")
+    let age: i64 = if session.is_empty() { 0 } else { 2592000 }
+    let out = a.clone()
+    out.headers.push(("set-cookie", "blob_session=$session; Max-Age=$age; Path=/; HttpOnly;${if is_secure { " Secure;" } else { "" }} SameSite=Lax"))
+    out
+}
+
+priv fn sign_in(password: str) -> native.Answer needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let session = secrets.login(password)?
+    with_session(json_answer(200, "{\"ok\":true,\"state\":\"authenticated\",\"token\":\"$session\"}"), session)
+}
+
+/// A file of the web app. Addresses without an extension are its pages.
+priv fn web_file(path: str) -> native.Answer {
+    let last = path.split("/")
+    let leaf = last[last.len() - 1].clone()
+    let name = if leaf.contains(".") { path[1..].clone() } else { "index.html" }
+    let parts = name.split(".")
+    let kind = match parts[parts.len() - 1] {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript",
+        "css" => "text/css",
+        "svg" => "image/svg+xml",
+        "json" => "application/json; charset=utf-8",
+        "txt" => "text/plain; charset=utf-8",
+        "webmanifest" => "application/manifest+json",
+        "png" => "image/png",
+        "woff2" => "font/woff2",
+        "ico" => "image/x-icon",
+        _ => "application/octet-stream",
+    }
+    let caching = if name.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" }
+    native.Answer { headers: [("content-type", kind), ("cache-control", caching), ("vary", "accept-encoding")], asset: .Some(name) }
+}
+
+priv fn private_route(q: native.WebRequest, at: Place, session: str) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    if secrets.state(session)? != .Authenticated { return empty(401) }
+    let path = at.path
+    if path == "/api/images" && q.method == "POST" {
+        return native.Answer { headers: [("content-type", "text/plain")], body: shared.bytes(messenger.save_image(q.body)?) }
+    }
+    if path == "/api/images" || path.starts_with("/api/images/") { return if q.method == "GET" { image_file(path) } else { empty(405) } }
+    if path.starts_with("/api/files/") { return if q.method == "GET" { attachment(path[11..], at.query) } else { empty(405) } }
+    match path {
+        "/api/backup/download" => {
+            let made = backup.make()?
+            native.Answer {
+                headers: [("content-type", "application/octet-stream"), ("content-disposition", "attachment; filename=blob-1.blob1bak"), ("cache-control", "no-store")],
+                file: .Some(made.file.clone()),
+                cleanup: .Some(made.folder.clone()),
+            }
+        },
+        "/api/mcp/login" => {
+            let base = shared.Settings.public_url() ?? "http://${header(q, "host")}"
+            redirect(mcp.begin_login(param(at.query, "server") ?? "", "$base/api/mcp/callback")?)
+        },
+        "/api/mcp/callback" => {
+            let server = mcp.finish_login(param(at.query, "code"), param(at.query, "state"), param(at.query, "iss"), param(at.query, "error"))?
+            mcp.reconnect(.Some(server))?
+            redirect("/settings/mcp")
+        },
+        "/ws" => {
+            messenger.Presence.connect("${q.id}")
+            Browsers.add(Browser { id: q.id, session: session.clone(), wants_changes: at.query.contains("changes") })
+            native.Answer { status: 101, upgrade: true }
+        },
+        _ => empty(404),
+    }
+}
+
+priv fn private_file(folder: str, name: str, kind: str, extra: Vec<(str, str)>) -> native.Answer needs { shared.Settings } {
+    let headers: Vec<(str, str)> = [("content-type", kind.clone()), ("cache-control", "private, no-store"), ("x-content-type-options", "nosniff")]
+    for h in extra { headers.push(h.clone()) }
+    native.Answer { headers, file: .Some("${shared.Settings.data_dir()}/docs/$folder/$name") }
+}
+
+priv fn image_file(path: str) -> native.Answer needs { shared.Settings } {
+    let name = if path.len() > 12 { path[12..].clone() } else { "" }
+    if !messenger.is_image_name(name) { return empty(404) }
+    private_file("images", name, "image/${name.split(".")[1]}", [])
+}
+
+/// A name that is safe inside a header.
+priv fn download_name(name: str, fallback: str) -> str {
+    let parts = name.replace("\\", "/").split("/")
+    let out = ""
+    for c in parts[parts.len() - 1].chars() {
+        if c == '"' || c == '\r' || c == '\n' { continue }
+        if c >= ' ' && c <= '~' { out.push_char(c) } else { out.push("_") }
+    }
+    let clean = out.trim()
+    if clean.is_empty() { fallback.clone() } else { clean }
+}
+
+priv fn attachment(id: str, query: str) -> native.Answer needs { shared.Settings } {
+    if !messenger.is_file_id(id) { return empty(404) }
+    let kind = id.split(".")[1].clone()
+    if kind != "bin" && param(query, "download") != .Some("1") { return private_file("files", id, "image/$kind", []) }
+    let name = download_name(param(query, "name") ?? id, id)
+    private_file("files", id, "application/octet-stream", [("content-disposition", "attachment; filename=\"$name\"")])
+}
+
+/// The public page behind a one-time link: a form that saves a secret, or a button that reveals one.
+priv fn secret_page(q: native.WebRequest, id: str, reveal: bool) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    if secrets.Keyring.get().is_none() { fail shared.Problem { message: "Server is sealed", status: 423 } }
+    let hash = shared.sha(shared.bytes(id))
+    let gone = shared.Problem { message: "Link expired or already used", status: 404 }
+    if q.method == "GET" {
+        let .Some(link) = storage.secrets.inspect_link(reveal, hash, shared.now())? else { fail gone }
+        let title = (if (link.label ?? "").is_empty() { link.name.clone() } else { link.label ?? "" }).replace("&", "&amp;").replace("<", "&lt;")
+        let field = if reveal { "" } else { "<input type=\"password\" autocomplete=\"off\" required name=\"value\">" }
+        let page = "<!doctype html><meta name=\"referrer\" content=\"no-referrer\"><form method=\"post\"><h2>$title</h2>$field<button>${if reveal { "Reveal once" } else { "Save" }}</button></form>"
+        return native.Answer { headers: [("content-type", "text/html; charset=utf-8")], body: shared.bytes(page) }
+    }
+    if q.method != "POST" { fail shared.Problem { message: "Method not allowed", status: 405 } }
+    let value = if reveal { "" } else { param(std.text.from_utf8_lossy(q.body), "value") ?? "" }
+    if !reveal && value.is_empty() { fail shared.problem("Enter a value") }
+    let result = sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            let .Some(used) = storage.secrets.consume_link(reveal, hash, shared.now())? else { fail gone }
+            if !reveal { secrets.save(used.name, value)? }
+            let _ = storage.events.add("secret", if reveal { "opened" } else { "saved" }, used.name, .None, shared.now())?
+            if reveal { secrets.open(used.value)? } else { "Saved" }
+        }
+    }?
+    shared.Changes.publish("events")
+    shared.Changes.publish("secrets")
+    native.Answer { headers: [("content-type", "text/plain"), ("cache-control", "no-store"), ("x-content-type-options", "nosniff")], body: shared.bytes(result) }
+}
+
+priv fn reply_error(id: str, message: str) -> str { "{\"id\":${std.json.encode(id)},\"ok\":false,\"error\":${std.json.encode(message)}}" }
+
+/// Handles one message from a browser: a sign of life, or a call.
+priv fn handle_frame(socket: u64, message: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let f = std.json.Value.parse(message) catch { _ => return }
+    let kind = shared.text_field(f, "type")
+    if kind == "presence" {
+        let state = shared.text_field(f, "state")
+        if state == "active" || state == "idle" { messenger.Presence.report("$socket", state) }
+        return
+    }
+    let id = shared.text_field(f, "id")
+    let .Some(session) = Browsers.session(socket) else { return }
+    let state = secrets.state(session) catch { _ => return native.Server.send(socket, reply_error(id, "Database error")) }
+    if state != .Authenticated { return native.Server.close(socket, 1008) }
+    if kind == "chat.send" || kind == "chat.markRead" { messenger.Presence.report("$socket", "active") }
+    let given = if shared.has_field(f, "payload") { shared.field(f, "payload") } else { shared.field(f, "params") }
+    let p = if given.is_null() { std.json.Value.parse("{}") ?? given } else { given }
+    let reply = try { "{\"id\":${std.json.encode(id)},\"ok\":true,\"payload\":${run_call(kind, p)?}}" } catch {
+        shared.Problem { message, .. } => reply_error(id, message),
+        _ => reply_error(id, "Database error"),
+    }
+    native.Server.send(socket, reply)
+}
+
+/// Tells browsers what changed, until cancelled.
+priv fn broadcast() needs { native.Server, shared.Topics, Browsers, std.tasks.Tasks } {
+    let (seen, _) = shared.Topics.since(0)
+    loop {
+        std.tasks.sleep(std.time.millis(25)) catch { _ => return }
+        let (next, topics) = shared.Topics.since(seen)
+        seen = next
+        let told: Set<str> = Set.new()
+        for t in topics {
+            if !told.insert(t.clone()) { continue }
+            for b in Browsers.all() { if b.wants_changes { native.Server.send(b.id, "{\"type\":\"changed\",\"topic\":${std.json.encode(t)}}") } }
+        }
+    }
+}
