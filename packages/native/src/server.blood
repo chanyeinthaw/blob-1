@@ -70,6 +70,7 @@ pub layer Server.Live: Server needs { Ffi, std.os.Libc, std.sys.Clock, std.sys.F
     let listener: std.sync.Atomic<i32> = std.sync.Atomic.new(-1i32)
 
     fn start(address: str) -> i64 fails { Failure } {
+        Ffi.configure_allocator()
         try {
             let at = std.sys.SocketAddr.parse(std.text.replace(address, "localhost:", "127.0.0.1:"))?
             let fd = std.sys.Net.listen(at, std.sys.ListenOptions { backlog: 1024 })?

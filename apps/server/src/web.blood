@@ -28,19 +28,23 @@ layer Browsers.Live: Browsers {
 priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.ChatState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try {
         provide { native.Sqlite(path, false) } {
-            loop {
-                match native.Server.next() {
-                    .Request { request } => native.Server.answer(request.id, answer_request(request)),
-                    .Message { id, text } => handle_frame(id, text),
-                    .Closed { id } => {
-                        Browsers.remove(id)
-                        messenger.Presence.disconnect("$id")
-                    },
-                    .Stopped => return,
-                }
-            }
+            while serve_one() {}
         }
     } catch { e => shared.Log.error("The web server cannot open its database: $e") }
+}
+
+/// Finish this call and release the request body before waiting for another arrival.
+priv fn serve_one() -> bool needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.ChatState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    match native.Server.next() {
+        .Request { request } => native.Server.answer(request.id, answer_request(request)),
+        .Message { id, text } => handle_frame(id, text),
+        .Closed { id } => {
+            Browsers.remove(id)
+            messenger.Presence.disconnect("$id")
+        },
+        .Stopped => return false,
+    }
+    true
 }
 
 priv struct Place { priv path: str, priv query: str }

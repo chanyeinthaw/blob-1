@@ -14,6 +14,16 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
+/// Keep glibc from raising its mmap threshold after the first 19 MiB Argon2
+/// allocation and then retaining large buffers in each worker's heap.
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_configure_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+}
+
 /// A failed call: `code` is one of the `ERR_*` values shared with `packages/native`.
 pub struct Failure {
     pub code: u8,

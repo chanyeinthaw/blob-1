@@ -17,6 +17,7 @@ chacha20poly1305 = "0.10"
 flate2 = "1"
 futures-util = "0.3"
 hkdf = "0.12"
+libc = "0.2"
 p256 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip", "brotli", "zstd", "charset", "stream"] }
 rusqlite = { version = "0.37", features = ["bundled"] }

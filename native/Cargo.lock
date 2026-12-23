@@ -154,6 +154,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hkdf",
+ "libc",
  "p256",
  "reqwest",
  "rusqlite",
