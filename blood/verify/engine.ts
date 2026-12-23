@@ -1,6 +1,6 @@
 /**
  * Appends the same messages to both live memories, lets them summarize, then compares what the agent reads.
- * `--parallel=1` adds messages of several pages, which Blood summarizes on sixteen threads. Views then depend on
+ * `--parallel=1` adds messages of several pages, which Blood summarizes on 64 threads. Views then depend on
  * which finishes first, on both sides, so that mode compares only the stored messages and summaries.
  */
 import { cpSync, mkdirSync, rmSync } from 'node:fs'

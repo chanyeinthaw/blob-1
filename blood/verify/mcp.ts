@@ -254,17 +254,14 @@ server.stop(true)
 
 /** Schema and connection errors are worded by the libraries. MCP's own messages must match. */
 const own = /^(MCP (?!sign-in (failed|discovery))|Server|Unknown MCP|Unknown or expired|Invalid server|Missing|Go away|bad arguments|Not found|explained|access_denied|OAuth issuer mismatch|HTTP MCP|Unsupported|No matching)/
-/** TypeScript turns the bytes of an image into an object with one number per byte. Blood keeps the base64 text. */
-const bytes = (key: string, v: any) =>
-  /** TypeScript also spells out the hints a tool left to their defaults. */
-  key === 'annotations' ? { destructiveHint: true, idempotentHint: false, openWorldHint: true, readOnlyHint: false, ...v } :
-  (v && typeof v === 'object' && !Array.isArray(v) && '0' in v ? Buffer.from(Object.values(v) as number[]).toString('base64') : v)
+/** TypeScript spells out the hints a tool left to their defaults. */
+const hints = (key: string, v: any) => (key === 'annotations' ? { destructiveHint: true, idempotentHint: false, openWorldHint: true, readOnlyHint: false, ...v } : v)
 const plain = (fn: string, side: Side, v: any) => {
-  const clean = (s: string) => s.replaceAll(origin + '/' + side, 'SIDE').replace(/(sign-in again: )(?!MCP HTTP).*/, '$1…')
+  const clean = (s: string) => s.replaceAll(origin + '/' + side, 'SIDE').replace(/((?:sign-in again|not reconnect): )(?!MCP HTTP).*/, '$1…')
   if ('error' in v) return own.test(v.error) ? 'error ' + clean(v.error) : 'error'
-  if (fn === 'tool') return v.ok.split('\n').map((l: string) => (l.startsWith('{') ? clean(show(JSON.parse(l, bytes))) : l)).join('\n')
+  if (fn === 'tool') return v.ok.split('\n').map((l: string) => (l.startsWith('{') ? clean(show(JSON.parse(l, hints))) : l)).join('\n')
   /** When renewing fails, TypeScript cuts off the calls that wait for it, and Blood tells each the reason. */
-  if (fn === 'burst') return show(v.ok.map((x: string) => (x.startsWith('{') ? show(JSON.parse(x)) : x.replace(/^error MCP (client scope closed|server needs sign-in again: .*)$/s, 'error MCP renewal'))).sort())
+  if (fn === 'burst') return show(v.ok.map((x: string) => (x.startsWith('{') ? show(JSON.parse(x)) : x.replace(/^error MCP (client scope closed|server needs sign-in again: .*|server could not reconnect: .*)$/s, 'error MCP renewal'))).sort())
   if (fn === 'list') return clean(show(v.ok.map((s: any) => ({ ...s, error: s.error === undefined ? undefined : own.test(s.error) ? clean(s.error) : 'error' }))))
   return show(v.ok)
 }

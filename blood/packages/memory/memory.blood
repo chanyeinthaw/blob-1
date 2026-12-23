@@ -4,6 +4,8 @@ namespace memory
 
 /// Nodes being summarized at once, waiting ones included.
 priv const JOBS: u64 = 64
+/// How many the server writes at once.
+pub const WORKERS: u64 = 64
 /// Sources up to this many bytes are kept as they are.
 priv const SHORT: u64 = 512
 priv const CHAT_BYTES: i64 = 128000

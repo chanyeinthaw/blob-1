@@ -14,6 +14,8 @@ pub enum FaultKind {
     Version,
     /// HTTP 401.
     Unauthorized,
+    /// The server forgot this connection's session.
+    Expired,
     /// The connection is over.
     Closed,
     Other,
@@ -80,7 +82,7 @@ priv fn request(mut c: Connection, method: str, params: str, timeout_ms: u64) ->
         .Http { url, headers } => {
             let stream = post(url, headers, mut c, line, method, timeout_ms) catch {
                 f => {
-                    if f.kind == .Closed { Links.expire(c.server, c.generation) }
+                    if f.kind == .Expired { Links.expire(c.server, c.generation) }
                     fail f
                 },
             }
@@ -98,7 +100,7 @@ priv fn notify(mut c: Connection, line: str) needs { native.Http, native.Rpc } f
     }
 }
 
-priv fn expired() -> Fault { Fault { message: "MCP session expired", kind: .Closed } }
+priv fn expired() -> Fault { Fault { message: "MCP session expired", kind: .Expired } }
 
 priv fn lost(e: native.Failure, method: str) -> Fault {
     if e.code == native.TIMED_OUT { return fault("MCP ${operation(method)} deadline exceeded") }

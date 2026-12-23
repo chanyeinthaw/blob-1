@@ -87,8 +87,7 @@ const github = Bun.serve({
 })
 const base = `http://localhost:${github.port}`
 
-/** No loose files in `own`: one makes the TypeScript list fail, and Blood skips it. */
-const local: Record<string, Tree> = { workspace: { ...skill('mine/'), ...skill('linked/'), 'plain/readme.txt': { content: 'x' } }, own: { ...skill('own-a/'), ...skill('own-b/'), ...skill('.hidden/'), 'no-skill/x.txt': { content: 'x' } } }
+const local: Record<string, Tree> = { workspace: { ...skill('mine/'), ...skill('linked/'), 'plain/readme.txt': { content: 'x' } }, own: { ...skill('own-a/'), ...skill('own-b/'), ...skill('.hidden/'), 'loose.txt': { content: 'x' }, 'no-skill/x.txt': { content: 'x' } } }
 const prepare = (side: string) => {
   const dir = join(work, side)
   for (const [folder, tree] of Object.entries(local))

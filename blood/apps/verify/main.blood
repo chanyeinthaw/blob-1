@@ -1,6 +1,6 @@
 /// Usage: `verify storage DB`, `verify init DB` or `verify vault DB WORKSPACE`. Calls arrive on stdin as one
 /// JSON object per line, and each answers with one line: `{"ok":…}` or `{"error":…,"status":…}`.
-/// `memory` runs one summary at a time, so the order is fixed, or sixteen when the third argument is `parallel`.
+/// `memory` runs one summary at a time, so the order is fixed, or `memory.WORKERS` when the third argument is `parallel`.
 /// `llm` calls the providers in the database instead of the fake model.
 /// `skills` sends every HTTPS request to the address in the third argument.
 /// `init` only creates or upgrades the database. `vault` and `env` take the server's workspace as a third argument.
@@ -69,7 +69,7 @@ priv fn run(command: str, path: str, option: str) needs { std.sys.Host, std.task
             match command {
                 "init" => (),
                 "llm" => provide { llm.Language.Live } { serve() },
-                "memory" => provide { FakeLanguage(option == "parallel") } { serve_memory(path, if option == "parallel" { 16 } else { 1 }) },
+                "memory" => provide { FakeLanguage(option == "parallel") } { serve_memory(path, if option == "parallel" { memory.WORKERS } else { 1 }) },
                 "mcp" => provide { FakeLanguage(false) } { serve_mcp(path) },
                 "skills" => provide { FakeLanguage(false), Reroute(option) } { serve() },
                 _ => provide { FakeLanguage(false) } { serve() },
