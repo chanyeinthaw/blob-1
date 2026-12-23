@@ -98,30 +98,34 @@ priv fn is_quick(id: i64, text: str, images: u64, quote: Option<contracts.Quote>
 /// Stores a message from the owner and queues it for the agent.
 pub fn receive_web(p: WebInput) needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, Presence, Chores, Inbox, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     if llm.slots()?.main.is_none() { fail shared.problem("Configure a main model first") }
-    let images = p.images.clone() ?? []
-    check_images(images)?
+    check_images(p.images.clone() ?? [])?
     let starter: Option<storage.messenger.RawMessage> = if p.thread_id is .Some(id) { .Some(starter_of(id)?) } else { .None }
-    let replies = if starter is .Some(s) { storage.messenger.thread_reply_count(s.id)? } else { 0 }
-    let quote: Option<contracts.Quote> = .None
-    let quotes_home = false
+    let quote: Option<storage.messenger.RawMessage> = .None
     if p.quote_id is .Some(id) {
-        let .Some(q) = storage.messenger.message(id)? else { fail shared.problem("Quoted message not found") }
-        quote = .Some(quote_of(q))
-        quotes_home = q.home != 0
+        quote = storage.messenger.message(id)?
+        if quote.is_none() { fail shared.problem("Quoted message not found") }
     }
+    let replies = if starter is .Some(s) { storage.messenger.thread_reply_count(s.id)? } else { 0 }
     let thread: Option<i64> = match starter { .Some(s) => .Some(s.id), .None => Option<i64>.None }
-    let id = web_message(NewWebMessage { text: p.text.clone(), is_bot: false, images: images.clone(), quote_id: p.quote_id, thread_id: thread })?
-    if quotes_home { shared.Changes.publish("inbox") }
+    let id = web_message(NewWebMessage { text: p.text.clone(), is_bot: false, images: p.images.clone() ?? [], quote_id: p.quote_id, thread_id: thread })?
+    if quote is .Some(q) && q.home != 0 { shared.Changes.publish("inbox") }
+    offer_web(id, p, starter, quote, replies == 0)?
+}
+
+/// Queues a stored message for the agent. `is_first` is for the first reply in a thread.
+priv fn offer_web(id: i64, p: WebInput, starter: Option<storage.messenger.RawMessage>, quoted: Option<storage.messenger.RawMessage>, is_first: bool) needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let images = p.images.clone() ?? []
+    let quote: Option<contracts.Quote> = match quoted { .Some(q) => .Some(quote_of(q)), .None => Option<contracts.Quote>.None }
     let r#where = "web chat"
     let is_inline = true
     if starter is .Some(s) {
         if trimmed(s.title).is_empty() && (s.title.clone() ?? "").is_empty() { Chores.queue(.Title { starter: s.id, text: s.text.clone() }) }
         r#where = "web thread \"${thread_label(s.text, s.title, s.id)}\""
-        if quote.is_none() && replies == 0 { quote = .Some(quote_of(s)) }
+        if quote.is_none() && is_first { quote = .Some(quote_of(s)) }
     } else {
         is_inline = is_quick(id, p.text, images.len(), quote)?
     }
-    let place = web_place(thread)
+    let place = web_place(match starter { .Some(s) => .Some(s.id), .None => Option<i64>.None })
     let from = memory.Incoming {
         messenger: "web",
         images: .Some(images.clone()),
@@ -138,6 +142,16 @@ pub fn receive_web(p: WebInput) needs { sql.Db, llm.Language, native.Http, nativ
     let text = p.text.clone()
     for name in images { text.push("\n[image docs/images/$name]") }
     Inbox.offer(Input { text, kind: "user", meta: .Message { from } })
+}
+
+/// Queues what the owner wrote but the agent never read, because the server stopped. Call it once at the
+/// start. What is older than a day stays unanswered.
+pub fn resume_web() needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    for m in storage.messenger.unread_by_agent(shared.now() - 86400)? {
+        let starter = if m.thread_id is .Some(id) { storage.messenger.message(id)? } else { Option<storage.messenger.RawMessage>.None }
+        let quoted = if m.quote_id is .Some(id) { storage.messenger.message(id)? } else { Option<storage.messenger.RawMessage>.None }
+        offer_web(m.id, WebInput { text: m.text.clone(), images: .Some(names_of(m.names)?), quote_id: m.quote_id, thread_id: m.thread_id }, starter, quoted, false)?
+    }
 }
 
 priv fn say_web(p: std.json.Value, thread: Option<i64>) -> i64 needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, std.sys.Clock } fails { sql.Error, shared.Problem } {

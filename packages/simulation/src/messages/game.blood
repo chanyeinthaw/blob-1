@@ -1,0 +1,176 @@
+/// Writes to the agent everywhere, and lets it answer.
+namespace simulation.messages
+
+@derive(Copy, Eq)
+priv enum Trouble { None, Model, Database }
+
+priv enum Act {
+    SayOnWeb { thread: Option<i64> },
+    SayInTown { channel: str, author: str, is_addressed: bool, copies: u64 },
+    /// The bot loses its connection while people write.
+    Gap { channel: str, count: u64 },
+    Event,
+    Answer { trouble: Trouble, at: u64 },
+    Restart,
+    Wait { seconds: i64 },
+}
+
+priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing fails unexpectedly", what) }
+
+priv fn choose(mut r: std.rand.Rng, w: World) -> Act needs { Town } {
+    let threads: Vec<i64> = [std.text.parse_i64(s.id) ?? 0 for s in w.said if s.is_web && s.thread.is_none()]
+    let places: Vec<str> = [c.clone() for c in CHANNELS]
+    for t in Town.threads() { places.push(t.0.clone()) }
+    let channel = places[r.below(places.len())].clone()
+    let is_private = channel == CHANNELS[0]
+    match simulation.weighted(mut r, [4, 7, 1, 2, 7, 1, 1]) {
+        0 => .SayOnWeb { thread: if threads.is_empty() || r.below(2) == 0 { .None } else { .Some(threads[r.below(threads.len())]) } },
+        1 => .SayInTown { channel, author: if is_private || r.below(2) == 0 { OWNER.clone() } else { FRIEND.clone() }, is_addressed: is_private || r.below(3) > 0, copies: if r.below(6) == 0 { 2 } else { 1 } },
+        2 => .Gap { channel, count: 1 + r.below(3) },
+        3 => .Event,
+        4 => {
+            let trouble = match r.below(6) { 0 => Trouble.Model, 1 => Trouble.Database, _ => Trouble.None }
+            .Answer { trouble, at: 1 + r.below(if trouble == .Model { 3 } else { 60 }) }
+        },
+        5 => .Restart,
+        _ => .Wait { seconds: 1 + r.below(600).to_i64() },
+    }
+}
+
+priv fn name_of(channel: str) -> str {
+    if channel == CHANNELS[0] { "the private chat" } else if channel == CHANNELS[1] { "#one" } else if channel == CHANNELS[2] { "#two" } else { "thread ${channel[14..]}" }
+}
+
+priv fn describe(a: Act) -> simulation.Move {
+    match a {
+        .SayOnWeb { thread } => simulation.Move { who: "owner", does: if thread is .Some(t) { "writes in web thread $t" } else { "writes on the web" } },
+        .SayInTown { channel, author, is_addressed, copies } => simulation.Move { who: if author == OWNER { "owner" } else { "friend" }, does: "writes in ${name_of(channel)}${if is_addressed { "" } else { ", to nobody" }}${if copies > 1 { ", and Discord sends it twice" } else { "" }}" },
+        .Gap { channel, count } => simulation.Move { who: "bot", does: "is offline while $count are written in ${name_of(channel)}" },
+        .Event => simulation.Move { who: "webhook", does: "fires" },
+        .Answer { trouble, at } => simulation.Move { who: "agent", does: "answers${match trouble { .None => "", .Model => ", and the model fails at request $at", .Database => ", and database statement $at fails" }}" },
+        .Restart => simulation.Move { who: "server", does: "restarts" },
+        .Wait { seconds } => simulation.Move { who: "time", does: "passes, ${simulation.length(seconds)}" },
+    }
+}
+
+priv fn go_online(mut ears: discord.Ears) needs { discord.State, discord.Work, shared.Changes } {
+    ears.hear("READY", "{\"user\":{\"id\":\"$BOT\",\"username\":\"blob\"},\"session_id\":\"s\"}")
+}
+
+@derive(sql.Row)
+priv struct Line { priv text: str }
+
+priv fn shown_errors() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    [l.text.clone() for l in sql"select text from web_messages where bot=1 and text like 'Error:%' order by id".query_as<Line>()?]
+}
+
+/// Lets the agent deal with everything that waits.
+priv fn answer(mut w: World, mut ears: discord.Ears, path: str, trouble: Trouble, at: u64) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, native.Variables, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, discord.State, discord.Work, discord.Watch, discord.Bursts, harness.Board, harness.Jobs, harness.Features, harness.ChatState, simulation.Faults, Temper, Town, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+    discord.catch_up()
+    match trouble {
+        .Model => Temper.fail_at(at),
+        .Database => simulation.Faults.break_database(at),
+        .None => (),
+    }
+    let is_fed = try { w.drained = harness.drain(w.drained)?; true } catch { _ => false }
+    if !is_fed { w.drained = harness.drain(w.drained) catch { _ => fail unexpected("Events cannot be read") } }
+    harness.run_chat(path)
+    let did_fail = simulation.Faults.settle() || trouble == .Model
+    Temper.fail_at(0)
+    for i in 0..w.said.len() { if !w.said[i].is_settled {
+        w.said[i].is_settled = true
+        w.said[i].is_excused = did_fail
+    } }
+    let errors = shown_errors() catch { _ => fail unexpected("Cannot read the web chat") }
+    if !did_fail && errors.len() > w.errors.len() { fail unexpected(errors[errors.len() - 1]) }
+    w.errors = errors
+    if did_fail { for i in 0..w.events.len() { w.events[i].is_excused = true } }
+    // The bot also hears itself.
+    let all = Town.all()
+    for x in all.slice(w.echoed, all.len()) { if x.author == BOT { ears.hear("MESSAGE_CREATE", message_json(x)) } }
+    w.echoed = all.len()
+    discord.catch_up()
+    if did_fail { "ok: answers with trouble" } else { "ok: answers" }
+}
+
+priv fn make(mut w: World, mut ears: discord.Ears, path: str, act: Act) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, native.Variables, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, discord.State, discord.Work, discord.Watch, discord.Bursts, harness.Board, harness.Jobs, harness.Features, harness.ChatState, simulation.Faults, simulation.Time, Mailbox, Temper, Town, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+    match act {
+        .SayOnWeb { thread } => {
+            let text = w.fresh("Hello")
+            messenger.receive_web(messenger.WebInput { text: text.clone(), thread_id: thread }) catch { _ => fail unexpected("The web chat refused a message") }
+            let id = sql"select max(id) from web_messages where bot=0".scalar<i64>() catch { _ => fail unexpected("Cannot read the web chat") }
+            w.said.push(Said { text, is_web: true, id: "$id", thread })
+            "ok: writes on the web"
+        },
+        .SayInTown { channel, author, is_addressed, copies } => {
+            let text = w.fresh("Hello")
+            let id = Town.write(channel, author, if is_addressed && channel != CHANNELS[0] { "<@$BOT> $text" } else { text })
+            let all = Town.all()
+            for _ in 0..copies { ears.hear("MESSAGE_CREATE", message_json(all[all.len() - 1])) }
+            w.said.push(Said { text, is_web: false, channel: channel.clone(), id, is_addressed })
+            if copies > 1 { "ok: writes on Discord, twice" } else { "ok: writes on Discord" }
+        },
+        .Gap { channel, count } => {
+            discord.catch_up()
+            for _ in 0..count {
+                let text = w.fresh("Hello")
+                let id = Town.write(channel, OWNER, "<@$BOT> $text")
+                w.said.push(Said { text, is_web: false, channel: channel.clone(), id, is_heard: false })
+            }
+            go_online(mut ears)
+            "ok: comes back"
+        },
+        .Event => {
+            let text = w.fresh("Event")
+            let _ = storage.events.add("webhook", "test", text, .None, shared.now()) catch { _ => fail unexpected("Cannot add an event") }
+            w.events.push(Happened { text })
+            "ok: fires"
+        },
+        .Answer { trouble, at } => {
+            let outcome = answer(mut w, mut ears, path, trouble, at)?
+            check(w)?
+            outcome
+        },
+        .Restart => {
+            discord.catch_up()
+            // What waits for the chat is only in memory.
+            Mailbox.forget()
+            w.drained = 0
+            for i in 0..w.said.len() { if !w.said[i].is_web && !w.said[i].is_settled { w.said[i].is_heard = false } }
+            messenger.resume_web() catch { _ => fail unexpected("Cannot resume the web chat") }
+            go_online(mut ears)
+            "ok: restarts"
+        },
+        .Wait { seconds } => {
+            simulation.Time.set(simulation.Time.now() + seconds)
+            discord.catch_up()
+            "ok: time passes"
+        },
+    }
+}
+
+pub fn play(run: simulation.Run, path: str) -> simulation.Diary needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, native.Variables, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, discord.State, discord.Work, discord.Watch, discord.Bursts, harness.Board, harness.Jobs, harness.Features, harness.ChatState, simulation.Faults, simulation.KeyBox, simulation.Time, Mailbox, Temper, Town, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World {}
+    let ears = discord.Ears.new()
+    try {
+        simulation.prepare_model()?
+        try {
+            storage.models.set_slot("utility", .Some("p"), .Some("m"), .None)?
+            storage.extensions.insert_builtin("discord", "Discord", "thread", "", 1)?
+            let _ = discord.set_owner(.Some(OWNER.clone()))?
+            let _ = discord.set_allowlist([FRIEND.clone()])?
+            memory.open()?
+        } catch { _ => fail unexpected("Cannot prepare the chat") }
+        discord.State.set_token(.Some("token"))
+        go_online(mut ears)
+        while diary.goes_on() {
+            let act = choose(mut r, w)
+            diary.starts(simulation.Time.now(), describe(act))
+            let outcome = make(mut w, mut ears, path, act)?
+            diary.ends(outcome)
+        }
+    } catch { e => diary.breaks(e) }
+    diary
+}

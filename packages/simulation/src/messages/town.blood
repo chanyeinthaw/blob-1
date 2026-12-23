@@ -1,0 +1,147 @@
+/// A Discord of two people and a few channels, behind the web address the bot calls.
+namespace simulation.messages
+
+pub const BOT: str = "100000000000000001"
+pub const OWNER: str = "100000000000000002"
+pub const FRIEND: str = "100000000000000003"
+pub const GUILD: str = "100000000000000009"
+/// A private chat, and two channels of a server.
+pub const CHANNELS: [str; 3] = ["100000000000000010", "100000000000000011", "100000000000000012"]
+
+/// Something written there. `channel` may be a thread, which has the id of the message it began with.
+pub struct Written { pub id: str, pub channel: str, pub author: str, pub text: str, pub reply: str = "" }
+
+pub shareable service Town {
+    /// Writes a message and returns its id.
+    fn write(channel: str, author: str, text: str) -> str
+    fn all() -> Vec<Written>
+    fn threads() -> Vec<(str, str)>
+    fn open_thread(id: str, parent: str) -> bool
+    fn answer(channel: str, body: str)
+}
+
+priv struct Streets { priv written: Vec<Written> = [], priv threads: Vec<(str, str)> = [] }
+
+priv fn put(streets: std.sync.Mutex<Streets>, w: Written) { streets.with { s => s.written.push(w.clone()) } }
+
+priv fn id_at(count: u64) -> str { "${100000000000001000u64 + count}" }
+
+pub layer Town.Live: Town {
+    let streets: std.sync.Mutex<Streets> = std.sync.Mutex.new(Streets {})
+    fn write(channel: str, author: str, text: str) -> str {
+        let w = Written { id: id_at(streets.with { s => s.written.len() }), channel: channel.clone(), author: author.clone(), text: text.clone() }
+        put(streets, w)
+        w.id.clone()
+    }
+    fn all() -> Vec<Written> { streets.with { s => s.written.clone() } }
+    fn threads() -> Vec<(str, str)> { streets.with { s => s.threads.clone() } }
+    fn open_thread(id: str, parent: str) -> bool {
+        streets.with { s =>
+            for t in s.threads { if t.0 == id { return false } }
+            s.threads.push((id.clone(), parent.clone()))
+            true
+        }
+    }
+    fn answer(channel: str, body: str) {
+        let v = std.json.Value.parse(body) catch { _ => return }
+        let text = shared.text_field(v, "content")
+        let reply = shared.text_field(shared.field(v, "message_reference"), "message_id")
+        let w = Written { id: id_at(streets.with { s => s.written.len() }), channel: channel.clone(), author: BOT.clone(), text, reply }
+        put(streets, w)
+    }
+}
+
+priv fn person(id: str) -> str { "{\"id\":\"$id\",\"username\":\"${if id == BOT { "blob" } else if id == OWNER { "owner" } else { "friend" }}\",\"bot\":${id == BOT}}" }
+
+/// A message as Discord sends it.
+pub fn message_json(w: Written) -> str {
+    let guild = if w.channel == CHANNELS[0] { "" } else { "\"guild_id\":\"$GUILD\"," }
+    let mentions = if w.text.contains("<@$BOT>") { person(BOT) } else { "" }
+    "{\"id\":\"${w.id}\",\"channel_id\":\"${w.channel}\",$guild\"type\":0,\"author\":${person(w.author)},\"content\":${std.json.encode(w.text)},\"timestamp\":\"2026-01-05T00:00:00Z\",\"mentions\":[$mentions],\"attachments\":[]}"
+}
+
+priv fn channel_json(id: str) -> str needs { Town } {
+    for t in Town.threads() { if t.0 == id { return "{\"id\":\"$id\",\"type\":11,\"guild_id\":\"$GUILD\",\"name\":\"thread\",\"parent_id\":\"${t.1}\"}" } }
+    if id == CHANNELS[0] { return "{\"id\":\"$id\",\"type\":1}" }
+    "{\"id\":\"$id\",\"type\":0,\"guild_id\":\"$GUILD\",\"name\":\"room\"}"
+}
+
+/// The newest messages of a channel before one, newest first.
+priv fn list_json(channel: str, query: str) -> str needs { Town } {
+    let before = std.url.query_param(query, "before") catch { _ => "" }
+    let limit = std.text.parse_u64(std.url.query_param(query, "limit") catch { _ => "50" }) catch { _ => 50 }
+    let found = [message_json(w) for w in Town.all() if w.channel == channel && (before.is_empty() || w.id.cmp(before) == .Less)]
+    found.reverse()
+    found.truncate(limit)
+    "[${std.text.join(found, ",")}]"
+}
+
+priv fn reply(status: i64, body: str) -> native.HttpResponse { native.HttpResponse { status, url: "", headers: [], body: shared.bytes(body) } }
+
+pub layer TownHttp: native.Http needs { Town } {
+    fn send(request: native.HttpRequest) -> native.HttpResponse fails { native.Failure } {
+        let at = request.url.find("/v10/") catch { _ => fail native.Failure { code: 3, message: "Only Discord is there" } }
+        let full = request.url[at + 5..].clone()
+        let cut = full.find("?") catch { _ => full.len() }
+        let path = full[0..cut].clone()
+        let parts: Vec<str> = [p.clone() for p in path.split("/")]
+        let query = if cut < full.len() { full[cut + 1..].clone() } else { "" }
+        let body = std.text.from_utf8_lossy(request.body)
+        if parts[0] != "channels" { return reply(200, "[]") }
+        let channel = parts[1].clone()
+        match "${request.method} ${parts.len()}" {
+            "GET 2" => reply(200, channel_json(channel)),
+            "GET 3" => reply(200, list_json(channel, query)),
+            "GET 4" => {
+                for w in Town.all() { if w.id == parts[3] { return reply(200, message_json(w)) } }
+                reply(404, "{}")
+            },
+            "POST 3" => {
+                if parts[2] == "messages" { Town.answer(channel, body) }
+                reply(200, "{}")
+            },
+            "POST 5" => if Town.open_thread(parts[3], channel) { reply(200, "{}") } else { reply(400, "{\"code\":160004,\"message\":\"exists\"}") },
+            _ => reply(200, "{}"),
+        }
+    }
+    fn open(_request: native.HttpRequest) -> native.HttpStream fails { native.Failure } { fail native.Failure { code: 3, message: "Nothing streams" } }
+    fn chunk(_stream: u64) -> Vec<u8> fails { native.Failure } { [] }
+    fn close(_stream: u64) {}
+}
+
+/// Discord as the server reaches it.
+pub layer TownPeers: messenger.Peers needs { native.Http, native.Variables, discord.State, discord.Work, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    fn ids() -> Vec<str> { ["discord"] }
+    fn origins(_id: str) -> Vec<str> { discord.origins() }
+    fn request(_id: str, frame: str) -> str fails { shared.Problem } { if frame.contains("messenger.typing") { "null" } else { discord.request(frame)? } }
+    fn notify_home(_message: i64, _text: str, _mention: Vec<str>, _files: str) {}
+}
+
+/// Messages for the chat agent. Unlike the server's, it ends the chat when it is empty.
+pub shareable service Mailbox {
+    fn add(input: messenger.Input)
+    fn take() -> Option<messenger.Input>
+    fn forget()
+}
+
+pub layer Mailbox.Live: Mailbox {
+    let inputs: std.sync.Mutex<Vec<messenger.Input>> = std.sync.Mutex.new(Vec.new<messenger.Input>())
+    fn add(input: messenger.Input) { inputs.with { v => v.push(input.clone()) } }
+    fn take() -> Option<messenger.Input> {
+        inputs.with { v =>
+            if v.is_empty() { return Option<messenger.Input>.None }
+            let first = v[0].clone()
+            let rest = v.slice(1, v.len())
+            v = rest
+            Option.Some(first)
+        }
+    }
+    fn forget() { inputs.with { v => v.clear() } }
+}
+
+pub layer MailInbox: messenger.Inbox needs { Mailbox } {
+    fn offer(move input: messenger.Input) { Mailbox.add(input) }
+    fn take() -> Option<messenger.Input> { Mailbox.take() }
+    fn try_take() -> Option<messenger.Input> { Mailbox.take() }
+    fn close() {}
+}

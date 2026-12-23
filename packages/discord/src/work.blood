@@ -30,6 +30,7 @@ priv enum Item {
 pub shareable service Work {
     fn add(move item: Item)
     fn next() -> Option<Item>
+    fn try_next() -> Option<Item>
     /// Reserves a message's channel, before the message is added. In a busy channel it waits for `release` instead.
     fn claim(message: Message, bot: Me) -> bool
     /// Ends work on a channel's message and returns the next one, if any waits.
@@ -48,6 +49,7 @@ pub layer Work.Live: Work {
 
     fn add(move item: Item) { let _ = items.try_send(move item) }
     fn next() -> Option<Item> { let item = items.recv() catch { _ => return .None }; .Some(item) }
+    fn try_next() -> Option<Item> { match items.try_recv() { .Ok(item) => .Some(item), .Err(_) => .None } }
     fn claim(message: Message, bot: Me) -> bool {
         busy.with { b =>
             let is_busy = b.contains(message.channel_id)

@@ -42,6 +42,7 @@ priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets,
             skills.restore()?
             memory.open()?
             harness.report_lost()?
+            messenger.resume_web()?
             mcp.reconnect(.None)?
         }
     } catch {

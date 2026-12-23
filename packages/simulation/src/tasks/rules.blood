@@ -36,3 +36,10 @@ priv fn check_transcript(t: Known) needs { sql.Db } fails { sql.Error, shared.Pr
         if count != 1 { fail simulation.broken("what a task is told reaches it once", "\"$text\" is there $count times") }
     }
 }
+
+/// A task that ended by itself had the last word, so it read everything it was told.
+pub fn check_last_words(name: str) needs { sql.Db } fails { simulation.Broken } {
+    let lines = storage.sessions.transcript(name) catch { _ => fail simulation.broken("nothing fails unexpectedly", "Cannot read a task") }
+    let last = lines[lines.len() - 1]
+    if last.role != "assistant" { fail simulation.broken("a task acts on what it is told before it ends", "It never answered \"${last.content}\"") }
+}

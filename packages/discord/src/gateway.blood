@@ -195,3 +195,11 @@ priv fn run_gateway(token: str) needs { native.Links, native.Variables, State, W
         wait = std.num.min(30000i64, wait * 2)
     }
 }
+
+/// A connection without a network, which hears events as they are given to it.
+pub struct Ears { priv session: Session }
+
+pub fn Ears.new() -> Ears { Ears { session: Session {} } }
+
+/// Handles one gateway event. `data` is its JSON.
+pub fn Ears.hear(mut e: Ears, kind: str, data: str) needs { State, Work, shared.Changes } { dispatch(kind, data, mut e.session) }

@@ -23,7 +23,7 @@ priv fn event_meta(e: storage.events.Event) -> memory.Meta fails { shared.Proble
 }
 
 /// Queues events after number `seen`, and returns the last one's number.
-priv fn drain(seen: i64) -> i64 needs { sql.Db, messenger.Inbox } fails { sql.Error, shared.Problem } {
+pub fn drain(seen: i64) -> i64 needs { sql.Db, messenger.Inbox } fails { sql.Error, shared.Problem } {
     if llm.slots()?.main.is_none() { return seen }
     let last = seen
     for e in storage.events.pending(seen)? {
@@ -98,10 +98,46 @@ priv fn run_chat_call(c: Context, call: llm.ToolCall, origin: Origin) -> environ
 
 priv fn images_of(i: messenger.Input) -> Vec<str> { if i.meta is .Message { from } { from.images.clone() ?? [] } else { [] } }
 
+/// How often something that must not be lost is tried, with a pause between.
+priv const TRIES: i64 = 4
+
+priv fn pause(attempt: i64) needs { std.tasks.Tasks } { if attempt > 0 { std.tasks.sleep(std.time.millis(attempt * 250)) catch { _ => () } } }
+
+/// Stores an input. A database that is busy for a moment must not cost a message.
+priv fn remember(i: messenger.Input) -> memory.Appended needs { sql.Db, memory.Memory, shared.Log, std.sys.Clock, std.tasks.Tasks } fails { shared.Problem } {
+    let last = shared.problem("Database error")
+    for attempt in 0..TRIES {
+        pause(attempt)
+        return memory.append(i.kind, i.text, .Some(i.meta.clone())) catch { e => { last = e; continue } }
+    }
+    fail last
+}
+
+/// Removes an event that memory has. One that stays is told again after a restart.
+priv fn forget_event(id: i64) needs { sql.Db, shared.Log, std.tasks.Tasks } {
+    for attempt in 0..TRIES {
+        pause(attempt)
+        storage.events.consume(id) catch { _ => continue }
+        return
+    }
+    shared.Log.error("Cannot remove event $id")
+}
+
+/// Whether memory already has a message. Discord may send one twice, and a restart may find one that also just arrived.
+priv fn is_known(i: messenger.Input) -> bool needs { sql.Db, std.tasks.Tasks } {
+    let .Message { from } = i.meta else { return false }
+    let .Some(id) = from.message.clone() else { return false }
+    for attempt in 0..TRIES {
+        pause(attempt)
+        return storage.memory.has_message(from.messenger, id) catch { _ => continue }
+    }
+    false
+}
+
 /// Stores an input in memory and shows it as the agent reads it.
-priv fn admit(i: messenger.Input) -> llm.Message needs { sql.Db, memory.Memory, shared.Settings, shared.Log, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
-    let a = memory.append(i.kind, i.text, .Some(i.meta.clone()))?
-    if i.event_id is .Some(id) { storage.events.consume(id)? }
+priv fn admit(i: messenger.Input) -> llm.Message needs { sql.Db, memory.Memory, shared.Settings, shared.Log, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let a = remember(i)?
+    if i.event_id is .Some(id) { forget_event(id) }
     let time: Option<str> = if i.kind == "user" { .Some(memory.local_date(a.date, storage.settings.timezone()?)?) } else { .None }
     let text = memory.render_input(a.first, i.text, if a.meta.is_some() { a.meta.clone() } else { .Some(i.meta.clone()) }, time)
     let names = images_of(i)
@@ -129,7 +165,8 @@ priv fn take_pending(mut held: Held) -> Vec<messenger.Input> needs { messenger.I
 
 /// Answers one input, and whatever else arrives meanwhile.
 priv fn take_turn(i: messenger.Input, origin: Origin, mut held: Held) needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, native.Http, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
-    let view = memory.settle()?
+    // The input is stored even when the agent cannot answer now.
+    let view = memory.settle() catch { e => { let _ = admit(i)?; fail e } }
     let prompt: Vec<llm.Message> = [admit(i)?]
     let c = open_context("chat", .None)?
     let tools = tools_of(c)
@@ -155,7 +192,16 @@ priv fn take_turn(i: messenger.Input, origin: Origin, mut held: Held) needs { sq
             if is_kept { let _ = memory.append("echo", content, .None)? }
         }
         flush_images(mut replies, mut prompt)
-        for extra in take_pending(mut held) { prompt.push(admit(extra)?) }
+        let failure: Option<shared.Problem> = .None
+        for extra in take_pending(mut held) {
+            if is_known(extra) { continue }
+            let shown: Result<llm.Message, shared.Problem> = try { .Ok(admit(extra)?) } catch {
+                shared.Problem { message, status } => .Err(shared.Problem { message, status }),
+                _ => .Err(shared.problem("Database error")),
+            }
+            match shown { .Ok(m) => prompt.push(m), .Err(e) => failure = .Some(e) }
+        }
+        if failure is .Some(e) { fail e }
     }
 }
 
@@ -181,7 +227,7 @@ priv fn origin_of(i: messenger.Input) -> Origin needs { sql.Db } fails { sql.Err
 }
 
 priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, ChatState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
-    let origin = origin_of(i)?
+    let origin = origin_of(i) catch { _ => Origin {} }
     ChatState.set(TurnState { is_busy: true, thread: origin.thread })
     shared.Changes.publish("chat")
     let failure: Option<str> = .None
@@ -209,6 +255,7 @@ pub fn run_chat(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Cry
         let next = if held.input is .Some(i) { Option.Some(i.clone()) } else { messenger.Inbox.take() }
         held.input = .None
         let .Some(input) = next else { return }
+        if is_known(input) { continue }
         process(path, input, mut held) catch {
             shared.Problem { message, .. } => shared.Log.error("Chat: $message"),
             _ => shared.Log.error("Chat: database error"),

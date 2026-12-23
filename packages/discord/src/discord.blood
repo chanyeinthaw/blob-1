@@ -342,23 +342,36 @@ priv fn on_messages(message: Message, bot: Me) needs { sql.Db, State, Work, Watc
     }
 }
 
+priv fn do_item(item: Item) needs { sql.Db, native.Assets, native.Http, native.Variables, native.Crypto, State, Work, Watch, Bursts, messenger.Inbox, llm.Language, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    match item {
+        .Message { message, bot } => on_messages(message, bot),
+        .Title { parent, thread, source } => name_thread(parent, thread, source),
+        .Batch { batch } => {
+            settle_batch(batch)
+            Watch.done(batch.channel)
+        },
+        .Home { text, mention, files } => forward_home(text, mention, files) catch { r => shared.Log.warn("Cannot copy a notification to Discord: ${r.message}") },
+        .Directory => { let _ = directory(true) catch { r => { shared.Log.warn("Cannot read Discord servers: ${r.message}"); return } } },
+    }
+}
+
 priv fn do_work(path: str) needs { native.Ffi, native.Assets, native.Http, native.Variables, native.Crypto, State, Work, Watch, Bursts, messenger.Inbox, llm.Language, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    try {
-        provide { native.Sqlite(path, false) } {
-            while Work.next() is .Some(item) {
-                match item {
-                    .Message { message, bot } => on_messages(message, bot),
-                    .Title { parent, thread, source } => name_thread(parent, thread, source),
-                    .Batch { batch } => {
-                        settle_batch(batch)
-                        Watch.done(batch.channel)
-                    },
-                    .Home { text, mention, files } => forward_home(text, mention, files) catch { r => shared.Log.warn("Cannot copy a notification to Discord: ${r.message}") },
-                    .Directory => { let _ = directory(true) catch { r => { shared.Log.warn("Cannot read Discord servers: ${r.message}"); continue } } },
-                }
-            }
+    try { provide { native.Sqlite(path, false) } { while Work.next() is .Some(item) { do_item(item) } } } catch { _ => shared.Log.error("Discord cannot open the database") }
+}
+
+/// Does everything that waits or is due now, and returns when nothing is left.
+pub fn catch_up() needs { sql.Db, native.Assets, native.Http, native.Variables, native.Crypto, State, Work, Watch, Bursts, messenger.Inbox, llm.Language, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    loop {
+        while Work.try_next() is .Some(item) { do_item(item) }
+        for b in Watch.take_due(now_ms()) { Work.add(.Batch { batch: b.clone() }) }
+        let .Some(b) = Bursts.take_due(now_ms()) else {
+            let .Some(item) = Work.try_next() else { return }
+            do_item(item)
+            continue
         }
-    } catch { _ => shared.Log.error("Discord cannot open the database") }
+        decide_burst(b)
+        Bursts.done(b.channel)
+    }
 }
 
 /// Decides on bursts once they go quiet, until cancelled.

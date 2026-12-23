@@ -1,0 +1,39 @@
+/// Who said what, and what should have become of it.
+namespace simulation.messages
+
+/// A message, by the text only it has.
+pub struct Said {
+    pub text: str
+    /// In the web chat, or in a channel of the town.
+    pub is_web: bool
+    pub channel: str = ""
+    pub id: str
+    /// The web thread it was written in.
+    pub thread: Option<i64> = .None
+    /// It was written to the agent, and not only near it.
+    pub is_addressed: bool = true
+    /// The bot was connected when it was written.
+    pub is_heard: bool = true
+    /// Something failed while it was dealt with, so an answer may be missing.
+    pub is_excused: bool = false
+    pub is_settled: bool = false
+}
+
+pub struct Happened { pub text: str, pub is_excused: bool = false }
+
+pub struct World {
+    pub said: Vec<Said> = []
+    pub events: Vec<Happened> = []
+    pub count: u64 = 0
+    /// The last event the chat took.
+    pub drained: i64 = 0
+    /// Errors the owner was shown.
+    pub errors: Vec<str> = []
+    /// Bot messages that Discord has told the bot of.
+    pub echoed: u64 = 0
+}
+
+pub fn World.fresh(mut w: World, word: str) -> str {
+    w.count += 1
+    "$word ${w.count}."
+}

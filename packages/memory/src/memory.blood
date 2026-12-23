@@ -290,7 +290,7 @@ pub fn append(kind: str, text: str, meta: Option<Meta>) -> Appended needs { sql.
     result?
 }
 
-/// Whether every message before `before` has a line. A message that failed raises its error, and is retried next time.
+/// Whether every message before `before` has a line. A message that failed raises its error.
 priv fn Engine.is_settled(mut e: Engine, before: i64) -> bool fails { shared.Problem } {
     for i in 0..e.failed.len() {
         if e.failed[i].part.l == 0 && e.failed[i].part.i < before {
@@ -307,7 +307,11 @@ pub fn settle() -> str needs { sql.Db, Memory, shared.Log, std.tasks.Tasks } fai
     let before: Option<i64> = .None
     loop {
         let e = Memory.take()?
-        if before.is_none() { before = .Some(e.count) }
+        if before.is_none() {
+            before = .Some(e.count)
+            // What failed earlier gets another try before it can fail this.
+            e.failed.retain { f => f.part.l > 0 }
+        }
         e.pump(false)
         let settled: Result<bool, shared.Problem> = try e.is_settled(before ?? 0)
         let view = if settled is .Ok(true) { Option.Some(render(e.chat, e.nodes, .None)) } else { Option<str>.None }

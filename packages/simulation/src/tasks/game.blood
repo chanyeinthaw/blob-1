@@ -118,6 +118,7 @@ priv fn work(mut w: World, steps: Vec<Step>, statement: u64) -> str needs { sql.
         return "ok: is stopped"
     }
     let has_ended = !Script.said().is_empty() && !did_fail
+    if has_ended { check_last_words(name)? }
     w.due.push(if has_ended { Due { task: name, status: "done", text: Script.said() } } else { Due { task: name, status: if did_fail && !Script.said().is_empty() { last_status(name, w.seen) } else { "failed" } } })
     if has_ended { "ok: ends" } else { "ok: fails" }
 }

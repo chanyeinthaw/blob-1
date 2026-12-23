@@ -1,0 +1,92 @@
+/// What must always hold once everything is dealt with.
+namespace simulation.messages
+
+priv struct Seen { priv own: Vec<str> = [], priv missed: Vec<str> = [] }
+
+/// What memory holds: messages of their own, and ones that were told as missed.
+priv fn read_memory() -> Seen needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let out = Seen {}
+    for i in 0..storage.memory.count()? {
+        let m = memory.read(i)?
+        if m.row.kind != "user" && m.row.kind != "work" { continue }
+        out.own.push(m.row.text.clone())
+        if m.meta is .Some(.Message { from }) { for x in from.missed.clone() ?? [] { out.missed.push(x.text.clone()) } }
+    }
+    out
+}
+
+priv fn times(texts: Vec<str>, wanted: str) -> u64 {
+    let n: u64 = 0
+    for t in texts { if t.ends_with(wanted) && !t.ends_with("Re: $wanted") { n += 1 } }
+    n
+}
+
+/// A broken rule comes with the end of the chat's memory, which mostly shows why.
+pub fn check(w: World) needs { sql.Db, Town } fails { simulation.Broken } {
+    check_all(w) catch {
+        e => {
+            let count = storage.memory.count() catch { _ => 0 }
+            let lines: Vec<str> = []
+            for i in std.num.max(0i64, count - 12)..count {
+                let found = storage.memory.message(i) catch { _ => continue }
+                if found is .Some(m) { lines.push("  $i ${m.kind}: ${m.text}") }
+            }
+            fail simulation.broken(e.rule, "${e.detail}\nMemory:\n${std.text.join(lines, "\n")}")
+        },
+    }
+}
+
+priv fn check_all(w: World) needs { sql.Db, Town } fails { simulation.Broken } {
+    try {
+        let seen = read_memory()?
+        let web = sql"select id,bot,home,thread_id,text from web_messages".query_as<Shown>()?
+        for s in w.said {
+            check_memory(s, seen)?
+            if s.is_settled { check_answer(s, web)? }
+        }
+        for e in w.events {
+            let told: u64 = 0
+            for m in web { if m.home != 0 && m.text == "About ${e.text}" { told += 1 } }
+            if told > 1 || (told == 0 && !e.is_excused) { fail simulation.broken("an event is told once", "\"${e.text}\" was told $told times") }
+            if times(seen.own, e.text) != 1 { fail simulation.broken("nothing is lost", "\"${e.text}\" is in memory ${times(seen.own, e.text)} times") }
+        }
+        if !storage.events.pending(0)?.is_empty() { fail simulation.broken("events do not wait", "${storage.events.pending(0)?.len()} do") }
+    } catch {
+        simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
+        _ => fail simulation.broken("nothing fails unexpectedly", "Cannot read the chat"),
+    }
+}
+
+@derive(sql.Row)
+priv struct Shown { priv id: i64, priv bot: i64, priv home: i64, priv thread_id: Option<i64>, priv text: str }
+
+/// A message is remembered once: by itself, or as one that was missed.
+priv fn check_memory(s: Said, seen: Seen) fails { simulation.Broken } {
+    let own = times(seen.own, s.text)
+    let missed = times(seen.missed, s.text)
+    if own + missed > 1 { fail simulation.broken("a message is remembered once", "\"${s.text}\" is there $own times, and missed $missed times") }
+    if s.is_settled && s.is_addressed && s.is_heard && own == 0 { fail simulation.broken("nothing is lost", "\"${s.text}\" is not in memory") }
+}
+
+/// An answer goes where the message was: beside it, or in a thread on it.
+priv fn check_answer(s: Said, web: Vec<Shown>) needs { Town } fails { simulation.Broken } {
+    let wanted = "Re: ${s.text}"
+    let count: u64 = 0
+    let is_misplaced = false
+    for m in web {
+        if m.bot == 0 || !m.text.ends_with(wanted) { continue }
+        count += 1
+        let is_on_it = m.thread_id is .Some(t) && "$t" == s.id
+        is_misplaced = is_misplaced || !s.is_web || (m.thread_id != s.thread && !(s.thread.is_none() && is_on_it))
+    }
+    for x in Town.all() {
+        if x.author != BOT || !x.text.ends_with(wanted) { continue }
+        count += 1
+        is_misplaced = is_misplaced || s.is_web || !(x.channel == s.id || (x.channel == s.channel && x.reply == s.id))
+    }
+    if is_misplaced { fail simulation.broken("an answer goes to the right place", "The one to \"${s.text}\" did not") }
+    if count > 1 { fail simulation.broken("a message is answered once", "\"${s.text}\" was answered $count times") }
+    let should = s.is_addressed && s.is_heard
+    if count == 0 && should && !s.is_excused { fail simulation.broken("a message is answered", "\"${s.text}\" was not") }
+    if count > 0 && !should { fail simulation.broken("only messages for the agent are answered", "\"${s.text}\" was not for it") }
+}

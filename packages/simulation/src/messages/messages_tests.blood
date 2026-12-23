@@ -1,0 +1,20 @@
+namespace simulation.messages
+
+/// One run in a world of its own. The chat's typing sign opens the database by itself, so it is a file.
+priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.Tasks } fails { sql.Error } {
+    let root = "/tmp/blob-1-simulation-messages-${run.seed}"
+    std.sys.Fs.remove_tree(root) catch { _ => () }
+    std.sys.Fs.make_dir_all(root) catch { _ => () }
+    defer std.sys.Fs.remove_tree(root) catch { _ => () }
+    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Faults.Live, simulation.Errors.Live, simulation.KeptLog, simulation.Summaries.Live, simulation.SimMemory, simulation.KeyBox.Live, simulation.BoxedKeyring, simulation.NoFeatures, simulation.NoActions, Mailbox.Live, MailInbox, Temper.Live, PoliteModel, Town.Live, TownHttp, TownPeers, discord.State.Live, discord.Work.Live, discord.Watch.Live, discord.Bursts.Live, harness.Board.Live, harness.Jobs.Live, harness.ChatState.Live, messenger.Presence.Live, messenger.Chores.Live, messenger.Turn.Live, mcp.Links.Live, shared.Changes.None, shared.Settings.Fixed(root, root, root, .None), native.Assets.Embedded, native.Crypto.Live, native.Images.Live, native.Process.Live, native.Variables.Live("blob-1"), native.Sqlite("$root/agent.db", false) } {
+        provide { simulation.FaultyDb } { play(run, "$root/agent.db") }
+    }
+}
+
+test "messages: nothing is lost, answered twice or sent to the wrong place" {
+    provide { native.Ffi, std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+        let diaries: Vec<simulation.Diary> = []
+        for run in simulation.runs(2) { diaries.push(play_one(run)?) }
+        simulation.report("messages", diaries)
+    }
+}

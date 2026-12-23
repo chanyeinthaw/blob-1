@@ -1,0 +1,76 @@
+/// The model behind the chat agent. It answers every `Hello N.` with `Re: Hello N.`, and tells the owner of every
+/// `Event N.`, each once.
+namespace simulation.messages
+
+/// Which chat request fails next, counted from 1. 0 is none.
+pub shareable service Temper {
+    fn fail_at(call: u64)
+    fn is_failing() -> bool
+}
+
+pub layer Temper.Live: Temper {
+    let at: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    fn fail_at(call: u64) { at.with { a => a = call } }
+    fn is_failing() -> bool {
+        at.with { a =>
+            if a == 0 { return false }
+            a -= 1
+            a == 0
+        }
+    }
+}
+
+/// `Hello 12.` in a text, from where it is found.
+priv fn marked(text: str, word: str) -> Option<str> {
+    let at = text.find("$word ") catch { _ => return .None }
+    let end = text.find_from(".", at) catch { _ => return .None }
+    .Some(text[at..end + 1].clone())
+}
+
+priv fn call(count: u64, name: str, args: str) -> llm.Part { .Call { call: llm.ToolCall { id: "c$count", name: name.clone(), arguments: args.clone() } } }
+
+/// The tool calls for what a prompt holds and nobody dealt with.
+priv fn answers(prompt: Vec<llm.Message>) -> Vec<llm.Part> {
+    let done = ""
+    let asked = ""
+    for i in 0..prompt.len() {
+        match prompt[i] {
+            // The first one is memory.
+            .User { text, .. } => if i > 1 { asked = "$asked$text\n" },
+            .Assistant { parts } => for p in parts { if p is .Call { call: c } { done = "$done${c.arguments}\n" } },
+            _ => (),
+        }
+    }
+    let out: Vec<llm.Part> = []
+    let pieces = asked.split("<message messenger=")
+    for i in 1..pieces.len() {
+        // Its own text is the last line. Quoted and missed messages come before it.
+        let body = pieces[i][0..pieces[i].rfind("\n</message>") catch { _ => continue }].clone()
+        body = body[body.rfind("\n") catch { _ => 0u64 }..].clone()
+        let .Some(hello) = marked(body, "Hello") else { continue }
+        if done.contains("Re: $hello\"") { continue }
+        let at = pieces[i].find(" reply=\"") catch { _ => continue }
+        let end = pieces[i].find_from("\" ", at + 8) catch { _ => continue }
+        out.push(call(prompt.len() * 100 + out.len(), "send", "{\"reply\":\"${pieces[i][at + 8..end]}\",\"text\":\"Re: $hello\"}"))
+    }
+    let events = asked.split("<event")
+    for i in 1..events.len() {
+        let .Some(event) = marked(events[i], "Event") else { continue }
+        if !done.contains("About $event\"") { out.push(call(prompt.len() * 100 + out.len(), "notify", "{\"title\":\"\",\"text\":\"About $event\"}")) }
+    }
+    out
+}
+
+pub layer PoliteModel: llm.Language needs { Temper } {
+    fn generate(request: llm.Request) -> llm.Generation fails { shared.Problem } {
+        if request.kind == "chat" {
+            if Temper.is_failing() { fail shared.problem("The model is down") }
+            let calls = answers(request.prompt)
+            return llm.Generation { parts: if calls.is_empty() { [llm.Part.Text { text: "NO_UPDATES", item_id: .None }] } else { calls } }
+        }
+        let system = match request.prompt[0] { .System { text } => text.clone(), _ => "" }
+        let state = match request.prompt[request.prompt.len() - 1] { .User { text, .. } => text.clone(), _ => "" }
+        let label = if system.contains("\"RESPOND\"") { "IGNORE" } else if system.contains("\"WAKE\"") { "STORE" } else if shared.sha(shared.bytes(state))[0] % 2 == 0 { "INLINE" } else { "THREAD" }
+        llm.Generation { parts: [llm.Part.Text { text: label, item_id: .None }] }
+    }
+}

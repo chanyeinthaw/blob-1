@@ -308,6 +308,16 @@ pub fn mark_all_inbox_read(at: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update web_messages set read_at=$at, seen_at=coalesce(seen_at,$at) where home=1 and read_at is null".exec()?
 }
 
+@derive(sql.Row)
+pub struct Unread { pub id: i64, pub text: str, pub thread_id: Option<i64>, pub quote_id: Option<i64>, pub names: Option<str> }
+
+/// What the owner wrote since `since`, after the last web message that memory has.
+pub fn unread_by_agent(since: i64) -> Vec<Unread> needs { sql.Db } fails { sql.Error } {
+    sql"""
+    select m.id,m.text,m.thread_id,m.quote_id,i.names from web_messages m left join web_images i on i.message_id=m.id where m.bot=0 and m.home=0 and m.created_at>$since and m.id>coalesce((select max(cast(json_extract(meta,'$$.message') as integer)) from memory_messages where kind='user' and coalesce(json_extract(meta,'$$.messenger'),json_extract(meta,'$$.interface'))='web'),0) order by m.id
+    """.query_as<Unread>()?
+}
+
 pub fn message(id: i64) -> Option<RawMessage> needs { sql.Db } fails { sql.Error } {
     sql"select id,bot,title,text,created_at,thread_id,home,read_at,quote_id from web_messages where id=$id".query_opt<RawMessage>()?
 }

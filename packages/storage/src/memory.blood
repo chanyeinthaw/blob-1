@@ -57,6 +57,11 @@ pub fn message(id: i64) -> Option<MemoryRow> needs { sql.Db } fails { sql.Error 
     sql"select * from memory_messages where i=$id".query_opt<MemoryRow>()?
 }
 
+/// Whether one of the latest messages came from a messenger under this id.
+pub fn has_message(messenger: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists(select 1 from memory_messages where i>(select max(i) from memory_messages)-1000 and kind='user' and json_extract(meta,'$$.messenger')=$messenger and json_extract(meta,'$$.message')=$id)".scalar<i64>()? != 0
+}
+
 pub fn cursor(destination: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
     sql"select message from messenger_cursors where destination=$destination".scalar_opt<str>()?
 }
