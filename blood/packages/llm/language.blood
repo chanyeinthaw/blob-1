@@ -28,6 +28,8 @@ pub enum Part {
 pub enum Message {
     System { text: str },
     User { text: str, images: Vec<storage.sessions.Image> },
+    /// Several texts, each followed by its images.
+    UserParts { texts: Vec<str>, images: Vec<Vec<storage.sessions.Image>> },
     Assistant { parts: Vec<Part> },
     ToolResult { id: str, text: str },
 }

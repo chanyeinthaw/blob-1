@@ -19,6 +19,8 @@ many() {
 scripts/blood.sh test --release packages/native | tail -1 || status=1
 (many storage verify/storage.ts --count=6000; many memory verify/memory.ts; many engine verify/engine.ts; many parallel verify/engine.ts --parallel=1; exit $status) & stores=$!
 (many llm verify/llm.ts; many environment verify/environment.ts; many skills verify/skills.ts; many mcp verify/mcp.ts; many messenger verify/messenger.ts; many automation verify/automation.ts; exit $status) & services=$!
+(many agent verify/agent.ts; exit $status) & agent=$!
+wait $agent || status=1
 wait $stores || status=1
 wait $services || status=1
 wait $upgrade || status=1

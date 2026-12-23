@@ -1,0 +1,195 @@
+/// What is running: tasks, background commands and the chat's current turn.
+namespace harness
+
+pub struct Running {
+    pub name: str
+    pub choice: storage.sessions.Slot
+    /// The message whose sender waits for the result.
+    pub reply: Option<str> = .None
+    /// Messages for the task that it has not read yet.
+    pub steering: Vec<str> = []
+    pub step: str = "starting"
+    pub started: i64
+    pub activity: i64
+    /// Secret files to delete, and when.
+    pub files: Vec<(str, i64)> = []
+    pub is_stopped: bool = false
+    /// Its last step is over, so it takes no more messages.
+    pub is_done: bool = false
+}
+
+pub shareable service Board {
+    fn add(task: Running)
+    fn get(name: str) -> Option<Running>
+    fn all() -> Vec<Running>
+    /// Leaves a message for a task. False when it no longer reads any.
+    fn steer(name: str, text: str) -> bool
+    fn take_steering(name: str) -> Vec<str>
+    fn step(name: str, step: str, now: i64)
+    /// Ends a task unless a message arrived. Returns whether it ended.
+    fn finish(name: str) -> bool
+    /// Marks a task as over, whatever its messages.
+    fn end(name: str)
+    fn stop(name: str)
+    fn keep_file(name: str, path: str, until: i64)
+    /// Forgets files that ran out by `now`, and returns them to be deleted.
+    fn expired(name: str, now: i64) -> Vec<str>
+    fn remove(name: str)
+    fn queue(name: str)
+    fn next() -> Option<str>
+    fn close()
+}
+
+priv fn open_names() -> std.sync.Channel<str> { std.sync.Channel.unbounded<str>() }
+priv fn close_names(move c: std.sync.Channel<str>) { std.sync.Channel.release<str>(move c) }
+
+priv fn at_name(all: Vec<Running>, name: str) -> Option<u64> {
+    for i in 0..all.len() { if all[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub layer Board.Live: Board {
+    let tasks: std.sync.Mutex<Vec<Running>> = std.sync.Mutex.new(Vec.new<Running>())
+    let names: std.sync.Channel<str> = open_names()
+    defer close_names(move names)
+
+    fn add(task: Running) { tasks.with { all => all.push(task.clone()) } }
+    fn get(name: str) -> Option<Running> { tasks.with { all => if at_name(all, name) is .Some(i) { Option.Some(all[i].clone()) } else { Option<Running>.None } } }
+    fn all() -> Vec<Running> { tasks.with { all => all.clone() } }
+    fn steer(name: str, text: str) -> bool {
+        tasks.with { all =>
+            let .Some(i) = at_name(all, name) else { return false }
+            if all[i].is_stopped || all[i].is_done { return false }
+            all[i].steering.push(text.clone())
+            true
+        }
+    }
+    fn take_steering(name: str) -> Vec<str> {
+        tasks.with { all =>
+            let .Some(i) = at_name(all, name) else { return [] }
+            let out = all[i].steering.clone()
+            all[i].steering = []
+            out
+        }
+    }
+    fn step(name: str, step: str, now: i64) {
+        tasks.with { all => if at_name(all, name) is .Some(i) {
+            all[i].step = step.clone()
+            all[i].activity = now
+        } }
+    }
+    fn finish(name: str) -> bool {
+        tasks.with { all =>
+            let .Some(i) = at_name(all, name) else { return true }
+            if !all[i].steering.is_empty() { return false }
+            all[i].is_done = true
+            true
+        }
+    }
+    fn end(name: str) { tasks.with { all => if at_name(all, name) is .Some(i) { all[i].is_done = true } } }
+    fn stop(name: str) { tasks.with { all => if at_name(all, name) is .Some(i) { all[i].is_stopped = true } } }
+    fn keep_file(name: str, path: str, until: i64) { tasks.with { all => if at_name(all, name) is .Some(i) { all[i].files.push((path.clone(), until)) } } }
+    fn expired(name: str, now: i64) -> Vec<str> {
+        tasks.with { all =>
+            let .Some(i) = at_name(all, name) else { return [] }
+            let out: Vec<str> = []
+            let kept: Vec<(str, i64)> = []
+            for f in all[i].files {
+                let (path, until) = f
+                if until <= now { out.push(path.clone()) } else { kept.push((path.clone(), until)) }
+            }
+            all[i].files = kept
+            out
+        }
+    }
+    fn remove(name: str) { tasks.with { all => if at_name(all, name) is .Some(i) { let _ = all.swap_remove(i) catch { _ => return } } } }
+    fn queue(name: str) { let _ = names.try_send(name.clone()) }
+    fn next() -> Option<str> { let name = names.recv() catch { _ => return .None }; .Some(name) }
+    fn close() { std.sync.Channel.close(names) }
+}
+
+/// A background command. `process` is 0 until it starts.
+pub struct Job { pub id: str, pub description: str, pub command: str, pub streams: bool, pub process: u64 = 0, pub is_stopped: bool = false }
+
+pub shareable service Jobs {
+    fn add(job: Job)
+    fn all() -> Vec<Job>
+    /// Notes a job's process. False when the job was stopped meanwhile.
+    fn started(id: str, process: u64) -> bool
+    /// Marks a job as stopped and returns its process.
+    fn stop(id: str) -> u64
+    /// Forgets a job, and returns whether it was stopped.
+    fn remove(id: str) -> bool
+    fn next() -> Option<Job>
+    fn close()
+}
+
+priv fn open_job_queue() -> std.sync.Channel<Job> { std.sync.Channel.unbounded<Job>() }
+priv fn close_job_queue(move c: std.sync.Channel<Job>) { std.sync.Channel.release<Job>(move c) }
+
+priv fn at_job(all: Vec<Job>, id: str) -> Option<u64> {
+    for i in 0..all.len() { if all[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub layer Jobs.Live: Jobs {
+    let jobs: std.sync.Mutex<Vec<Job>> = std.sync.Mutex.new(Vec.new<Job>())
+    let waiting: std.sync.Channel<Job> = open_job_queue()
+    defer close_job_queue(move waiting)
+
+    fn add(job: Job) {
+        jobs.with { all => all.push(job.clone()) }
+        let _ = waiting.try_send(job.clone())
+    }
+    fn all() -> Vec<Job> { jobs.with { all => all.clone() } }
+    fn started(id: str, process: u64) -> bool {
+        jobs.with { all =>
+            let .Some(i) = at_job(all, id) else { return false }
+            all[i].process = process
+            !all[i].is_stopped
+        }
+    }
+    fn stop(id: str) -> u64 {
+        jobs.with { all =>
+            let .Some(i) = at_job(all, id) else { return 0u64 }
+            all[i].is_stopped = true
+            all[i].process
+        }
+    }
+    fn remove(id: str) -> bool {
+        jobs.with { all =>
+            let .Some(i) = at_job(all, id) else { return true }
+            let was_stopped = all[i].is_stopped
+            let _ = all.remove(i) catch { _ => return was_stopped }
+            was_stopped
+        }
+    }
+    fn next() -> Option<Job> { let job = waiting.recv() catch { _ => return .None }; .Some(job) }
+    fn close() { std.sync.Channel.close(waiting) }
+}
+
+/// The turn the chat agent is on.
+@derive(Copy)
+pub struct TurnState { pub is_busy: bool = false, pub thread: Option<i64> = .None }
+
+pub shareable service ChatState {
+    fn get() -> TurnState
+    fn set(state: TurnState)
+}
+
+pub layer ChatState.Live: ChatState {
+    let state: std.sync.Mutex<TurnState> = std.sync.Mutex.new(TurnState {})
+    fn get() -> TurnState { state.with { s => s } }
+    fn set(next: TurnState) { state.with { s => s = next } }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Status { pub working: bool, pub working_tasks: i64, pub typing_until: Option<i64>, pub typing_thread_id: Option<i64> }
+
+/// What the web app shows about the agent.
+pub fn status() -> Status needs { Board, ChatState, std.sys.Clock } {
+    let count = Board.all().len().to_i64()
+    let s = ChatState.get()
+    Status { working: count > 0, working_tasks: count, typing_until: if s.is_busy { .Some(shared.now() + 12) } else { .None }, typing_thread_id: if s.is_busy { s.thread } else { .None } }
+}

@@ -1,0 +1,49 @@
+/// The `pin` tool: owner instructions the chat agent sees on every turn.
+namespace harness
+
+@derive(std.Json)
+priv struct Removed { priv removed: Vec<i64> }
+
+/// The seconds of an ISO time that names its UTC offset.
+priv fn pin_expiry(raw: str) -> Option<i64> needs { std.sys.Clock } fails { shared.Problem } {
+    if raw.is_empty() { return .None }
+    let bad = shared.problem("Use an ISO timestamp with a UTC offset")
+    // Seconds may be missing.
+    let full = if raw.len() > 16 && raw.byte(10) == 'T' && raw.byte(13) == ':' && raw.byte(16) != ':' { "${raw[0..16]}:00${raw[16..]}" } else { raw.clone() }
+    let at = std.time.parse_rfc3339(full) catch { _ => fail bad }
+    let until = std.i64.div_floor(at.ns, 1_000_000_000)
+    if until <= shared.now() { fail shared.problem("Expiration must be in the future") }
+    .Some(until)
+}
+
+priv fn pin_tool(p: std.json.Value) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    match shared.text_field(p, "action") {
+        "list" => std.json.encode(storage.events.pins(shared.now())?),
+        "remove" => {
+            let ids = std.json.decode<Vec<i64>>(shared.field(p, "ids").encode()) ?? []
+            if ids.is_empty() { fail shared.problem("Provide the pin IDs to remove") }
+            std.json.encode(Removed { removed: storage.events.unpin(ids)? })
+        },
+        "add" => {
+            let text = shared.text_field(p, "text").trim().clone()
+            if text.is_empty() { fail shared.problem("Provide the instruction text") }
+            std.json.encode(storage.events.pin(text, pin_expiry(shared.text_field(p, "until"))?)?)
+        },
+        _ => fail shared.problem("Unknown pin action"),
+    }
+}
+
+/// A time as JavaScript writes it.
+priv fn iso(seconds: i64) -> str {
+    let text = std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 })
+    "${text[0..19]}.000Z"
+}
+
+priv fn pinned_context() -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let lines: Vec<str> = []
+    for p in storage.events.pins(shared.now())? {
+        let until = match p.until { .Some(at) => " until=\"${iso(at)}\"", .None => "" }
+        lines.push("<pin id=\"${p.id}\"$until>${shared.escape(p.text)}</pin>")
+    }
+    if lines.is_empty() { "" } else { "<pinned>\n${std.text.join(lines, "\n")}\n</pinned>" }
+}

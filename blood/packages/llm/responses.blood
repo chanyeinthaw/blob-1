@@ -102,6 +102,14 @@ priv fn response_body(model: str, effort: str, request: Request) -> str {
                 for i in images { content.push(.Image { image_url: data_url(i), detail: "auto" }) }
                 items.push(std.json.encode(Turn { role: "user", content }))
             },
+            .UserParts { texts, images } => {
+                let content: Vec<Content> = []
+                for i in 0..texts.len() {
+                    content.push(.Input { text: texts[i].clone() })
+                    for x in images[i] { content.push(.Image { image_url: data_url(x), detail: "auto" }) }
+                }
+                items.push(std.json.encode(Turn { role: "user", content }))
+            },
             .Assistant { parts } => push_assistant(mut items, parts),
             .ToolResult { id, text } => items.push(std.json.encode(Item.Result { call_id: id.clone(), output: text.clone() })),
         }

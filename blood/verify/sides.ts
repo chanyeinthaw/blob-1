@@ -145,13 +145,14 @@ export const typescript = (dir: string): Side => {
 }
 
 /** The Blood tool, kept open so that other things can happen between two calls. Names are `group.function`. */
-export const spawnTool = (dir: string, command: string): Side => {
+export const spawnTool = (dir: string, command: string): Side & { pid: number } => {
   const p = Bun.spawn([blood, command, join(dir, 'agent.db'), command === 'vault' ? dir : ''], { stdin: 'pipe', stdout: 'pipe', stderr: process.env.LOGS ? 'inherit' : 'ignore' })
   const reader = p.stdout.getReader()
   const decoder = new TextDecoder()
   let text = ''
   return {
     name: 'blood',
+    pid: p.pid,
     call: async (fn, ...args) => {
       p.stdin.write(JSON.stringify({ fn, args }) + '\n')
       await p.stdin.flush()

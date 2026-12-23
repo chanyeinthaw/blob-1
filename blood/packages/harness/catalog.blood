@@ -1,0 +1,150 @@
+/// The agent's tools. `verify/catalog.ts` writes `tools.json` from the TypeScript definitions.
+namespace harness
+
+@derive(std.Json)
+priv struct ToolSpec { priv name: str, priv description: str, priv parameters: std.json.Value }
+
+@derive(std.Json)
+priv struct Catalog { priv chat: Vec<ToolSpec>, priv skill: ToolSpec, priv task: Vec<ToolSpec> }
+
+priv fn tools_for(kind: str, has_skills: bool) -> Vec<ToolSpec> needs { native.Assets } fails { shared.Problem } {
+    let text = native.Assets.text("tools.json") catch { e => fail shared.problem(e.message) }
+    let all = std.json.decode<Catalog>(text) catch { _ => fail shared.problem("tools.json is invalid") }
+    if kind == "task" { return all.task.clone() }
+    let out = all.chat.clone()
+    if has_skills { out.push(all.skill.clone()) }
+    out
+}
+
+/// Why a value does not fit its schema, with where in the value that is.
+priv struct Misfit { priv message: str, priv path: str }
+
+priv fn misfit(message: str) -> Misfit { Misfit { message: message.clone(), path: "" } }
+
+priv fn within(m: Misfit, step: str) -> Misfit { Misfit { message: m.message.clone(), path: "$step${m.path}" } }
+
+priv fn limit_of(schema: std.json.Value, key: str) -> Option<f64> { shared.field(schema, key).as_f64() }
+
+/// The largest whole number JavaScript keeps exact. As a limit it means "none".
+priv const MAX_SAFE: i64 = 9007199254740991
+
+/// How an error names what a schema takes, such as `string` or `"list" | "add"`.
+priv fn label_of(schema: std.json.Value) -> str {
+    let choices = shared.field(schema, "enum")
+    if choices.is_array() { return std.text.join([c.encode() for c in items_of(choices)], " | ") }
+    match shared.text_field(schema, "type") { "integer" => "number", "null" => "undefined", other => other.clone() }
+}
+
+priv fn items_of(list: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(v) { out.push(v.to_owned()) } }
+    out
+}
+
+priv fn has_type(v: std.json.Value, schema: std.json.Value) -> bool {
+    match shared.text_field(schema, "type") {
+        "object" => v.is_object(),
+        "array" => v.is_array(),
+        "string" => v.as_str().is_some(),
+        "boolean" => v.is_bool(),
+        "integer" | "number" => v.as_f64().is_some(),
+        _ => false,
+    }
+}
+
+/// Checks a value and returns it without the optional fields a model set to `null`.
+priv fn fit(v: std.json.Value, schema: std.json.Value) -> std.json.Value fails { Misfit } {
+    let any = shared.field(schema, "anyOf")
+    let options: Vec<std.json.Value> = if any.is_array() { items_of(any) } else { [schema.clone()] }
+    for option in options { if has_type(v, option) { return fit_type(v, option)? } }
+    fail misfit("Expected ${std.text.join([label_of(o) for o in options], " | ")}")
+}
+
+priv fn fit_type(v: std.json.Value, schema: std.json.Value) -> std.json.Value fails { Misfit } {
+    match shared.text_field(schema, "type") {
+        "object" => fit_object(v, schema)?,
+        "array" => fit_list(v, schema)?,
+        "string" => {
+            let choices = shared.field(schema, "enum")
+            if choices.is_array() {
+                let is_known = false
+                for c in items_of(choices) { is_known = is_known || c.as_str() == v.as_str() }
+                if !is_known { fail misfit("Expected ${label_of(schema)}") }
+            }
+            fit_length(shared.utf16_len(v.as_str() ?? ""), schema, "maxLength")?
+            v.clone()
+        },
+        "integer" | "number" => {
+            fit_number(v.as_f64() ?? 0.0, shared.text_field(schema, "type") == "integer", schema)?
+            v.clone()
+        },
+        _ => v.clone(),
+    }
+}
+
+priv fn fit_length(size: u64, schema: std.json.Value, key: str) fails { Misfit } {
+    if limit_of(schema, key) is .Some(most) && size.to_f64() > most { fail misfit("Expected a value with a length of at most ${shared.int_field(schema, key, 0)}") }
+}
+
+priv fn fit_number(n: f64, is_whole: bool, schema: std.json.Value) fails { Misfit } {
+    let safe = MAX_SAFE.to_f64()
+    if is_whole && (n != std.f64.floor(n) || n > safe || n < 0.0 - safe) { fail misfit("Expected an integer") }
+    let least = limit_of(schema, "minimum")
+    let most = limit_of(schema, "maximum") ?? safe
+    if least is .Some(low) && n < low || n > most {
+        if least.is_some() && most < safe { fail misfit("Expected a value between ${shared.int_field(schema, "minimum", 0)} and ${shared.int_field(schema, "maximum", 0)}") }
+        fail misfit(if n > most { "Expected a value less than or equal to ${shared.int_field(schema, "maximum", 0)}" } else { "Expected a value greater than or equal to ${shared.int_field(schema, "minimum", 0)}" })
+    }
+    if limit_of(schema, "exclusiveMinimum") is .Some(above) && n <= above { fail misfit("Expected a value greater than ${shared.int_field(schema, "exclusiveMinimum", 0)}") }
+}
+
+priv fn fit_list(v: std.json.Value, schema: std.json.Value) -> std.json.Value fails { Misfit } {
+    let item_schema = shared.field(schema, "items")
+    let out: Vec<str> = []
+    let items = items_of(v)
+    for i in 0..items.len() {
+        let value = fit(items[i], item_schema) catch { m => fail within(m, "[$i]") }
+        out.push(value.encode())
+    }
+    fit_length(v.len(), schema, "maxItems")?
+    std.json.Value.parse("[${std.text.join(out, ",")}]") catch { _ => fail misfit("Unexpected value") }
+}
+
+priv fn fit_object(v: std.json.Value, schema: std.json.Value) -> std.json.Value fails { Misfit } {
+    let std.json.Value.Object { keys, values } = v else { fail misfit("Expected object") }
+    let required = [r.as_str() ?? "" for r in items_of(shared.field(schema, "required"))]
+    let fitted: Map<str, str> = Map.new()
+    if shared.field(schema, "properties") is .Object { keys: names, values: schemas } {
+        for i in 0..names.len() {
+            let name = names[i].clone()
+            let is_needed = required.contains(name)
+            if !shared.has_field(v, name) {
+                if is_needed { fail within(misfit("Missing key"), "[${std.json.encode(name)}]") }
+                continue
+            }
+            let given = shared.field(v, name)
+            if given.is_null() && !is_needed {
+                fitted.insert(name, "")
+                continue
+            }
+            let value = fit(given, schemas[i]) catch { m => fail within(m, "[${std.json.encode(name)}]") }
+            fitted.insert(name, value.encode())
+        }
+    }
+    let out: Vec<str> = []
+    for i in 0..keys.len() {
+        let text = fitted.get_cloned(keys[i]) ?? values[i].encode()
+        if !text.is_empty() { out.push("${std.json.encode(keys[i])}:$text") }
+    }
+    std.json.Value.parse("{${std.text.join(out, ",")}}") catch { _ => fail misfit("Unexpected value") }
+}
+
+/// The arguments of a call, once they fit the tool. Only tools the agent was given can run.
+priv fn check_call(tools: Vec<ToolSpec>, call: llm.ToolCall) -> std.json.Value fails { shared.Problem } {
+    for t in tools {
+        if t.name != call.name { continue }
+        let v = std.json.Value.parse(call.arguments) catch { _ => fail shared.problem("Invalid arguments for ${call.name}: not JSON") }
+        return fit(v, t.parameters) catch { m => fail shared.problem("Invalid arguments for ${call.name}: ${m.message}${if m.path.is_empty() { "" } else { "\n  at ${m.path}" }}") }
+    }
+    fail shared.problem("Unknown tool ${call.name}")
+}

@@ -269,7 +269,7 @@ service.stop(true)
 
 /** Absent and null fields mean the same in stored details. */
 const tidy = (v: any): any => (Array.isArray(v) ? v.map(tidy) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null && !(Array.isArray(x) && !x.length)).map(([k, x]) => [k, tidy(x)])) : v)
-const own = /^(Supply|Expected (reply|to|a web)|Reply token|Unknown conv|Messenger unavail|Use (notify|reply)|Text exceeds|Title exceeds|Configure|Enable|Image unavail|Quoted|Thread|Missing|UI is|Share|Cannot attach|File |At most|Attachment|Web chat|Chatty|Parent|Specify (?!a message)|Invalid secret)/
+const own = /^(Supply|Expected (reply|to|a web)|Reply token|Unknown conv|Messenger unavail|Use (notify|reply)|Text exceeds|Title exceeds|Configure|Enable|Image unavail|Quoted|Thread|Missing (?!key)|UI is|Share|Cannot attach|File |At most|Attachment|Web chat|Chatty|Parent|Specify (?!a message)|Invalid secret)/
 const plain = (fn: string, v: any) => ('error' in v ? (own.test(v.error) ? 'error ' + v.error : 'error') : dropHalfEmoji(show(['admit', 'frames', 'lookup'].includes(fn) ? tidy(v.ok) : v.ok)))
 const failures: string[] = []
 const differ = (what: string, x: string, y: string, note = '') => {

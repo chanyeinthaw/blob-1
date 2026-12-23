@@ -1,0 +1,69 @@
+/// A task's transcript, stored and as a prompt.
+namespace harness
+
+priv const NO_IMAGES: str = "\n[image omitted: this model does not accept images; use a model with image input]"
+
+priv fn read_history(name: str) -> Vec<storage.sessions.Entry> needs { sql.Db } fails { sql.Error, shared.Problem } { memory.session_view(storage.sessions.history(name)?) }
+
+priv fn append_entry(name: str, m: storage.sessions.Entry) needs { sql.Db } fails { sql.Error } {
+    storage.sessions.append_entry(name, storage.sessions.Entry { content: memory.redact(m.content), ..m.clone() })?
+}
+
+priv fn file_list(tag: str, files: Vec<str>) -> str { if files.is_empty() { "" } else { "\n\n<$tag>\n${std.text.join(files, "\n")}\n</$tag>" } }
+
+priv fn show_summary(m: storage.sessions.Entry) -> str {
+    let files = match m.details { .Some(d) => "${file_list("read-files", d.read_files)}${file_list("modified-files", d.modified_files)}", .None => "" }
+    "The conversation history before this point was compacted into the following summary:\n\n<summary>\n${m.content}$files\n</summary>"
+}
+
+/// Tool results for a prompt. Providers take images only from the user, so those follow in a message of their own.
+priv struct Replies { priv takes_images: bool, priv texts: Vec<str> = [], priv images: Vec<Vec<storage.sessions.Image>> = [] }
+
+priv fn add_reply(mut r: Replies, id: str, name: str, content: str, images: Vec<storage.sessions.Image>) -> llm.Message {
+    if images.is_empty() { return .ToolResult { id: id.clone(), text: content.clone() } }
+    if !r.takes_images { return .ToolResult { id: id.clone(), text: "$content$NO_IMAGES" } }
+    r.texts.push("Images from $name ($id):")
+    r.images.push(images.clone())
+    .ToolResult { id: id.clone(), text: content.clone() }
+}
+
+/// The images gathered so far, as one user message for each result.
+priv fn flush_images(mut r: Replies, mut prompt: Vec<llm.Message>) {
+    if !r.texts.is_empty() { prompt.push(.UserParts { texts: r.texts.clone(), images: r.images.clone() }) }
+    r.texts = []
+    r.images = []
+}
+
+priv fn to_prompt(system: str, entries: Vec<storage.sessions.Entry>, takes_images: bool) -> Vec<llm.Message> {
+    let out: Vec<llm.Message> = [.System { text: system.clone() }]
+    let replies = Replies { takes_images }
+    // Consecutive assistant entries belong to one reply.
+    let open: Vec<llm.Part> = []
+    for m in entries {
+        if m.role != "tool_result" { flush_images(mut replies, mut out) }
+        if m.role == "tool_call" {
+            open.push(.Call { call: llm.ToolCall { id: m.tool_call_id.clone() ?? "", name: m.tool_name.clone() ?? "", arguments: m.content.clone() } })
+            continue
+        }
+        if !open.is_empty() { out.push(.Assistant { parts: open }) }
+        open = []
+        match m.role {
+            "assistant" => open.push(.Text { text: m.content.clone(), item_id: .None }),
+            "tool_result" => out.push(add_reply(mut replies, m.tool_call_id.clone() ?? "", m.tool_name.clone() ?? "", m.content, m.images)),
+            "summary" => out.push(.User { text: show_summary(m), images: [] }),
+            _ => out.push(.User { text: m.content.clone(), images: [] }),
+        }
+    }
+    if !open.is_empty() { out.push(.Assistant { parts: open }) }
+    flush_images(mut replies, mut out)
+    out
+}
+
+/// A page of a task's chat as stored, from character `at`.
+priv fn task_transcript(name: str, at: i64) -> str needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let lines: Vec<str> = []
+    for m in storage.sessions.transcript(name)? {
+        lines.push(match m.role { "tool_call" => "tool: ${m.tool_name ?? "null"} ${m.content}", "tool_result" => "echo: ${m.content}", role => "$role: ${m.content}" })
+    }
+    memory.page(std.text.join(lines, "\n\n"), at)
+}

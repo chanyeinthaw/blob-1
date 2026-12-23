@@ -1,0 +1,61 @@
+/// Builds an agent's system prompt from its template.
+namespace harness
+
+priv fn skill_list(all: Vec<skills.Skill>, modes: [str], with_location: bool) -> str {
+    let out: Vec<str> = []
+    for s in all {
+        let is_shown = false
+        for m in modes { is_shown = is_shown || s.mode == m }
+        if !is_shown { continue }
+        let place = if with_location { "\n    <location>${shared.escape(s.location)}</location>" } else { "" }
+        out.push("  <skill>\n    <name>${shared.escape(s.name)}</name>\n    <description>${shared.escape(s.description)}</description>$place\n  </skill>")
+    }
+    std.text.join(out, "\n")
+}
+
+/// Fills a template. A paragraph whose value is empty is left out.
+priv fn fill_template(template: str, fields: Map<str, str>) -> str fails { shared.Problem } {
+    let out: Vec<str> = []
+    for paragraph in template.trim_end().split("\n\n") {
+        let parts = paragraph.split("{{")
+        let text = parts[0].clone()
+        let is_omitted = false
+        for i in 1..parts.len() {
+            let end = parts[i].find("}}") catch { _ => fail shared.problem("A prompt has an open field") }
+            let name = parts[i][0..end].clone()
+            let .Some(value) = fields.get_cloned(name) else { fail shared.problem("Unknown prompt field $name") }
+            is_omitted = is_omitted || value.is_empty()
+            text.push(value)
+            text.push(parts[i][end + 2..])
+        }
+        if !is_omitted { out.push(text) }
+    }
+    std.text.join(out, "\n\n")
+}
+
+/// Who an agent is this turn: its instructions and its tools.
+priv struct Context { priv kind: str, priv task: Option<str>, priv system: str, priv tools: Vec<ToolSpec> }
+
+priv fn open_context(kind: str, task: Option<str>) -> Context needs { sql.Db, native.Assets, shared.Settings, mcp.Links, Features, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let all = skills.list()?
+    let is_chat = kind == "chat"
+    let chat_skills = if is_chat { skill_list(all, ["both", "chat"], false) } else { "" }
+    let servers = [s.id.clone() for s in mcp.list()? if s.status == "connected"]
+    let owner = storage.settings.instructions() catch { native.Failure { message, .. } => fail shared.problem(message), _ => ? }
+    let fields: Map<str, str> = Map.new()
+    fields.insert("instructions", owner.text.clone())
+    fields.insert("workspace", shared.Settings.workspace())
+    fields.insert("chatSkills", chat_skills.clone())
+    fields.insert("taskSkills", skill_list(all, ["both", "task"], !is_chat))
+    fields.insert("extensions", std.text.join(Features.with_tools(kind), ", "))
+    fields.insert("servers", std.text.join(servers, ", "))
+    let template = native.Assets.text(if is_chat { "chat.txt" } else { "task.txt" }) catch { e => fail shared.problem(e.message) }
+    let parts: Vec<str> = [fill_template(template, fields)?]
+    for p in Features.prompts(kind) {
+        let (name, text) = p
+        parts.push("<extension_instructions extension=\"${shared.escape(name)}\">\n$text\n</extension_instructions>")
+    }
+    Context { kind: kind.clone(), task: task.clone(), system: std.text.join(parts, "\n\n"), tools: tools_for(kind, !chat_skills.is_empty())? }
+}
+
+priv fn tools_of(c: Context) -> Vec<llm.Tool> { [llm.Tool { name: t.name.clone(), description: t.description.clone(), parameters: t.parameters.encode() } for t in c.tools] }

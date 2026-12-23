@@ -102,7 +102,7 @@ priv fn chat_assistant(parts: Vec<Part>) -> Option<ChatMessage> {
 }
 
 /// JSON without the white space a model put in it.
-priv fn compact(json: str) -> str {
+pub fn compact(json: str) -> str {
     let v = std.json.Value.parse(json) catch { _ => return json.clone() }
     v.encode()
 }
@@ -113,6 +113,14 @@ priv fn chat_body(model: str, effort: str, request: Request) -> str {
         match m {
             .System { text } => messages.push(ChatMessage { role: chat_system_role(model), content: std.json.encode(text) }),
             .User { text, images } => messages.push(ChatMessage { role: "user", content: chat_user(text, images) }),
+            .UserParts { texts, images } => {
+                let content: Vec<ChatContent> = []
+                for i in 0..texts.len() {
+                    content.push(.Text { text: texts[i].clone() })
+                    for x in images[i] { content.push(.Image { image_url: ImageUrl { url: data_url(x), detail: "auto" } }) }
+                }
+                messages.push(ChatMessage { role: "user", content: std.json.encode(content) })
+            },
             .Assistant { parts } => if chat_assistant(parts) is .Some(reply) { messages.push(reply) },
             .ToolResult { id, text } => messages.push(ChatMessage { role: "tool", content: std.json.encode(text), tool_call_id: .Some(id.clone()) }),
         }

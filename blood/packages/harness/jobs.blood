@@ -1,0 +1,105 @@
+/// Background commands. They report when they end, and on every line when streaming.
+namespace harness
+
+/// How much of a command's output its last report holds, in UTF-16 units.
+priv const TAIL: u64 = 8192
+
+priv fn job_actions(p: std.json.Value) -> str needs { native.Process, Jobs, std.sys.Random } fails { shared.Problem } {
+    match shared.text_field(p, "action") {
+        "start" => {
+            let command = shared.text_field(p, "command")
+            let id = shared.token()?[0..10].clone()
+            Jobs.add(Job { id: id.clone(), description: if shared.has_field(p, "description") { shared.text_field(p, "description") } else { command.clone() }, command, streams: shared.field(p, "stream").as_bool() == .Some(true) })
+            id
+        },
+        "list" => {
+            let out: Vec<Vec<str>> = []
+            for j in Jobs.all() { if !j.is_stopped { out.push([j.id.clone(), j.description.clone()]) } }
+            std.json.encode(out)
+        },
+        "stop" => {
+            let id = shared.text_field(p, "id")
+            let process = Jobs.stop(id)
+            if process != 0 { native.Process.kill(process) }
+            "Stopped $id"
+        },
+        _ => fail shared.problem("Unsupported job action"),
+    }
+}
+
+/// The last `limit` UTF-16 units of a text.
+priv fn keep_tail(text: str, limit: u64) -> str {
+    let extra = shared.utf16_len(text)
+    if extra <= limit { return text.clone() }
+    extra -= limit
+    let at: u64 = 0
+    for c in text.chars() {
+        if extra == 0 { break }
+        let units: u64 = if c > 0xffff { 2 } else { 1 }
+        extra = if units > extra { 0 } else { extra - units }
+        at += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    text[at..].clone()
+}
+
+/// Reads a command's output to the end, line by line, and returns the final report.
+priv fn follow(j: Job, process: u64) -> str needs { sql.Db, native.Process, shared.Changes, std.sys.Clock } fails { sql.Error, native.Failure } {
+    let pending: Vec<u8> = []
+    let tail = ""
+    loop {
+        let piece = native.Process.read(process)?
+        let is_over = piece.is_empty()
+        pending.push_bytes(piece)
+        if is_over && !pending.is_empty() { pending.push('\n') }
+        let complete: u64 = 0
+        for i in 0..pending.len() { if pending[i] == '\n' { complete = i + 1 } }
+        if complete > 0 {
+            for line in std.text.from_utf8_lossy(pending.view_of()[0..complete]).lines() {
+                tail = keep_tail("$tail$line\n", TAIL)
+                if j.streams { report("job", j.id, shared.utf16_prefix(line, 4096), .None)? }
+            }
+            pending = pending.slice(complete, pending.len())
+        }
+        if is_over { break }
+    }
+    let end = native.Process.wait(process)?
+    if end.signal != 0 { return "Process interrupted due to receipt of signal: ${end.signal}" }
+    "exit ${end.code}\n$tail"
+}
+
+priv fn run_job(j: Job) needs { sql.Db, native.Process, environment.Environment, shared.Changes, Jobs, std.sys.Clock } fails { sql.Error } {
+    let process = native.Process.start(environment.Environment.command(j.command)) catch {
+        e => {
+            if !Jobs.remove(j.id) { report("job", j.id, e.message, .None)? }
+            return
+        },
+    }
+    let result: Option<str> = .None
+    if Jobs.started(j.id, process) {
+        result = .Some(follow(j, process) catch {
+            native.Failure { message, .. } => message,
+            _ => "Database error",
+        })
+    }
+    native.Process.kill(process)
+    let was_stopped = Jobs.remove(j.id)
+    if result is .Some(text) && !was_stopped { report("job", j.id, text, .None)? }
+}
+
+/// Runs queued commands until `Jobs` closes, up to `workers` at once.
+pub fn run_jobs(path: str, workers: u64) needs { native.Ffi, native.Process, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..workers {
+            let task: std.tasks.Task<(), std.tasks.NoError> = fork { do_jobs(path) }
+            tasks.push_linear(move task)
+        }
+        for t in move tasks { std.tasks.Task.join_ok<()>(move t) }
+    }
+}
+
+priv fn do_jobs(path: str) needs { native.Ffi, native.Process, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock } {
+    try {
+        provide { native.Sqlite(path, false) } { while Jobs.next() is .Some(j) { run_job(j)? } }
+    } catch { _ => shared.Log.error("Background commands lost their database") }
+}

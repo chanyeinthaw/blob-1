@@ -45,3 +45,35 @@ pub shareable service Actions {
     /// Runs a request such as `schedules.add` with JSON arguments, and answers with JSON.
     fn run(name: str, args: str) -> str fails { Problem }
 }
+
+/// Recent announcements, in order, for those who follow along.
+pub shareable service Topics {
+    fn add(topic: str)
+    /// What was announced after number `seen`, and the number to pass next time.
+    fn since(seen: i64) -> (i64, Vec<str>)
+}
+
+priv struct Announced { priv next: i64, priv recent: Vec<str> }
+
+pub layer Topics.Live: Topics {
+    let log: std.sync.Mutex<Announced> = std.sync.Mutex.new(Announced { next: 0, recent: Vec.new<str>() })
+
+    fn add(topic: str) {
+        log.with { l =>
+            l.next += 1
+            l.recent.push(topic.clone())
+            if l.recent.len() > 2048 { l.recent = l.recent.slice(1024, l.recent.len()) }
+        }
+    }
+    fn since(seen: i64) -> (i64, Vec<str>) {
+        log.with { l =>
+            let count = std.num.min(std.num.max(l.next - seen, 0i64).to_u64(), l.recent.len())
+            (l.next, l.recent.slice(l.recent.len() - count, l.recent.len()))
+        }
+    }
+}
+
+/// Passes announcements on to whoever follows `Topics`.
+pub layer Changes.Live: Changes needs { Topics } {
+    fn publish(topic: str) { Topics.add(topic) }
+}

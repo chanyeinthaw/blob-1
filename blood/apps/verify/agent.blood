@@ -1,0 +1,140 @@
+/// The whole agent, with a model that follows a script.
+namespace verify_app
+
+@derive(std.Json)
+priv struct ScriptCall { priv name: str, priv arguments: std.json.Value }
+@derive(std.Json)
+priv struct ScriptStep { priv text: Option<str>, priv calls: Option<Vec<ScriptCall>>, priv error: Option<str>, priv tokens: Option<i64>, priv wait: Option<bool> }
+
+/// Steps by script name: `chat`, or the marker in a task's brief.
+shareable service Script {
+    /// Replaces a script.
+    fn load(name: str, steps: Vec<ScriptStep>)
+    fn next(name: str) -> Option<ScriptStep>
+    fn left(name: str) -> i64
+    fn note(line: str)
+    fn notes() -> Vec<str>
+    /// Lets one waiting step go on.
+    fn release()
+    fn try_pass() -> bool
+}
+
+layer Script.Live: Script {
+    let steps: std.sync.Mutex<Map<str, Vec<ScriptStep>>> = std.sync.Mutex.new(Map.new<str, Vec<ScriptStep>>())
+    let lines: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
+    let passes: std.sync.Mutex<i64> = std.sync.Mutex.new(0)
+
+    fn load(name: str, more: Vec<ScriptStep>) {
+        steps.with { m => m.insert(name.clone(), more.clone()) }
+    }
+    fn next(name: str) -> Option<ScriptStep> {
+        steps.with { m =>
+            let all = m.get_cloned(name) ?? []
+            if all.is_empty() { return .None }
+            let first = all[0].clone()
+            m.insert(name.clone(), all.slice(1, all.len()))
+            .Some(first)
+        }
+    }
+    fn left(name: str) -> i64 { steps.with { m => (m.get_cloned(name) ?? []).len().to_i64() } }
+    fn note(line: str) { lines.with { v => v.push(line.clone()) } }
+    fn notes() -> Vec<str> { lines.with { v => std.mem.take(mut v) } }
+    fn release() { passes.with { n => n += 1 } }
+    fn try_pass() -> bool { passes.with { n => if n > 0 { n -= 1; true } else { false } } }
+}
+
+@derive(std.Json)
+priv struct NotedMessage { priv role: str, priv text: Option<str>, priv images: i64, priv parts: Option<Vec<PartIO>>, priv id: Option<str> }
+@derive(std.Json)
+priv struct NotedRequest { priv kind: str, priv script: str, priv choice: Option<storage.sessions.Slot>, priv cache: Option<str>, priv tools: Vec<str>, priv prompt: Vec<NotedMessage> }
+
+priv fn noted(m: llm.Message) -> NotedMessage {
+    match m {
+        .System { text } => NotedMessage { role: "system", text: .Some(text.clone()), images: 0, parts: .None, id: .None },
+        .User { text, images } => NotedMessage { role: "user", text: .Some(text.clone()), images: images.len().to_i64(), parts: .None, id: .None },
+        .UserParts { texts, images } => {
+            let count: u64 = 0
+            for x in images { count += x.len() }
+            NotedMessage { role: "user", text: .Some(std.text.join(texts, "|")), images: count.to_i64(), parts: .None, id: .None }
+        },
+        .Assistant { parts } => NotedMessage { role: "assistant", text: .None, images: 0, parts: .Some([part_out(p) for p in parts]), id: .None },
+        .ToolResult { id, text } => NotedMessage { role: "tool", text: .Some(text.clone()), images: 0, parts: .None, id: .Some(id.clone()) },
+    }
+}
+
+/// The script a request belongs to. A task's brief starts with its marker, as in `[t3] …`.
+priv fn script_of(r: llm.Request) -> str {
+    if r.kind != "task" { return r.kind.clone() }
+    for m in r.prompt {
+        if m is .User { text, .. } {
+            let at = text.find("Your task:\n\n[") catch { _ => continue }
+            let end = text.find_from("]", at) catch { _ => continue }
+            return text[at + 13..end].clone()
+        }
+    }
+    "task"
+}
+
+layer ScriptedLanguage: llm.Language needs { Script, Seen, std.tasks.Tasks } {
+    fn generate(request: llm.Request) -> llm.Generation fails { shared.Problem } { scripted(request)? }
+}
+
+/// Summaries depend on the size of what is summarised, because ids and times in it differ between the sides.
+priv fn sized(r: llm.Request) -> llm.Request {
+    let user = ""
+    for m in r.prompt { if m is .User { text, .. } { user.push(text) } }
+    let size = shared.utf16_len(user[user.find("\n\nCompaction:") ?? 0..])
+    llm.Request { prompt: [.User { text: "$size", images: [] }], ..r.clone() }
+}
+
+priv fn scripted(r: llm.Request) -> llm.Generation needs { Script, Seen, std.tasks.Tasks } fails { shared.Problem } {
+    if r.kind != "chat" && r.kind != "task" { return fake_answer(sized(r), false)? }
+    let name = script_of(r)
+    Script.note(std.json.encode(NotedRequest { kind: r.kind.clone(), script: name.clone(), choice: r.choice.clone(), cache: r.cache_key.clone(), tools: [t.name.clone() for t in r.tools], prompt: [noted(m) for m in r.prompt] }))
+    let .Some(s) = Script.next(name) else { return said(if r.kind == "chat" { "NO_UPDATES" } else { "finished" }) }
+    if s.wait ?? false { while !Script.try_pass() { std.tasks.sleep(std.time.millis(2)) catch { _ => fail shared.problem("Cancelled") } } }
+    if s.error is .Some(message) { fail shared.problem(message) }
+    let parts: Vec<llm.Part> = []
+    if s.text is .Some(text) { parts.push(.Text { text: text.clone(), item_id: .None }) }
+    let calls = s.calls.clone() ?? []
+    for i in 0..calls.len() { parts.push(.Call { call: llm.ToolCall { id: "call$i", name: calls[i].name.clone(), arguments: calls[i].arguments.encode() } }) }
+    llm.Generation { parts, input_tokens: s.tokens ?? 0 }
+}
+
+layer FakeFeatures: harness.Features needs { Script } {
+    fn prompts(kind: str) -> Vec<(str, str)> { [("discord", "Be nice in $kind & <b>bold</b>")] }
+    fn with_tools(kind: str) -> Vec<str> { if kind == "chat" { ["discord", "share"] } else { [] } }
+    fn search(kind: str, args: str) -> str fails { shared.Problem } { "{\"searched\":\"$kind\",\"args\":$args}" }
+    fn execute(kind: str, args: str, task: Option<str>) -> str fails { shared.Problem } {
+        let v = std.json.Value.parse(args) catch { _ => fail shared.problem("Bad arguments") }
+        if shared.text_field(v, "tool") == "break" { fail shared.problem("The feature broke") }
+        "{\"executed\":\"$kind\",\"args\":$args,\"task\":${task.is_some()}}"
+    }
+    fn end_task(task: str) {}
+}
+
+@derive(std.Json)
+priv struct AgentState { priv busy: bool, priv tasks: i64, priv jobs: i64, priv left: i64 }
+
+priv fn call_agent(name: str, a: Args) -> str needs { sql.Db, Script, ChoreList, native.Http, native.PushCrypto, llm.Language, shared.Settings, shared.Changes, shared.Log, harness.Board, harness.Jobs, harness.ChatState, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    match name {
+        "script" => { Script.load(a.text(0)?, a.decode<Vec<ScriptStep>>(1)?); "null" },
+        "requests" => "[${std.text.join(Script.notes(), ",")}]",
+        "release" => { Script.release(); "null" },
+        "state" => {
+            let s = harness.status()
+            std.json.encode(AgentState { busy: s.typing_until.is_some(), tasks: s.working_tasks, jobs: harness.Jobs.all().len().to_i64(), left: Script.left("chat") })
+        },
+        "event" => { let _ = storage.events.add(a.text(0)?, a.text(1)?, a.text(2)?, a.opt_text(3)?, shared.now())?; shared.Changes.publish("events"); "null" },
+        "pending" => std.json.encode(storage.events.pending(0)?.len().to_i64()),
+        _ => fail shared.problem("Unknown function $name"),
+    }
+}
+
+/// Gives a new event time to reach the chat agent, so it always arrives in the same turn.
+layer SettledChanges: shared.Changes needs { shared.Changes, std.tasks.Tasks } {
+    fn publish(topic: str) {
+        shared.Changes.publish(topic)
+        if topic == "events" { std.tasks.sleep(std.time.millis(50)) catch { _ => () } }
+    }
+}

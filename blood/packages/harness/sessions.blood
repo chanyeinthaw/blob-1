@@ -1,0 +1,106 @@
+/// One task from start to finish: ask the model, run its tools, until it has nothing left to do.
+namespace harness
+
+/// Stands for "no limit", and is far above any real one.
+priv const UNLIMITED: i64 = 1_000_000_000_000
+
+priv struct Limits { priv window: i64, priv summary_window: i64, priv summary_choice: storage.sessions.Slot }
+
+priv fn window_of(all: llm.Models, slot: Option<storage.sessions.Slot>) -> i64 {
+    let .Some(s) = slot else { return UNLIMITED }
+    for p in all.providers {
+        if p.id != s.provider { continue }
+        for m in p.models { if m.id == s.model { return std.num.min(m.limit ?? UNLIMITED, m.context ?? UNLIMITED) } }
+    }
+    UNLIMITED
+}
+
+priv fn limits(choice: storage.sessions.Slot) -> Limits needs { sql.Db } fails { sql.Error } {
+    let all = llm.models()?
+    let window = window_of(all, .Some(choice.clone()))
+    let .Some(c) = all.compaction.clone() else { return Limits { window, summary_window: window, summary_choice: choice.clone() } }
+    Limits { window, summary_window: std.num.min(window_of(all, all.compaction), window_of(all, all.main)), summary_choice: c }
+}
+
+/// Summarizes the older part of a transcript when it no longer fits, or when `forced`. Returns the shorter view.
+priv fn compact(name: str, view: Vec<storage.sessions.Entry>, choice: storage.sessions.Slot, forced: bool, system: str) -> Option<Vec<storage.sessions.Entry>> needs { sql.Db, llm.Language } fails { sql.Error, shared.Problem } {
+    let l = limits(choice)?
+    if !forced && memory.tokens(view, system, storage.sessions.usage(name)?) <= std.num.max(0i64, l.window - memory.RESERVE) { return .None }
+    let .Some(c) = memory.checkpoint(view, l.window, l.summary_window, forced, l.summary_choice)? else { return .None }
+    save_checkpoint(name, c)?
+    .Some(read_history(name)?)
+}
+
+priv fn save_checkpoint(name: str, c: memory.Checkpoint) needs { sql.Db } fails { sql.Error } {
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            append_entry(name, storage.sessions.Entry { role: "summary", content: c.content.clone(), details: .Some(c.details.clone()) })?
+            storage.sessions.reset_usage(name)?
+        }
+    }?
+}
+
+priv fn complete(name: str, c: Context, choice: storage.sessions.Slot, view: Vec<storage.sessions.Entry>, takes_images: bool) -> llm.Generation needs { llm.Language } fails { shared.Problem } {
+    llm.Language.generate(llm.Request { kind: "task", prompt: to_prompt(c.system, view, takes_images), tools: tools_of(c), choice: .Some(choice.clone()), cache_key: .Some("task:$name") })?
+}
+
+/// The model's next step. A prompt it calls too long is shortened once.
+priv fn next_step(name: str, choice: storage.sessions.Slot, c: Context) -> llm.Generation needs { sql.Db, llm.Language } fails { sql.Error, shared.Problem } {
+    let takes_images = storage.models.accepts_images(choice.provider, choice.model)?
+    let original = read_history(name)?
+    let view = compact(name, original, choice, false, c.system)? ?? original
+    complete(name, c, choice, view, takes_images) catch {
+        e => {
+            if !memory.is_overflow(e.message) { fail e }
+            let .Some(shorter) = compact(name, view, choice, true, c.system)? else { fail shared.problem("Context overflow recovery failed. Select a larger-context model.") }
+            complete(name, c, choice, shorter, takes_images)?
+        },
+    }
+}
+
+/// Stores a reply together with the results of its tools.
+priv fn record(name: str, g: llm.Generation, results: Vec<storage.sessions.Entry>) needs { sql.Db } fails { sql.Error, shared.Problem } {
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            let text = g.text()
+            if !text.is_empty() { append_entry(name, storage.sessions.Entry { role: "assistant", content: text })? }
+            for call in g.calls() {
+                append_entry(name, storage.sessions.Entry { role: "tool_call", tool_call_id: .Some(call.id.clone()), tool_name: .Some(call.name.clone()), content: llm.compact(call.arguments) })?
+            }
+            let used = g.input_tokens + g.output_tokens
+            if used > 0 { storage.sessions.save_usage(name, used, read_history(name)?.len().to_i64())? }
+            for r in results { append_entry(name, r)? }
+        }
+    }?
+}
+
+/// Runs a task that is on the board and returns its last words.
+priv fn run_task(name: str, choice: storage.sessions.Slot) -> str needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let c = open_context("task", .Some(name.clone()))?
+    loop {
+        for text in Board.take_steering(name) { append_entry(name, storage.sessions.Entry { role: "user", content: text.clone() })? }
+        Board.step(name, "model", shared.now())
+        let g = next_step(name, choice, c)?
+        let calls = g.calls()
+        let results: Vec<storage.sessions.Entry> = []
+        for call in calls {
+            Board.step(name, call.name, shared.now())
+            let out = run_task_call(c, call)
+            // Stopping cancels the tool, which looks like a failed call. The step is dropped, not recorded.
+            if Board.get(name) is .Some(t) && t.is_stopped { fail shared.problem("Stopped") }
+            results.push(storage.sessions.Entry { role: "tool_result", tool_name: .Some(call.name.clone()), tool_call_id: .Some(call.id.clone()), content: out.text.clone(), images: out.images.clone() })
+        }
+        record(name, g, results)?
+        if calls.is_empty() && Board.finish(name) { return g.text() }
+    }
+}
+
+priv fn run_task_call(c: Context, call: llm.ToolCall) -> environment.Shown needs { sql.Db, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    try {
+        let p = check_call(c.tools, call)?
+        task_tool(c, call.name, p)?
+    } catch {
+        shared.Problem { message, .. } => failure_text(message),
+        _ => failure_text("Database error"),
+    }
+}

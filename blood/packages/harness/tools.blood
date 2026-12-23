@@ -1,0 +1,107 @@
+/// What each tool does, besides those that manage tasks.
+namespace harness
+
+@derive(std.Json)
+priv struct SavedSkill { priv name: str }
+@derive(std.Json)
+priv struct GithubArgs { priv url: str, priv path: str }
+@derive(std.Json)
+priv struct ImportArgs { priv repo: str, priv commit: str, priv folders: Vec<str> }
+
+priv fn shown(text: str) -> environment.Shown { environment.Shown { text: text.clone() } }
+
+/// Opens a memory line, a message, a task's chat or an inbox batch.
+priv fn zoom_tool(p: std.json.Value) -> environment.Shown needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let given = shared.field(p, "id")
+    let at = shared.int_field(p, "at", 0)
+    if given.as_i64() is .Some(id) {
+        let n = shared.int_field(p, "n", 1)
+        let text = memory.zoom(id, n, at)?
+        if n != 1 || at != 0 { return shown(text) }
+        let .Some(.Message { from }) = memory.read(id)?.meta else { return shown(text) }
+        let names = from.images.clone() ?? []
+        return environment.Shown { text, images: if names.is_empty() { [] } else { messenger.load_images(names)? } }
+    }
+    let .Some(id) = given.as_str() else { fail shared.problem("Expected memory ID") }
+    let digits = id.strip_prefix("i") catch { _ => "" }
+    if !digits.is_empty() && digits.skip_bytes(0, { b => b >= '0' && b <= '9' }) == digits.len() { return shown(storage.events.inbox_batch(digits)?) }
+    shown(task_transcript(id, at)?)
+}
+
+/// Writes a secret to a file only this user can read, for a task to use. It goes when the time is up or the task ends.
+priv fn private_file(p: std.json.Value, task: str) -> str needs { sql.Db, native.Crypto, secrets.Keyring, Board, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let value = secrets.value(shared.text_field(p, "name"))?
+    let path = "/tmp/blob-secret-${std.enc.hex_str(shared.random(12)?)}"
+    let minutes = std.num.clamp(shared.int_field(p, "ttl_minutes", 15), 1i64, 60i64)
+    Board.keep_file(task, path, shared.now() + minutes * 60)
+    let bad = shared.problem("Cannot write the secret file")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) catch { _ => fail bad }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(value)) catch { _ => fail bad }
+    path
+}
+
+/// Whether a chat turn came from the web app, and from which thread.
+@derive(Copy)
+priv struct Origin { priv is_web: bool = false, priv thread: Option<i64> = .None }
+
+priv fn secret_tool(p: std.json.Value, task: Option<str>, origin: Origin) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, Board, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let name = shared.text_field(p, "name")
+    let label = shared.text_field(p, "label")
+    match shared.text_field(p, "action") {
+        "list" => std.json.encode(secrets.list()?),
+        "request" => if origin.is_web && task.is_none() { messenger.secret_form(name, label, origin.thread)? } else { std.json.encode(secrets.request_link(name, .Some(label.clone()))?) },
+        "share" => secrets.share(name, if task.is_some() { shared.text_field(p, "path") } else { "" }, label, shared.int_field(p, "ttl_minutes", 5))?,
+        "read" => {
+            let .Some(id) = task else { fail shared.problem("Reading secrets is only allowed in tasks") }
+            private_file(p, id)?
+        },
+        _ => fail shared.problem("Unsupported secret action"),
+    }
+}
+
+priv fn skills_tool(p: std.json.Value) -> str needs { sql.Db, shared.Actions, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let action = shared.text_field(p, "action")
+    let from = std.json.encode(GithubArgs { url: shared.text_field(p, "url"), path: shared.text_field(p, "subpath") })
+    match action {
+        "save" => std.json.encode(SavedSkill { name: skills.save_folder(shared.text_field(p, "path"))? }),
+        "github_preview" => shared.Actions.run("skills.githubPreview", from)?,
+        "github_import" => {
+            let found = std.json.decode<skills.Preview>(shared.Actions.run("skills.githubPreview", from)?) catch { _ => fail shared.problem("GitHub preview failed") }
+            let names = shared.field(p, "skills")
+            let wanted = std.json.decode<Vec<str>>(names.encode()) ?? []
+            let folders = [s.folder.clone() for s in found.skills if !names.is_array() || wanted.contains(s.name)]
+            shared.Actions.run("skills.githubImport", std.json.encode(ImportArgs { repo: found.repo.clone(), commit: found.commit.clone(), folders }))?
+        },
+        _ => shared.Actions.run("skills.${if action == "set_mode" { "setMode" } else { action }}", p.encode())?,
+    }
+}
+
+/// The tools both agents have.
+priv fn shared_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    match name {
+        "zoom" => zoom_tool(p)?,
+        "date" => shown(memory.read(shared.int_field(p, "id", 0))?.row.date),
+        "secret" => shown(secret_tool(p, c.task, origin)?),
+        "ext_search" => shown(Features.search(c.kind, p.encode())?),
+        "ext_execute" => shown(Features.execute(c.kind, p.encode(), c.task)?),
+        _ => fail shared.problem("Unknown tool $name"),
+    }
+}
+
+/// The tools only tasks have.
+priv fn task_tool(c: Context, name: str, p: std.json.Value) -> environment.Shown needs { sql.Db, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match name {
+        "read" => environment.Environment.read(p.encode())?,
+        "write" => shown(environment.Environment.write(p.encode())?),
+        "edit" => shown(environment.Environment.edit(p.encode())?),
+        "bash" => shown(environment.Environment.bash(p.encode())?),
+        "mcp_search" | "mcp_execute" => shown(mcp.run_tool(name, p.encode())?),
+        "manage_skills" => shown(skills_tool(p)?),
+        "messenger" => shown(messenger.lookup(shared.text_field(p, "action"), p)?),
+        _ => shared_tool(c, name, p, Origin {})?,
+    }
+}
+
+/// An error as the agent sees it, so that it can try something else.
+priv fn failure_text(message: str) -> environment.Shown { environment.Shown { text: "error: $message" } }

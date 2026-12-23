@@ -1,0 +1,217 @@
+/// The chat agent: one conversation with the owner across every messenger, one message at a time.
+namespace harness
+
+/// The most images one request may carry.
+priv const MAX_IMAGES: u64 = 20
+
+@derive(std.Json)
+priv struct Due { priv due: i64, priv timezone: str }
+
+/// What an event was about.
+priv fn event_meta(e: storage.events.Event) -> memory.Meta fails { shared.Problem } {
+    let home = memory.Home { on: true }
+    if e.source.starts_with("task:") { return .Report { task: e.name.clone(), status: e.source[5..].clone(), reply: e.for_token.clone() } }
+    match e.source {
+        "checkin" => .Checkin { time: e.name.clone(), home },
+        "scheduled" => {
+            let d = std.json.decode<Due>(e.for_token.clone() ?? "") catch { _ => fail shared.problem("Invalid scheduled event") }
+            .Scheduled { id: e.name.clone(), due: iso(d.due), timezone: d.timezone.clone(), late: .None, to: .None, home, reply: .None }
+        },
+        "reminder" => .Reminder { task: e.name.clone(), running: e.payload.clone(), last_activity: e.payload.clone(), reply: e.for_token.clone() },
+        _ => .Event { source: e.source.clone(), name: e.name.clone(), reply: e.for_token.clone(), home: memory.Home { on: (e.for_token.clone() ?? "").is_empty() } },
+    }
+}
+
+/// Queues events after number `seen`, and returns the last one's number.
+priv fn drain(seen: i64) -> i64 needs { sql.Db, messenger.Inbox } fails { sql.Error, shared.Problem } {
+    if llm.slots()?.main.is_none() { return seen }
+    let last = seen
+    for e in storage.events.pending(seen)? {
+        messenger.Inbox.offer(messenger.Input { text: e.payload.clone(), kind: "work", meta: event_meta(e)?, event_id: .Some(e.id) })
+        last = e.id
+    }
+    last
+}
+
+/// Brings new events to the chat, keeps the web app's typing sign alive, and reminds of long tasks. Runs until cancelled.
+pub fn run_feed() needs { sql.Db, messenger.Inbox, shared.Changes, shared.Topics, shared.Log, Board, ChatState, std.sys.Clock, std.tasks.Tasks } {
+    let (seen, _) = shared.Topics.since(0)
+    let last: i64 = 0
+    let is_due = true
+    let beat = std.time.Timer.start()
+    let reminder = std.time.Timer.start()
+    loop {
+        if is_due {
+            last = drain(last) catch {
+                shared.Problem { message, .. } => { shared.Log.error("Events: $message"); last },
+                _ => { shared.Log.error("Events: database error"); last },
+            }
+        }
+        if beat.elapsed_ms() >= 6000 {
+            if ChatState.get().is_busy { shared.Changes.publish("chat") }
+            beat = std.time.Timer.start()
+        }
+        if reminder.elapsed_ms() >= 900000 {
+            remind() catch { _ => shared.Log.error("Reminders: database error") }
+            reminder = std.time.Timer.start()
+        }
+        std.tasks.sleep(std.time.millis(20)) catch { _ => return }
+        let (next, topics) = shared.Topics.since(seen)
+        seen = next
+        is_due = topics.contains("events") || topics.contains("models")
+    }
+}
+
+/// A page of a skill's instructions from line `offset`.
+priv fn chat_skill(name: str, offset: i64) -> str needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let s = skills.read(name)?
+    if s.mode != "both" && s.mode != "chat" { fail shared.problem("Skill disabled in chat") }
+    let lines = s.content.split("\n")
+    let from = std.num.min(std.num.max(offset - 1, 0i64).to_u64(), lines.len())
+    let to = std.num.min(from + 2000, lines.len())
+    let rest = if to < lines.len() { "\n[Continue with offset=${to + 1}]" } else { "" }
+    "${std.text.join(lines.slice(from, to), "\n")}$rest"
+}
+
+priv fn chat_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match name {
+        "task" => shown(task_actions(p)?),
+        "job" => shown(job_actions(p)?),
+        "send" => shown(messenger.send(p)?),
+        "notify" => shown(messenger.notify_owner(p)?),
+        "pin" => shown(pin_tool(p)?),
+        "skill" => shown(chat_skill(shared.text_field(p, "name"), shared.int_field(p, "offset", 1))?),
+        "schedule" | "watch" | "settings" => shown(automation.run_tool(name, p.encode()) catch { native.Failure { message, .. } => fail shared.problem(message), _ => ? }),
+        _ => shared_tool(c, name, p, origin)?,
+    }
+}
+
+priv fn run_chat_call(c: Context, call: llm.ToolCall, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    try {
+        let p = check_call(c.tools, call)?
+        chat_tool(c, call.name, p, origin)?
+    } catch {
+        shared.Problem { message, .. } => failure_text(message),
+        _ => failure_text("Database error"),
+    }
+}
+
+priv fn images_of(i: messenger.Input) -> Vec<str> { if i.meta is .Message { from } { from.images.clone() ?? [] } else { [] } }
+
+/// Stores an input in memory and shows it as the agent reads it.
+priv fn admit(i: messenger.Input) -> llm.Message needs { sql.Db, memory.Memory, shared.Settings, shared.Log, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let a = memory.append(i.kind, i.text, .Some(i.meta.clone()))?
+    if i.event_id is .Some(id) { storage.events.consume(id)? }
+    let time: Option<str> = if i.kind == "user" { .Some(memory.local_date(a.date, storage.settings.timezone()?)?) } else { .None }
+    let text = memory.render_input(a.first, i.text, if a.meta.is_some() { a.meta.clone() } else { .Some(i.meta.clone()) }, time)
+    let names = images_of(i)
+    .User { text, images: if names.is_empty() { [] } else { messenger.load_images(names)? } }
+}
+
+/// An input that did not fit into the turn before it.
+priv struct Held { priv input: Option<messenger.Input> }
+
+/// Inputs that arrived during a turn, as many as one request can carry images for.
+priv fn take_pending(mut held: Held) -> Vec<messenger.Input> needs { messenger.Inbox } {
+    let out: Vec<messenger.Input> = []
+    let room = MAX_IMAGES
+    while messenger.Inbox.try_take() is .Some(i) {
+        let count = images_of(i).len()
+        if count > room {
+            held.input = .Some(i)
+            break
+        }
+        room -= count
+        out.push(i)
+    }
+    out
+}
+
+/// Answers one input, and whatever else arrives meanwhile.
+priv fn take_turn(i: messenger.Input, origin: Origin, mut held: Held) needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, native.Http, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let view = memory.settle()?
+    let prompt: Vec<llm.Message> = [admit(i)?]
+    let c = open_context("chat", .None)?
+    let tools = tools_of(c)
+    loop {
+        let pins = pinned_context()?
+        let all: Vec<llm.Message> = [.System { text: c.system.clone() }, .User { text: if pins.is_empty() { view.clone() } else { "$view\n$pins" }, images: [] }]
+        for m in prompt { all.push(m.clone()) }
+        let g = llm.Language.generate(llm.Request { kind: "chat", prompt: all, tools: tools.clone(), cache_key: .Some("chat") })?
+        let calls = g.calls()
+        let text = g.text()
+        if calls.is_empty() && text.trim() == "NO_UPDATES" { return }
+        if !text.is_empty() { let _ = memory.append("assistant", text, .None)? }
+        if calls.is_empty() { return }
+        prompt.push(.Assistant { parts: g.parts.clone() })
+        let replies = Replies { takes_images: messenger.accepts_images()? }
+        for call in calls {
+            let is_kept = call.name != "pin"
+            if is_kept { let _ = memory.append("tool", "${call.name} ${llm.compact(call.arguments)}", .None)? }
+            let out = run_chat_call(c, call, origin)
+            let content = if call.name == "zoom" || call.name == "skill" { out.text.clone() } else { memory.clip_tool(out.text) }
+            let answer = add_reply(mut replies, call.id, call.name, content, out.images)
+            prompt.push(answer)
+            if is_kept { let _ = memory.append("echo", content, .None)? }
+        }
+        flush_images(mut replies, mut prompt)
+        for extra in take_pending(mut held) { prompt.push(admit(extra)?) }
+    }
+}
+
+/// Shows typing in another messenger every eight seconds for up to ten minutes, until cancelled.
+priv fn keep_typing(path: str, to: i64) needs { native.Ffi, messenger.Peers, std.tasks.Tasks } {
+    try {
+        provide { native.Sqlite(path, false) } {
+            for _ in 0..76 {
+                messenger.show_typing(to)?
+                std.tasks.sleep(std.time.seconds(8)) catch { _ => return }
+            }
+        }
+    } catch { _ => () }
+}
+
+/// Where an input came from.
+priv fn origin_of(i: messenger.Input) -> Origin needs { sql.Db } fails { sql.Error } {
+    let .Message { from } = i.meta else { return Origin {} }
+    if from.messenger != "web" { return Origin {} }
+    let thread: Option<i64> = .None
+    if storage.messenger.resolve(from.to)? is .Some(d) && !d.thread.is_empty() { thread = try std.text.parse_i64(d.thread) }
+    Origin { is_web: true, thread }
+}
+
+priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, ChatState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let origin = origin_of(i)?
+    ChatState.set(TurnState { is_busy: true, thread: origin.thread })
+    shared.Changes.publish("chat")
+    let failure: Option<str> = .None
+    scope {
+        let to = if i.meta is .Message { from } && from.messenger != "web" { from.to } else { 0i64 }
+        let typing: std.tasks.Task<(), std.tasks.NoError> = fork { if to != 0 { keep_typing(path, to) } }
+        take_turn(i, origin, mut held) catch {
+            shared.Problem { message, .. } => failure = .Some(message),
+            _ => failure = .Some("Database error"),
+        }
+        std.tasks.Task.cancel(move typing)
+    }
+    if failure is .Some(message) {
+        let _ = messenger.web_message(messenger.NewWebMessage { text: "Error: $message", thread_id: origin.thread }) catch { _ => { shared.Log.error("Cannot show an error: $message"); 0i64 } }
+    }
+    messenger.Turn.end()
+    ChatState.set(TurnState {})
+    shared.Changes.publish("chat")
+}
+
+/// Answers inputs one after another until `Inbox` closes. `path` is the database.
+pub fn run_chat(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, ChatState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let held = Held { input: .None }
+    loop {
+        let next = if held.input is .Some(i) { Option.Some(i.clone()) } else { messenger.Inbox.take() }
+        held.input = .None
+        let .Some(input) = next else { return }
+        process(path, input, mut held) catch {
+            shared.Problem { message, .. } => shared.Log.error("Chat: $message"),
+            _ => shared.Log.error("Chat: database error"),
+        }
+    }
+}

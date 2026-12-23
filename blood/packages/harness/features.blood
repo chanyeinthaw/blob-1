@@ -1,0 +1,15 @@
+/// Built-in features, such as Discord and public links, that add instructions and tools.
+namespace harness
+
+pub shareable service Features {
+    /// Instructions for the `chat` agent or for each `task`, as (feature, text).
+    fn prompts(kind: str) -> Vec<(str, str)>
+    /// The features that have tools for it.
+    fn with_tools(kind: str) -> Vec<str>
+    /// Runs `ext_search` with JSON arguments.
+    fn search(kind: str, args: str) -> str fails { shared.Problem }
+    /// Runs `ext_execute` with JSON arguments, for a task when `task` names one.
+    fn execute(kind: str, args: str, task: Option<str>) -> str fails { shared.Problem }
+    /// Lets features clean up after a task.
+    fn end_task(task: str)
+}

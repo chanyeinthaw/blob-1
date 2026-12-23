@@ -258,7 +258,7 @@ priv fn call_settings(name: str, a: Args) -> str needs { sql.Db, native.Assets }
     }
 }
 
-priv fn call(name: str, a: Args) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+priv fn call(name: str, a: Args) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, messenger.Inbox, messenger.Presence, messenger.Turn, messenger.Chores, messenger.Peers, ChoreList, PeerLog, Script, native.Process, harness.Board, harness.Jobs, harness.ChatState, harness.Features, shared.Topics, native.Rpc, mcp.Links, shared.Changes, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, llm.Language, memory.Memory, Seen, SetTime, shared.Actions, environment.Environment, shared.Log, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
     let dot = name.find(".") catch { _ => fail shared.problem("Expected store.function") }
     let op = name[dot + 1..].clone()
     match name[0..dot] {
@@ -267,6 +267,7 @@ priv fn call(name: str, a: Args) -> str needs { sql.Db, native.Ffi, native.Asset
         "llm" => call_llm(op, a)?,
         "env" => call_env(op, a)?,
         "auto" => call_auto(op, a)?,
+        "agent" => call_agent(op, a)?,
         "msg" => call_messages(op, a)?,
         "server" => call_servers(op, a)?,
         "skill" => call_skill_tools(op, a)?,

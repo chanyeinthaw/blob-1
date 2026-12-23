@@ -1,0 +1,164 @@
+/// Background tasks: starting, steering and stopping them.
+namespace harness
+
+@derive(std.Json)
+priv struct TaskSpec { priv task: str, priv r#for: Option<str>, priv provider: Option<str>, priv model: Option<str>, priv reasoning: Option<str> }
+
+@derive(std.Json)
+priv struct ListedTask { priv id: str, priv provider: str, priv model: str, priv reasoning: str, priv step: str }
+
+/// Queues an event for the chat agent.
+priv fn report(source: str, name: str, payload: str, reply: Option<str>) needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
+    let _ = storage.events.add(source, name, payload, reply, shared.now())?
+    shared.Changes.publish("events")
+}
+
+priv fn launch(t: Running) needs { shared.Changes, Board } {
+    Board.add(t)
+    Board.queue(t.name)
+    shared.Changes.publish("chat")
+}
+
+priv fn new_task(name: str, choice: storage.sessions.Slot, reply: Option<str>, steering: Vec<str>) -> Running needs { std.sys.Clock } {
+    let now = shared.now()
+    Running { name: name.clone(), choice: choice.clone(), reply: reply.clone(), steering: steering.clone(), started: now, activity: now }
+}
+
+priv fn spawn_tasks(p: std.json.Value) -> str needs { sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let specs = std.json.decode<Vec<TaskSpec>>(shared.field(p, "tasks").encode()) catch { _ => fail shared.problem("Supply the tasks to spawn") }
+    if specs.is_empty() { fail shared.problem("Expected a value with a length of at least 1") }
+    let all = llm.models()?
+    let .Some(main) = all.main.clone() else { fail shared.problem("No main model") }
+    let ready: Vec<Running> = []
+    for s in specs {
+        if s.task.is_empty() { fail shared.problem("A task needs a brief") }
+        if (s.provider.clone() ?? "").is_empty() != (s.model.clone() ?? "").is_empty() { fail shared.problem("Specify both provider and model") }
+        let choice = storage.sessions.Slot { provider: s.provider.clone() ?? main.provider, model: s.model.clone() ?? main.model, reasoning: s.reasoning.clone() ?? main.reasoning }
+        let is_known = false
+        for x in all.providers { if x.id == choice.provider { for m in x.models { is_known = is_known || m.id == choice.model } } }
+        if !is_known { fail shared.problem("Unknown task model") }
+        ready.push(new_task(shared.token()?[0..10].clone(), choice, s.r#for, []))
+    }
+    let view = memory.settle()?
+    for i in 0..ready.len() {
+        storage.sessions.create(ready[i].name, ready[i].choice, "$view\n\nYour task:\n\n${specs[i].task}")?
+        launch(ready[i])
+    }
+    std.text.join([t.name.clone() for t in ready], "\n")
+}
+
+priv fn tell_task(p: std.json.Value) -> str needs { sql.Db, shared.Changes, Board, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let name = shared.text_field(p, "task")
+    let text = shared.text_field(p, "text")
+    if Board.steer(name, text) { return "Sent to $name" }
+    // One that is just ending starts again once it is off the board.
+    while Board.get(name).is_some() { std.tasks.sleep(std.time.millis(10)) catch { _ => fail shared.problem("Cancelled") } }
+    let .Some(choice) = storage.sessions.choice(name)? else { fail shared.problem("Unknown task") }
+    launch(new_task(name, choice, .None, [text]))
+    "Sent to $name"
+}
+
+priv fn stop_task(p: std.json.Value) -> str needs { sql.Db, shared.Changes, Board, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let name = shared.text_field(p, "task")
+    let missing = shared.problem("Task is not running")
+    let .Some(t) = Board.get(name) else { fail missing }
+    if t.is_stopped || t.is_done { fail missing }
+    Board.stop(name)
+    while Board.get(name).is_some() { std.tasks.sleep(std.time.millis(10)) catch { _ => fail shared.problem("Cancelled") } }
+    report("task:stopped", name, if shared.has_field(p, "reason") { shared.text_field(p, "reason") } else { "Stopped" }, t.reply)?
+    "Stopped $name"
+}
+
+priv fn list_tasks() -> str needs { sql.Db, Board } fails { sql.Error } {
+    let out: Vec<ListedTask> = []
+    for c in storage.sessions.choices()? {
+        let step = match Board.get(c.id) { .Some(t) => t.step.clone(), .None => "idle" }
+        out.push(ListedTask { id: c.id.clone(), provider: c.provider.clone(), model: c.model.clone(), reasoning: c.reasoning.clone(), step })
+    }
+    std.json.encode(out)
+}
+
+/// Models whose name or provider holds `search`, or all of them.
+priv fn list_models(search: str) -> str needs { sql.Db } fails { sql.Error } {
+    let all = llm.models()?
+    let wanted = std.text.lower(search.trim())
+    if wanted.is_empty() { return std.json.encode(all) }
+    let kept: Vec<llm.ProviderModels> = []
+    for p in all.providers {
+        let models = [m.clone() for m in p.models if std.text.lower(p.id).contains(wanted) || std.text.lower(m.id).contains(wanted)]
+        if !models.is_empty() { kept.push(llm.ProviderModels { models, ..p.clone() }) }
+    }
+    std.json.encode(llm.Models { providers: kept, ..all })
+}
+
+priv fn task_actions(p: std.json.Value) -> str needs { sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match shared.text_field(p, "action") {
+        "spawn" => spawn_tasks(p)?,
+        "list" => list_tasks()?,
+        "tell" => tell_task(p)?,
+        "stop" => stop_task(p)?,
+        "models" => list_models(shared.text_field(p, "search"))?,
+        _ => fail shared.problem("Unsupported task action"),
+    }
+}
+
+/// Reminds the chat agent of tasks that are still running.
+priv fn remind() needs { sql.Db, shared.Changes, Board, std.sys.Clock } fails { sql.Error } {
+    let now = shared.now()
+    for t in Board.all() { report("reminder", t.name, "Running ${now - t.started}s, last activity ${now - t.activity}s ago: ${t.step}", t.reply)? }
+}
+
+/// Runs queued tasks until `Board` closes, up to `workers` at once.
+pub fn run_tasks(path: str, workers: u64) needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..workers {
+            let task: std.tasks.Task<(), std.tasks.NoError> = fork { while Board.next() is .Some(name) { supervise(path, name) } }
+            tasks.push_linear(move task)
+        }
+        for t in move tasks { std.tasks.Task.join_ok<()>(move t) }
+    }
+}
+
+priv struct Outcome { priv status: str, priv text: str }
+
+/// Runs one task beside a watcher that cancels it once it is stopped.
+priv fn supervise(path: str, name: str) needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let outcome = Outcome { status: "failed", text: "" }
+    scope {
+        let token = std.tasks.scope_token()
+        let work: std.tasks.Task<Outcome, std.tasks.NoError> = fork { attempt_task(path, name) }
+        loop {
+            let .Some(t) = Board.get(name) else { break }
+            for file in Board.expired(name, shared.now()) { std.sys.Fs.remove(file) catch { _ => () } }
+            if t.is_stopped { token.cancel() }
+            if t.is_stopped || t.is_done { break }
+            std.tasks.sleep(std.time.millis(20)) catch { _ => break }
+        }
+        outcome = std.tasks.Task.join_ok<Outcome>(move work)
+    }
+    for file in Board.expired(name, std.i64.MAX) { std.sys.Fs.remove(file) catch { _ => () } }
+    Features.end_task(name)
+    let t = Board.get(name)
+    if t is .Some(ended) && !ended.is_stopped { tell_outcome(path, ended, outcome) }
+    Board.remove(name)
+    shared.Changes.publish("chat")
+}
+
+priv fn attempt_task(path: str, name: str) -> Outcome needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let choice = match Board.get(name) { .Some(t) => t.choice.clone(), .None => return Outcome { status: "failed", text: "Unknown task" } }
+    let result = try {
+        provide { native.Sqlite(path, false) } { Outcome { status: "done", text: run_task(name, choice)? } }
+    } catch {
+        shared.Problem { message, .. } => Outcome { status: "failed", text: message },
+        _ => Outcome { status: "failed", text: "Database error" },
+    }
+    Board.end(name)
+    result
+}
+
+priv fn tell_outcome(path: str, t: Running, o: Outcome) needs { native.Ffi, shared.Changes, shared.Log, std.sys.Clock } {
+    try {
+        provide { native.Sqlite(path, false) } { report("task:${o.status}", t.name, o.text, t.reply)? }
+    } catch { _ => shared.Log.error("Cannot report task ${t.name}") }
+}

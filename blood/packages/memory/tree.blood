@@ -107,6 +107,13 @@ pub fn clip_tool(s: str) -> str {
     "$head\n[... ${n - 29936} characters cut ...]\n$tail"
 }
 
+/// A page of a long text from character `at`, saying where to go on.
+pub fn page(text: str, at: i64) -> str {
+    let from = std.num.max(at, 0i64).to_u64()
+    let rest = if shared.char_count(text) > from + 30000 { "\n[more from at=${from + 30000}]" } else { "" }
+    "${text[char_offset(text, from)..char_offset(text, from + 30000)]}$rest"
+}
+
 /// Splits a message into pages of at most 30,000 characters, at a newline where there is one.
 pub fn pages(text: str) -> Vec<str> {
     let rest = redact(text)
