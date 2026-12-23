@@ -14,3 +14,14 @@ test "memory: every message is remembered once, within the limit" {
         assert simulation.report("memory", diaries)
     }
 }
+
+test "memory: an invalid zoom lists the roots covering the conversation" {
+    provide { native.Ffi, std.sys.Host, std.tasks.PoolTasks, native.Assets.Embedded, native.Sqlite(":memory:", false) } {
+        storage.database.init()?
+        for i in 0..13 {
+            storage.memory.insert_message(storage.memory.MemoryRow { i: i.to_i64(), kind: "user", text: "hi", size: 2, date: "2026-01-01T00:00:00Z", meta: .None, more: 0 })?
+        }
+        let result = memory.zoom(3, 4, 0) catch { e => e.message.clone() }
+        assert result.contains("0+8, 8+4, 12+1")
+    }
+}

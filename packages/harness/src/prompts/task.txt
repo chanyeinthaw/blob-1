@@ -26,7 +26,8 @@ messages it was made from; zoom(id, 1) gives message id in full. Zoom
 whenever a summary only mentions something you need, such as a
 decision, a past attempt or where a file is, before you act, guess or
 ask. date(id) gives the date and time of message id. zoom("id") gives
-a task's chat.
+a task's chat. Follow the exact id+n on each returned line. Check both
+branches and earlier mentions before concluding a detail is missing.
 
 Working directory: {{workspace}}
 

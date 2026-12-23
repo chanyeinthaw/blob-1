@@ -402,10 +402,27 @@ pub fn finish(job: Job) needs { sql.Db, Memory, llm.Language, shared.Log, std.ta
     Memory.put(move e)
 }
 
+/// The largest aligned spans that cover the history, oldest first.
+priv fn roots(count: i64) -> str {
+    let spans: Vec<str> = []
+    let first: i64 = 0
+    let width = 1i64 << 62
+    while width > 0 {
+        if width <= count - first {
+            spans.push("$first+$width")
+            first += width
+        }
+        width = width >> 1
+    }
+    std.text.join(spans, ", ")
+}
+
 /// Opens part of memory: the two lines under a summary, or a page of one message from character `at`.
 pub fn zoom(id: i64, n: i64, at: i64) -> str needs { sql.Db, std.sys.Fs } fails { shared.Problem } {
     let count = storage.memory.count() catch { _ => fail database() }
-    if n < 1 || n & (n - 1) != 0 || id < 0 || id % n != 0 || id + n > count { fail shared.problem("Invalid memory span") }
+    if n < 1 || n & (n - 1) != 0 || id < 0 || id % n != 0 || id > count - n {
+        fail shared.problem("No line $id+$n: n is a power of 2, id a multiple of n. The tree's roots: ${roots(count)}.")
+    }
     if n == 1 { return zoom_leaf(id, at.to_u64())? }
     let level: i64 = 0
     while 1i64 << level < n { level += 1 }

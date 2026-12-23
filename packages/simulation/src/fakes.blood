@@ -268,7 +268,7 @@ pub layer Tongue.Live: Tongue {
 pub layer SummaryModel: llm.Language needs { Tongue } {
     fn generate(_request: llm.Request) -> llm.Generation fails { shared.Problem } {
         if Tongue.take_failure() is .Some(message) { fail shared.problem(message) }
-        let text = if Tongue.is_rambling() { "word ".repeat(400) } else { "word ".repeat(100) }
+        let text = if Tongue.is_rambling() { "long summary ${"word ".repeat(400)}end" } else { "word ".repeat(100) }
         llm.Generation { parts: [llm.Part.Text { text, item_id: .None }] }
     }
 }

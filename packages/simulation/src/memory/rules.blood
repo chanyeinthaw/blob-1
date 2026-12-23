@@ -12,7 +12,9 @@ pub fn check(w: World) needs { sql.Db } fails { simulation.Broken } {
         for i in from..w.pages.len() { check_page(w.pages[i], i.to_i64())? }
         for name in ["chat", "seen"] { check_view(name, storage.memory.load(name)?, count)? }
         for n in storage.memory.nodes()? {
-            if n.text.len() > LINE_BYTES { fail simulation.broken("a summary fits its line", "One has ${n.text.len()} bytes") }
+            if n.text.starts_with("long summary ") && !n.text.ends_with("end") {
+                fail simulation.broken("an oversized answer stays whole", "A summary was cut to ${n.text.len()} bytes")
+            }
             if n.text.contains("cbk_") { fail simulation.broken("tokens are not remembered", "A summary has one") }
         }
     } catch {

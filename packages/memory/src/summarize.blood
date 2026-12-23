@@ -1,7 +1,7 @@
 /// Writes one node of the memory tree.
 namespace memory
 
-/// The most bytes a line may take.
+/// Target size for a line and hard limit for the fallback excerpt.
 priv const LIMIT: u64 = 512
 /// How long a new message waits for its model before the main model takes over.
 priv const PATIENCE_NS: u64 = 120_000_000_000
@@ -68,7 +68,7 @@ priv fn first_answer(p: storage.memory.Part, request: llm.Request, main: Option<
     }
 }
 
-/// One line of at most `LIMIT` bytes for a node. A leaf always gets one, clipped if no model answers.
+/// Aim for `LIMIT` bytes. A leaf always gets one, clipped if no model answers.
 pub fn summarize_node(p: storage.memory.Part, source: str, view: str, main: Option<storage.sessions.Slot>) -> str needs { llm.Language, std.tasks.Tasks, std.sys.Clock, shared.Log } fails { shared.Problem } {
     let base = memory_prompt(p, source, view)
     let prompt = base.clone()
@@ -91,8 +91,8 @@ pub fn summarize_node(p: storage.memory.Part, source: str, view: str, main: Opti
         if length <= LIMIT { break }
         prompt = "$base\n\nToo long: your last line for this <input> was $length bytes,\nover the $LIMIT-byte limit. Write the whole line again, cutting just\nenough of the least valuable items to fit before this cut:\n${shared.escape(shared.clip_bytes(answer, LIMIT))}| ← LIMIT"
     }
-    // A model that never kept to the limit gets its shortest answer cut.
-    if shortest is .Some(line) { return shared.clip_bytes(line, LIMIT) }
+    // Keep the shortest complete answer. Cutting it can split a name or URL.
+    if shortest is .Some(line) { return line.clone() }
     let whole = flat(source)
     shared.clip_bytes(whole, LIMIT)
 }
