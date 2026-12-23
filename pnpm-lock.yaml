@@ -164,19 +164,7 @@ settings:
 
 catalogs:
   default:
-    '@effect/ai-openai':
-      specifier: 4.2.1
-      version: 4.2.1
-    '@effect/ai-openai-compat':
-      specifier: 4.2.1
-      version: 4.2.1
-    '@effect/platform-bun':
-      specifier: 4.2.1
-      version: 4.2.1
     '@effect/platform-node':
-      specifier: 4.2.1
-      version: 4.2.1
-    '@effect/sql-sqlite-bun':
       specifier: 4.2.1
       version: 4.2.1
     '@effect/tsgo':
@@ -194,9 +182,6 @@ catalogs:
     '@tailwindcss/vite':
       specifier: 4.3.5
       version: 4.3.5
-    '@types/bun':
-      specifier: 1.4.2
-      version: 1.4.2
     '@types/node':
       specifier: 24.12.4
       version: 24.12.4
@@ -278,70 +263,6 @@ importers:
         specifier: 1.7.0
         version: 1.7.0(@types/node@24.12.4)(@vitest/ui@5.1.0)(jiti@2.7.0)(typescript@7.0.2)
 
-  apps/server:
-    dependencies:
-      '@blob-1/automation':
-        specifier: workspace:*
-        version: link:../../packages/automation
-      '@blob-1/backup':
-        specifier: workspace:*
-        version: link:../../packages/backup
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../../packages/contracts
-      '@blob-1/environment':
-        specifier: workspace:*
-        version: link:../../packages/environment
-      '@blob-1/extensions':
-        specifier: workspace:*
-        version: link:../../packages/extensions
-      '@blob-1/harness':
-        specifier: workspace:*
-        version: link:../../packages/harness
-      '@blob-1/llm':
-        specifier: workspace:*
-        version: link:../../packages/llm
-      '@blob-1/mcp':
-        specifier: workspace:*
-        version: link:../../packages/mcp
-      '@blob-1/memory':
-        specifier: workspace:*
-        version: link:../../packages/memory
-      '@blob-1/messenger':
-        specifier: workspace:*
-        version: link:../../packages/messenger
-      '@blob-1/secrets':
-        specifier: workspace:*
-        version: link:../../packages/secrets
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../../packages/shared
-      '@blob-1/skills':
-        specifier: workspace:*
-        version: link:../../packages/skills
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../../packages/storage
-      '@blob-1/workspace':
-        specifier: workspace:*
-        version: link:../../packages/workspace
-      '@effect/platform-bun':
-        specifier: 'catalog:'
-        version: 4.2.1(effect@4.2.1)
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-      vite-plus:
-        specifier: 1.7.0
-        version: 1.7.0(@types/node@24.12.4)(@vitest/ui@5.1.0)(jiti@2.7.0)(typescript@7.0.2)
-
   apps/web:
     dependencies:
       '@blob-1/client':
@@ -385,129 +306,6 @@ importers:
         specifier: 1.7.0
         version: 1.7.0(@types/node@24.12.4)(@vitest/ui@5.1.0)(jiti@2.7.0)(typescript@7.0.2)
 
-  extensions/browser:
-    dependencies:
-      '@blob-1/extensions':
-        specifier: workspace:*
-        version: link:../../packages/extensions
-      '@effect/platform-bun':
-        specifier: 'catalog:'
-        version: 4.2.1(effect@4.2.1)
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  extensions/discord:
-    dependencies:
-      '@blob-1/extensions':
-        specifier: workspace:*
-        version: link:../../packages/extensions
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  extensions/share:
-    dependencies:
-      '@blob-1/extensions':
-        specifier: workspace:*
-        version: link:../../packages/extensions
-      '@effect/platform-bun':
-        specifier: 'catalog:'
-        version: 4.2.1(effect@4.2.1)
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  extensions/webhooks:
-    dependencies:
-      '@blob-1/extensions':
-        specifier: workspace:*
-        version: link:../../packages/extensions
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/automation:
-    dependencies:
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/llm':
-        specifier: workspace:*
-        version: link:../llm
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../storage
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/backup:
-    dependencies:
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/secrets':
-        specifier: workspace:*
-        version: link:../secrets
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../storage
-      '@effect/platform-bun':
-        specifier: 'catalog:'
-        version: 4.2.1(effect@4.2.1)
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
   packages/client:
     dependencies:
       '@blob-1/contracts':
@@ -531,373 +329,6 @@ importers:
         specifier: 'catalog:'
         version: 0.73.2
 
-  packages/environment:
-    dependencies:
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/extensions:
-    dependencies:
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/llm':
-        specifier: workspace:*
-        version: link:../llm
-      '@blob-1/messenger':
-        specifier: workspace:*
-        version: link:../messenger
-      '@blob-1/secrets':
-        specifier: workspace:*
-        version: link:../secrets
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../storage
-      '@blob-1/workspace':
-        specifier: workspace:*
-        version: link:../workspace
-      '@effect/platform-bun':
-        specifier: 'catalog:'
-        version: 4.2.1(effect@4.2.1)
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/harness:
-    dependencies:
-      '@blob-1/automation':
-        specifier: workspace:*
-        version: link:../automation
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/environment':
-        specifier: workspace:*
-        version: link:../environment
-      '@blob-1/extensions':
-        specifier: workspace:*
-        version: link:../extensions
-      '@blob-1/llm':
-        specifier: workspace:*
-        version: link:../llm
-      '@blob-1/mcp':
-        specifier: workspace:*
-        version: link:../mcp
-      '@blob-1/memory':
-        specifier: workspace:*
-        version: link:../memory
-      '@blob-1/messenger':
-        specifier: workspace:*
-        version: link:../messenger
-      '@blob-1/secrets':
-        specifier: workspace:*
-        version: link:../secrets
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@blob-1/skills':
-        specifier: workspace:*
-        version: link:../skills
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../storage
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/llm:
-    dependencies:
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/secrets':
-        specifier: workspace:*
-        version: link:../secrets
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../storage
-      '@effect/ai-openai':
-        specifier: 'catalog:'
-        version: 4.2.1(effect@4.2.1)
-      '@effect/ai-openai-compat':
-        specifier: 'catalog:'
-        version: 4.2.1(effect@4.2.1)
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/mcp:
-    dependencies:
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/secrets':
-        specifier: workspace:*
-        version: link:../secrets
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../storage
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/memory:
-    dependencies:
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/llm':
-        specifier: workspace:*
-        version: link:../llm
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../storage
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/messenger:
-    dependencies:
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/llm':
-        specifier: workspace:*
-        version: link:../llm
-      '@blob-1/memory':
-        specifier: workspace:*
-        version: link:../memory
-      '@blob-1/secrets':
-        specifier: workspace:*
-        version: link:../secrets
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../storage
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/secrets:
-    dependencies:
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../storage
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/shared:
-    dependencies:
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/skills:
-    dependencies:
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../storage
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/storage:
-    dependencies:
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@effect/sql-sqlite-bun':
-        specifier: 'catalog:'
-        version: 4.2.1(effect@4.2.1)
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  packages/workspace:
-    dependencies:
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../shared
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@effect/tsgo':
-        specifier: 'catalog:'
-        version: 0.73.2
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
-  verify:
-    dependencies:
-      '@blob-1/automation':
-        specifier: workspace:*
-        version: link:../packages/automation
-      '@blob-1/backup':
-        specifier: workspace:*
-        version: link:../packages/backup
-      '@blob-1/contracts':
-        specifier: workspace:*
-        version: link:../packages/contracts
-      '@blob-1/environment':
-        specifier: workspace:*
-        version: link:../packages/environment
-      '@blob-1/extensions':
-        specifier: workspace:*
-        version: link:../packages/extensions
-      '@blob-1/harness':
-        specifier: workspace:*
-        version: link:../packages/harness
-      '@blob-1/llm':
-        specifier: workspace:*
-        version: link:../packages/llm
-      '@blob-1/mcp':
-        specifier: workspace:*
-        version: link:../packages/mcp
-      '@blob-1/memory':
-        specifier: workspace:*
-        version: link:../packages/memory
-      '@blob-1/messenger':
-        specifier: workspace:*
-        version: link:../packages/messenger
-      '@blob-1/secrets':
-        specifier: workspace:*
-        version: link:../packages/secrets
-      '@blob-1/shared':
-        specifier: workspace:*
-        version: link:../packages/shared
-      '@blob-1/skills':
-        specifier: workspace:*
-        version: link:../packages/skills
-      '@blob-1/storage':
-        specifier: workspace:*
-        version: link:../packages/storage
-      '@effect/platform-bun':
-        specifier: 'catalog:'
-        version: 4.2.1(effect@4.2.1)
-      effect:
-        specifier: 4.2.1
-        version: 4.2.1
-    devDependencies:
-      '@types/bun':
-        specifier: 'catalog:'
-        version: 1.4.2
-
 packages:
 
   '@babel/code-frame@7.29.7':
@@ -915,21 +346,6 @@ packages:
   '@blazediff/core@1.10.0':
     resolution: {integrity: sha512-AOQff0zgR7cGsZL+4E7hVkmujoPUpm0J9xzWGWZj5wCjd3gmxESXAPfKyuzs93VdpQNFhHlBhfOjrcZ+XTERtQ==}
 
-  '@effect/ai-openai-compat@4.2.1':
-    resolution: {integrity: sha512-wcLlc+Z2eiZBJ+JlaihPgSnv0orTCNf//hzNaXjwyHG0S5gUuS3UHerXXxfVGomRQf1EHPTMZPMcuMc9ocpxKw==}
-    peerDependencies:
-      effect: 4.2.1
-
-  '@effect/ai-openai@4.2.1':
-    resolution: {integrity: sha512-+BIQrddpazg6lvS96MJ8jVYq832vHi3hVriRQQmXyi2IHFkkVQBl7aHe7avYFOke06YNDqglqCa9JvIDnBUnVA==}
-    peerDependencies:
-      effect: 4.2.1
-
-  '@effect/platform-bun@4.2.1':
-    resolution: {integrity: sha512-Qlb5gRX487De7gpTTcBkpBhkLqbX2LLF9PXkXDXu1Ayz6FQ7pmWc6396aa/6tGbf1rcOl5ETlprzsGQXMOflMw==}
-    peerDependencies:
-      effect: 4.2.1
-
   '@effect/platform-node-shared@4.2.1':
     resolution: {integrity: sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ==}
     engines: {node: '>=22.19.0'}
@@ -942,11 +358,6 @@ packages:
     peerDependencies:
       effect: 4.2.1
       redis: '>=5.1.0 <7.0.0'
-
-  '@effect/sql-sqlite-bun@4.2.1':
-    resolution: {integrity: sha512-4IKmlWFNkes1Hz4yX3Rs2pPyH20hztyQWN/0jN2WOPScqEHmrWrbohxOC6EH33bckJ2utQQIiI60nwRF9yJElQ==}
-    peerDependencies:
-      effect: 4.2.1
 
   '@effect/tsgo-darwin-arm64@0.73.2':
     resolution: {integrity: sha512-+6xuv33cSp44tNWc9erzLKmS7qRB/QdPJYUCJrEY+4lfRhFdAsCvRDw6uw2aqzePuZDHfM3gDqfYEl5g/mWBfQ==}
@@ -1548,9 +959,6 @@ packages:
   '@types/aria-query@5.0.4':
     resolution: {integrity: sha512-rfT93uj5s0PRL7EzccGMs3brplhcrghnDoV26NqKhCAS1hVo+WdNsPvE/yb6ilfr5hi2MEk6d5EWJTKdxg8jVw==}
 
-  '@types/bun@1.4.2':
-    resolution: {integrity: sha512-GimotNn7+ZV0uVArItBbriZsR1oNf0+WTzPkdcFrzShI7k2norL0uzEaJT8T33dWr7O/c9ZDuAFQrctKCi72oQ==}
-
   '@types/cacheable-request@6.0.3':
     resolution: {integrity: sha512-IQ3EbTzGxIigb1I3qPZc1rWJnH0BmSKv5QYTalEwweFvyBDLSAe24zP0le/hyi7ecGfZVlIVAg4BZqb8WBwKqw==}
 
@@ -2037,9 +1445,6 @@ packages:
   builder-util@26.16.0:
     resolution: {integrity: sha512-RLyJhB7Si3YkzKR9ubQslWuXW3Vhs3CGe1i+SeixBZ0qTd1mk3XBmssvY22TlB6CS5blyko8Gu1JzpYk8UkYAg==}
     engines: {node: '>=14.0.0'}
-
-  bun-types@1.4.2:
-    resolution: {integrity: sha512-bxV1FgK7yBIzjRe5zBozIM4Bem11ZJcCXSrjWRG3YWLt8yFDePu4cLjpebO8OvPeIE9trbyPF4fuj3Cia4Fj3w==}
 
   bytestreamjs@2.0.1:
     resolution: {integrity: sha512-U1Z/ob71V/bXfVABvNr/Kumf5VyeQRBEm6Txb0PQ6S7V5GpBM3w4Cbqz/xPDicR5tN0uvDifng8C+5qECeGwyQ==}
@@ -3223,22 +2628,6 @@ snapshots:
 
   '@blazediff/core@1.10.0': {}
 
-  '@effect/ai-openai-compat@4.2.1(effect@4.2.1)':
-    dependencies:
-      effect: 4.2.1
-
-  '@effect/ai-openai@4.2.1(effect@4.2.1)':
-    dependencies:
-      effect: 4.2.1
-
-  '@effect/platform-bun@4.2.1(effect@4.2.1)':
-    dependencies:
-      '@effect/platform-node-shared': 4.2.1(effect@4.2.1)
-      effect: 4.2.1
-    transitivePeerDependencies:
-      - bufferutil
-      - utf-8-validate
-
   '@effect/platform-node-shared@4.2.1(effect@4.2.1)':
     dependencies:
       '@types/ws': 8.18.2
@@ -3257,10 +2646,6 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
-
-  '@effect/sql-sqlite-bun@4.2.1(effect@4.2.1)':
-    dependencies:
-      effect: 4.2.1
 
   '@effect/tsgo-darwin-arm64@0.73.2':
     optional: true
@@ -3708,10 +3093,6 @@ snapshots:
 
   '@types/aria-query@5.0.4': {}
 
-  '@types/bun@1.4.2':
-    dependencies:
-      bun-types: 1.4.2
-
   '@types/cacheable-request@6.0.3':
     dependencies:
       '@types/http-cache-semantics': 4.2.0
@@ -4111,10 +3492,6 @@ snapshots:
       tiny-async-pool: 1.3.0
     transitivePeerDependencies:
       - supports-color
-
-  bun-types@1.4.2:
-    dependencies:
-      '@types/node': 24.12.4
 
   bytestreamjs@2.0.1: {}
 

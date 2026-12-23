@@ -399,10 +399,9 @@ function renderComposerStatus<M>(
             )
         : h.div,
       workingTasks > 0
-        ? h.a
-            .attrs({ href: AppRoute.SettingsExtensions.href() })
+        ? h.span
             .class(
-              'pointer-events-auto hidden shrink-0 rounded-full border border-border/70 bg-card/90 px-2.5 py-1 text-muted-foreground shadow-[var(--shadow-card)] backdrop-blur-md transition-colors hover:text-foreground md:inline-flex',
+              'pointer-events-auto hidden shrink-0 rounded-full border border-border/70 bg-card/90 px-2.5 py-1 text-muted-foreground shadow-[var(--shadow-card)] backdrop-blur-md md:inline-flex',
             )
             .children(workingTasks === 1 ? 'Working on 1 task' : `Working on ${workingTasks} tasks`)
         : null,

@@ -1,6 +1,4 @@
-import { ExtensionItem } from '@blob-1/contracts'
 import { Schema } from 'effect'
-import { AsyncResult } from 'effect/reactivity'
 import { Html } from 'effect/ui/html'
 
 import {
@@ -8,8 +6,10 @@ import {
   CpuIcon,
   HardDriveIcon,
   KeyRoundIcon,
+  Link2Icon,
+  MessageSquareIcon,
   PlugIcon,
-  PuzzleIcon,
+  SendIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
 } from '~/components/icons'
@@ -18,13 +18,13 @@ import { SignOutButton } from '~/components/layout/Shell'
 import { SplitGroupLabel, SplitItem } from '~/components/layout/SplitPage'
 import { BackupsPage } from '~/features/backups/BackupsPage'
 import { SkillsPage } from '~/features/bots/BotSkillsPage'
-import { ExtensionsPage } from '~/features/extensions/ExtensionsPage'
+import { DiscordPage } from '~/features/discord/DiscordPage'
 import { GeneralPage } from '~/features/general/GeneralPage'
 import { McpPage } from '~/features/mcp/McpPage'
 import { ModelsPage } from '~/features/models/ModelsPage'
 import { SecretsPage } from '~/features/secrets/SecretsPage'
-import { MiniApp } from '~/features/workspace/MiniApp'
-import { ExtensionsQuery } from '~/lib/queries'
+import { SharingPage } from '~/features/sharing/SharingPage'
+import { WebhooksPage } from '~/features/webhooks/WebhooksPage'
 import { cn } from '~/lib/utils'
 import { AppRoute } from '~/routes'
 
@@ -33,8 +33,9 @@ export const SettingsSection = Schema.Literals([
   'general',
   'models',
   'providers',
-  'extensions',
-  'extensionApp',
+  'discord',
+  'webhooks',
+  'sharing',
   'skills',
   'secrets',
   'mcp',
@@ -47,52 +48,20 @@ const SECTION_TITLES = {
   general: 'General',
   models: 'Models',
   providers: 'Providers',
-  extensions: 'Extensions',
+  discord: 'Discord',
+  webhooks: 'Webhooks',
+  sharing: 'Sharing',
   skills: 'Skills',
   secrets: 'Secrets',
   mcp: 'MCP',
   backups: 'Backups & Security',
-} as const satisfies Record<Exclude<SettingsSection, 'extensionApp'>, string>
-
-function sectionTitle(
-  section: SettingsSection,
-  appId?: string,
-  apps?: ReadonlyArray<ExtensionItem>,
-) {
-  if (section === 'extensionApp') {
-    const found = apps?.find(a => a.id === appId)
-    return found?.app?.title ?? found?.name ?? appId ?? 'Extension'
-  }
-  return SECTION_TITLES[section]
-}
-
-function renderExtensionSidebarIcon(h: Html.H<never>, extension: ExtensionItem, iconCls: string) {
-  const icon = extension.app?.icon
-  const background = extension.app?.iconBackground
-  if (icon) {
-    const badge = h.span
-      .attrs({ 'aria-hidden': 'true' })
-      .class(
-        'grid size-4 shrink-0 place-items-center overflow-hidden rounded-[4px] ring-1 ring-black/5 ring-inset',
-      )
-    const styled = background ? badge.style({ backgroundColor: background }) : badge
-    return styled.children(
-      h.img
-        .attrs({ src: icon, alt: '' })
-        .class(cn('object-contain', background ? 'size-3/4' : 'size-full')),
-    )
-  }
-  return PuzzleIcon(h, { className: iconCls, strokeWidth: 1.75 })
-}
+} as const satisfies Record<SettingsSection, string>
 
 function renderSettingsContent(
   h: Html.H<never>,
   opts: {
     readonly section: SettingsSection
-    readonly extId: string | undefined
-    readonly title: string
     readonly modelsEnabledFilter: boolean | undefined
-    readonly extensionsFilter: string | undefined
   },
 ) {
   if (opts.section === 'models') {
@@ -112,17 +81,6 @@ function renderSettingsContent(
       onEmit: { FinishedSetup: () => undefined },
     })
   }
-  if (opts.section === 'extensions') {
-    return ExtensionsPage(h, {
-      key: 'settings-extensions',
-      props: opts.extensionsFilter !== undefined ? { filter: opts.extensionsFilter } : {},
-    })
-  }
-  if (opts.section === 'extensionApp') {
-    return opts.extId
-      ? MiniApp(h, { key: `mini-app-${opts.extId}`, props: { id: opts.extId, title: opts.title } })
-      : ExtensionsPage(h, { key: 'settings-extensions-fallback', props: {} })
-  }
   const simplePages = {
     index: () => GeneralPage(h, { key: 'settings-general' }),
     general: () => GeneralPage(h, { key: 'settings-general' }),
@@ -130,6 +88,9 @@ function renderSettingsContent(
     secrets: () => SecretsPage(h, { key: 'settings-secrets' }),
     mcp: () => McpPage(h, { key: 'settings-mcp' }),
     backups: () => BackupsPage(h, { key: 'settings-backups' }),
+    discord: () => DiscordPage(h, { key: 'settings-discord' }),
+    webhooks: () => WebhooksPage(h, { key: 'settings-webhooks' }),
+    sharing: () => SharingPage(h, { key: 'settings-sharing' }),
   }
   return simplePages[opts.section]()
 }
@@ -138,29 +99,17 @@ export const SettingsLayout = Html.component({
   name: 'SettingsLayout',
   props: Schema.Struct({
     section: SettingsSection,
-    extensionId: Schema.optional(Schema.String),
     modelsEnabledFilter: Schema.optional(Schema.Boolean),
-    extensionsFilter: Schema.optional(Schema.String),
   }),
   model: Schema.Null,
   message: Schema.Never,
-  queries: {
-    extensions: {
-      query: ExtensionsQuery,
-      args: () => ({ icons: true }),
-    },
-  },
 }).make({
   init: () => null,
   update: {},
   view: h => {
-    const apps = AsyncResult.isSuccess(h.queries.extensions)
-      ? h.queries.extensions.value.extensions.filter(e => e.app !== undefined && e.enabled)
-      : []
     const section = h.props.section
     const isIndex = section === 'index'
-    const extId = h.props.extensionId
-    const title = sectionTitle(section, extId, apps)
+    const title = SECTION_TITLES[section]
     const iconCls = 'size-[18px] shrink-0 md:size-3.5'
 
     const sidebar = h.aside
@@ -211,11 +160,25 @@ export const SettingsLayout = Html.component({
             }),
             SplitGroupLabel(h, 'Integrations'),
             SplitItem(h, {
-              key: 'nav-extensions',
-              href: AppRoute.SettingsExtensions.href(),
-              label: 'Extensions',
-              icon: PuzzleIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'extensions',
+              key: 'nav-discord',
+              href: AppRoute.SettingsDiscord.href(),
+              label: 'Discord',
+              icon: MessageSquareIcon(h, { className: iconCls, strokeWidth: 1.75 }),
+              isActive: section === 'discord',
+            }),
+            SplitItem(h, {
+              key: 'nav-webhooks',
+              href: AppRoute.SettingsWebhooks.href(),
+              label: 'Webhooks',
+              icon: SendIcon(h, { className: iconCls, strokeWidth: 1.75 }),
+              isActive: section === 'webhooks',
+            }),
+            SplitItem(h, {
+              key: 'nav-sharing',
+              href: AppRoute.SettingsSharing.href(),
+              label: 'Sharing',
+              icon: Link2Icon(h, { className: iconCls, strokeWidth: 1.75 }),
+              isActive: section === 'sharing',
             }),
             SplitItem(h, {
               key: 'nav-mcp',
@@ -238,16 +201,6 @@ export const SettingsLayout = Html.component({
               icon: HardDriveIcon(h, { className: iconCls, strokeWidth: 1.75 }),
               isActive: section === 'backups',
             }),
-            apps.length > 0 ? SplitGroupLabel(h, 'Apps') : null,
-            ...apps.map(app =>
-              SplitItem(h, {
-                key: `nav-app-${app.id}`,
-                href: AppRoute.SettingsExt.href({ params: { id: app.id } }),
-                label: app.app?.title ?? app.name,
-                icon: renderExtensionSidebarIcon(h, app, iconCls),
-                isActive: section === 'extensionApp' && extId === app.id,
-              }),
-            ),
             h.div
               .class('mt-6 border-t border-border/70 pt-3 md:hidden')
               .children(SignOutButton(h, { key: 'mobile-signout', props: { row: true } })),
@@ -256,10 +209,7 @@ export const SettingsLayout = Html.component({
 
     const content = renderSettingsContent(h, {
       section,
-      extId,
-      title,
       modelsEnabledFilter: h.props.modelsEnabledFilter,
-      extensionsFilter: h.props.extensionsFilter,
     })
 
     return h.div.class('flex min-h-0 min-w-0 flex-1 flex-row bg-background md:bg-shelf').children(

@@ -16,13 +16,13 @@ pub shareable service Environment {
     fn command(line: str) -> native.Spawn
 }
 
-/// This machine. `executable` is the server's own path, and `temp` a folder for long outputs.
-pub layer Environment.Local(executable: str, temp: str): Environment needs { native.Process, shared.Settings, std.sys.Fs, std.sys.Random } {
+/// This machine. `temp` is a folder for long outputs.
+pub layer Environment.Local(temp: str): Environment needs { native.Process, shared.Settings, std.sys.Fs, std.sys.Random } {
     fn read(args: str) -> Shown fails { shared.Problem } { read_file(args)? }
     fn write(args: str) -> str fails { shared.Problem } { write_file(args)? }
     fn edit(args: str) -> str fails { shared.Problem } { edit_file(args)? }
-    fn bash(args: str) -> str fails { shared.Problem } { run_bash(args, executable, temp)? }
-    fn command(line: str) -> native.Spawn { shell(line, executable, 0) }
+    fn bash(args: str) -> str fails { shared.Problem } { run_bash(args, temp)? }
+    fn command(line: str) -> native.Spawn { shell(line, 0) }
 }
 
 @derive(std.Json)
@@ -118,16 +118,12 @@ priv fn edit_file(args: str) -> str needs { shared.Settings, std.sys.Fs } fails 
 }
 
 /// Commands never see the app key.
-priv fn shell(line: str, executable: str, timeout_ms: u64) -> native.Spawn needs { shared.Settings } {
+priv fn shell(line: str, timeout_ms: u64) -> native.Spawn needs { shared.Settings } {
     native.Spawn {
         program: "bash",
         args: ["-c", line.clone()],
         cwd: shared.Settings.workspace(),
-        env: [
-            native.EnvChange { name: "BLOB_1_APP_KEY", value: .None },
-            native.EnvChange { name: "BLOB_EXECUTABLE", value: .Some(executable.clone()) },
-            native.EnvChange { name: "BLOB_EXTENSIONS_DIR", value: .Some("${shared.Settings.data_dir()}/extensions") },
-        ],
+        env: [native.EnvChange { name: "BLOB_1_APP_KEY", value: .None }],
         timeout_ms,
     }
 }
@@ -168,12 +164,12 @@ priv fn count_lines(data: Vec<u8>) -> u64 {
     n
 }
 
-priv fn run_bash(args: str, executable: str, temp: str) -> str needs { native.Process, shared.Settings, std.sys.Fs, std.sys.Random } fails { shared.Problem } {
+priv fn run_bash(args: str, temp: str) -> str needs { native.Process, shared.Settings, std.sys.Fs, std.sys.Random } fails { shared.Problem } {
     let a = std.json.decode<BashArgs>(args) catch { e => fail shared.bad_arguments(e) }
     let seconds = a.timeout ?? 0.0
     if a.timeout.is_some() && !(seconds > 0.0 && seconds <= 2147483.647) { fail shared.problem("Invalid arguments: timeout must be positive") }
     let limit = std.num.max(1u64, (seconds * 1000.0).to_u64())
-    let id = native.Process.start(shell(a.command, executable, if a.timeout.is_some() { limit } else { 0 })) catch { e => fail shared.problem("Cannot run bash: ${e.message}") }
+    let id = native.Process.start(shell(a.command, if a.timeout.is_some() { limit } else { 0 })) catch { e => fail shared.problem("Cannot run bash: ${e.message}") }
     defer native.Process.kill(id)
     let out = capture(id, temp) catch {
         shared.Problem { message, status } => fail shared.Problem { message, status },

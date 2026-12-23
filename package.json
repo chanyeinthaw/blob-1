@@ -5,14 +5,13 @@
   "scripts": {
     "prepare": "effect-tsgo patch --typescript && vp config --no-agent",
     "dev": "vp run --filter @blob-1/web dev",
-    "build": "vp run -r build",
+    "build": "scripts/build.sh",
     "typecheck": "vp run -r typecheck",
     "lint": "vp lint --deny-warnings --report-unused-disable-directives",
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
     "check": "vp fmt --check && vp lint --deny-warnings --report-unused-disable-directives && vp run -r typecheck",
-    "server": "pnpm --filter @blob-1/server start",
-    "core": "pnpm server",
+    "server": "apps/server/bin/blob-1",
     "desktop": "pnpm --filter @blob-1/desktop start",
     "dev:desktop": "pnpm --filter @blob-1/desktop dev",
     "desktop:dmg": "pnpm --filter @blob-1/desktop package:mac"

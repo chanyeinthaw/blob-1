@@ -88,6 +88,8 @@ export const Picker = Html.component({
     disabled: Schema.optional(Schema.Boolean),
     emptyText: Schema.optional(Schema.String),
     limit: Schema.optional(Schema.Finite),
+    /** A pattern for values that may be picked although no option has them. */
+    freeform: Schema.optional(Schema.String),
     className: Schema.optional(Schema.String),
     triggerClassName: Schema.optional(Schema.String),
   }),
@@ -135,7 +137,13 @@ export const Picker = Html.component({
 
     const allItems = h.props.items.map(toComboItem)
 
-    const matched = filterOptions(h.props.items, displayInput, currentLabel)
+    const found = filterOptions(h.props.items, displayInput, currentLabel)
+    const typed = displayInput.trim()
+    const isNew =
+      h.props.freeform !== undefined &&
+      new RegExp(h.props.freeform).test(typed) &&
+      !h.props.items.some(opt => opt.value === typed)
+    const matched = isNew ? [...found, { value: typed, label: typed }] : found
     const sliced = h.props.limit !== undefined ? matched.slice(0, h.props.limit) : matched
     const filteredItems = sliced.map(toComboItem)
 
@@ -150,7 +158,7 @@ export const Picker = Html.component({
       open: model.open,
       value: h.props.value || null,
       inputValue: displayInput,
-      items: allItems,
+      items: isNew ? [...allItems, { value: typed, label: typed }] : allItems,
       filteredItems,
       filter: 'none',
       openOnInputClick: true,

@@ -10,7 +10,6 @@ import {
   WEB_PROTOCOL_VERSION,
   type WebBundleManifest,
 } from '../../packages/contracts/src/desktop.ts'
-import { version as appVersion } from '../../packages/shared/src/version.ts'
 
 const core = process.env.BLOB_CORE_URL ?? 'http://127.0.0.1:7878'
 
@@ -47,7 +46,7 @@ function webBundleManifestPlugin() {
         const sha256 = NodeCrypto.createHash('sha256').update(bytes).digest('hex')
         return { path: relPath, sha256 }
       })
-      const version = process.env.BLOB_1_VERSION?.trim() || appVersion
+      const version = process.env.BLOB_1_VERSION?.trim() || '0.0.0'
       const summary = [
         version,
         String(WEB_PROTOCOL_VERSION),

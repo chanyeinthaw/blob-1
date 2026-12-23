@@ -27,7 +27,7 @@ pub fn remove_retired(name: str, description_prefix: str) -> bool needs { sql.Db
 }
 
 pub fn managed() -> Vec<str> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"select name id from skills where name != 'extension-dev'".query_as<storage.Name>()?
+    let rows = sql"select name id from skills".query_as<storage.Name>()?
     [r.id.clone() for r in rows]
 }
 

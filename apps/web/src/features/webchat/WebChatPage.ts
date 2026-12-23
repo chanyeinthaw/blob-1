@@ -18,7 +18,7 @@ import {
 } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
-import { AppNavigation, AppRoute } from '~/routes'
+import { AppNavigation } from '~/routes'
 
 import { chatImageFileKey, isAcceptedChatImage } from './ChatImages'
 import {
@@ -549,13 +549,9 @@ function renderChatMobileHeader(h: Html.H<typeof WebChatMessage.Type>, workingTa
         .class('mr-auto text-[17px] font-semibold tracking-[-0.01em] text-foreground')
         .children('Chat'),
       workingTasks > 0
-        ? h.a
-            .attrs({ href: AppRoute.SettingsExtensions.href() })
+        ? h.span
             .class(
-              cn(
-                'inline-flex h-8 items-center rounded-full bg-secondary px-3 text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground',
-                focusRingClassName,
-              ),
+              'inline-flex h-8 items-center rounded-full bg-secondary px-3 text-[13px] font-medium text-muted-foreground',
             )
             .children(workingTasks === 1 ? '1 task' : `${workingTasks} tasks`)
         : null,

@@ -11,16 +11,8 @@ const SessionStateReply = Schema.Struct({
 })
 const PRESENCE_THROTTLE_MS = 15_000
 
-const functionTimeout = Schema.is(
-  Schema.Struct({
-    args: Schema.Struct({ timeout: Schema.Finite }),
-  }),
-)
-const timeoutFor = ({ type, payload }: RequestFrame): number => {
-  if (type === 'extensions.invoke') {
-    const seconds = functionTimeout(payload) ? payload.args.timeout : 300
-    return seconds * 1000 + 5000
-  }
+const timeoutFor = ({ type }: RequestFrame): number => {
+  if (type === 'backups.run') return 300_000
   return type === 'skills.githubPreview' || type === 'skills.githubImport' ? 130_000 : 20_000
 }
 

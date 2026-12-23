@@ -10,7 +10,6 @@
 #   BLOB_1_HOME              Blob-1 home directory (default: ~/.blob-1)
 #   BLOB_1_INSTALL_BIN_DIR   where the `blob-1` symlink goes (default: ~/.local/bin)
 #   BLOB_1_RELEASE_BASE_URL  mirror for releases/download (default: GitHub)
-#   BLOB_1_INSTALL_BROWSER   set to 1 to also install the browser companion into <version>/browser
 #
 # The archive is unpacked into $BLOB_1_HOME/runtime/versions/<version>.
 set -eu
@@ -209,8 +208,6 @@ printf '%s\n' "$version" | grep -qE '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9]
   || fail "invalid version '${version}'"
 
 archive="blob-1-${version}-${platform}-${arch}.tar.gz"
-browser_archive=
-if [ "${BLOB_1_INSTALL_BROWSER:-}" = 1 ]; then browser_archive="blob-1-browser-${version}-${platform}-${arch}.tar.gz"; fi
 versions_dir="${blob_home}/runtime/versions"
 target_dir="${versions_dir}/${version}"
 
@@ -237,10 +234,9 @@ else
   fetch "${base_url}/v${version}/SHA256SUMS" "${staging}/SHA256SUMS" || fetch_status=$?
   if [ "$fetch_status" -eq 0 ]; then
     download "${base_url}/v${version}/${archive}" "${staging}/${archive}"
-    [ -z "$browser_archive" ] || download "${base_url}/v${version}/${browser_archive}" "${staging}/${browser_archive}"
   elif [ "$fetch_status" -eq 44 ] && [ -z "${BLOB_1_RELEASE_BASE_URL:-}" ] && command -v gh >/dev/null 2>&1; then
     gh release download "v${version}" --repo "$repo" --dir "$staging" \
-      --pattern "SHA256SUMS" --pattern "$archive" ${browser_archive:+--pattern "$browser_archive"} \
+      --pattern "SHA256SUMS" --pattern "$archive" \
       || fail "could not download Blob-1 ${version} (${platform}-${arch}) via gh"
   elif [ "$fetch_status" -eq 44 ]; then
     fail "blob-1 ${version} has no release archive for ${platform}-${arch}"
@@ -253,19 +249,9 @@ else
   [ -n "$expected" ] || fail "${archive} is not listed in SHA256SUMS"
   actual="$(checksum "${staging}/${archive}")"
   [ "$actual" = "$expected" ] || fail "checksum mismatch for ${archive}"
-  if [ -n "$browser_archive" ]; then
-    expected="$(grep " \*\{0,1\}${browser_archive}\$" "${staging}/SHA256SUMS" | cut -d' ' -f1)"
-    [ -n "$expected" ] || fail "${browser_archive} is not listed in SHA256SUMS"
-    [ "$(checksum "${staging}/${browser_archive}")" = "$expected" ] || fail "checksum mismatch for ${browser_archive}"
-  fi
 
   step "Extracting Blob-1..."
   tar -xzf "${staging}/${archive}" -C "$staging"
-  if [ -n "$browser_archive" ]; then
-    mkdir -p "${staging}/browser"
-    tar -xzf "${staging}/${browser_archive}" -C "${staging}/browser"
-    rm -f "${staging}/${browser_archive}"
-  fi
   rm -f "${staging}/${archive}" "${staging}/SHA256SUMS"
   chmod +x "${staging}/blob-1"
   "${staging}/blob-1" --help >/dev/null || fail "the downloaded executable does not run"

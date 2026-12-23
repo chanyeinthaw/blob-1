@@ -20,12 +20,7 @@ import {
   PreviewGithubSkills,
   RunSkillAction,
 } from '~/features/bots/BotSkillsPage'
-import {
-  CopyExtensionToken,
-  RegisterExtension,
-  RunExtensionAction,
-  SaveExtensionSecrets,
-} from '~/features/extensions/ExtensionsPage'
+import { ChangeDiscord, RefreshDiscord } from '~/features/discord/DiscordPage'
 import { MutateGeneral } from '~/features/general/GeneralPage'
 import {
   SendTestPush,
@@ -56,8 +51,10 @@ import {
   SubmitSetup,
   SubmitUnlock,
 } from '~/features/session/SignInScreen'
+import { CopySharedLink, RemoveSharedItem } from '~/features/sharing/SharingPage'
 import { FetchOlderThread, MarkChatRead, SendThreadReply } from '~/features/webchat/ThreadPane'
 import { FetchOlderWebChat, SendWebChat } from '~/features/webchat/WebChatPage'
+import { ChangeWebhook, CopyWebhookUrl } from '~/features/webhooks/WebhooksPage'
 import { AppServicesLayer } from '~/lib/runtime'
 import { AppRoute } from '~/routes'
 
@@ -103,10 +100,12 @@ const AllCommandsLayer = Layer.mergeAll(
   MutateModels.layer,
   AddProvider.layer,
   UpdateProviderKey.layer,
-  RunExtensionAction.layer,
-  RegisterExtension.layer,
-  SaveExtensionSecrets.layer,
-  CopyExtensionToken.layer,
+  ChangeDiscord.layer,
+  RefreshDiscord.layer,
+  ChangeWebhook.layer,
+  CopyWebhookUrl.layer,
+  RemoveSharedItem.layer,
+  CopySharedLink.layer,
   RunScheduleAction.layer,
 )
 

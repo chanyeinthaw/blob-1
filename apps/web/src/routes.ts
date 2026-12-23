@@ -24,10 +24,9 @@ export const AppRoute = Route.union({
   SettingsSecrets: Route.make('/settings/secrets'),
   SettingsMcp: Route.make('/settings/mcp'),
   SettingsBackups: Route.make('/settings/backups'),
-  SettingsExtensions: Route.make('/settings/extensions'),
-  SettingsExt: Route.make('/settings/ext/:id', {
-    params: { id: Schema.String },
-  }),
+  SettingsDiscord: Route.make('/settings/discord'),
+  SettingsWebhooks: Route.make('/settings/webhooks'),
+  SettingsSharing: Route.make('/settings/sharing'),
   NotFound: Route.make('/*'),
 })
 
@@ -45,8 +44,9 @@ export function isSettingsRoute(route: AppRoute): boolean {
     route._tag === 'SettingsSecrets' ||
     route._tag === 'SettingsMcp' ||
     route._tag === 'SettingsBackups' ||
-    route._tag === 'SettingsExtensions' ||
-    route._tag === 'SettingsExt'
+    route._tag === 'SettingsDiscord' ||
+    route._tag === 'SettingsWebhooks' ||
+    route._tag === 'SettingsSharing'
   )
 }
 

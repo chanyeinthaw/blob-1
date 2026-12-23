@@ -1,16 +1,12 @@
-/target
-:memory:*
 node_modules
 dist
 dist-electron
 apps/desktop/stage
 apps/desktop/release
 Blob-1-*.dmg
-apps/server/builtins
 .vite-plus
 *.tsbuildinfo
 .vite-hooks/_
-/companions/browser/target
 .blood/
 .toolchain/
 native/target/

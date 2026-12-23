@@ -2,7 +2,7 @@
 namespace server
 
 /// Downloads and checks a release, and returns its version.
-priv fn stage(dir: str, version: str, channel: str, with_browser: bool) -> str needs { native.Assets, native.Process, std.sys.Fs, std.sys.Random } fails { shared.Problem } {
+priv fn stage(dir: str, version: str, channel: str) -> str needs { native.Assets, native.Process, std.sys.Fs, std.sys.Random } fails { shared.Problem } {
     let scratch = "$dir/.update-${shared.token()?[0..12]}"
     make_private(scratch)?
     defer std.sys.Fs.remove_tree(scratch) catch { _ => () }
@@ -15,7 +15,6 @@ priv fn stage(dir: str, version: str, channel: str, with_browser: bool) -> str n
         native.EnvChange { name: "BLOB_1_INSTALL_BIN_DIR", value: .Some("$scratch/bin") },
         native.EnvChange { name: "BLOB_1_VERSION", value: .Some(version.clone()) },
         native.EnvChange { name: "BLOB_1_CHANNEL", value: .Some(channel.clone()) },
-        native.EnvChange { name: "BLOB_1_INSTALL_BROWSER", value: if with_browser { .Some("1") } else { .None } },
         native.EnvChange { name: "TERM", value: .Some("dumb") },
     ]
     let id = native.Process.start(native.Spawn { program: "sh", args: [script], cwd: scratch.clone(), env, inherit: true }) catch { _ => fail failed }
@@ -43,7 +42,7 @@ priv fn run_update(w: Words, f: Folders) needs { native.Assets, native.Process, 
     defer std.sys.Fs.close_quiet(move guard)
     let s = launcher_state(dir, f.data)?
     if s.trial.is_some() || there("$dir/update.json") || there("$dir/staged.json") { fail shared.problem("An update is pending. Start the launcher to finish it.") }
-    let target = stage(dir, if w.rest.len() > 1 { w.rest[1].clone() } else { "" }, channel, there("$dir/versions/${s.active_version}/browser"))?
+    let target = stage(dir, if w.rest.len() > 1 { w.rest[1].clone() } else { "" }, channel)?
     if target == s.active_version { return say("Already on $target") }
     if !w.options.contains("--allow-downgrade") && s.active_version != "0.0.0" && is_older_version(target, s.active_version) { fail shared.problem("Use --allow-downgrade to install an older version") }
     if !there("$dir/service-state.json") {

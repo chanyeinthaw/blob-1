@@ -261,12 +261,13 @@ const SIMPLE_SETTINGS_SECTION = new Map<AppRoute['_tag'], SettingsSection>([
   ['SettingsSecrets', 'secrets'],
   ['SettingsMcp', 'mcp'],
   ['SettingsBackups', 'backups'],
-  ['SettingsExtensions', 'extensions'],
+  ['SettingsDiscord', 'discord'],
+  ['SettingsWebhooks', 'webhooks'],
+  ['SettingsSharing', 'sharing'],
 ])
 
 interface ResolvedSettingsProps {
   readonly section: SettingsSection
-  readonly extensionId?: string
   readonly modelsEnabledFilter?: boolean
 }
 
@@ -279,9 +280,6 @@ function settingsPropsFor(route: AppRoute): ResolvedSettingsProps | null {
       return { section: 'models', modelsEnabledFilter: false }
     }
     return { section: 'models' }
-  }
-  if (route._tag === 'SettingsExt') {
-    return { section: 'extensionApp', extensionId: route.params.id }
   }
   const section = SIMPLE_SETTINGS_SECTION.get(route._tag)
   return section !== undefined ? { section } : null

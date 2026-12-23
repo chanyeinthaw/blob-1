@@ -287,8 +287,7 @@ export const SecretsPage = Html.component({
                           key: `del-${secret.name}`,
                           props: {
                             title: `Delete ${secret.name}?`,
-                            detail:
-                              'Extensions using this secret will no longer be able to read it.',
+                            detail: 'Anything using this secret will no longer be able to read it.',
                             confirmLabel: 'Delete',
                             triggerAriaLabel: `Delete ${secret.name}`,
                             triggerVariant: 'ghost',

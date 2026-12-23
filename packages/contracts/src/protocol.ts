@@ -1,13 +1,12 @@
 export * from './messenger.ts'
 import { Schema } from 'effect'
-import { miniAppRequests } from './miniApps.ts'
 import { chatRequests } from './chat.ts'
 import { generalRequests } from './general.ts'
 import { usageRequests } from './usage.ts'
 import { scheduleRequests } from './schedules.ts'
 import { skillRequests } from './skills.ts'
 import { secretRequests } from './secrets.ts'
-import { extensionRequests } from './extensions.ts'
+import { featureRequests } from './features.ts'
 import { mcpRequests } from './mcp.ts'
 import { modelRequests } from './models.ts'
 import { backupRequests } from './backups.ts'
@@ -15,7 +14,6 @@ import { securityRequests } from './security.ts'
 
 export { OkReply, EmptyPayload } from './shared.ts'
 export { Instructions, GeneralPayload } from './general.ts'
-export { MiniAppPage, MiniApp, MiniAppSurface, MiniAppCall } from './miniApps.ts'
 export {
   maxChatImages,
   ChatImage,
@@ -65,17 +63,7 @@ export {
   GithubSkillsPreview,
 } from './skills.ts'
 export { SecretItem, SecretsPayload, SecretRequestLink } from './secrets.ts'
-export {
-  ExtensionKind,
-  ExtensionOrigin,
-  ExtensionState,
-  ExtensionItem,
-  ExtensionsPayload,
-  ExtensionRegisterReply,
-  ExtensionLogsReply,
-  ExtensionTokenReply,
-  ExtensionCloneReply,
-} from './extensions.ts'
+export { DiscordPerson, DiscordStatus, Webhook, SharedItem } from './features.ts'
 export { McpServerStatus, McpListPayload } from './mcp.ts'
 export {
   Reasoning,
@@ -112,13 +100,12 @@ export type {
 
 export const requests = {
   ...chatRequests,
-  ...miniAppRequests,
   ...generalRequests,
   ...usageRequests,
   ...scheduleRequests,
   ...skillRequests,
   ...secretRequests,
-  ...extensionRequests,
+  ...featureRequests,
   ...mcpRequests,
   ...modelRequests,
   ...backupRequests,

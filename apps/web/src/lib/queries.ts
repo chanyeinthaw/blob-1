@@ -261,42 +261,40 @@ export class BackupRemoteListQuery extends Query.Service<BackupRemoteListQuery>(
   static readonly layer = this.toLayer(apiLayerFor('backups.list'))
 }
 
-export class ExtensionsQuery extends Query.Service<ExtensionsQuery>()('blob1/extensions.list', {
-  args: requests['extensions.list'].request,
-  success: requests['extensions.list'].reply,
+export class DiscordQuery extends Query.Service<DiscordQuery>()('blob1/discord.status', {
+  args: requests['discord.status'].request,
+  success: requests['discord.status'].reply,
   error: ApiError,
   staleTime: STALE_TIME,
   idleTimeToLive: IDLE_TTL,
   persist: true,
-  reactivityKeys: () => ['extensions', 'resync'],
+  reactivityKeys: () => ['discord', 'secrets', 'resync'],
 }) {
-  static readonly layer = this.toLayer(apiLayerFor('extensions.list'))
+  static readonly layer = this.toLayer(apiLayerFor('discord.status'))
 }
 
-export class ExtensionLogsQuery extends Query.Service<ExtensionLogsQuery>()(
-  'blob1/extensions.logs',
-  {
-    args: requests['extensions.logs'].request,
-    success: requests['extensions.logs'].reply,
-    error: ApiError,
-    staleTime: '5 seconds',
-    idleTimeToLive: '2 minutes',
-    reactivityKeys: () => ['extensions', 'resync'],
-  },
-) {
-  static readonly layer = this.toLayer(apiLayerFor('extensions.logs'))
-}
-
-export class MiniAppPageQuery extends Query.Service<MiniAppPageQuery>()('blob1/extensions.page', {
-  args: requests['extensions.page'].request,
-  success: requests['extensions.page'].reply,
+export class WebhooksQuery extends Query.Service<WebhooksQuery>()('blob1/webhooks.list', {
+  args: requests['webhooks.list'].request,
+  success: requests['webhooks.list'].reply,
   error: ApiError,
   staleTime: STALE_TIME,
   idleTimeToLive: IDLE_TTL,
   persist: true,
-  reactivityKeys: ({ id }) => ['extensions', `mini-app:${id}`, 'resync'],
+  reactivityKeys: () => ['webhooks', 'resync'],
 }) {
-  static readonly layer = this.toLayer(apiLayerFor('extensions.page'))
+  static readonly layer = this.toLayer(apiLayerFor('webhooks.list'))
+}
+
+export class SharedItemsQuery extends Query.Service<SharedItemsQuery>()('blob1/share.list', {
+  args: requests['share.list'].request,
+  success: requests['share.list'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['share', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('share.list'))
 }
 
 export const AllQueryFetchersLayer = Layer.mergeAll(
@@ -318,9 +316,9 @@ export const AllQueryFetchersLayer = Layer.mergeAll(
   McpQuery.layer,
   BackupsQuery.layer,
   BackupRemoteListQuery.layer,
-  ExtensionsQuery.layer,
-  ExtensionLogsQuery.layer,
-  MiniAppPageQuery.layer,
+  DiscordQuery.layer,
+  WebhooksQuery.layer,
+  SharedItemsQuery.layer,
 )
 
 const wsReactivityBridgeLayer = Layer.effectDiscard(
@@ -378,17 +376,9 @@ export const prefetchAllQueries = Effect.all(
     SecretsQuery.prefetch({}),
     McpQuery.prefetch({}),
     BackupsQuery.prefetch({}),
-    ExtensionsQuery.prefetch({}),
-    ExtensionsQuery.get({ icons: true }).pipe(
-      Effect.flatMap(({ extensions }) =>
-        Effect.forEach(
-          extensions.filter(e => e.app !== undefined && e.enabled),
-          ext => MiniAppPageQuery.prefetch({ id: ext.id }),
-          { concurrency: 'unbounded', discard: true },
-        ),
-      ),
-      Effect.ignore,
-    ),
+    DiscordQuery.prefetch({}),
+    WebhooksQuery.prefetch({}),
+    SharedItemsQuery.prefetch({}),
   ],
   { concurrency: 'unbounded', discard: true },
 )

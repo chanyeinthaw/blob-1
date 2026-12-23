@@ -167,6 +167,7 @@ pub fn restore() needs { sql.Db, shared.Settings, std.sys.Fs, std.sys.Random } f
         ("canvas-ui", "Launch extension Mini Apps and send interactive windows", true),
         ("workspace-ui", "Send interactive OpenUI cards", true),
         ("worker-dev", "Develop, register, supervise, and debug Blob-1 workers over /ws/worker", false),
+        ("extension-dev", "Extend your capabilities by developing", true),
     ] {
         let (name, description, has_mode) = r
         if !storage.skills.remove_retired(name, description)? { continue }
@@ -174,14 +175,6 @@ pub fn restore() needs { sql.Db, shared.Settings, std.sys.Fs, std.sys.Random } f
         remove_folder("$home/$name") catch { e => fail failed("Cannot remove $name", e) }
     }
     for name in storage.skills.managed()? { install(name, storage.skills.files(name)?)? }
-}
-
-/// Installs a skill that comes with the server.
-pub fn seed(skill: str, protocol: str) needs { sql.Db, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
-    let _ = put([
-        storage.skills.Asset { path: "SKILL.md", mode: 420, content: shared.bytes(skill) },
-        storage.skills.Asset { path: "references/protocol.md", mode: 420, content: shared.bytes(protocol) },
-    ])?
 }
 
 /// Saved skills first, then detected ones by folder name. A saved skill hides a detected one with its name.
