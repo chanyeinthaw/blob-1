@@ -73,3 +73,19 @@ pub unsafe extern "C" fn blob_asset(name: *const u8, len: usize) -> u64 {
         Ok(data.to_vec())
     })
 }
+
+/// Answers `[encoding length: u8][encoding][data]` for a file of the web app. `accepts` is what the browser takes.
+///
+/// # Safety
+/// Both pointers must be readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blob_web_file(
+    name: *const u8, name_len: usize, accepts: *const u8, accepts_len: usize,
+) -> u64 {
+    let (name, accepts) = unsafe { (slice(name, name_len), slice(accepts, accepts_len)) };
+    reply(|| {
+        let file = web_file(utf8(name)?, utf8(accepts)?).ok_or_else(|| Failure::new(ERR_INTERNAL, "no such file"))?;
+        let encoding = file.encoding.unwrap_or("");
+        Ok([&[encoding.len() as u8][..], encoding.as_bytes(), &file.data].concat())
+    })
+}

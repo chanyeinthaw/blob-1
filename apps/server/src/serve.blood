@@ -83,7 +83,7 @@ priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets,
     }
 }
 
-priv fn serve(path: str, address: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+priv fn serve(path: str, address: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
     storage.database.init()?
     let key = native.Variables.get("BLOB_1_APP_KEY") ?? ""
     if !key.is_empty() { secrets.unlock(key, .None, true)? }
@@ -94,14 +94,37 @@ priv fn serve(path: str, address: str) needs { sql.Db, native.Ffi, native.Archiv
     scope {
         let agent: std.tasks.Task<(), std.tasks.NoError> = fork { run_agent(path) }
         let news: std.tasks.Task<(), std.tasks.NoError> = fork { broadcast() }
+        let front: std.tasks.Task<(), std.tasks.NoError> = fork { native.Server.run() }
+        let limit: std.tasks.Task<(), std.tasks.NoError> = fork { limit_stopping(10) }
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WEB_WORKERS {
             let task: std.tasks.Task<(), std.tasks.NoError> = fork { serve_web(path) }
             workers.push_linear(move task)
         }
-        for t in move workers { std.tasks.Task.join_ok<()>(move t) }
+        await_signal()
         shared.Log.info("Stopping")
+        native.Server.stop()
+        for t in move workers { std.tasks.Task.join_ok<()>(move t) }
         std.tasks.Task.cancel(move news)
         std.tasks.Task.cancel(move agent)
+        std.tasks.Task.cancel(move front)
+        std.tasks.Task.cancel(move limit)
     }
+}
+
+/// Waits until this process is asked to end. Another signal after that ends it at once.
+priv fn await_signal() needs { shared.Log, std.sys.ProcSys, std.sys.Signals } {
+    try {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer std.sys.Signals.close(move signals) catch { _ => () }
+        while std.sys.Signals.wait(signals, .None)?.is_none() {}
+    } catch { _ => shared.Log.error("Cannot wait for signals") }
+    native.release_signals()
+}
+
+/// Ends this process when stopping takes longer than `seconds`.
+priv fn limit_stopping(seconds: i64) needs { native.Server, std.sys.ProcSys, std.tasks.Tasks } {
+    while !native.Server.is_stopped() { std.tasks.sleep(std.time.millis(250)) catch { _ => return } }
+    std.tasks.sleep(std.time.seconds(seconds)) catch { _ => return }
+    native.leave()
 }

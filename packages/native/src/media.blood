@@ -1,4 +1,4 @@
-/// Images and web push, done by Rust.
+/// Images, and web push done by Rust.
 namespace native
 
 pub struct ImageInfo {
@@ -14,14 +14,129 @@ pub shareable service Images {
     fn shrink(data: Vec<u8>, longest: u32) -> Vec<u8> fails { Failure }
 }
 
-pub layer Images.Live: Images needs { Ffi } {
+pub layer Images.Live: Images {
     fn probe(data: Vec<u8>) -> ImageInfo fails { Failure } {
-        let answer = take_reply(Ffi.image_probe(data))?
-        let raw: [u8] = answer
-        let r = std.bytes.Reader.new(answer)
-        ImageInfo { width: (r.u32_le() ?? 0).to_i64(), height: (r.u32_le() ?? 0).to_i64(), format: std.text.from_utf8_lossy(raw[8..]) }
+        let h = read_header(data)?
+        let format = match h.format { .Jpeg => "jpeg", .Png => "png", .Webp => "webp", _ => "gif" }
+        ImageInfo { format, width: h.w.to_i64(), height: h.h.to_i64() }
     }
-    fn shrink(data: Vec<u8>, longest: u32) -> Vec<u8> fails { Failure } { take_reply(Ffi.image_shrink(data, longest))?.view_of().to_vec() }
+    fn shrink(data: Vec<u8>, longest: u32) -> Vec<u8> fails { Failure } {
+        let h = read_header(data)?
+        try {
+            let side = std.num.max(h.w, h.h)
+            // A large JPEG opens at a fraction of its size, in eighths.
+            let scale: u32 = 8
+            while scale > 1 && side / 16 * scale >= longest { scale /= 2 }
+            let full = if h.format == .Jpeg { open_jpeg(data, scale)? } else { image.decode(data, IMAGE_CAPS)? }
+            let now = std.num.max(full.w, full.h)
+            let small = if now <= longest { move full } else { image.resample(full, scaled(full.w, longest, now), scaled(full.h, longest, now), .Lanczos)? }
+            image.jpeg_encode(turn_upright(move small, orientation(data, h.format)), 85)?
+        } catch { _ => fail bad_image() }
+    }
+}
+
+/// Opens a JPEG, also one that lost its end marker, as many on the web did.
+priv fn open_jpeg(data: Vec<u8>, scale: u32) -> image.Image fails { image.Error } {
+    let options = image.JpegOptions { scale }
+    image.jpeg_decode_with(data, IMAGE_CAPS, options) catch {
+        _ => {
+            let whole = data.clone()
+            whole.push_bytes([0xff, 0xd9])
+            image.jpeg_decode_with(whole, IMAGE_CAPS, options)?
+        },
+    }
+}
+
+priv const IMAGE_CAPS: image.Caps = image.Caps { max_pixels: 268435456, max_chunks: 1048576 }
+
+priv fn bad_image() -> Failure { Failure { code: 1, message: "Invalid image" } }
+
+priv fn read_header(data: Vec<u8>) -> image.Header fails { Failure } {
+    let h = image.inspect(data, IMAGE_CAPS) catch { _ => fail bad_image() }
+    match h.format { .Jpeg | .Png | .Webp | .Gif => h, _ => fail bad_image() }
+}
+
+priv fn scaled(side: u32, longest: u32, now: u32) -> u32 {
+    std.num.max(1u64, (side.to_u64() * longest.to_u64() + now.to_u64() / 2) / now.to_u64()).to_u32()
+}
+
+/// How a camera was held, from 1 to 8 as Exif counts it.
+priv fn orientation(data: [u8], format: image.Format) -> u16 {
+    match format {
+        .Jpeg => jpeg_orientation(data),
+        .Png => chunk_orientation(data, 8, b"eXIf", true),
+        .Webp => chunk_orientation(data, 12, b"EXIF", false),
+        _ => 1,
+    }
+}
+
+priv fn jpeg_orientation(data: [u8]) -> u16 {
+    let at: u64 = 2
+    while at + 4 <= data.len() && data[at] == 0xff && data[at + 1] != 0xda {
+        let size = std.bytes.load_u16_be(data, at + 2).to_u64()
+        let end = at + 2 + size
+        if size < 2 || end > data.len() { return 1 }
+        if data[at + 1] == 0xe1 && size >= 8 && std.bytes.eq(data[at + 4..at + 10], b"Exif\0\0") { return exif_orientation(data[at + 10..end]) }
+        at = end
+    }
+    1
+}
+
+/// Finds a PNG chunk or a WebP one. A PNG chunk has its length first and a checksum last.
+priv fn chunk_orientation(data: [u8], from: u64, name: [u8], is_png: bool) -> u16 {
+    let at = from
+    while at + 8 <= data.len() {
+        let size = (if is_png { std.bytes.load_u32_be(data, at) } else { std.bytes.load_u32_le(data, at + 4) }).to_u64()
+        if size > data.len() - at - 8 { return 1 }
+        let start = if is_png { at + 4 } else { at }
+        if std.bytes.eq(data[start..start + 4], name) { return exif_orientation(data[at + 8..at + 8 + size]) }
+        at += 8 + size + (if is_png { 4 } else { size % 2 })
+    }
+    1
+}
+
+/// The orientation in the first folder of a TIFF block.
+priv fn exif_orientation(block: [u8]) -> u16 {
+    let from: u64 = if block.len() >= 6 && std.bytes.eq(block[0..6], b"Exif\0\0") { 6 } else { 0 }
+    let raw = block[from..]
+    if raw.len() < 8 { return 1 }
+    let is_little = raw[0] == 'I'
+    let folder = (if is_little { std.bytes.load_u32_le(raw, 4) } else { std.bytes.load_u32_be(raw, 4) }).to_u64()
+    if folder + 2 > raw.len() { return 1 }
+    let count = (if is_little { std.bytes.load_u16_le(raw, folder) } else { std.bytes.load_u16_be(raw, folder) }).to_u64()
+    for i in 0..count {
+        let at = folder + 2 + i * 12
+        if at + 12 > raw.len() { return 1 }
+        let tag = if is_little { std.bytes.load_u16_le(raw, at) } else { std.bytes.load_u16_be(raw, at) }
+        if tag != 0x0112 { continue }
+        let value = if is_little { std.bytes.load_u16_le(raw, at + 8) } else { std.bytes.load_u16_be(raw, at + 8) }
+        return if value >= 1 && value <= 8 { value } else { 1 }
+    }
+    1
+}
+
+priv fn turn_upright(move from: image.Image, orientation: u16) -> image.Image {
+    if orientation == 1 { return from }
+    let (w, h) = (from.w.to_u64(), from.h.to_u64())
+    let is_sideways = orientation >= 5
+    let (out_w, out_h) = if is_sideways { (h, w) } else { (w, h) }
+    let pixels: Vec<u8> = Vec.with_capacity(out_w * out_h * 4)
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let (sx, sy) = match orientation {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            }
+            let at = (sy * w + sx) * 4
+            for i in 0u64..4 { pixels.push(from.pixels[at + i]) }
+        }
+    }
+    image.Image { w: out_w.to_u32(), h: out_h.to_u32(), pixels }
 }
 
 /// An identity for push services: a 65-byte public key and a PKCS #8 private key.

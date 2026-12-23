@@ -131,29 +131,39 @@ priv fn end_trial(dir: str, s: LauncherState, works: bool) -> LauncherState need
     next
 }
 
-/// Runs the server until it ends or an update waits. Returns whether it is for an update.
-priv fn run_child(dir: str, s: LauncherState, l: Launch) -> bool needs { native.Process, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { shared.Problem } {
+/// Whether this process was asked to end, waiting up to `ms` for it.
+priv fn is_asked(signals: std.sys.SignalWatcher, ms: u64) -> bool needs { std.sys.Signals } {
+    (std.sys.Signals.wait(signals, .Some(ms * 1000000)) catch { _ => .None }).is_some()
+}
+
+/// Why the server is no longer running.
+@derive(Copy, Eq)
+priv enum ChildEnd { Ended, Update, Asked }
+
+/// Runs the server until it ends, an update waits or this process is asked to end.
+priv fn run_child(dir: str, s: LauncherState, l: Launch, signals: std.sys.SignalWatcher) -> ChildEnd needs { native.Process, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { shared.Problem } {
     let program = match s.trial { .Some(t) => version_file(dir, t.version), .None => s.binary.clone() }
     let ready = "$dir/ready"
     delete(ready)
     let id = native.Process.start(native.Spawn { program: program.clone(), args: launch_args(l, "serve"), cwd: l.folders.data.clone(), env: [native.EnvChange { name: "BLOB_1_READY_FILE", value: .Some(ready.clone()) }], inherit: true }) catch { e => fail shared.problem("Cannot start $program: ${e.message}") }
-    defer native.Process.stop(id)
+    // The server takes up to ten seconds to finish what it does.
+    defer native.Process.stop(id, 12000)
     let waited: i64 = 0
     while !there(ready) {
-        if !native.Process.is_running(id) || waited >= 45000 { return false }
-        std.tasks.sleep(std.time.millis(100)) catch { _ => return false }
+        if !native.Process.is_running(id) || waited >= 45000 { return .Ended }
+        if is_asked(signals, 100) { return .Asked }
         waited += 100
     }
     if s.trial.is_some() { let _ = end_trial(dir, s, true)? }
     while native.Process.is_running(id) {
-        if there("$dir/update.json") { return true }
-        std.tasks.sleep(std.time.seconds(1)) catch { _ => return false }
+        if there("$dir/update.json") { return .Update }
+        if is_asked(signals, 1000) { return .Asked }
     }
-    false
+    .Ended
 }
 
 /// Keeps the server running until this process ends.
-priv fn run_launcher(l: Launch) needs { native.Process, native.Variables, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { shared.Problem } {
+priv fn run_launcher(l: Launch) needs { native.Process, native.Variables, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { shared.Problem } {
     let dir = runtime_folder()?
     let guard = hold_lock("$dir/launcher.lock") catch { _ => fail shared.problem("Another launcher is running") }
     defer std.sys.Fs.close_quiet(move guard)
@@ -162,20 +172,23 @@ priv fn run_launcher(l: Launch) needs { native.Process, native.Variables, std.sy
     if s.trial.is_some() { s = end_trial(dir, s, false)? }
     save_state(dir, s)?
     if there("$dir/staged.json") { std.sys.Fs.rename("$dir/staged.json", "$dir/update.json") catch { _ => () } }
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail shared.problem("Cannot wait for signals") }
+    defer std.sys.Signals.close(move signals) catch { _ => () }
     loop {
         if there("$dir/update.json") { s = begin_trial(dir, s)? }
-        let is_update = run_child(dir, s, l) catch {
+        let end = run_child(dir, s, l, signals) catch {
             e => {
                 std.sys.Stdio.eprintln(e.message)
-                false
+                .Ended
             },
         }
+        if end == .Asked { return }
         s = launcher_state(dir, l.folders.data)?
         if s.trial.is_some() {
             s = end_trial(dir, s, false)?
-        } else if !is_update {
+        } else if end == .Ended {
             std.sys.Stdio.eprintln("Server exited. Restarting in 2 seconds.")
-            std.tasks.sleep(std.time.seconds(2)) catch { _ => return }
+            if is_asked(signals, 2000) { return }
         }
     }
 }

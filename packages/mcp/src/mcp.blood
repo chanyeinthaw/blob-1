@@ -101,11 +101,22 @@ pub fn run(path: str, workers: u64) needs { native.Ffi, native.Http, native.Rpc,
             let task: std.tasks.Task<(), std.tasks.NoError> = fork { work(path) }
             tasks.push_linear(move task)
         }
+        let tending: std.tasks.Task<(), std.tasks.NoError> = fork { tend() }
         for t in move tasks { std.tasks.Task.join_ok<()>(move t) }
+        std.tasks.Task.cancel(move tending)
     }
     for entry in Links.all() {
         let (id, _) = entry
         if Links.drop(id) is .Some(c) { hang_up(c) }
+    }
+    native.Rpc.tend()
+}
+
+/// Looks after local servers until cancelled.
+priv fn tend() needs { native.Rpc, std.tasks.Tasks } {
+    loop {
+        native.Rpc.tend()
+        std.tasks.sleep(std.time.millis(200)) catch { _ => return }
     }
 }
 

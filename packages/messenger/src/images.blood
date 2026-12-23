@@ -4,16 +4,18 @@ namespace messenger
 /// The longest side a model needs to see.
 priv const LONGEST: i64 = 1568
 priv const LARGE_FILE: u64 = 1048576
-priv const LARGE_IMAGE: i64 = 268435456
+/// What `native.Images` can open.
+priv const MOST_PIXELS: i64 = 67108864
 
 /// Saves an upload and returns its name. A large one also gets a smaller copy for models.
 pub fn save_image(data: Vec<u8>) -> str needs { native.Images, shared.Settings, std.sys.Fs } fails { shared.Problem } {
     let info = native.Images.probe(data) catch { _ => fail shared.problem("Use JPEG, PNG, WebP or GIF") }
+    if info.width * info.height > MOST_PIXELS { fail shared.problem("Images can have at most 67 megapixels") }
     let hash = std.enc.hex_str(shared.sha(data))
     let name = "${hash[0..16]}.${info.format}"
     let path = "${docs_folder("images")?}/$name"
     let is_large = info.width > LONGEST || info.height > LONGEST || data.len() > LARGE_FILE
-    if is_large && info.width * info.height <= LARGE_IMAGE {
+    if is_large {
         let small = native.Images.shrink(data, LONGEST.to_u32()) catch { _ => fail shared.problem("Could not resize image") }
         write_private("$path.jpg", small)?
     }

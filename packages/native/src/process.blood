@@ -1,4 +1,4 @@
-/// Child processes, run by Rust. Each has its own process group, which ends with it.
+/// Child processes. Each has its own process group, which ends with it.
 namespace native
 
 /// `Exit.code` when the process ran out of time.
@@ -11,7 +11,7 @@ pub struct Spawn {
     /// Changes to this process's environment. `None` removes a variable.
     pub env: Vec<EnvChange> = []
     pub timeout_ms: u64 = 0
-    /// Writes to this process's own output, and ends when this process is asked to.
+    /// Writes to this process's own output.
     pub inherit: bool = false
 }
 
@@ -33,23 +33,142 @@ pub shareable service Process {
     fn is_running(id: u64) -> bool
     /// Ends the process and everything it started, except what left its group.
     fn kill(id: u64)
-    /// Asks the process to end, and kills it when it has not after five seconds.
-    fn stop(id: u64)
+    /// Asks the process to end, and kills it when it has not after `grace` milliseconds.
+    fn stop(id: u64, grace: i64)
 }
 
-pub layer Process.Live: Process needs { Ffi, std.sys.Poll } {
-    fn start(spec: Spawn) -> u64 fails { Failure } { take_handle(Ffi.process_start(std.bytes.of_str(spec_json(spec, false))))? }
+priv struct Running {
+    priv id: u64
+    priv pid: i32
+    /// -1 once every copy of the pipe's other end is closed.
+    priv output: i32
+    /// When time is up, or 0.
+    priv deadline: u64
+    /// A task is reading `output`, so that task closes it.
+    priv is_reading: bool = false
+    priv is_dropped: bool = false
+}
+
+/// How long a program that a finished command started gets to leave the group, as `setsid` does.
+priv const DETACH: i64 = 100
+
+priv fn at_process(all: Vec<Running>, id: u64) -> Option<u64> {
+    for i in 0..all.len() { if all[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// What is left of `wait` before the deadline, and at most `most` nanoseconds.
+priv fn left(deadline: u64, most: u64) -> u64 needs { std.sys.Clock } {
+    if deadline == 0 { return most }
+    let now = std.sys.Clock.now()
+    if now >= deadline { 0 } else { std.num.min(deadline - now, most) }
+}
+
+/// Waits up to `ms` for a process to end, or without a limit when `ms` is negative.
+priv fn await_end(pid: i32, ms: i64) -> Option<Exit> needs { std.sys.ProcSys, std.tasks.Tasks } {
+    let pause: i64 = 1
+    let waited: i64 = 0
+    loop {
+        if ended(pid) is .Some(end) { return .Some(end) }
+        if ms >= 0 && waited >= ms { return .None }
+        std.tasks.sleep(std.time.millis(pause)) catch { _ => return .None }
+        waited += pause
+        pause = std.num.min(pause * 2, 25i64)
+    }
+}
+
+pub layer Process.Live: Process needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.ProcSys, std.tasks.Tasks } {
+    let running: std.sync.Mutex<Vec<Running>> = std.sync.Mutex.new(Vec.new<Running>())
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(1u64)
+
+    fn start(spec: Spawn) -> u64 fails { Failure } {
+        let child = spawn(spec, false)?
+        let id = count.fetch_add(1, .Relaxed)
+        let deadline = if spec.timeout_ms > 0 { std.sys.Clock.now() + spec.timeout_ms * MS } else { 0 }
+        running.with { all => all.push(Running { id, pid: child.pid, output: child.output, deadline }) }
+        id
+    }
     fn read(id: u64) -> Vec<u8> fails { Failure } {
-        let piece = wait_job(take_reply(Ffi.process_read(id))?)?
-        piece.view_of().to_vec()
+        let found = running.with { all =>
+            let .Some(i) = at_process(all, id) else { return Option<Running>.None }
+            all[i].is_reading = true
+            Option.Some(all[i].clone())
+        }
+        let .Some(p) = found else { fail process_failure("unknown process") }
+        let out: Vec<u8> = []
+        let is_open = p.output >= 0
+        while is_open {
+            let ns = left(p.deadline, 100 * MS)
+            if ns == 0 { break }
+            if wait_ready(p.output, -1, .Some(ns)) catch { _ => true } {
+                out = read_raw(p.output) catch { _ => [] }
+                is_open = !out.is_empty()
+                break
+            }
+            if std.tasks.scope_cancelled() { break }
+            // What a failed command left behind can hold the pipe open forever.
+            if ended(p.pid) is .Some(end) && end.code > 0 { let _ = signal_group(p.pid, std.sys.SIGKILL) }
+        }
+        let is_dropped = running.with { all =>
+            let .Some(i) = at_process(all, id) else { return true }
+            all[i].is_reading = false
+            if !is_open { all[i].output = -1 }
+            if !all[i].is_dropped { return false }
+            let _ = all.swap_remove(i) catch { _ => return true }
+            true
+        }
+        if p.output >= 0 && (is_dropped || !is_open) { close_raw(p.output) }
+        out
     }
     fn wait(id: u64) -> Exit fails { Failure } {
-        let r = std.bytes.Reader.new(wait_job(take_reply(Ffi.process_wait(id))?)?)
-        Exit { code: (r.i32_le() ?? -1).to_i64(), signal: (r.i32_le() ?? 0).to_i64() }
+        let found = running.with { all => if at_process(all, id) is .Some(i) { Option.Some(all[i].clone()) } else { Option<Running>.None } }
+        let .Some(p) = found else { fail process_failure("unknown process") }
+        let ms = if p.deadline == 0 { -1 } else { (left(p.deadline, std.i64.MAX.to_u64()) / MS).to_i64() }
+        let .Some(end) = await_end(p.pid, ms) else { return Exit { code: OUT_OF_TIME, signal: 0 } }
+        if end.code > 0 { let _ = signal_group(p.pid, std.sys.SIGKILL) }
+        end
     }
-    fn is_running(id: u64) -> bool { Ffi.process_running(id) == 1 }
-    fn kill(id: u64) { Ffi.process_kill(id) }
-    fn stop(id: u64) { let _ = wait_job(take_reply(Ffi.process_stop(id)) catch { _ => return }) catch { _ => return } }
+    fn is_running(id: u64) -> bool {
+        let pid = running.with { all => if at_process(all, id) is .Some(i) { all[i].pid } else { 0 } }
+        pid > 0 && ended(pid).is_none()
+    }
+    fn kill(id: u64) {
+        let pid = forget(running, id)
+        if pid == 0 { return }
+        if ended(pid) == .Some(Exit { code: 0, signal: 0 }) {
+            reap(pid)
+            // Nothing is left of most commands. A server that one started with `setsid … &` survives.
+            if !signal_group(pid, 0) { return }
+            std.tasks.sleep(std.time.millis(DETACH)) catch { _ => () }
+            let _ = signal_group(pid, std.sys.SIGKILL)
+            return
+        }
+        let _ = signal_group(pid, std.sys.SIGKILL)
+        reap(pid)
+    }
+    fn stop(id: u64, grace: i64) {
+        let pid = forget(running, id)
+        if pid == 0 { return }
+        let _ = signal_group(pid, std.sys.Signal.number(.Term))
+        let _ = await_end(pid, grace)
+        let _ = signal_group(pid, std.sys.SIGKILL)
+        reap(pid)
+    }
+}
+
+/// Forgets a process and answers its number, or 0. A task that still reads its output closes that.
+priv fn forget(running: std.sync.Mutex<Vec<Running>>, id: u64) -> i32 needs { std.os.Libc } {
+    running.with { all =>
+        let .Some(i) = at_process(all, id) else { return 0 }
+        if all[i].is_dropped { return 0 }
+        if all[i].is_reading {
+            all[i].is_dropped = true
+            return all[i].pid
+        }
+        let p = all.swap_remove(i) catch { _ => return 0 }
+        close_raw(p.output)
+        p.pid
+    }
 }
 
 /// This process's environment, which `std.sys.Env` cannot share between tasks.
@@ -57,43 +176,14 @@ pub shareable service Variables {
     fn get(name: str) -> Option<str>
     /// The path of this program.
     fn executable() -> str
-    /// Shows or hides what is typed at the terminal.
-    fn set_echo(on: bool)
 }
 
-pub layer Variables.Live: Variables needs { Ffi } {
+pub layer Variables.Live(program: str): Variables needs { std.sys.ProcSys } {
     fn get(name: str) -> Option<str> {
-        let answer = take_reply(Ffi.variable(std.bytes.of_str(name))) catch { _ => return .None }
-        let raw: [u8] = answer
-        if raw.len() == 0 || raw[0] == 0 { return .None }
-        .Some(std.text.from_utf8_lossy(raw[1..]))
+        for entry in std.sys.inherited_env() {
+            if entry.starts_with("$name=") { return .Some(entry[name.len() + 1..].clone()) }
+        }
+        .None
     }
-    fn set_echo(on: bool) { Ffi.terminal_echo(if on { 1 } else { 0 }) }
-    fn executable() -> str { std.text.from_utf8_lossy(take_reply(Ffi.executable()) catch { _ => return "blob-1" }) }
-}
-
-/// JSON-RPC over a child process's stdin and stdout.
-pub shareable service Rpc {
-    fn open(spec: Spawn) -> u64 fails { Failure }
-    /// Sends one JSON line and returns the answer to request `id`. A line with id 0 gets no answer.
-    /// A `timeout_ms` of 0 waits forever.
-    fn send(link: u64, id: i64, line: str, timeout_ms: u64) -> str fails { Failure }
-    fn close(link: u64)
-}
-
-pub layer Rpc.Live: Rpc needs { Ffi, std.sys.Poll } {
-    fn open(spec: Spawn) -> u64 fails { Failure } { take_handle(Ffi.rpc_open(std.bytes.of_str(spec_json(spec, true))))? }
-    fn send(link: u64, id: i64, line: str, timeout_ms: u64) -> str fails { Failure } {
-        std.text.from_utf8_lossy(wait_job(take_reply(Ffi.rpc_send(link, id, timeout_ms, std.bytes.of_str(line)))?)?)
-    }
-    fn close(link: u64) { Ffi.rpc_close(link) }
-}
-
-@derive(std.Json)
-priv struct SpawnJson { priv program: str, priv args: Vec<str>, priv cwd: str, @std.Json(raw: true) priv env: str, priv stdin: bool, priv timeout_ms: u64, priv inherit: bool }
-
-priv fn spec_json(s: Spawn, stdin: bool) -> str {
-    let env: Vec<str> = []
-    for e in s.env { env.push("[${std.json.encode(e.name)},${std.json.encode(e.value)}]") }
-    std.json.encode(SpawnJson { program: s.program.clone(), args: s.args.clone(), cwd: s.cwd.clone(), env: "[${std.text.join(env, ",")}]", stdin, timeout_ms: s.timeout_ms, inherit: s.inherit })
+    fn executable() -> str { program.clone() }
 }

@@ -8,6 +8,7 @@
 - `scripts/blood.sh check` checks all Blood code, and `scripts/blood.sh test --release packages/<name>` runs a package's tests. `scripts/setup.sh` installs the pinned compiler into `.toolchain`.
 - `scripts/native.sh` rebuilds the Rust library. Run it after changing `native`, a prompt, `schema.sql`, `tools.json`, `features.json` or the dashboard, because the library embeds them. Lint with `cargo clippy --release` in `native`.
 - `scripts/blood.sh pkg lock` updates `package.lock` after a `package.blood` changes.
+- `.github/workflows/release.yml` publishes the Linux build first and adds the Mac files when a Mac machine is free. It reuses the last Mac app unless `scripts/reusable-desktop.sh` finds a change.
 - `pnpm check` formats, lints and typechecks the TypeScript. `pnpm dev` runs the dashboard with hot reload.
 - Run the server with an isolated `--data-dir` and `--skills-dir` for development checks.
 - The tag `typescript-final` holds the last TypeScript server and the scripts that compared both versions.
@@ -17,7 +18,11 @@
 - Sources are in `packages/<name>/src/*.blood`, one namespace per package, with `package.blood` listing dependencies and capabilities.
 - Functions name the services they need. Wire concrete layers in `apps/server/src/main.blood`. Tests and tools provide their own.
 - Each forked task opens the database for itself with `native.Sqlite(path, false)`. Rust shares one connection per path.
+- Rust does SQLite, crypto, outgoing HTTPS and WebSockets, web push and embedded files. Everything else is Blood. `packages/native` holds both sides' services.
 - A call into Rust holds a thread, so anything that waits is a job in `native/src/job.rs`, which Blood waits for without a thread.
+- `Server.run` owns every connection in one task. Callers take requests with `Server.next` and answer by id. `Rpc.tend` must run a few times a second for local MCP servers.
+- `main` holds back `SIGINT` and `SIGTERM` for `serve`, `launcher` and `update`, which wait for them with `std.sys.Signals`.
+- `std.sys.Fs.stat` does not follow links. Use `resolve` first when a link is fine.
 - Integer overflow and out-of-range indexes end the program. Check sizes that come from outside.
 - Keep SQL and row types in `packages/storage`, model calls in `packages/llm`, and memory in `packages/memory`.
 - Built-in features (`discord`, `webhooks`, `share`) plug in through `harness.Features` and `messenger.Peers` in `apps/server/src/features.blood`. Their tools are described in `apps/server/features.json`.

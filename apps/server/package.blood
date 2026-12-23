@@ -5,23 +5,23 @@ Package {
     entry: "server.main"
     ffi: Ffi { symbols: ["blob_*"] }
     deps: [
-        Dep { name: "automation", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "backup", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "automation", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "backup", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "contracts" }
-        Dep { name: "discord", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "environment", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "harness", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "llm", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "mcp", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "memory", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "messenger", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "native", caps: [.Clock], allow_ffi: true }
-        Dep { name: "secrets", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "discord", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "environment", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "harness", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "llm", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "mcp", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "memory", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "messenger", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "native", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "secrets", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
-        Dep { name: "share", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "skills", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "share", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "skills", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
-        Dep { name: "storage", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "webhooks", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "storage", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "webhooks", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
     ]
 }

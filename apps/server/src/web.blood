@@ -130,7 +130,7 @@ priv fn route(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi,
     if at.path.starts_with("/reveal/") { return secret_page(q, at.path[8..], true)? }
     if at.path.starts_with("/e/") { return public_feature(q, at.path)? }
     if at.path.starts_with("/api/") || at.path == "/ws" { return private_route(q, at, session)? }
-    web_file(at.path)
+    web_file(at.path, header(q, "accept-encoding"))
 }
 
 priv fn body_of(q: native.WebRequest) -> std.json.Value fails { shared.Problem } {
@@ -152,7 +152,7 @@ priv fn sign_in(password: str) -> native.Answer needs { sql.Db, native.Crypto, s
 }
 
 /// A file of the web app. Addresses without an extension are its pages.
-priv fn web_file(path: str) -> native.Answer {
+priv fn web_file(path: str, accepts: str) -> native.Answer {
     let last = path.split("/")
     let leaf = last[last.len() - 1].clone()
     let name = if leaf.contains(".") { path[1..].clone() } else { "index.html" }
@@ -171,7 +171,7 @@ priv fn web_file(path: str) -> native.Answer {
         _ => "application/octet-stream",
     }
     let caching = if name.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" }
-    native.Answer { headers: [("content-type", kind), ("cache-control", caching), ("vary", "accept-encoding")], asset: .Some(name) }
+    native.Answer { headers: [("content-type", kind), ("cache-control", caching), ("vary", "accept-encoding")], asset: .Some(name), accepts: accepts.clone() }
 }
 
 priv fn private_route(q: native.WebRequest, at: Place, session: str) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.ChatState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {

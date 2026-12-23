@@ -2,12 +2,12 @@
 Package {
     name: "skills"
     src: "src"
-    caps: [.Clock, .Fs, .Random]
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
-        Dep { name: "native", caps: [.Clock], allow_ffi: true }
+        Dep { name: "native", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
-        Dep { name: "storage", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "storage", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "tar", source: .Blood }
     ]
 }

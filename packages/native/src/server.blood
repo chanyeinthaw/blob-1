@@ -1,4 +1,5 @@
-/// The HTTP server, and WebSockets in both directions. Rust speaks the protocols.
+/// The HTTP and WebSocket server. One task runs every connection and puts what arrives in a queue. Answers go
+/// back by id, so routing and every decision stay with the callers.
 namespace native
 
 pub struct WebRequest {
@@ -30,19 +31,20 @@ pub struct Answer {
     pub cleanup: Option<str> = .None
     /// A file of the web app to send instead of `body`.
     pub asset: Option<str> = .None
+    /// The request's `accept-encoding`, for `asset`.
+    pub accepts: str = ""
     /// Turns the request into a WebSocket with the request's id.
     pub upgrade: bool = false
 }
 
-@derive(std.Json)
-priv struct WebRequestHead { priv method: str, priv url: str, priv headers: Vec<Vec<str>> }
-
-@derive(std.Json)
-priv struct AnswerHead { priv status: i64, priv headers: Vec<Vec<str>>, priv file: Option<str>, priv cleanup: Option<str>, priv asset: Option<str>, priv upgrade: bool }
-
 pub shareable service Server {
     /// Listens on an address such as `127.0.0.1:7878`, and returns the port.
     fn start(address: str) -> i64 fails { Failure }
+    /// Runs the connections until the task is cancelled.
+    fn run()
+    /// Lets `next` answer `Stopped` once what already arrived is taken.
+    fn stop()
+    fn is_stopped() -> bool
     /// Waits for what arrives next. Any number of tasks may wait.
     fn next() -> Arrival
     /// Every request needs one answer.
@@ -51,73 +53,63 @@ pub shareable service Server {
     fn close(socket: u64, code: u32)
 }
 
-pub layer Server.Live: Server needs { Ffi, std.sys.Poll } {
+/// What a caller wants done, in order.
+priv enum Order {
+    Answer { id: u64, answer: Answer },
+    Send { id: u64, text: str },
+    Close { id: u64, code: u32 },
+}
+
+priv fn open_arrivals() -> std.sync.Channel<Arrival> { std.sync.Channel.unbounded<Arrival>() }
+priv fn close_arrivals(move c: std.sync.Channel<Arrival>) { std.sync.Channel.release<Arrival>(move c) }
+
+pub layer Server.Live: Server needs { Ffi, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.tasks.Tasks } {
+    let arrivals: std.sync.Channel<Arrival> = open_arrivals()
+    defer close_arrivals(move arrivals)
+    let orders: std.sync.Mutex<Orders> = std.sync.Mutex.new(Orders {})
+    let listener: std.sync.Atomic<i32> = std.sync.Atomic.new(-1i32)
+
     fn start(address: str) -> i64 fails { Failure } {
-        let r = std.bytes.Reader.new(wait_job(take_reply(Ffi.server_start(std.bytes.of_str(address)))?)?)
-        (r.u64_le() ?? 0).to_i64()
-    }
-    fn next() -> Arrival { read_arrival() catch { _ => .Stopped } }
-    fn answer(id: u64, a: Answer) {
-        let headers: Vec<Vec<str>> = []
-        for h in a.headers {
-            let (name, value) = h
-            headers.push([name.clone(), value.clone()])
+        try {
+            let at = std.sys.SocketAddr.parse(std.text.replace(address, "localhost:", "127.0.0.1:"))?
+            let fd = std.sys.Net.listen(at, std.sys.ListenOptions { backlog: 1024 })?
+            let port = std.sys.Net.local_port(fd) ?? 0
+            let raw = std.os.into_raw(move fd)
+            set_nonblocking(raw)
+            listener.store(raw, .Release)
+            port.to_i64()
+        } catch {
+            std.sys.IoError { .. } => fail Failure { code: 3, message: "Cannot listen on $address: the address is in use or not allowed" },
+            _ => fail Failure { code: 3, message: "Cannot listen on $address: use an IP address and a port" },
         }
-        let head = std.json.encode(AnswerHead { status: a.status, headers, file: a.file.clone(), cleanup: a.cleanup.clone(), asset: a.asset.clone(), upgrade: a.upgrade })
-        let _ = take_reply(Ffi.server_answer(id, std.bytes.of_str(head), a.body)) catch { _ => return }
     }
-    fn send(socket: u64, text: str) { Ffi.socket_send(socket, std.bytes.of_str(text)) }
-    fn close(socket: u64, code: u32) { Ffi.socket_close(socket, code) }
+    fn run() { run_server(listener.load(.Acquire), arrivals, orders) }
+    fn stop() { std.sync.Channel.close(arrivals) }
+    fn is_stopped() -> bool { std.sync.Channel.is_closed(arrivals) }
+    fn next() -> Arrival { arrivals.recv() catch { _ => .Stopped } }
+    fn answer(id: u64, answer: Answer) { give_order(orders, .Answer { id, answer: with_asset(answer) }) }
+    fn send(socket: u64, text: str) { give_order(orders, .Send { id: socket, text: text.clone() }) }
+    fn close(socket: u64, code: u32) { give_order(orders, .Close { id: socket, code }) }
 }
 
-priv fn read_arrival() -> Arrival needs { Ffi, std.sys.Poll } fails { Failure } {
-    let data = wait_job(take_reply(Ffi.server_next())?)?
-    let raw: [u8] = data
-    let r = std.bytes.Reader.new(data)
-    let kind = r.u8() ?? 0
-    let id = r.u64_le() ?? 0
-    let size = (r.u32_le() ?? 0).to_u64()
-    let body = raw[13 + size..]
-    match kind {
-        1 => {
-            let head = std.json.decode<WebRequestHead>(std.text.from_utf8_lossy(raw[13..13 + size])) catch { _ => fail Failure { code: 1, message: "Bad request head" } }
-            let headers: Vec<(str, str)> = []
-            for h in head.headers { headers.push((h[0].clone(), h[1].clone())) }
-            .Request { request: WebRequest { id, method: head.method.clone(), url: head.url.clone(), headers, body: body.to_vec() } }
-        },
-        2 => .Message { id, text: std.text.from_utf8_lossy(body) },
-        3 => .Closed { id },
-        _ => .Stopped,
+/// Orders the server has not seen yet, and the pipe that wakes it for them.
+priv struct Orders { priv waiting: Vec<Order> = [], priv bell: i32 = -1 }
+
+priv fn give_order(orders: std.sync.Mutex<Orders>, order: Order) needs { std.os.Libc } {
+    orders.with { o =>
+        o.waiting.push(order.clone())
+        if o.bell >= 0 { let _ = std.os.Libc.write(o.bell, b"!") catch { _ => 0 } }
     }
 }
 
-/// What a connection to another server gives next.
-pub enum Heard {
-    Text { text: str },
-    /// `code` is 0 when the connection just ended.
-    Closed { code: i64 },
-}
-
-/// WebSocket connections to other servers.
-pub shareable service Links {
-    fn open(url: str) -> u64 fails { Failure }
-    fn read(link: u64) -> Heard fails { Failure }
-    fn send(link: u64, text: str) fails { Failure }
-    /// Closes with a code. A waiting `read` ends.
-    fn close(link: u64, code: u32)
-}
-
-pub layer Links.Live: Links needs { Ffi, std.sys.Poll } {
-    fn open(url: str) -> u64 fails { Failure } {
-        let r = std.bytes.Reader.new(wait_job(take_reply(Ffi.websocket_open(std.bytes.of_str(url)))?)?)
-        r.u64_le() ?? 0
-    }
-    fn read(link: u64) -> Heard fails { Failure } {
-        let data = wait_job(take_reply(Ffi.websocket_read(link))?)?
-        let raw: [u8] = data
-        if raw[0] == 1 { return .Text { text: std.text.from_utf8_lossy(raw[1..]) } }
-        .Closed { code: raw[1].to_i64() + raw[2].to_i64() * 256 }
-    }
-    fn send(link: u64, text: str) fails { Failure } { let _ = wait_job(take_reply(Ffi.websocket_send(link, std.bytes.of_str(text)))?)? }
-    fn close(link: u64, code: u32) { Ffi.websocket_close(link, code) }
+/// Puts a file of the web app into an answer, compressed when the browser takes that.
+priv fn with_asset(a: Answer) -> Answer needs { Ffi } {
+    let out = a.clone()
+    let .Some(name) = a.asset else { return out }
+    let raw = take_reply(Ffi.web_file(std.bytes.of_str(name), std.bytes.of_str(a.accepts))) catch { _ => return Answer { status: 404 } }
+    let data: [u8] = raw
+    let size = data[0].to_u64()
+    if size > 0 { out.headers.push(("content-encoding", std.text.from_utf8_lossy(data[1..1 + size]))) }
+    out.body = data[1 + size..].to_vec()
+    out
 }

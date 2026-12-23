@@ -1,9 +1,15 @@
-/// Bindings to `native/`, the Rust static library with SQLite and the vault's crypto.
+/// What the server needs from the machine: processes, web serving, images and archives, and bindings to
+/// `native/`, the Rust library with SQLite, crypto and TLS.
 Package {
     name: "native"
     src: "src"
-    caps: [.Clock]
-    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }]
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "tar", source: .Blood }
+    ]
     ffi: Ffi {
         symbols: ["blob_*"]
         linux: Link { libs: ["blob_native", "m", "gcc_s"], lib_dirs: ["lib"] }

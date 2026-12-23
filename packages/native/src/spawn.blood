@@ -1,0 +1,169 @@
+/// Starting child processes, and waiting for descriptors.
+namespace native
+
+/// The other failure codes are in `native/src/lib.rs`.
+priv const PROCESS_FAILED: u8 = 5
+
+priv const MS: u64 = 1000000
+/// Linux only, where it is 1.
+priv const SIG_UNBLOCK: i32 = 1
+
+priv fn process_failure(message: str) -> Failure { Failure { code: PROCESS_FAILED, message: message.clone() } }
+
+priv fn errno_failure(e: std.os.Errno) -> Failure { process_failure(e.message()) }
+
+/// Waits until `reading` has input or `writing` has room, or for `ns`. A descriptor of -1 is left out.
+/// Ends early when the task is cancelled.
+priv fn wait_ready(reading: i32, writing: i32, ns: Option<u64>) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    if reading >= 0 { std.sys.Poll.register(mut poller, reading, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))? }
+    if writing >= 0 { std.sys.Poll.register(mut poller, writing, std.sys.Token { raw: 2 }, std.sys.Interest.of(.Writable))? }
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poller, mut events, ns)? > 0
+}
+
+priv fn close_raw(fd: i32) needs { std.os.Libc } { if fd >= 0 { std.sys.close_raw(fd) } }
+
+/// Makes reads and writes answer at once.
+priv fn set_nonblocking(fd: i32) needs { std.os.Libc } {
+    let _ = try {
+        let flags = std.os.Libc.fcntl(fd, std.os.F_GETFL, 0)?
+        std.os.Libc.fcntl(fd, std.os.F_SETFL, flags | std.os.O_NONBLOCK)?
+    } catch { _ => 0 }
+}
+
+/// A pipe that programs started later do not inherit.
+priv fn open_pipe() -> std.sys.PipePair needs { std.os.Libc, std.sys.ProcSys } fails { std.os.Errno } {
+    let pair = std.sys.PipePair { read: -1, write: -1 }
+    if std.os.linux() {
+        let _ = std.sys.ProcSys.pipe2(mut pair, std.os.O_CLOEXEC)?
+    } else {
+        let _ = std.sys.ProcSys.pipe(mut pair)?
+        std.sys.close_on_exec(pair.read)?
+        std.sys.close_on_exec(pair.write)?
+    }
+    pair
+}
+
+/// This process's environment with the changes of `s`.
+priv fn environment_of(s: Spawn) -> Vec<str> needs { std.sys.ProcSys } {
+    let out: Vec<str> = []
+    for entry in std.sys.inherited_env() {
+        let is_changed = false
+        for e in s.env { if entry.starts_with("${e.name}=") { is_changed = true } }
+        if !is_changed { out.push(entry.clone()) }
+    }
+    for e in s.env { if e.value is .Some(value) { out.push("${e.name}=$value") } }
+    out
+}
+
+/// Where a program is. `posix_spawnp` would search this process's `PATH`, not the one the program gets.
+priv fn locate(program: str, env: Vec<str>) -> str needs { std.sys.Fs } fails { Failure } {
+    if program.contains("/") { return program.clone() }
+    for entry in env {
+        if !entry.starts_with("PATH=") { continue }
+        let folders = entry[5..].clone()
+        for folder in folders.split(":") {
+            let path = "${if folder.is_empty() { "." } else { folder }}/$program"
+            // `stat` answers for a link itself, and many programs are links.
+            let real = std.sys.Fs.resolve(path) catch { _ => continue }
+            let stat = std.sys.Fs.stat(real) catch { _ => continue }
+            if stat.kind == .File && (stat.mode & 0o111) != 0 { return path }
+        }
+    }
+    fail process_failure("No such file or directory (os error 2)")
+}
+
+priv struct Child { priv pid: i32, priv input: i32, priv output: i32 }
+
+/// Starts a program at the head of its own process group. With `input`, it gets a pipe to read from and its log
+/// is dropped. Otherwise both its outputs go into one pipe, which keeps the order they were written in.
+priv fn spawn(s: Spawn, input: bool) -> Child needs { std.os.Libc, std.sys.Fs, std.sys.ProcSys } fails { Failure } {
+    let env = environment_of(s)
+    let program = locate(s.program, env)?
+    let argv: Vec<str> = [s.program.clone()]
+    for a in s.args { argv.push(a.clone()) }
+    let none = std.sys.PipePair { read: -1, write: -1 }
+    let to = if input { open_pipe() catch { e => fail errno_failure(e) } } else { none }
+    let from = if s.inherit { none } else {
+        open_pipe() catch { e => { close_raw(to.read); close_raw(to.write); fail errno_failure(e) } }
+    }
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let _ = std.sys.ProcSys.actions_init(mut actions)
+    let _ = std.sys.ProcSys.attrs_init(mut attrs)
+    let _ = if input { std.sys.ProcSys.actions_dup(mut actions, to.read, 0) } else { std.sys.ProcSys.actions_open(mut actions, 0, "/dev/null", std.os.O_RDONLY, 0) }
+    if !s.inherit { let _ = std.sys.ProcSys.actions_dup(mut actions, from.write, 1) }
+    if input { let _ = std.sys.ProcSys.actions_open(mut actions, 2, "/dev/null", std.os.O_WRONLY, 0) }
+    else if !s.inherit { let _ = std.sys.ProcSys.actions_dup(mut actions, from.write, 2) }
+    // This process may hold back signals, which its children must not.
+    let masked = std.sys.SigSet { words: [0; 16] }
+    let restored = std.sys.SigSet { words: [0; 16] }
+    for n in [1u64, 2, 3, 10, 12, 13, 15] { restored.words[0] = restored.words[0] | (1u64 << (n - 1)) }
+    let _ = std.sys.ProcSys.attrs_sigmask(mut attrs, mut masked)
+    let _ = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut restored)
+    let _ = std.sys.ProcSys.attrs_pgroup(mut attrs, 0)
+    let _ = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETPGROUP | std.sys.SPAWN_SETSIGDEF | std.sys.SPAWN_SETSIGMASK)
+    let pid = std.sys.SpawnPid { value: 0 }
+    let code = try {
+        let _ = std.sys.ProcSys.actions_dir(mut actions, s.cwd)?
+        std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(actions), .Some(attrs), argv, env)?
+    } catch { e => e.code }
+    let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
+    let _ = std.sys.ProcSys.actions_destroy(mut actions)
+    close_raw(to.read)
+    close_raw(from.write)
+    if code != 0 {
+        close_raw(to.write)
+        close_raw(from.read)
+        fail errno_failure(std.os.Errno { code })
+    }
+    Child { pid: pid.value, input: to.write, output: from.read }
+}
+
+/// Signals a process and everything it started, except what left its group.
+priv fn signal_group(pid: i32, signal: i32) -> bool needs { std.sys.ProcSys } { std.sys.ProcSys.kill(-pid, signal) == 0 }
+
+/// How a process ended, or nothing while it runs. Its number stays taken until `reap`.
+priv fn ended(pid: i32) -> Option<Exit> needs { std.sys.ProcSys } {
+    match std.sys.peek_child_exit(pid) catch { _ => return .Some(Exit { code: -1, signal: 0 }) } {
+        .Some(.Code { code }) => .Some(Exit { code: code.to_i64(), signal: 0 }),
+        .Some(.Signal { number }) => .Some(Exit { code: -1, signal: number.to_i64() }),
+        .Some(_) => .Some(Exit { code: -1, signal: 0 }),
+        .None => .None,
+    }
+}
+
+/// Frees the number of a process that ended or was killed.
+priv fn reap(pid: i32) needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    let _ = std.sys.ProcSys.wait(pid, mut status, 0) catch { _ => 0 }
+}
+
+/// Reads what a ready descriptor holds. Empty at the end.
+priv fn read_raw(fd: i32) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno } {
+    let raw: Vec<u8> = Vec.zeroed_u8(65536)
+    let n = std.os.Libc.read(fd, mut raw)?
+    raw.slice(0, n.to_u64())
+}
+
+/// Keeps `SIGINT` and `SIGTERM` for `std.sys.Signals`, and makes writes to closed connections fail instead of
+/// ending this process. Call it before any other thread starts.
+pub fn hold_signals() needs { std.sys.ProcSys } {
+    let _ = std.sys.ProcSys.signal(std.sys.SIGPIPE, std.sys.SIG_IGN)
+    if std.os.linux() { mask_signals(std.sys.SIG_BLOCK) }
+}
+
+/// Lets the next `SIGINT` or `SIGTERM` end this process at once.
+pub fn release_signals() needs { std.sys.ProcSys } { if std.os.linux() { mask_signals(SIG_UNBLOCK) } }
+
+priv fn mask_signals(how: i32) needs { std.sys.ProcSys } {
+    let set = std.sys.SigSet { words: [0; 16] }
+    let old = std.sys.SigSet { words: [0; 16] }
+    for s in [std.sys.Signal.Int, std.sys.Signal.Term] { set.words[0] = set.words[0] | (1u64 << (s.number() - 1).to_u64()) }
+    let _ = std.sys.ProcSys.sigmask(how, mut set, mut old)
+}
+
+/// Ends this process without waiting for anything.
+pub fn leave() needs { std.sys.ProcSys } { std.sys.ProcSys._exit(0) }

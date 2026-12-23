@@ -1,0 +1,33 @@
+/// WebSocket connections to other servers, done by Rust for its TLS.
+namespace native
+
+/// What a connection to another server gives next.
+pub enum Heard {
+    Text { text: str },
+    /// `code` is 0 when the connection just ended.
+    Closed { code: i64 },
+}
+
+/// WebSocket connections to other servers.
+pub shareable service Links {
+    fn open(url: str) -> u64 fails { Failure }
+    fn read(link: u64) -> Heard fails { Failure }
+    fn send(link: u64, text: str) fails { Failure }
+    /// Closes with a code. A waiting `read` ends.
+    fn close(link: u64, code: u32)
+}
+
+pub layer Links.Live: Links needs { Ffi, std.sys.Poll } {
+    fn open(url: str) -> u64 fails { Failure } {
+        let r = std.bytes.Reader.new(wait_job(take_reply(Ffi.websocket_open(std.bytes.of_str(url)))?)?)
+        r.u64_le() ?? 0
+    }
+    fn read(link: u64) -> Heard fails { Failure } {
+        let data = wait_job(take_reply(Ffi.websocket_read(link))?)?
+        let raw: [u8] = data
+        if raw[0] == 1 { return .Text { text: std.text.from_utf8_lossy(raw[1..]) } }
+        .Closed { code: raw[1].to_i64() + raw[2].to_i64() * 256 }
+    }
+    fn send(link: u64, text: str) fails { Failure } { let _ = wait_job(take_reply(Ffi.websocket_send(link, std.bytes.of_str(text)))?)? }
+    fn close(link: u64, code: u32) { Ffi.websocket_close(link, code) }
+}

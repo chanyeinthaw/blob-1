@@ -1,0 +1,241 @@
+/// JSON-RPC with a child process, one message per line. This is how MCP servers run locally.
+namespace native
+
+pub shareable service Rpc {
+    fn open(spec: Spawn) -> u64 fails { Failure }
+    /// Sends one JSON line and returns the answer to request `id`. A line with id 0 gets no answer.
+    /// A `timeout_ms` of 0 waits forever.
+    fn send(link: u64, id: i64, line: str, timeout_ms: u64) -> str fails { Failure }
+    /// Closes the connection. `tend` ends the server.
+    fn close(link: u64)
+    /// Reads what servers say unasked, and ends closed ones. Call it a few times a second.
+    fn tend()
+}
+
+/// How long a server gets to exit, first after its input closes and then after `SIGTERM`.
+priv const GRACE: u64 = 5000
+
+priv struct Answered { priv id: i64, priv line: str }
+
+priv struct Link {
+    priv id: u64
+    priv pid: i32
+    priv input: i32
+    priv output: i32
+    priv outbox: Vec<u8> = []
+    /// The start of a line whose end has not arrived.
+    priv partial: Vec<u8> = []
+    /// Requests whose callers wait.
+    priv asked: Vec<i64> = []
+    priv answers: Vec<Answered> = []
+    /// Why no more answers will come.
+    priv closed: str = ""
+    /// A task reads and writes for everyone who waits.
+    priv is_busy: bool = false
+    /// When `close` was called, or 0.
+    priv closing: u64 = 0
+    priv is_warned: bool = false
+}
+
+priv fn at_link(all: Vec<Link>, id: u64) -> Option<u64> {
+    for i in 0..all.len() { if all[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// This client offers servers nothing, so it only answers pings.
+priv fn answer_server(method: str, id: std.json.Value) -> str {
+    if method == "ping" { return "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":{}}" }
+    let message = std.json.encode("Unsupported MCP method: $method")
+    "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"error\":{\"code\":-32601,\"message\":$message}}"
+}
+
+/// Hands an answer to its caller, or answers a request from the server.
+priv fn receive(mut l: Link, line: str) {
+    if line.trim().is_empty() || !l.closed.is_empty() { return }
+    let message = std.json.Value.parse(line) catch { _ => { l.closed = "Invalid MCP JSON"; return } }
+    let id = message.get_view("id")
+    let method = match message.get_view("method") { .Some(m) => m.as_str(), .None => Option<str>.None }
+    let has_id = match id { .Some(v) => !v.is_null(), .None => false }
+    if method is .Some(name) {
+        if has_id && id is .Some(v) { l.outbox.push_bytes(std.bytes.of_str("${answer_server(name, v)}\n")) }
+        return
+    }
+    if !has_id { l.closed = "Server returned an uncorrelated JSON-RPC error"; return }
+    let number = match id { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+    if l.asked.contains(number) {
+        l.asked.retain { n => n != number }
+        l.answers.push(Answered { id: number, line: line.clone() })
+    }
+}
+
+/// Takes in what a server wrote.
+priv fn absorb(mut l: Link, data: Vec<u8>) {
+    let from: u64 = 0
+    for i in 0..data.len() {
+        if data[i] != '\n' { continue }
+        l.partial.push_bytes(data.view_of()[from..i])
+        receive(mut l, std.text.from_utf8_lossy(l.partial))
+        l.partial = []
+        from = i + 1
+    }
+    l.partial.push_bytes(data.view_of()[from..])
+}
+
+/// Writes what waits and reads what arrived, waiting up to `ns` for either.
+priv fn pass_lines(links: std.sync.Mutex<Vec<Link>>, id: u64, ns: u64) needs { std.os.Libc, std.sys.Poll } {
+    let claimed = links.with { all =>
+        let .Some(i) = at_link(all, id) else { return Option<Link>.None }
+        if all[i].is_busy { return Option<Link>.None }
+        all[i].is_busy = true
+        let l = all[i].clone()
+        all[i].outbox = []
+        Option.Some(l)
+    }
+    let .Some(l) = claimed else { return }
+    let data: Vec<u8> = []
+    let sent: u64 = 0
+    let is_blocked = false
+    let is_over = false
+    if wait_ready(l.output, if l.outbox.is_empty() { -1 } else { l.input }, .Some(ns)) catch { _ => false } {
+        // A server that is gone is noticed by the read.
+        if !l.outbox.is_empty() { sent = (std.os.Libc.write(l.input, l.outbox) catch { _ => 0 }).to_u64() }
+        data = read_raw(l.output) catch { _ => { is_blocked = true; [] } }
+        is_over = data.is_empty() && !is_blocked
+    }
+    links.with { all =>
+        let .Some(i) = at_link(all, id) else { return }
+        let rest = l.outbox.slice(sent, l.outbox.len())
+        rest.push_bytes(all[i].outbox)
+        all[i].outbox = rest
+        absorb(mut all[i], data)
+        if is_over && all[i].closed.is_empty() { all[i].closed = "MCP server closed stdout" }
+        all[i].is_busy = false
+    }
+}
+
+priv fn forget_request(mut l: Link, id: i64) {
+    l.asked.retain { n => n != id }
+    l.answers.retain { a => a.id != id }
+}
+
+priv fn take_answer(mut l: Link, id: i64) -> Option<str> {
+    let found: Option<str> = .None
+    for a in l.answers { if a.id == id { found = .Some(a.line.clone()) } }
+    if found.is_some() { forget_request(mut l, id) }
+    found
+}
+
+/// What became of a request.
+priv enum Progress { Waiting, Done { line: str }, Lost { why: str } }
+
+priv fn progress(links: std.sync.Mutex<Vec<Link>>, link: u64, id: i64) -> Progress {
+    links.with { all =>
+        let .Some(i) = at_link(all, link) else { return .Lost { why: "MCP transport closed" } }
+        if take_answer(mut all[i], id) is .Some(line) { return .Done { line } }
+        if !all[i].closed.is_empty() { return .Lost { why: all[i].closed.clone() } }
+        .Waiting
+    }
+}
+
+priv fn enqueue(links: std.sync.Mutex<Vec<Link>>, link: u64, id: i64, line: str) {
+    links.with { all =>
+        if at_link(all, link) is .Some(i) {
+            all[i].outbox.push_bytes(std.bytes.of_str("$line\n"))
+            if id != 0 { all[i].asked.push(id) }
+        }
+    }
+}
+
+/// Tells the server that nobody waits for request `id` anymore.
+priv fn abandon(links: std.sync.Mutex<Vec<Link>>, link: u64, id: i64) {
+    links.with { all =>
+        if at_link(all, link) is .Some(i) {
+            forget_request(mut all[i], id)
+            all[i].outbox.push_bytes(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":$id}}\n"))
+        }
+    }
+}
+
+pub layer Rpc.Live: Rpc needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.ProcSys, std.tasks.Tasks } {
+    let links: std.sync.Mutex<Vec<Link>> = std.sync.Mutex.new(Vec.new<Link>())
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(1u64)
+
+    fn open(spec: Spawn) -> u64 fails { Failure } {
+        let child = spawn(spec, true)?
+        set_nonblocking(child.input)
+        set_nonblocking(child.output)
+        let id = count.fetch_add(1, .Relaxed)
+        links.with { all => all.push(Link { id, pid: child.pid, input: child.input, output: child.output }) }
+        id
+    }
+    fn send(link: u64, id: i64, line: str, timeout_ms: u64) -> str fails { Failure } {
+        if progress(links, link, id) is .Lost { why } { fail process_failure(why) }
+        enqueue(links, link, id, line)
+        let deadline = if timeout_ms > 0 { std.sys.Clock.now() + timeout_ms * MS } else { 0 }
+        pass_lines(links, link, 0)
+        if id == 0 { return "" }
+        loop {
+            match progress(links, link, id) {
+                .Done { line } => {
+                    // The server may have asked something along the way.
+                    pass_lines(links, link, 0)
+                    return line
+                },
+                .Lost { why } => fail process_failure(why),
+                .Waiting => (),
+            }
+            if left(deadline, MS) == 0 || std.tasks.scope_cancelled() {
+                abandon(links, link, id)
+                pass_lines(links, link, 0)
+                fail Failure { code: TIMED_OUT, message: "timed out" }
+            }
+            // Someone else may be reading, so this pauses even when the exchange answers at once.
+            pass_lines(links, link, left(deadline, 20 * MS))
+            if is_shared(links, link) { std.tasks.sleep(std.time.millis(2)) catch { _ => () } }
+        }
+    }
+    fn close(link: u64) {
+        let now = std.sys.Clock.now()
+        links.with { all => if at_link(all, link) is .Some(i) {
+            all[i].closed = "MCP transport closed"
+            all[i].closing = now
+        } }
+    }
+    fn tend() {
+        let open: Vec<u64> = []
+        let now = std.sys.Clock.now()
+        links.with { all =>
+            for i in 0..all.len() {
+                if all[i].closing > 0 { end_link(mut all[i], (now - all[i].closing) / MS) } else if all[i].closed.is_empty() { open.push(all[i].id) }
+            }
+            all.retain { l => l.pid != 0 }
+        }
+        for id in open { pass_lines(links, id, 0) }
+    }
+}
+
+/// Another task reads for this connection.
+priv fn is_shared(links: std.sync.Mutex<Vec<Link>>, id: u64) -> bool {
+    links.with { all => if at_link(all, id) is .Some(i) { all[i].is_busy } else { false } }
+}
+
+/// Moves a closed server towards its end, `waited` milliseconds after it was closed. `pid` is 0 afterwards.
+priv fn end_link(mut l: Link, waited: u64) needs { std.os.Libc, std.sys.ProcSys } {
+    if l.is_busy { return }
+    close_raw(l.input)
+    l.input = -1
+    // A server that still writes could not end while its pipe is full.
+    let _ = read_raw(l.output) catch { _ => [] }
+    if ended(l.pid).is_some() {
+        let _ = signal_group(l.pid, std.sys.SIGKILL)
+        reap(l.pid)
+        close_raw(l.output)
+        l.pid = 0
+        return
+    }
+    if waited > GRACE && !l.is_warned {
+        l.is_warned = true
+        let _ = signal_group(l.pid, std.sys.Signal.number(.Term))
+    }
+    if waited > 2 * GRACE { let _ = signal_group(l.pid, std.sys.SIGKILL) }
+}

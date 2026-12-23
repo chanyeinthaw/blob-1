@@ -6,38 +6,17 @@ pub shareable extern service Ffi {
     priv fn buf_len(handle: u64) -> u64 = "blob_buf_len";
     priv fn buf_take(handle: u64, mut out: [u8]) -> u64 = "blob_buf_take";
     priv fn argon2id(pass: [u8], salt: [u8]) -> u64 = "blob_argon2id";
-    priv fn xchacha_seal(key: [u8], nonce: [u8], data: [u8]) -> u64 = "blob_xchacha_seal";
-    priv fn xchacha_open(key: [u8], nonce: [u8], data: [u8]) -> u64 = "blob_xchacha_open";
+    priv fn xchacha_seal(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> u64 = "blob_xchacha_seal";
+    priv fn xchacha_open(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> u64 = "blob_xchacha_open";
     priv fn asset(name: [u8]) -> u64 = "blob_asset";
+    priv fn web_file(name: [u8], accepts: [u8]) -> u64 = "blob_web_file";
     priv fn http_start(head: [u8], body: [u8]) -> u64 = "blob_http_start";
     priv fn http_open(head: [u8], body: [u8]) -> u64 = "blob_http_open";
     priv fn http_chunk(id: u64) -> u64 = "blob_http_chunk";
     priv fn http_close(id: u64) = "blob_http_close";
-    priv fn process_start(spec: [u8]) -> u64 = "blob_process_start";
-    priv fn process_read(id: u64) -> u64 = "blob_process_read";
-    priv fn process_wait(id: u64) -> u64 = "blob_process_wait";
-    priv fn process_running(id: u64) -> u64 = "blob_process_running";
-    priv fn process_stop(id: u64) -> u64 = "blob_process_stop";
-    priv fn process_kill(id: u64) = "blob_process_kill";
-    priv fn rpc_open(spec: [u8]) -> u64 = "blob_rpc_open";
-    priv fn rpc_send(id: u64, request: i64, timeout_ms: u64, line: [u8]) -> u64 = "blob_rpc_send";
-    priv fn rpc_close(id: u64) = "blob_rpc_close";
-    priv fn image_probe(data: [u8]) -> u64 = "blob_image_probe";
-    priv fn image_shrink(data: [u8], longest: u32) -> u64 = "blob_image_shrink";
     priv fn push_keys() -> u64 = "blob_push_keys";
     priv fn push_sign(key: [u8], text: [u8]) -> u64 = "blob_push_sign";
     priv fn push_encrypt(browser: [u8], auth: [u8], text: [u8]) -> u64 = "blob_push_encrypt";
-    priv fn backup_pack(spec: [u8], pass: [u8], salt: [u8]) -> u64 = "blob_backup_pack";
-    priv fn backup_unpack(file: [u8], folder: [u8], pass: [u8]) -> u64 = "blob_backup_unpack";
-    priv fn file_digest(path: [u8]) -> u64 = "blob_file_digest";
-    priv fn variable(name: [u8]) -> u64 = "blob_variable";
-    priv fn terminal_echo(on: u32) = "blob_terminal_echo";
-    priv fn executable() -> u64 = "blob_executable";
-    priv fn server_start(address: [u8]) -> u64 = "blob_server_start";
-    priv fn server_next() -> u64 = "blob_server_next";
-    priv fn server_answer(id: u64, head: [u8], body: [u8]) -> u64 = "blob_server_answer";
-    priv fn socket_send(id: u64, text: [u8]) = "blob_socket_send";
-    priv fn socket_close(id: u64, code: u32) = "blob_socket_close";
     priv fn websocket_open(url: [u8]) -> u64 = "blob_websocket_open";
     priv fn websocket_read(id: u64) -> u64 = "blob_websocket_read";
     priv fn websocket_send(id: u64, text: [u8]) -> u64 = "blob_websocket_send";
@@ -80,16 +59,8 @@ priv fn wait_job(started: std.bytes.Bytes) -> std.bytes.Bytes needs { Ffi, std.s
     let r = std.bytes.Reader.new(started)
     let id = r.u64_le() ?? 0
     let fd = (r.u32_le() ?? 0).to_i32()
-    wait_readable(fd) catch { _ => () }
+    let _ = wait_ready(fd, -1, .None) catch { _ => false }
     take_reply(Ffi.job_take(id))?
-}
-
-priv fn wait_readable(fd: i32) needs { std.sys.Poll } fails { std.sys.IoError } {
-    let poller = std.sys.Poll.open()?
-    defer std.sys.Poll.close(mut poller)?
-    std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
-    let events: Vec<std.sys.PollEvent> = []
-    while std.sys.Poll.wait(mut poller, mut events, .None)? == 0 && poller.was_interrupted() {}
 }
 
 /// Reads the handle a native call answered with.

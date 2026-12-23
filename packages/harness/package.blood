@@ -2,20 +2,20 @@
 Package {
     name: "harness"
     src: "src"
-    caps: [.Clock, .Fs, .Random]
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     ffi: Ffi { symbols: ["blob_*"] }
     deps: [
-        Dep { name: "automation", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "environment", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "llm", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "mcp", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "memory", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "messenger", caps: [.Clock, .Fs, .Random], allow_ffi: true }
-        Dep { name: "native", caps: [.Clock], allow_ffi: true }
-        Dep { name: "secrets", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "automation", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "environment", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "llm", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "mcp", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "memory", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "messenger", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "native", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "secrets", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
-        Dep { name: "skills", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "skills", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
-        Dep { name: "storage", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "storage", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
     ]
 }

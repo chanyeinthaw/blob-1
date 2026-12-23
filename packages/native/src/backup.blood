@@ -1,14 +1,14 @@
-/// Backup archives and file digests, done by Rust. The format is described in `native/src/backup.rs`.
+/// Backup archives: a tar in gzip in encrypted frames.
+///
+/// `BLOB1BAK\x02`, a 16-byte salt, then frames of `[length: u32 BE][ciphertext + 16-byte tag]`. Each frame's
+/// nonce is its index, the header is authenticated with every frame, and an empty frame marks the end.
 namespace native
 
-@derive(std.Json)
 pub struct ArchiveFile { pub name: str, pub path: str }
 
 /// A folder to add whole, except for the names in `skip` directly inside it.
-@derive(std.Json)
 pub struct ArchiveFolder { pub name: str, pub skip: Vec<str> }
 
-@derive(std.Json)
 pub struct ArchiveSpec {
     /// The file to write. It must not exist.
     pub out: str
@@ -27,14 +27,275 @@ pub shareable service Archives {
     fn digest(path: str) -> str fails { Failure }
 }
 
-pub layer Archives.Live: Archives needs { Ffi, std.sys.Poll } {
-    fn pack(spec: ArchiveSpec, pass: str, salt: [u8]) fails { Failure } {
-        let _ = wait_job(take_reply(Ffi.backup_pack(std.bytes.of_str(std.json.encode(spec)), std.bytes.of_str(pass), salt))?)?
-    }
-    fn unpack(file: str, folder: str, pass: str) fails { Failure } {
-        let _ = wait_job(take_reply(Ffi.backup_unpack(std.bytes.of_str(file), std.bytes.of_str(folder), std.bytes.of_str(pass)))?)?
-    }
+pub layer Archives.Live: Archives needs { Ffi, std.sys.Fs } {
+    fn pack(spec: ArchiveSpec, pass: str, salt: [u8]) fails { Failure } { pack_archive(spec, pass, salt)? }
+    fn unpack(file: str, folder: str, pass: str) fails { Failure } { unpack_archive(file, folder, pass)? }
     fn digest(path: str) -> str fails { Failure } {
-        std.text.from_utf8_lossy(wait_job(take_reply(Ffi.file_digest(std.bytes.of_str(path)))?)?)
+        try {
+            let fd = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let hash = std.crypto.Sha256.new()
+            let piece = std.bytes.Bytes.new()
+            while std.sys.Fs.read_some_max(fd, mut piece, PIECE)? > 0 {
+                hash.update(piece)
+                piece.clear()
+            }
+            std.enc.hex_str(hash.finish())
+        } catch { e => fail file_failure(e) }
     }
+}
+
+priv const MAGIC: [u8; 9] = b"BLOB1BAK\x02"
+priv const LEGACY: [u8; 9] = b"BLOB1BAK\x01"
+priv const HEADER: u64 = 25
+priv const FRAME: u64 = 65536
+priv const MAX_FRAME: u64 = 1048576
+priv const TAG: u64 = 16
+/// How much is read from a file at once.
+priv const PIECE: u64 = 262144
+/// Each piece of this size becomes a gzip member of its own, so memory stays small.
+priv const MEMBER: u64 = 4194304
+
+priv fn bad_archive(message: str) -> Failure { Failure { code: 1, message: message.clone() } }
+
+priv fn file_failure(e: std.sys.IoError) -> Failure { bad_archive("$e") }
+
+priv fn wrong_key() -> Failure { bad_archive("Incorrect encryption key or corrupt backup") }
+
+priv fn frame_nonce(index: u64) -> Vec<u8> {
+    let out = Vec.zeroed_u8(24)
+    for i in 0u64..8 { out[23 - i] = ((index >> (i * 8)) & 255).to_u8() }
+    out
+}
+
+/// What waits on its way into an archive.
+priv struct Packing {
+    priv key: Vec<u8>
+    priv header: Vec<u8>
+    priv index: u64 = 0
+    priv plain: Vec<u8> = []
+    priv packed: Vec<u8> = []
+}
+
+/// Encrypts one frame of what is compressed. An empty one ends the archive.
+priv fn seal_frame(mut p: Packing, fd: std.os.Fd, size: u64, from: u64) needs { Ffi, std.sys.Fs } fails { Failure } {
+    let sealed = take_reply(Ffi.xchacha_seal(p.key, frame_nonce(p.index), p.packed.view_of()[from..from + size], p.header))?
+    p.index += 1
+    let length = std.bytes.Bytes.new()
+    length.push_u32_be(size.to_u32())
+    std.sys.Fs.write_all(fd, length) catch { e => fail file_failure(e) }
+    std.sys.Fs.write_all(fd, sealed) catch { e => fail file_failure(e) }
+}
+
+/// Compresses and encrypts what waits, once there is enough of it or at the end.
+priv fn move_on(mut p: Packing, fd: std.os.Fd, is_end: bool) needs { Ffi, std.sys.Fs } fails { Failure } {
+    if p.plain.len() < MEMBER && !is_end { return }
+    if !p.plain.is_empty() { let _ = std.compress.gzip.compress_into(p.plain, mut p.packed) }
+    p.plain.clear()
+    let from: u64 = 0
+    while p.packed.len() - from >= FRAME {
+        seal_frame(mut p, fd, FRAME, from)?
+        from += FRAME
+    }
+    if is_end && p.packed.len() > from {
+        seal_frame(mut p, fd, p.packed.len() - from, from)?
+        from = p.packed.len()
+    }
+    p.packed = p.packed.slice(from, p.packed.len())
+    if is_end { seal_frame(mut p, fd, 0, 0)? }
+}
+
+priv fn tar_failure(e: tar.Error) -> Failure { bad_archive("Invalid backup: $e") }
+
+priv fn add_file(mut w: tar.Writer, mut p: Packing, fd: std.os.Fd, name: str, path: str, mode: u32) needs { Ffi, std.sys.Fs } fails { Failure } {
+    let from = std.sys.Fs.open(path, .Read) catch { e => fail file_failure(e) }
+    defer std.sys.Fs.close_quiet(move from)
+    let size = (std.sys.Fs.stat_fd(from) catch { e => fail file_failure(e) }).len
+    w.begin_entry(tar.Header { path: name.clone(), size, mode }, mut p.plain) catch { e => fail tar_failure(e) }
+    let left = size
+    let piece = std.bytes.Bytes.new()
+    // The header promises this many bytes, even if the file grows meanwhile.
+    while left > 0 {
+        piece.clear()
+        let n = std.sys.Fs.read_some_max(from, mut piece, std.num.min(left, PIECE)) catch { e => fail file_failure(e) }
+        if n == 0 { fail bad_archive("$name changed during the backup") }
+        w.write_data(piece, mut p.plain) catch { e => fail tar_failure(e) }
+        left -= n
+        move_on(mut p, fd, false)?
+    }
+    w.end_entry(mut p.plain) catch { e => fail tar_failure(e) }
+}
+
+priv fn add_folder(mut w: tar.Writer, mut p: Packing, fd: std.os.Fd, root: str, folder: ArchiveFolder) needs { Ffi, std.sys.Fs } fails { Failure } {
+    if !(std.sys.Fs.exists("$root/${folder.name}") catch { e => fail file_failure(e) }) { return }
+    let pending: Vec<str> = [folder.name.clone()]
+    while !pending.is_empty() {
+        let name = pending.pop() catch { _ => return }
+        w.write_entry(tar.Header { path: "$name/", kind: .Directory, mode: 0o700 }, b"", mut p.plain) catch { e => fail tar_failure(e) }
+        let is_top = name == folder.name
+        for entry in std.sys.Fs.list("$root/$name") catch { e => fail file_failure(e) } {
+            if entry.name == "node_modules" || entry.name == ".git" || (is_top && folder.skip.contains(entry.name)) { continue }
+            let relative = "$name/${entry.name}"
+            match entry.kind {
+                .Dir => pending.push(relative),
+                .File => {
+                    let stat = std.sys.Fs.stat("$root/$relative") catch { e => fail file_failure(e) }
+                    add_file(mut w, mut p, fd, relative, "$root/$relative", (stat.mode & 0o777).to_u32())?
+                },
+                _ => (),
+            }
+        }
+    }
+}
+
+priv fn pack_archive(spec: ArchiveSpec, pass: str, salt: [u8]) needs { Ffi, std.sys.Fs } fails { Failure } {
+    let header: Vec<u8> = []
+    header.push_bytes(MAGIC)
+    header.push_bytes(salt)
+    let key = take_reply(Ffi.argon2id(std.bytes.of_str(pass), salt))?.view_of().to_vec()
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(spec.out), .CreateNew, 0o600) catch { e => fail file_failure(e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, header) catch { e => fail file_failure(e) }
+    let p = Packing { key, header }
+    let w = tar.Writer.for_format(.Gnu, tar.Options.raw())
+    for f in spec.files { add_file(mut w, mut p, fd, f.name, f.path, 0o600)? }
+    for f in spec.folders { add_folder(mut w, mut p, fd, spec.directory, f)? }
+    w.finish(mut p.plain) catch { e => fail tar_failure(e) }
+    move_on(mut p, fd, true)?
+}
+
+priv fn is_safe(name: str) -> bool {
+    if name.is_empty() || name.contains("\\") { return false }
+    for part in name.split("/") { if part.is_empty() || part == "." || part == ".." { return false } }
+    true
+}
+
+priv fn takes_file(name: str) -> bool {
+    if name == "manifest.json" || name == "agent.db" { return true }
+    for folder in ["extensions/", "docs/images/", "docs/files/"] { if name.starts_with(folder) { return true } }
+    false
+}
+
+priv fn takes_folder(name: str) -> bool {
+    name == "extensions" || name == "docs/images" || name == "docs/files" || name.starts_with("extensions/")
+}
+
+/// An archive on its way into a folder.
+priv struct Unpacking {
+    priv folder: str
+    priv gzip: std.compress.gzip.Decoder
+    priv tar: tar.Reader
+    /// The file being written, or -1.
+    priv file: i32 = -1
+}
+
+/// Starts an entry, taking only what a backup may hold and only new files.
+priv fn begin_entry(mut u: Unpacking, h: tar.Header) needs { std.sys.Fs } fails { Failure } {
+    let is_folder = h.kind == .Directory
+    let name = if is_folder && h.path.ends_with("/") { h.path[0..h.path.len() - 1].clone() } else { h.path.clone() }
+    if !is_safe(name) { fail bad_archive("Unsafe backup path") }
+    let target = "${u.folder}/$name"
+    if is_folder && takes_folder(name) { return make_folders(u.folder, name)? }
+    if h.kind != .Regular || !takes_file(name) { fail bad_archive("Unexpected backup entry $name") }
+    make_folders(u.folder, std.path.parent(name) ?? "")?
+    let mode = if name.starts_with("extensions/") { h.mode & 0o777 } else { 0o600 }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(target), .CreateNew, mode) catch { e => fail file_failure(e) }
+    u.file = std.os.into_raw(move fd)
+}
+
+/// Creates each part of `path` inside `root` that is missing, for this user only.
+priv fn make_folders(root: str, path: str) needs { std.sys.Fs } fails { Failure } {
+    let at = root.clone()
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        at = "$at/$part"
+        try { if !std.sys.Fs.exists(at)? { std.sys.Fs.create_dir_mode(at, 0o700)? } } catch { e => fail file_failure(e) }
+    }
+}
+
+priv fn end_entry(mut u: Unpacking) needs { std.sys.Fs } {
+    if u.file >= 0 { std.sys.Fs.close_quiet(std.os.from_raw(u.file)) }
+    u.file = -1
+}
+
+/// Takes in the next compressed bytes.
+priv fn unpack_piece(mut u: Unpacking, data: [u8]) needs { std.sys.Fs } fails { Failure } {
+    let plain: Vec<u8> = []
+    let _ = u.gzip.push_bounded(data, 0, mut plain) catch { _ => fail bad_archive("Corrupt backup") }
+    write_out(mut u, plain)?
+}
+
+priv fn write_out(mut u: Unpacking, plain: Vec<u8>) needs { std.sys.Fs } fails { Failure } {
+    u.tar.push(plain)
+    loop {
+        match u.tar.next() catch { e => fail tar_failure(e) } {
+            .Entry { header } => begin_entry(mut u, header)?,
+            .Data { at, len } => {
+                if u.file < 0 { fail bad_archive("Unexpected backup entry") }
+                let fd = std.os.from_raw(u.file)
+                let is_written = try { std.sys.Fs.write_all(fd, u.tar.buffer()[at..at + len])?; true } catch { _ => false }
+                let _ = std.os.into_raw(move fd)
+                if !is_written { fail bad_archive("Cannot write the unpacked files") }
+            },
+            .EntryEnd => end_entry(mut u),
+            .End | .NeedMore => return,
+        }
+    }
+}
+
+priv fn finish_unpacking(mut u: Unpacking) needs { std.sys.Fs } fails { Failure } {
+    let plain: Vec<u8> = []
+    let _ = u.gzip.finish(mut plain) catch { _ => fail bad_archive("Truncated backup") }
+    write_out(mut u, plain)?
+    u.tar.expect_end() catch { _ => fail bad_archive("Truncated backup") }
+}
+
+/// Reads exactly `size` bytes.
+priv fn read_exact(fd: std.os.Fd, size: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Failure } {
+    let out = std.bytes.Bytes.with_capacity(size)
+    while out.len() < size {
+        let n = std.sys.Fs.read_some_max(fd, mut out, size - out.len()) catch { e => fail file_failure(e) }
+        if n == 0 { fail bad_archive("Truncated backup") }
+    }
+    out
+}
+
+priv fn unpack_frames(mut u: Unpacking, fd: std.os.Fd, key: Vec<u8>, header: std.bytes.Bytes) needs { Ffi, std.sys.Fs } fails { Failure } {
+    let index: u64 = 0
+    loop {
+        let length = std.bytes.Reader.new(read_exact(fd, 4)?)
+        let size = (length.u32_be() ?? 0).to_u64()
+        if size > MAX_FRAME { fail bad_archive("Invalid encrypted frame length") }
+        let sealed = read_exact(fd, size + TAG)?
+        let data = take_reply(Ffi.xchacha_open(key, frame_nonce(index), sealed, header)) catch { _ => fail wrong_key() }
+        index += 1
+        if size == 0 { break }
+        unpack_piece(mut u, data)?
+    }
+    let rest = std.bytes.Bytes.new()
+    if (std.sys.Fs.read_some_max(fd, mut rest, 1) catch { e => fail file_failure(e) }) > 0 { fail bad_archive("Trailing backup data") }
+}
+
+/// The first format was one sealed message: a nonce, then everything.
+priv fn unpack_whole(mut u: Unpacking, fd: std.os.Fd, key: Vec<u8>) needs { Ffi, std.sys.Fs } fails { Failure } {
+    let nonce = read_exact(fd, 24)?
+    let sealed = std.bytes.Bytes.new()
+    while (std.sys.Fs.read_some_max(fd, mut sealed, PIECE) catch { e => fail file_failure(e) }) > 0 {}
+    let data = take_reply(Ffi.xchacha_open(key, nonce, sealed, b"")) catch { _ => fail wrong_key() }
+    unpack_piece(mut u, data)?
+}
+
+priv fn unpack_archive(file: str, folder: str, pass: str) needs { Ffi, std.sys.Fs } fails { Failure } {
+    let fd = std.sys.Fs.open(file, .Read) catch { e => fail file_failure(e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let header = read_exact(fd, HEADER)?
+    let raw: [u8] = header
+    let is_legacy = raw[0..9] == LEGACY
+    if !is_legacy && raw[0..9] != MAGIC { fail bad_archive("Invalid backup format") }
+    let key = take_reply(Ffi.argon2id(std.bytes.of_str(pass), raw[9..]))?.view_of().to_vec()
+    let gzip = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX })
+    let u = Unpacking { folder: folder.clone(), gzip, tar: tar.Reader.with_options(tar.Options.raw()) }
+    defer end_entry(mut u)
+    if is_legacy { unpack_whole(mut u, fd, key)? } else { unpack_frames(mut u, fd, key, header)? }
+    finish_unpacking(mut u)?
 }

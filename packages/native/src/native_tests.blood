@@ -48,3 +48,50 @@ test "crypto opens what it seals and refuses changed data" {
         assert (try Crypto.open(key, nonce, sealed)).is_err()
     }
 }
+
+test "a command keeps its output in order, and its leftovers end with it" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+        provide { Process.Live } {
+            let started = std.sys.Clock.now()
+            // `sh` is a link on many systems. The sleep holds the pipe open after the failure.
+            let id = Process.start(Spawn { program: "sh", args: ["-c", "echo one; echo two >&2; echo $$WORD; sleep 30 & exit 3"], cwd: "/", env: [EnvChange { name: "WORD", value: .Some("three") }] })?
+            let text = ""
+            loop {
+                let piece = Process.read(id)?
+                if piece.is_empty() { break }
+                text = "$text${std.text.from_utf8_lossy(piece)}"
+            }
+            assert text == "one\ntwo\nthree\n"
+            assert Process.wait(id)? == Exit { code: 3, signal: 0 }
+            Process.kill(id)
+            let slow = Process.start(Spawn { program: "sleep", args: ["30"], cwd: "/", timeout_ms: 100 })?
+            assert Process.read(slow)?.is_empty()
+            assert Process.wait(slow)?.code == OUT_OF_TIME
+            assert Process.is_running(slow)
+            Process.kill(slow)
+            assert !Process.is_running(slow)
+            assert (std.sys.Clock.now() - started) / MS < 5000
+            assert (try Process.start(Spawn { program: "no-such-program", cwd: "/" })).is_err()
+        }
+    }
+}
+
+test "messages and a server's own requests pass over standard input and output" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+        provide { Rpc.Live } {
+            // Asks for a ping, then answers each line with the ping's answer or an empty result.
+            let script = "echo '{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\"}'; read a; read b; echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"result\\\":[$$a,$$b]}\"; read c"
+            let link = Rpc.open(Spawn { program: "sh", args: ["-c", script], cwd: "/" })?
+            std.tasks.sleep(std.time.millis(100))?
+            Rpc.tend()
+            let answer = Rpc.send(link, 1, "{\"id\":1}", 5000)?
+            assert answer.contains("\"id\":\"p\",\"result\":{}") && answer.contains("{\"id\":1}")
+            assert (try Rpc.send(link, 2, "{}", 100)).is_err()
+            Rpc.close(link)
+            Rpc.tend()
+            std.tasks.sleep(std.time.millis(100))?
+            Rpc.tend()
+            assert (try Rpc.send(link, 3, "{}", 100)).is_err()
+        }
+    }
+}

@@ -1,4 +1,4 @@
-/// Vault crypto. The parameters live in Rust and match `packages/secrets`.
+/// Crypto for the vault, done by Rust. The parameters live in `native/src/crypto.rs`.
 namespace native
 
 pub shareable service Crypto {
@@ -15,9 +15,9 @@ pub layer Crypto.Live: Crypto needs { Ffi } {
         std.bytes.Bytes.into_vec(move take_reply(Ffi.argon2id(pass, salt))?)
     }
     fn seal(key: [u8], nonce: [u8], data: [u8]) -> Vec<u8> fails { Failure } {
-        std.bytes.Bytes.into_vec(move take_reply(Ffi.xchacha_seal(key, nonce, data))?)
+        std.bytes.Bytes.into_vec(move take_reply(Ffi.xchacha_seal(key, nonce, data, b""))?)
     }
     fn open(key: [u8], nonce: [u8], data: [u8]) -> Vec<u8> fails { Failure } {
-        std.bytes.Bytes.into_vec(move take_reply(Ffi.xchacha_open(key, nonce, data))?)
+        std.bytes.Bytes.into_vec(move take_reply(Ffi.xchacha_open(key, nonce, data, b""))?)
     }
 }

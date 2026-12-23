@@ -1,8 +1,8 @@
-//! Vault crypto with the exact parameters `packages/secrets` uses, so both servers open the same data.
+//! Crypto for the vault and backups. Changing a parameter makes existing data unreadable.
 
 use crate::{ERR_CRYPTO, Failure, reply, slice};
 use argon2::{Algorithm, Argon2, Params, Version};
-use chacha20poly1305::aead::Aead;
+use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 
 fn cipher(key: &[u8]) -> Result<XChaCha20Poly1305, Failure> {
@@ -36,15 +36,19 @@ pub unsafe extern "C" fn blob_argon2id(pass: *const u8, pass_len: usize, salt: *
     reply(|| derive(pass, salt))
 }
 
+/// Also authenticates `aad`, which stays readable.
+///
 /// # Safety
 /// Each pointer must address its given length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn blob_xchacha_seal(
-    key: *const u8, key_len: usize, iv: *const u8, iv_len: usize, data: *const u8, data_len: usize,
+    key: *const u8, key_len: usize, iv: *const u8, iv_len: usize, data: *const u8, data_len: usize, aad: *const u8,
+    aad_len: usize,
 ) -> u64 {
-    let (key, iv, data) = unsafe { (slice(key, key_len), slice(iv, iv_len), slice(data, data_len)) };
+    let (key, iv, msg, aad) =
+        unsafe { (slice(key, key_len), slice(iv, iv_len), slice(data, data_len), slice(aad, aad_len)) };
     reply(|| {
-        cipher(key)?.encrypt(nonce(iv)?, data).map_err(|_| Failure::new(ERR_CRYPTO, "encryption failed"))
+        cipher(key)?.encrypt(nonce(iv)?, Payload { msg, aad }).map_err(|_| Failure::new(ERR_CRYPTO, "encryption failed"))
     })
 }
 
@@ -52,10 +56,12 @@ pub unsafe extern "C" fn blob_xchacha_seal(
 /// Each pointer must address its given length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn blob_xchacha_open(
-    key: *const u8, key_len: usize, iv: *const u8, iv_len: usize, data: *const u8, data_len: usize,
+    key: *const u8, key_len: usize, iv: *const u8, iv_len: usize, data: *const u8, data_len: usize, aad: *const u8,
+    aad_len: usize,
 ) -> u64 {
-    let (key, iv, data) = unsafe { (slice(key, key_len), slice(iv, iv_len), slice(data, data_len)) };
+    let (key, iv, msg, aad) =
+        unsafe { (slice(key, key_len), slice(iv, iv_len), slice(data, data_len), slice(aad, aad_len)) };
     reply(|| {
-        cipher(key)?.decrypt(nonce(iv)?, data).map_err(|_| Failure::new(ERR_CRYPTO, "decryption failed"))
+        cipher(key)?.decrypt(nonce(iv)?, Payload { msg, aad }).map_err(|_| Failure::new(ERR_CRYPTO, "decryption failed"))
     })
 }
