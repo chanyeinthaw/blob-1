@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS messages (
     CHECK ((role = 'summary') = (details IS NOT NULL))
 ) STRICT;
 
+CREATE INDEX IF NOT EXISTS messages_summary_idx ON messages (session_id, position) WHERE role='summary';
+
 CREATE TABLE IF NOT EXISTS message_images (session_id TEXT NOT NULL, position INTEGER NOT NULL, idx INTEGER NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (session_id, position, idx), FOREIGN KEY (session_id, position) REFERENCES messages (session_id, position)) STRICT;
 
 CREATE TABLE IF NOT EXISTS skills (name TEXT PRIMARY KEY, description TEXT NOT NULL, hash TEXT NOT NULL) STRICT;

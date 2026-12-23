@@ -129,13 +129,15 @@ pub fn pages(text: str) -> Vec<str> {
     out
 }
 
+priv fn render_line(p: storage.memory.Part, text: str) -> str { "${ref(p)}|${shared.escape(flat(text))}" }
+
 /// Shows a view as prompts carry it. `before` leaves out anything from that message on.
 pub fn render(view: storage.memory.View, nodes: Map<storage.memory.Part, str>, before: Option<i64>) -> str {
     let lines: Vec<str> = []
     for p in view.parts {
         if before is .Some(limit) && end(p) > limit { break }
         match nodes.get_view(p) {
-            .Some(text) => lines.push("${ref(p)}|${shared.escape(flat(text))}"),
+            .Some(text) => lines.push(render_line(p, text)),
             .None => if before.is_some() { break },
         }
     }

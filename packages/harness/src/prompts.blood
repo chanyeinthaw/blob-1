@@ -34,7 +34,7 @@ priv fn fill_template(template: str, fields: Map<str, str>) -> str fails { share
 }
 
 /// Who an agent is this turn: its instructions and its tools.
-priv struct Context { priv task: Option<str>, priv system: str, priv tools: Vec<ToolSpec> }
+priv struct Context { priv task: Option<str>, priv system: str, priv tools: Vec<ToolSpec>, priv model_tools: Vec<llm.Tool> }
 
 priv fn open_context(kind: str, task: Option<str>) -> Context needs { sql.Db, native.Assets, shared.Settings, mcp.Links, Features, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let all = skills.list()?
@@ -51,7 +51,7 @@ priv fn open_context(kind: str, task: Option<str>) -> Context needs { sql.Db, na
     let template = native.Assets.text(if is_chat { "chat.txt" } else { "task.txt" }) catch { e => fail shared.problem(e.message) }
     let parts: Vec<str> = [fill_template(template, fields)?]
     for section in Features.prompts(kind) { parts.push(section.clone()) }
-    Context { task: task.clone(), system: std.text.join(parts, "\n\n"), tools: tools_for(kind, !chat_skills.is_empty())? }
+    let tools = tools_for(kind, !chat_skills.is_empty())?
+    let model_tools = [llm.Tool { name: t.name.clone(), description: t.description.clone(), parameters: t.parameters.encode() } for t in tools]
+    Context { task: task.clone(), system: std.text.join(parts, "\n\n"), tools, model_tools }
 }
-
-priv fn tools_of(c: Context) -> Vec<llm.Tool> { [llm.Tool { name: t.name.clone(), description: t.description.clone(), parameters: t.parameters.encode() } for t in c.tools] }

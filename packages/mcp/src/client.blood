@@ -35,10 +35,8 @@ pub struct Connection {
     priv version: str
     /// What some HTTP servers call this connection.
     priv session: str
-    priv has_tools: bool = false
     priv has_prompts: bool = false
     priv has_resources: bool = false
-    pub tools: Vec<std.json.Value> = []
     priv server: str = ""
     /// Tells this connection from earlier ones to the same server.
     priv generation: i64 = 0
@@ -242,22 +240,25 @@ priv fn list_all(mut c: Connection, kind: str) -> Vec<std.json.Value> needs { na
 }
 
 /// Agrees on `version` with a new connection and lists its tools.
-priv fn greet(mut c: Connection) needs { native.Http, native.Rpc, Links } fails { Fault } {
+priv fn greet(mut c: Connection) -> Vec<Tool> needs { native.Http, native.Rpc, Links } fails { Fault } {
     let hello = request(mut c, "initialize", "{\"protocolVersion\":\"${c.version}\",\"capabilities\":{},\"clientInfo\":{\"name\":\"Blob-1\",\"version\":\"0.0.0\"}}", SETUP_MS)?
     if text_field(hello, "protocolVersion") != c.version {
         fail Fault { message: "Server does not support the explicitly selected protocol version", kind: .Version }
     }
     let can = field(hello, "capabilities")
     if !can.is_object() { fail fault("Invalid MCP initialization result") }
-    c.has_tools = !field(can, "tools").is_null()
     c.has_prompts = !field(can, "prompts").is_null()
     c.has_resources = !field(can, "resources").is_null()
     notify(mut c, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")?
-    if !c.has_tools { return }
-    let tools: Vec<std.json.Value> = []
+    if field(can, "tools").is_null() { return [] }
+    let tools: Vec<Tool> = []
     // Tools that must run as tasks need an extension this client does not have.
-    for t in list_all(mut c, "tools")? { if text_field(field(t, "execution"), "taskSupport") != "required" { tools.push(t.clone()) } }
-    c.tools = tools
+    for t in list_all(mut c, "tools")? {
+        if text_field(field(t, "execution"), "taskSupport") != "required" {
+            tools.push(Tool { name: text_field(t, "name"), json: t.encode() })
+        }
+    }
+    tools
 }
 
 /// Ends a connection. A remote server hears about it when it gave the connection a name.
@@ -291,10 +292,11 @@ priv fn invoke(mut c: Connection, p: std.json.Value) -> str needs { native.Http,
     }
     let named = field(p, "name")
     let name = (if named.is_null() { field(p, "tool") } else { named }).as_str() ?? ""
-    for t in c.tools {
-        if text_field(t, "name") != name { continue }
-        if !raw.is_null() && !raw.is_object() { fail fault("Tool arguments must be an object") }
-        return request(mut c, "tools/call", "{\"name\":${std.json.encode(name)},\"arguments\":$input}", 0)?.encode()
+    match Links.has_tool(c.server, c.generation, name) {
+        .None => fail Fault { message: "MCP transport closed", kind: .Closed },
+        .Some(false) => fail fault("Unknown MCP tool"),
+        .Some(true) => (),
     }
-    fail fault("Unknown MCP tool")
+    if !raw.is_null() && !raw.is_object() { fail fault("Tool arguments must be an object") }
+    request(mut c, "tools/call", "{\"name\":${std.json.encode(name)},\"arguments\":$input}", 0)?.encode()
 }

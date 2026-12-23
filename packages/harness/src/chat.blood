@@ -170,12 +170,11 @@ priv fn take_turn(i: messenger.Input, origin: Origin, mut held: Held) needs { sq
     let view = memory.settle() catch { e => { let _ = admit(i)?; fail e } }
     let prompt: Vec<llm.Message> = [admit(i)?]
     let c = open_context("chat", .None)?
-    let tools = tools_of(c)
     loop {
         let pins = pinned_context()?
         let all: Vec<llm.Message> = [.System { text: c.system.clone() }, .User { text: if pins.is_empty() { view.clone() } else { "$view\n$pins" }, images: [] }]
         for m in prompt { all.push(m.clone()) }
-        let g = llm.Language.generate(llm.Request { kind: "chat", prompt: all, tools: tools.clone(), cache_key: .Some("chat") })?
+        let g = llm.Language.generate(llm.Request { kind: "chat", prompt: all, tools: c.model_tools.clone(), cache_key: .Some("chat") })?
         let calls = g.calls()
         let text = g.text()
         if calls.is_empty() && text.trim() == "NO_UPDATES" { return }

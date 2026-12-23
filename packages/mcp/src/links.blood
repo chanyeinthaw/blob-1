@@ -4,12 +4,16 @@ namespace mcp
 /// A server to connect to. A newer attempt makes older ones pointless.
 pub struct Job { priv id: str, priv generation: i64, priv is_rejected: bool }
 
+/// Keep the catalog out of connection snapshots used by status checks and calls.
+pub struct Tool { priv name: str, priv json: str }
+pub struct Connected { priv connection: Connection, priv tools: Vec<Tool> }
+
 /// Where a server stands.
-pub struct Status { pub connection: Option<Connection>, pub error: Option<str>, pub is_connecting: bool }
+pub struct Status { pub connection: Option<Connection>, pub tool_count: Option<i64>, pub error: Option<str>, pub is_connecting: bool }
 
 priv struct State {
     /// In the order they connected.
-    priv live: Vec<(str, Connection)>
+    priv live: Vec<Connected>
     priv errors: Map<str, str>
     priv generations: Map<str, i64>
     priv connecting: Set<str>
@@ -22,13 +26,15 @@ pub shareable service Links {
     /// Starts a new attempt, forgetting the last error, and returns its number.
     fn begin(id: str) -> i64
     /// Stores a connection. False when a newer attempt began.
-    fn connected(id: str, generation: i64, connection: Connection) -> bool
+    fn connected(id: str, generation: i64, link: Connected) -> bool
     fn failed(id: str, generation: i64, message: str)
     fn expire(id: str, generation: i64)
     /// Forgets a connection and hands it back to be closed. Attempts under way become pointless.
     fn drop(id: str) -> Option<Connection>
     fn status(id: str) -> Status
-    fn all() -> Vec<(str, Connection)>
+    /// None means the connection was replaced or closed since the caller read its status.
+    fn has_tool(id: str, generation: i64, name: str) -> Option<bool>
+    fn all(only: str, include_tools: bool) -> Vec<Connected>
     /// Claims the right to renew a sign-in. False when another task has it.
     fn start_renewing(id: str) -> bool
     fn is_renewing(id: str) -> bool
@@ -42,18 +48,11 @@ pub shareable service Links {
 priv fn open_jobs() -> std.sync.Channel<Job> { std.sync.Channel.unbounded<Job>() }
 priv fn close_jobs(move c: std.sync.Channel<Job>) { std.sync.Channel.release<Job>(move c) }
 
-priv fn index_of(live: Vec<(str, Connection)>, id: str) -> Option<u64> {
+priv fn index_of(live: Vec<Connected>, id: str) -> Option<u64> {
     for i in 0..live.len() {
-        let (name, _) = live[i]
-        if name == id { return .Some(i) }
+        if live[i].connection.server == id { return .Some(i) }
     }
     .None
-}
-
-priv fn connection_of(s: State, id: str) -> Option<Connection> {
-    let .Some(i) = index_of(s.live, id) else { return .None }
-    let (_, c) = s.live[i]
-    .Some(c.clone())
 }
 
 priv fn bump(mut s: State, id: str) -> i64 {
@@ -77,11 +76,12 @@ pub layer Links.Live: Links {
             n
         }
     }
-    fn connected(id: str, generation: i64, connection: Connection) -> bool {
+    fn connected(id: str, generation: i64, link: Connected) -> bool {
         state.with { s =>
             if s.generations.get_cloned(id) != .Some(generation) { return false }
             let _ = s.connecting.remove(id)
-            s.live.push((id.clone(), Connection { server: id.clone(), generation, ..connection.clone() }))
+            let connection = Connection { server: id.clone(), generation, ..link.connection.clone() }
+            s.live.push(Connected { connection, tools: link.tools.clone() })
             true
         }
     }
@@ -96,8 +96,7 @@ pub layer Links.Live: Links {
     fn expire(id: str, generation: i64) {
         state.with { s =>
             if index_of(s.live, id) is .Some(i) {
-                let (name, c) = s.live[i].clone()
-                if c.generation == generation { s.live[i] = (name, Connection { is_expired: true, ..c }) }
+                if s.live[i].connection.generation == generation { s.live[i].connection.is_expired = true }
             }
         }
     }
@@ -105,15 +104,39 @@ pub layer Links.Live: Links {
         state.with { s =>
             let _ = bump(mut s, id)
             let _ = s.errors.remove(id)
-            let old = connection_of(s, id)
-            if index_of(s.live, id) is .Some(i) { let _ = s.live.remove(i) ?? ("", placeholder()) }
-            old
+            let .Some(i) = index_of(s.live, id) else { return .None }
+            let old = s.live.remove(i) catch { std.NotFound { .. } => return .None }
+            .Some(old.connection)
         }
     }
     fn status(id: str) -> Status {
-        state.with { s => Status { connection: connection_of(s, id), error: s.errors.get_cloned(id), is_connecting: s.connecting.contains(id) } }
+        state.with { s =>
+            let error = s.errors.get_cloned(id)
+            let is_connecting = s.connecting.contains(id)
+            let .Some(i) = index_of(s.live, id) else {
+                return Status { connection: .None, tool_count: .None, error, is_connecting }
+            }
+            Status { connection: .Some(s.live[i].connection.clone()), tool_count: .Some(s.live[i].tools.len().to_i64()), error, is_connecting }
+        }
     }
-    fn all() -> Vec<(str, Connection)> { state.with { s => s.live.clone() } }
+    fn has_tool(id: str, generation: i64, name: str) -> Option<bool> {
+        state.with { s =>
+            let .Some(i) = index_of(s.live, id) else { return .None }
+            if s.live[i].connection.generation != generation { return .None }
+            for t in s.live[i].tools { if t.name == name { return .Some(true) } }
+            .Some(false)
+        }
+    }
+    fn all(only: str, include_tools: bool) -> Vec<Connected> {
+        state.with { s =>
+            let out: Vec<Connected> = []
+            for link in s.live {
+                if !only.is_empty() && only != link.connection.server { continue }
+                out.push(Connected { connection: link.connection.clone(), tools: if include_tools { link.tools.clone() } else { [] } })
+            }
+            out
+        }
+    }
     fn start_renewing(id: str) -> bool { state.with { s => s.renewing.insert(id.clone()) } }
     fn is_renewing(id: str) -> bool { state.with { s => s.renewing.contains(id) } }
     fn stop_renewing(id: str) { state.with { s => { let _ = s.renewing.remove(id) } } }
@@ -121,5 +144,3 @@ pub layer Links.Live: Links {
     fn next_job() -> Option<Job> { let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return .None }; .Some(job) }
     fn close() { std.sync.Channel.close(jobs) }
 }
-
-priv fn placeholder() -> Connection { Connection { transport: .Stdio { link: 0 }, version: "", session: "" } }

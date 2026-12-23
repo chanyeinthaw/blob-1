@@ -43,7 +43,7 @@ priv fn text_map(sealed: str) -> Vec<(str, str)> needs { native.Crypto, secrets.
 }
 
 /// One attempt at one protocol version.
-priv fn connect_with(s: storage.mcp.Server, version: str, is_rejected: bool) -> Connection needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem, Fault } {
+priv fn connect_with(s: storage.mcp.Server, version: str, is_rejected: bool) -> Connected needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem, Fault } {
     let headers: Vec<(str, str)> = []
     for h in text_map(s.headers)? {
         let (name, value) = h
@@ -55,13 +55,13 @@ priv fn connect_with(s: storage.mcp.Server, version: str, is_rejected: bool) -> 
     }
     let transport: Transport = if s.transport == "stdio" { .Stdio { link: start_server(s)? } } else { .Http { url: s.url.clone() ?? "", headers } }
     let c = Connection { transport, version: version.clone(), session: "" }
-    greet(mut c) catch {
+    let tools = greet(mut c) catch {
         f => {
             hang_up(c)
             fail f
         },
     }
-    c
+    Connected { connection: c, tools }
 }
 
 /// Runs a local server in the workspace, without the app key.
@@ -77,7 +77,7 @@ priv fn start_server(s: storage.mcp.Server) -> u64 needs { native.Rpc, native.Cr
 }
 
 /// Connects at the newest version the server also speaks.
-priv fn connect(s: storage.mcp.Server, is_rejected: bool) -> Connection needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } fails { shared.Problem } {
+priv fn connect(s: storage.mcp.Server, is_rejected: bool) -> Connected needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } fails { shared.Problem } {
     let last = fault("")
     for version in VERSIONS {
         return connect_with(s, version, is_rejected && version == VERSIONS[0]) catch {
@@ -105,9 +105,8 @@ pub fn run(path: str, workers: u64) needs { native.Ffi, native.Http, native.Rpc,
         for t in move tasks { std.tasks.Task.join_ok<()>(move t) }
         std.tasks.Task.cancel(move tending)
     }
-    for entry in Links.all() {
-        let (id, _) = entry
-        if Links.drop(id) is .Some(c) { hang_up(c) }
+    for entry in Links.all("", false) {
+        if Links.drop(entry.connection.server) is .Some(c) { hang_up(c) }
     }
     native.Rpc.tend()
 }
@@ -130,9 +129,9 @@ priv fn attempt(job: Job) needs { sql.Db, native.Http, native.Rpc, native.Crypto
     let servers = storage.mcp.list() catch { e => return Links.failed(job.id, job.generation, "Database error: $e") }
     for s in servers {
         if s.id != job.id { continue }
-        let result: Result<Connection, shared.Problem> = try connect(s, job.is_rejected)
+        let result: Result<Connected, shared.Problem> = try connect(s, job.is_rejected)
         match result {
-            .Ok(c) => if !Links.connected(job.id, job.generation, c) { hang_up(c) },
+            .Ok(c) => if !Links.connected(job.id, job.generation, c) { hang_up(c.connection) },
             .Err(e) => Links.failed(job.id, job.generation, e.message),
         }
         shared.Changes.publish("mcp")
@@ -176,7 +175,7 @@ pub fn list() -> Vec<ServerStatus> needs { sql.Db, Links } fails { sql.Error, sh
             enabled: s.enabled != 0,
             status,
             auth: if is_oauth { "oauth" } else { "none" },
-            tool_count: match now.connection { .Some(c) => .Some(c.tools.len().to_i64()), .None => Option<i64>.None },
+            tool_count: now.tool_count,
             error: now.error.clone(),
         })
     }
@@ -230,19 +229,16 @@ priv fn search(p: std.json.Value) -> str needs { native.Http, native.Rpc, Links 
     let words: Vec<str> = []
     for w in std.text.lower(text_field(p, "query")).replace("\n", " ").replace("\t", " ").split(" ") { if !w.is_empty() { words.push(w.clone()) } }
     let found: Vec<str> = []
-    for entry in Links.all() {
-        let (server, link) = entry
-        if !only.is_empty() && only != server { continue }
-        let c = link.clone()
-        let items = if kind == "resources" {
-            if c.has_resources { list_all(mut c, "resources")? } else { [] }
-        } else if kind == "prompts" {
-            if c.has_prompts { list_all(mut c, "prompts")? } else { [] }
-        } else {
-            c.tools.clone()
-        }
-        for item in items {
-            let json = item.encode()
+    let tools = kind != "prompts" && kind != "resources"
+    for link in Links.all(only, tools) {
+        let c = link.connection.clone()
+        let server = c.server
+        let items = if tools {
+            [t.json.clone() for t in link.tools]
+        } else if (kind == "resources" && c.has_resources) || (kind == "prompts" && c.has_prompts) {
+            [item.encode() for item in list_all(mut c, kind)?]
+        } else { [] }
+        for json in items {
             let line = if json == "{}" { "{\"server\":${std.json.encode(server)}}" } else { "{\"server\":${std.json.encode(server)},${json[1..]}" }
             let plain = std.text.lower(line)
             let is_match = true

@@ -3,8 +3,6 @@ namespace harness
 
 priv const NO_IMAGES: str = "\n[image omitted: this model does not accept images; use a model with image input]"
 
-priv fn read_history(name: str) -> Vec<storage.sessions.Entry> needs { sql.Db } fails { sql.Error, shared.Problem } { memory.session_view(storage.sessions.history(name)?) }
-
 priv fn append_entry(name: str, m: storage.sessions.Entry) needs { sql.Db } fails { sql.Error } {
     storage.sessions.append_entry(name, storage.sessions.Entry { content: memory.redact(m.content), ..m.clone() })?
 }

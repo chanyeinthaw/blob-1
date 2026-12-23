@@ -36,7 +36,6 @@ priv struct EntryRow {
     priv content: str
     priv tool_call_id: Option<str>
     priv tool_name: Option<str>
-    priv details: Option<str>
 }
 
 @derive(sql.Row)
@@ -80,27 +79,35 @@ pub fn clear_texts(name: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"delete from task_texts where task=$name".exec()?
 }
 
+@derive(sql.Row)
+priv struct SummaryRow { priv position: i64, priv content: str, priv details: str }
+
+/// Only the latest checkpoint and its retained messages belong in the model prompt.
+/// The cut is an absolute position and may precede several older summaries.
 pub fn history(name: str) -> Vec<Entry> needs { sql.Db } fails { sql.Error, shared.Problem } {
     let session = "task:$name"
-    let rows = sql"select position,role,content,tool_call_id,tool_name,details from messages where session_id=$session order by position".query_as<EntryRow>()?
-    if rows.is_empty() { fail shared.problem("Unknown task $name") }
-    let files = sql"select position,mime,data from message_images where session_id=$session order by position,idx".query_as<ImageRow>()?
-    let out: Vec<Entry> = Vec.with_capacity(rows.len())
+    let out: Vec<Entry> = []
+    let first: i64 = 0
+    if sql"select position,content,details from messages where session_id=$session and role='summary' order by position desc limit 1".query_opt<SummaryRow>()? is .Some(row) {
+        let details = std.json.decode<Details>(row.details) catch { _ => fail shared.problem("Invalid task details") }
+        first = details.first_kept
+        out.push(Entry { role: "summary", content: row.content.clone(), details: .Some(details), position: row.position })
+    }
+    let rows = sql"select position,role,content,tool_call_id,tool_name from messages where session_id=$session and position>=$first and role!='summary' order by position".query_as<EntryRow>()?
+    if rows.is_empty() && out.is_empty() { fail shared.problem("Unknown task $name") }
+    let files = sql"select position,mime,data from message_images where session_id=$session and position>=$first order by position,idx".query_as<ImageRow>()?
+    let index: u64 = 0
     for row in rows {
         let images: Vec<Image> = []
-        for f in files {
-            if f.position == row.position { images.push(Image { mime: f.mime.clone(), data: f.data.clone() }) }
-        }
-        let details: Option<Details> = match row.details {
-            .Some(text) => .Some(std.json.decode<Details>(text) catch { _ => fail shared.problem("Invalid task details") }),
-            .None => .None,
+        while index < files.len() && files[index].position == row.position {
+            images.push(Image { mime: files[index].mime.clone(), data: files[index].data.clone() })
+            index += 1
         }
         out.push(Entry {
             role: row.role.clone(),
             content: row.content.clone(),
             tool_name: row.tool_name.clone(),
             tool_call_id: row.tool_call_id.clone(),
-            details,
             images,
             position: row.position,
         })

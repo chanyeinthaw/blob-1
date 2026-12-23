@@ -38,6 +38,8 @@ pub struct Engine {
     priv chat: storage.memory.View
     /// What summary prompts read. It stops at the first message without a summary.
     priv seen: storage.memory.View
+    /// Formatted prefix of the active summary view. Stored nodes never change.
+    priv seen_lines: Vec<str> = []
     priv count: i64
 }
 
@@ -115,7 +117,29 @@ priv fn save_views(e: Engine) -> (storage.memory.View, storage.memory.View) need
 priv fn Engine.save_fit(mut e: Engine) needs { sql.Db, shared.Log } {
     let (chat, seen) = save_views(e) catch { why => { shared.Log.error("Could not save the memory views: $why"); return } }
     e.chat = chat
+    e.set_seen(move seen)
+}
+
+priv fn Engine.set_seen(mut e: Engine, move seen: storage.memory.View) {
+    let kept: u64 = 0
+    while kept < e.seen_lines.len() && kept < seen.parts.len() && e.seen.parts[kept] == seen.parts[kept] { kept += 1 }
+    e.seen_lines.truncate(kept)
     e.seen = seen
+}
+
+/// Jobs can ask for different cutoffs, even within one batch.
+priv fn Engine.summary_view(mut e: Engine, before: i64) -> str {
+    let n: u64 = 0
+    for p in e.seen.parts {
+        if end(p) > before { break }
+        if n == e.seen_lines.len() {
+            let .Some(text) = e.nodes.get_view(p) else { break }
+            e.seen_lines.push(render_line(p, text))
+        }
+        n += 1
+    }
+    let body = if n == e.seen_lines.len() { std.text.join(e.seen_lines, "\n") } else { std.text.join(e.seen_lines.slice(0, n), "\n") }
+    "<chat>\n$body\n</chat>"
 }
 
 priv fn insert_nodes(group: Vec<Built>) needs { sql.Db } fails { sql.Error } {
@@ -154,10 +178,25 @@ priv fn Engine.input(e: Engine, p: storage.memory.Part) -> str needs { sql.Db } 
     "${m.row.kind}$from: ${m.row.text}"
 }
 
+@derive(Copy)
+priv struct WindowFull {}
+
+/// Stop at the first JOBS pending IDs, including when earlier summaries finished out of order.
+priv fn pending(leaves: std.BTreeSet<i64>) -> Vec<i64> {
+    if leaves.len() <= JOBS { return leaves.to_vec_cloned() }
+    let window: Vec<i64> = Vec.with_capacity(JOBS)
+    try {
+        leaves.for_each { id =>
+            window.push(id)
+            if window.len() == JOBS { fail WindowFull {} }
+        }
+    } catch { WindowFull { .. } => return window }
+    window
+}
+
 /// Hands ready nodes to the workers, oldest first, and returns the ones short enough to keep as they are.
 priv fn Engine.start_ready(mut e: Engine) -> Vec<Built> needs { sql.Db, Memory, shared.Log } {
-    let window = e.leaves.range_cloned(.Unbounded, .Unbounded)
-    window.truncate(JOBS)
+    let window = pending(e.leaves)
     for i in window { e.queue(storage.memory.Part { l: 0, i }) }
     let last = if window.len() == JOBS { window[JOBS - 1] } else { e.count }
     let free: Vec<Built> = []
@@ -176,7 +215,8 @@ priv fn Engine.start_ready(mut e: Engine) -> Vec<Built> needs { sql.Db, Memory, 
             free.push(Built { part: p, text })
         } else {
             let _ = e.running.insert(p)
-            Memory.launch(Job { part: p, source: text, view: render(e.seen, e.nodes, .Some(context(p))), main: main_model() })
+            let view = e.summary_view(context(p))
+            Memory.launch(Job { part: p, source: text, view, main: main_model() })
         }
     }
     free
@@ -271,7 +311,7 @@ priv fn Engine.append(mut e: Engine, kind: str, text: str, meta: Option<Meta>) -
     let date = std.time.format_rfc3339(std.time.Timestamp { ns: shared.now() * 1_000_000_000 })
     let saved = save_message(e, kind, parts, date, meta) catch { _ => fail database() }
     e.chat = saved.chat.clone()
-    e.seen = saved.seen.clone()
+    e.set_seen(saved.seen.clone())
     for _ in parts {
         let _ = e.leaves.insert(e.count)
         e.count += 1

@@ -28,7 +28,7 @@ priv fn compact(name: str, view: Vec<storage.sessions.Entry>, choice: storage.se
     if !forced && memory.tokens(view, system, storage.sessions.usage(name)?) <= std.num.max(0i64, l.window - memory.RESERVE) { return .None }
     let .Some(c) = memory.checkpoint(view, l.window, l.summary_window, forced, l.summary_choice)? else { return .None }
     save_checkpoint(name, c)?
-    .Some(read_history(name)?)
+    .Some(storage.sessions.history(name)?)
 }
 
 priv fn save_checkpoint(name: str, c: memory.Checkpoint) needs { sql.Db } fails { sql.Error } {
@@ -40,14 +40,15 @@ priv fn save_checkpoint(name: str, c: memory.Checkpoint) needs { sql.Db } fails 
     }?
 }
 
-priv fn complete(name: str, c: Context, choice: storage.sessions.Slot, view: Vec<storage.sessions.Entry>, takes_images: bool) -> llm.Generation needs { llm.Language } fails { shared.Problem } {
-    llm.Language.generate(llm.Request { kind: "task", prompt: to_prompt(c.system, view, takes_images), tools: tools_of(c), choice: .Some(choice.clone()), cache_key: .Some("task:$name") })?
+priv fn complete(name: str, c: Context, choice: storage.sessions.Slot, view: Vec<storage.sessions.Entry>, takes_images: bool) -> (llm.Generation, i64) needs { llm.Language } fails { shared.Problem } {
+    let g = llm.Language.generate(llm.Request { kind: "task", prompt: to_prompt(c.system, view, takes_images), tools: c.model_tools.clone(), choice: .Some(choice.clone()), cache_key: .Some("task:$name") })?
+    (g, view.len().to_i64())
 }
 
 /// The model's next step. A prompt it calls too long is shortened once.
-priv fn next_step(name: str, choice: storage.sessions.Slot, c: Context) -> llm.Generation needs { sql.Db, llm.Language } fails { sql.Error, shared.Problem } {
+priv fn next_step(name: str, choice: storage.sessions.Slot, c: Context) -> (llm.Generation, i64) needs { sql.Db, llm.Language } fails { sql.Error, shared.Problem } {
     let takes_images = storage.models.accepts_images(choice.provider, choice.model)?
-    let original = read_history(name)?
+    let original = storage.sessions.history(name)?
     let view = compact(name, original, choice, false, c.system)? ?? original
     complete(name, c, choice, view, takes_images) catch {
         e => {
@@ -59,16 +60,21 @@ priv fn next_step(name: str, choice: storage.sessions.Slot, c: Context) -> llm.G
 }
 
 /// Stores a reply together with the results of its tools.
-priv fn record(name: str, g: llm.Generation, results: Vec<storage.sessions.Entry>) needs { sql.Db } fails { sql.Error, shared.Problem } {
+priv fn record(name: str, g: llm.Generation, prompt_len: i64, results: Vec<storage.sessions.Entry>) needs { sql.Db } fails { sql.Error } {
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
+            let boundary = prompt_len
             let text = g.text()
-            if !text.is_empty() { append_entry(name, storage.sessions.Entry { role: "assistant", content: text })? }
+            if !text.is_empty() {
+                append_entry(name, storage.sessions.Entry { role: "assistant", content: text })?
+                boundary += 1
+            }
             for call in g.calls() {
                 append_entry(name, storage.sessions.Entry { role: "tool_call", tool_call_id: .Some(call.id.clone()), tool_name: .Some(call.name.clone()), content: llm.compact(call.arguments) })?
+                boundary += 1
             }
             let used = g.input_tokens + g.output_tokens
-            if used > 0 { storage.sessions.save_usage(name, used, read_history(name)?.len().to_i64())? }
+            if used > 0 { storage.sessions.save_usage(name, used, boundary)? }
             for r in results { append_entry(name, r)? }
         }
     }?
@@ -86,7 +92,7 @@ priv fn run_task(name: str, choice: storage.sessions.Slot) -> str needs { sql.Db
     loop {
         if Board.take_news(name) { sql.tx { tx => provide { sql.InTx(tx.id()) } { read_texts(name)? } }? }
         Board.step(name, "model", shared.now())
-        let g = next_step(name, choice, c)?
+        let (g, prompt_len) = next_step(name, choice, c)?
         let calls = g.calls()
         let results: Vec<storage.sessions.Entry> = []
         for call in calls {
@@ -96,7 +102,7 @@ priv fn run_task(name: str, choice: storage.sessions.Slot) -> str needs { sql.Db
             if Board.get(name) is .Some(t) && t.is_stopped { fail shared.problem("Stopped") }
             results.push(storage.sessions.Entry { role: "tool_result", tool_name: .Some(call.name.clone()), tool_call_id: .Some(call.id.clone()), content: out.text.clone(), images: out.images.clone() })
         }
-        record(name, g, results)?
+        record(name, g, prompt_len, results)?
         if calls.is_empty() && Board.finish(name) { return g.text() }
     }
 }

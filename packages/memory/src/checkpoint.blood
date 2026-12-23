@@ -26,17 +26,6 @@ pub fn tokens(messages: [storage.sessions.Entry], system: str, usage: Option<sto
     total
 }
 
-/// The part of a transcript a model still sees: the last checkpoint, then what came after its cut.
-pub fn session_view(rows: Vec<storage.sessions.Entry>) -> Vec<storage.sessions.Entry> {
-    let last: Option<u64> = .None
-    for i in 0..rows.len() { if rows[i].role == "summary" { last = .Some(i) } }
-    let .Some(at) = last else { return rows.clone() }
-    let .Some(details) = rows[at].details.clone() else { return rows.clone() }
-    let out: Vec<storage.sessions.Entry> = [rows[at].clone()]
-    for i in details.first_kept.to_u64()..rows.len() { if rows[i].role != "summary" { out.push(rows[i].clone()) } }
-    out
-}
-
 priv fn part(m: storage.sessions.Entry) -> Option<str> {
     let s = m.content
     match m.role {
