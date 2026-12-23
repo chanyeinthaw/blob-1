@@ -14,7 +14,7 @@ on:
           - stable
         default: latest
       version:
-        description: Explicit version (required for stable; latest defaults to 0.0.0-latest.<UTC timestamp>)
+        description: Explicit version (required for stable; latest defaults to 0.1.0-latest.<UTC timestamp>)
         required: false
         type: string
 
@@ -45,7 +45,7 @@ jobs:
                 echo "::error::the version input is required for a stable release" >&2
                 exit 1
               fi
-              version="0.0.0-latest.$(date -u +%Y%m%d.%H%M)"
+              version="0.1.0-latest.$(date -u +%Y%m%d.%H%M)"
             fi
             if [[ "$version" == *$'\n'* || "$version" == *$'\r'* ]]; then
               echo "::error::version must be a single line" >&2
