@@ -16,6 +16,7 @@
 
 ## Blood
 
+- `.agents/skills/blood` is Blood's own skill for the pinned compiler, copied from `skills/blood` in `anomalyco/blood`. Copy it again when the compiler changes.
 - Sources are in `packages/<name>/src/*.blood`, one namespace per package, with `package.blood` listing dependencies and capabilities.
 - Functions name the services they need. Wire concrete layers in `apps/server/src/main.blood`. Tests and tools provide their own.
 - Each forked task opens the database for itself with `native.Sqlite(path, false)`. Rust shares one connection per path.
