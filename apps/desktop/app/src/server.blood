@@ -27,9 +27,22 @@ priv fn link(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     }
 }
 
+priv fn other_servers(s: App, mut v: ui.View<Msg>) {
+    let n: u64 = 0
+    for one in s.sessions {
+        if one.server == s.net.server { continue }
+        v.row_ix(n, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 } }) { mut v =>
+            v.on_click(.SwitchServer { server: one.server.clone() })
+            line(mut v, "l", host_of(one.server), 12.0, SANS, FOREGROUND, 18.0)
+        }
+        n += 1
+    }
+}
+
 /// Under the sign-in card's button: which server this is and a way to change it, or a way back.
 pub fn server_line(s: App, mut v: ui.View<Msg>) {
     if s.auth is .Unreachable && s.changing {
+        other_servers(s, mut v)
         link(mut v, "cancel", "Cancel", .KeepServer)
         return
     }
@@ -55,7 +68,49 @@ pub fn server_popup(s: App, mut v: ui.View<Msg>) {
         v.on_click(.Ignore)
         v.key(.Escape, ui.Mods {}, .ServerMenu)
         v.row("host", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v => line_fill(mut v, "h", host_of(s.net.server), 11.5, SANS, MUTED_FOREGROUND, 18.0) }
-        menu_item(mut v, "change", "Change server…", .ChangeServer)
+        let n: u64 = 0
+        for one in s.sessions {
+            if one.server == s.net.server { continue }
+            let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(ACCENT)) })
+            v.row_ix(n, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+                v.on_click(.SwitchServer { server: one.server.clone() })
+                line_fill(mut v, "l", host_of(one.server), 12.5, SANS, FOREGROUND, 20.0)
+            }
+            n += 1
+        }
+        menu_item(mut v, "change", "Add server…", .ChangeServer)
         menu_item(mut v, "out", "Sign out", .SignOut)
     }
+}
+
+/// A server signed in to, and its token. Kept so that switching back needs no password.
+@derive(std.Json)
+pub struct ServerSession { pub server: str = "", pub token: str = "" }
+
+/// Notes the current server's token, or that it no longer has one.
+pub fn keep_session(mut s: App) {
+    let kept: Vec<ServerSession> = []
+    for one in s.sessions { if one.server != s.net.server { kept.push(one.clone()) } }
+    if !s.net.server.is_empty() && !s.net.token.is_empty() { kept.push(ServerSession { server: s.net.server.clone(), token: s.net.token.clone() }) }
+    s.sessions = kept
+}
+
+/// Leaves the current server, staying signed in there, and goes to `next` with the token it was
+/// left with. A server never sees another's token.
+pub fn switch_server(mut s: App, next: str) needs { Rust, std.sys.Fs, std.sys.Stdio } {
+    keep_session(mut s)
+    net_disconnect(mut s.net)
+    forget_pages(mut s)
+    let token = ""
+    for one in s.sessions { if one.server == next { token = one.token.clone() } }
+    s.net.server = next.clone()
+    s.net.token = token
+    s.server_menu = false
+    s.changing = false
+    s.server_draft = ""
+    s.password = ""
+    s.app_key = ""
+    s.auth_error = ""
+    remember(s)
+    check_session(mut s)
 }

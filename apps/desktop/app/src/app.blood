@@ -102,6 +102,8 @@ pub struct App {
     pub changing: bool = false
     /// The menu on the sign-out button.
     pub server_menu: bool = false
+    /// The servers signed in to, the current one among them.
+    pub sessions: Vec<ServerSession> = []
     pub auth_error: str = ""
     pub busy: bool = false
     pub connected: bool = false
@@ -173,6 +175,7 @@ pub enum Msg {
     ServerMenu,
     ChangeServer,
     KeepServer,
+    SwitchServer { server: str },
     SignOut,
     Retry,
     Chat { m: ChatMsg },
@@ -252,10 +255,10 @@ fn route_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust,
 fn session_path(s: App) -> str { "${s.home}/session.json" }
 
 @derive(std.Json)
-priv struct Saved { priv server: str = "", priv token: str = "" }
+priv struct Saved { priv server: str = "", priv token: str = "", priv servers: Vec<ServerSession> = [] }
 
-fn remember(s: App) needs { std.sys.Fs, std.sys.Stdio } {
-    let saved = std.json.encode(Saved { server: s.net.server.clone(), token: s.net.token.clone() })
+pub fn remember(s: App) needs { std.sys.Fs, std.sys.Stdio } {
+    let saved = std.json.encode(Saved { server: s.net.server.clone(), token: s.net.token.clone(), servers: s.sessions.clone() })
     try {
         std.sys.Fs.make_dir_all(s.home)?
         std.sys.write_text(session_path(s), saved)?
@@ -264,7 +267,7 @@ fn remember(s: App) needs { std.sys.Fs, std.sys.Stdio } {
 
 const CANNOT_REACH: str = "Can't reach that server."
 
-fn check_session(mut s: App) needs { Rust } {
+pub fn check_session(mut s: App) needs { Rust } {
     s.auth = .Checking
     if net_http(mut s.net, "GET", "/api/session", "", std.bytes.of_str(""), .Session { step: "state" }) is .Some(why) {
         s.auth = .Unreachable
@@ -295,12 +298,14 @@ fn session_answer(mut s: App, step: str, result: HttpResult) needs { Rust, std.s
     }
     if !body.token.is_empty() {
         s.net.token = body.token.clone()
+        keep_session(mut s)
         remember(s)
         return signed_in(mut s)
     }
     if step == "logout" {
         s.net.token = ""
         net_disconnect(mut s.net)
+        keep_session(mut s)
         remember(s)
         s.auth = .SignedOut
         forget_pages(mut s)
@@ -315,7 +320,7 @@ fn session_answer(mut s: App, step: str, result: HttpResult) needs { Rust, std.s
 }
 
 /// Drops what was read from the server, so the next person to sign in sees none of it.
-fn forget_pages(mut s: App) {
+pub fn forget_pages(mut s: App) {
     s.page = .Chat
     s.chat = Chat {}
     s.inbox = Inbox {}
@@ -338,18 +343,13 @@ fn forget_pages(mut s: App) {
     s.picker = Picker {}
 }
 
-fn submit(mut s: App) needs { Rust } {
+fn submit(mut s: App) needs { Rust, std.sys.Fs, std.sys.Stdio } {
     if s.busy { return }
     if s.auth is .Unreachable {
         let server = s.server_draft.trim()
         let next = if server.is_empty() { s.net.server.clone() } else if server.contains("://") { server } else { "https://$server" }
         if next.is_empty() { return }
-        if next != s.net.server {
-            net_disconnect(mut s.net)
-            s.net.token = ""
-            forget_pages(mut s)
-            s.net.server = next
-        }
+        if next != s.net.server { return switch_server(mut s, next) }
         s.changing = false
         s.auth_error = ""
         return check_session(mut s)
@@ -458,6 +458,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Submit => submit(mut s),
         .ServerMenu => s.server_menu = !s.server_menu,
         .ChangeServer => change_server(mut s),
+        .SwitchServer { server } => switch_server(mut s, server.clone()),
         .KeepServer => {
             s.changing = false
             s.server_draft = ""
@@ -743,6 +744,9 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
     } catch { _ => Saved { server: "", token: "" } }
     s.net.server = saved.server.clone()
     s.net.token = saved.token.clone()
+    s.sessions = saved.servers.clone()
+    // A session saved before servers were listed is one of them.
+    keep_session(mut s)
     load_favorites(mut s)
     let server = env_var("BLOB_1_SERVER")
     if !server.is_empty() { s.net.server = server }
