@@ -1,16 +1,16 @@
 # AGENTS.md
 
-`apps/server` is the `blob-1` program, written in [Blood](https://blood-lang.org). It wires together the domain packages in `packages/*`. `native` is the one Rust library that links into the binary. The dashboard (`apps/web`) and desktop app (`apps/desktop`) are TypeScript; they share `packages/contracts` and `packages/client`. Blob-1 Blood (`apps/desktop-blood`) is a second Mac app, written in Blood, that draws the dashboard itself.
+`apps/server` is the `blob-1` program, written in [Blood](https://blood-lang.org). It wires together the domain packages in `packages/*`. `native` is the one Rust library that links into the binary. The dashboard (`apps/web`) is TypeScript and uses `packages/contracts` and `packages/client`. Blob-1 Blood (`apps/desktop`) is the Mac app, written in Blood, that draws the dashboard itself.
 
 ## Commands
 
 - `pnpm build` builds the dashboard, the Rust library and `apps/server/bin/blob-1`. Set `BLOB_1_VERSION` for a release.
 - `scripts/blood.sh check` checks all Blood code, and `scripts/blood.sh test --release packages/<name>` runs a package's tests. `scripts/lint.sh` lints it and has to stay clean, because releases run it. `scripts/setup.sh` installs the pinned compiler into `.toolchain`.
 - `scripts/sim.sh` plays random moves against the real packages and checks rules after each. `SIM_NAME`, `SIM_RUNS` and `SIM_STEPS` choose what runs, and a failure prints the `SIM_SEED` command that replays it. Releases run it too.
-- `scripts/native-app.sh` builds the native app in `apps/desktop-blood`, and `scripts/native-app.sh shot out.png` draws its window with no display. On macOS it also wraps the program in `apps/desktop-blood/bin/Blob-1 Blood.app`, which alerts need; releases attach it zipped, as Blob-1 Blood, beside the Electron app. It has its own staged workspace, so `check` and `lint` here skip it. `apps/desktop-blood/blood-ui.patch` holds our changes to Blood's UI package. `BLOB_1_SCRIPT` clicks and types for checks (see `apps/desktop-blood/app/src/drive.blood`).
+- `scripts/native-app.sh` builds the native app in `apps/desktop`, and `scripts/native-app.sh shot out.png` draws its window with no display. On macOS it also wraps the program in `apps/desktop/bin/Blob-1 Blood.app`, which alerts need; releases attach it zipped, as Blob-1 Blood. It has its own staged workspace, so `check` and `lint` here skip it. `apps/desktop/blood-ui.patch` holds our changes to Blood's UI package. `BLOB_1_SCRIPT` clicks and types for checks (see `apps/desktop/app/src/drive.blood`).
 - `scripts/native.sh` rebuilds the Rust library. Run it after changing `native`, a prompt, `schema.sql`, `tools.json`, `features.json` or the dashboard, because the library embeds them. Lint with `cargo clippy --release` in `native`.
 - `scripts/blood.sh pkg lock` updates `package.lock` after a `package.blood` changes.
-- `.github/workflows/release.yml` publishes the Linux build first and adds the Mac files when a Mac machine is free. It reuses the last Mac app unless `scripts/reusable-desktop.sh` finds a change.
+- `.github/workflows/release.yml` publishes the Linux build first and adds the Mac files when a Mac machine is free. The Mac files are the server and Blob-1 Blood.
 - `pnpm check` formats, lints and typechecks the TypeScript. `pnpm dev` runs the dashboard with hot reload.
 - Run the server with an isolated `--data-dir` and `--skills-dir` for development checks.
 - The tag `typescript-final` holds the last TypeScript server and the scripts that compared both versions.

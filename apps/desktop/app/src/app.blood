@@ -680,7 +680,7 @@ fn env_var(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? ""
 fn bundled_assets() -> str needs { std.sys.Process } {
     let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "" }
     let inside = "/Contents/MacOS/blob-1-app"
-    if exe.ends_with(inside) { "${exe[0..exe.len() - inside.len()]}/Contents/Resources/assets" } else { "apps/desktop-blood/bin/assets" }
+    if exe.ends_with(inside) { "${exe[0..exe.len() - inside.len()]}/Contents/Resources/assets" } else { "apps/desktop/bin/assets" }
 }
 
 /// A toast or a copied mark running out, a connection being retried, or the bot typing.

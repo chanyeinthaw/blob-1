@@ -28,7 +28,6 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
-      desktop: ${{ steps.desktop.outputs.tag }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -84,13 +83,6 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Look for a Mac app to reuse
-        id: desktop
-        run: echo "tag=$(scripts/reusable-desktop.sh)" >> "$GITHUB_OUTPUT"
-
   release:
     name: Build linux-x64 and publish
     needs: version
@@ -113,13 +105,11 @@ jobs:
           SIM_RUNS=300 scripts/sim.sh
       - name: Publish
         env:
-          DESKTOP: ${{ needs.version.outputs.desktop }}
           EVENT_NAME: ${{ github.event_name }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           mkdir dist
           mv blob-1-*.tar.gz dist/
-          if [ -n "$DESKTOP" ]; then gh release download "$DESKTOP" --pattern 'Blob-1-*.dmg' --dir dist; fi
           (cd dist && sha256sum * > ../SHA256SUMS && mv ../SHA256SUMS .)
           case "$TAG" in
             v*-latest.*) flags=(--prerelease --latest=false) ;;
@@ -147,16 +137,9 @@ jobs:
       - uses: ./.github/actions/build
         with:
           platform: darwin-arm64
-      - name: Build the Mac app
-        if: needs.version.outputs.desktop == ''
-        run: |
-          pnpm --filter @blob-1/desktop build
-          pnpm --filter @blob-1/desktop package:mac --skip-build
-          cp apps/desktop/release/Blob-1-*.dmg .
       - name: Add to the release
         run: |
-          shopt -s nullglob
-          files=(blob-1-*.tar.gz Blob-1-*.dmg)
+          files=(blob-1-*.tar.gz)
           gh release download "$TAG" --pattern SHA256SUMS
           shasum -a 256 "${files[@]}" >> SHA256SUMS
           sort -u -o SHA256SUMS SHA256SUMS
@@ -166,7 +149,7 @@ jobs:
         run: |
           scripts/native-app.sh
           zip="Blob-1-Blood-$BLOB_1_VERSION-arm64.zip"
-          ditto -c -k --keepParent "apps/desktop-blood/bin/Blob-1 Blood.app" "$zip"
+          ditto -c -k --keepParent "apps/desktop/bin/Blob-1 Blood.app" "$zip"
           gh release download "$TAG" --pattern SHA256SUMS --clobber
           shasum -a 256 "$zip" >> SHA256SUMS
           sort -u -o SHA256SUMS SHA256SUMS

@@ -2,7 +2,7 @@
 
 A self-hosted personal agent. One `blob-1` executable runs the agent, a web dashboard, and built-in Discord, webhooks and file sharing.
 
-The server is written in [Blood](https://blood-lang.org), with one Rust library for SQLite, crypto and outgoing connections. The dashboard and desktop app are TypeScript.
+The server is written in [Blood](https://blood-lang.org), with one Rust library for SQLite, crypto and outgoing connections. The dashboard is TypeScript.
 
 ## Install
 
@@ -12,9 +12,9 @@ curl -fsSL https://raw.githubusercontent.com/chanyeinthaw/blob-1/main/scripts/in
 
 The installer puts the release in `~/.blob-1` and links `blob-1` into `~/.local/bin`. Set `BLOB_1_CHANNEL=stable` for the stable channel. See [scripts/install.sh](scripts/install.sh) for all options.
 
-## Mac apps
+## Mac app
 
-Releases carry two, for Apple silicon: the Electron app (`Blob-1-<version>-arm64.dmg`) and Blob-1 Blood (`Blob-1-Blood-<version>-arm64.zip`), a native app written in Blood. Neither is signed by Apple. After unzipping Blob-1 Blood into `/Applications`, allow it once:
+Releases carry Blob-1 Blood (`Blob-1-Blood-<version>-arm64.zip`), a native app written in Blood, for Apple silicon. It is not signed by Apple. After unzipping it into `/Applications`, allow it once:
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/Blob-1 Blood.app"
@@ -47,7 +47,7 @@ Requirements: Rust (see `native/rust-toolchain.toml`), Node.js 26 and pnpm. The 
 
 ```sh
 pnpm install
-pnpm check                 # format, lint and typecheck the dashboard and desktop app
+pnpm check                 # format, lint and typecheck the dashboard
 pnpm build                 # build apps/server/bin/blob-1 for this platform
 pnpm server --data-dir /tmp/blob-1-dev --skills-dir /tmp/blob-1-skills serve
 pnpm dev                   # web dashboard with hot reload
@@ -60,8 +60,8 @@ pnpm dev                   # web dashboard with hot reload
 | Path | Contents |
 | --- | --- |
 | `apps/server` | Command line, HTTP and dashboard calls, service wiring |
-| `apps/web`, `apps/desktop` | Dashboard and desktop app |
-| `apps/desktop-blood` | Blob-1 Blood, built by `scripts/native-app.sh` |
+| `apps/web` | Dashboard |
+| `apps/desktop` | Blob-1 Blood, built by `scripts/native-app.sh` |
 | `packages/*` | One Blood package per domain, plus `contracts` and `client` for the dashboard |
 | `native` | The Rust library that links into the binary |
 

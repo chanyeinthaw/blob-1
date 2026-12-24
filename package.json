@@ -11,10 +11,7 @@
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
     "check": "vp fmt --check && vp lint --deny-warnings --report-unused-disable-directives && vp run -r typecheck",
-    "server": "apps/server/bin/blob-1",
-    "desktop": "pnpm --filter @blob-1/desktop start",
-    "dev:desktop": "pnpm --filter @blob-1/desktop dev",
-    "desktop:dmg": "pnpm --filter @blob-1/desktop package:mac"
+    "server": "apps/server/bin/blob-1"
   },
   "devDependencies": {
     "@effect/tsgo": "catalog:",

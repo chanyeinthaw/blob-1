@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the native app in apps/desktop-blood into apps/desktop-blood/bin/blob-1-app$suffix. Everything it needs is fetched
+# Builds the native app in apps/desktop into apps/desktop/bin/blob-1-app$suffix. Everything it needs is fetched
 # into .toolchain, and the workspace is staged in .blood so the server's checks never see it.
 #
 #   scripts/native-app.sh            build
@@ -26,7 +26,7 @@ rm -rf "$stage/pkg" "$stage/app"
 mkdir -p "$stage/pkg"
 cp -r "$src/pkg/ui" "$src/pkg/abi" "$src/pkg/verify" "$src/pkg/md" "$src/pkg/ansi" "$src/pkg/image" "$src/pkg/time" "$stage/pkg/"
 # BLOB_1_APP and BLOB_1_PATCH build other copies of the app and of the UI patch.
-cp -r "${BLOB_1_APP:-apps/desktop-blood/app}" "$stage/app"
+cp -r "${BLOB_1_APP:-apps/desktop/app}" "$stage/app"
 printf 'Workspace { members: ["app", "pkg/verify", "pkg/abi", "pkg/md", "pkg/ansi", "pkg/image", "pkg/time", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"] }\n' >"$stage/workspace.blood"
 
 if [ "$(uname -s)" = Linux ]; then
@@ -45,13 +45,13 @@ if [ "$(uname -s)" = Linux ]; then
   mkdir -p "$ui/wgpu"
   # Shared, not static: it carries its own Rust std, which would clash with blob_native's.
   cp "$wgpu/lib/libwgpu_native.so" "$ui/wgpu/"
-  mkdir -p apps/desktop-blood/bin
+  mkdir -p apps/desktop/bin
   # Left alone when unchanged: a running app may have it mapped.
-  cmp -s "$wgpu/lib/libwgpu_native.so" apps/desktop-blood/bin/libwgpu_native.so || cp "$wgpu/lib/libwgpu_native.so" apps/desktop-blood/bin/
+  cmp -s "$wgpu/lib/libwgpu_native.so" apps/desktop/bin/libwgpu_native.so || cp "$wgpu/lib/libwgpu_native.so" apps/desktop/bin/
 fi
 # Our changes to Blood's UI: what the app calls on every platform, and on Linux what lets Blood
 # 0.0.19 link its host, with font fallback and colour emoji.
-patch -s -p1 -d "$stage" <"${BLOB_1_PATCH:-apps/desktop-blood/blood-ui.patch}"
+patch -s -p1 -d "$stage" <"${BLOB_1_PATCH:-apps/desktop/blood-ui.patch}"
 
 # Networking is the server's Rust library, for its TLS.
 scripts/native.sh
@@ -79,18 +79,18 @@ if [ ! -d "$fonts" ]; then
   mv "$fonts.tmp/out" "$fonts"
   rm -rf "$fonts.tmp"
 fi
-mkdir -p apps/desktop-blood/bin/assets
-for f in "$fonts"/*; do cmp -s "$f" "apps/desktop-blood/bin/assets/${f##*/}" || cp "$f" apps/desktop-blood/bin/assets/; done
-(cd "$stage" && "$root/.toolchain/$blood_version/blood" --db "$root/.blood/native-app-db$suffix" build app.main -o "$root/apps/desktop-blood/bin/blob-1-app$suffix")
+mkdir -p apps/desktop/bin/assets
+for f in "$fonts"/*; do cmp -s "$f" "apps/desktop/bin/assets/${f##*/}" || cp "$f" apps/desktop/bin/assets/; done
+(cd "$stage" && "$root/.toolchain/$blood_version/blood" --db "$root/.blood/native-app-db$suffix" build app.main -o "$root/apps/desktop/bin/blob-1-app$suffix")
 
 # macOS only raises alerts for an app bundle, so wrap the program in one. Its identifier differs from
-# the Electron app's, so both can be installed.
+# the Electron app's once was, so one that is still installed is left alone.
 if [ "$(uname -s)" = Darwin ]; then
-  bundle="apps/desktop-blood/bin/Blob-1 Blood$suffix.app"
+  bundle="apps/desktop/bin/Blob-1 Blood$suffix.app"
   rm -rf "$bundle"
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/assets"
-  cp apps/desktop-blood/bin/blob-1-app$suffix "$bundle/Contents/MacOS/blob-1-app"
-  cp apps/desktop-blood/bin/assets/* "$bundle/Contents/Resources/assets/"
+  cp apps/desktop/bin/blob-1-app$suffix "$bundle/Contents/MacOS/blob-1-app"
+  cp apps/desktop/bin/assets/* "$bundle/Contents/Resources/assets/"
   sips -s format icns apps/web/public/pwa-512.png --out "$bundle/Contents/Resources/icon.icns" >/dev/null
   cat >"$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -111,6 +111,6 @@ fi
 
 if [ "${1:-}" = shot ]; then
   # A window with no screen: the app signs in, waits for its data, saves the PNG and quits.
-  env -u WAYLAND_DISPLAY -u DISPLAY LD_LIBRARY_PATH="$root/apps/desktop-blood/bin" BLOB_1_SHOT="${2:?usage: scripts/native-app.sh shot PNG}" BLOB_1_APP_DIR="$stage/home" \
-    timeout 30 apps/desktop-blood/bin/blob-1-app$suffix --headless-daemon
+  env -u WAYLAND_DISPLAY -u DISPLAY LD_LIBRARY_PATH="$root/apps/desktop/bin" BLOB_1_SHOT="${2:?usage: scripts/native-app.sh shot PNG}" BLOB_1_APP_DIR="$stage/home" \
+    timeout 30 apps/desktop/bin/blob-1-app$suffix --headless-daemon
 fi

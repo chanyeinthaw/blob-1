@@ -4,9 +4,6 @@
 **/target
 **/node_modules
 **/dist
-**/dist-electron
 packages/native/lib
 apps/server/bin
-apps/desktop/stage
-apps/desktop/release
 .vite-hooks
