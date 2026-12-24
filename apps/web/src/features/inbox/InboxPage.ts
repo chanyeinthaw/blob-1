@@ -1007,7 +1007,7 @@ function renderInboxRow(
                         mutedTitle
                           ? 'font-normal text-foreground/80'
                           : 'font-semibold text-foreground md:font-medium',
-                        title ? 'truncate' : 'line-clamp-2',
+                        title ? 'line-clamp-2 md:line-clamp-1' : 'line-clamp-2',
                       ),
                     )
                     .children(headline),
