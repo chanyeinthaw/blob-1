@@ -275,18 +275,20 @@ priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, n
     let origin = origin_of(i) ?? Origin {}
     ChatState.set(TurnState { is_busy: true, thread: origin.thread })
     shared.Changes.publish("chat")
-    let failure: Option<str> = .None
+    let failure: Option<shared.Problem> = .None
     scope {
         let to = if i.meta is .Message { from } && from.messenger != "web" { from.to } else { 0i64 }
         let typing: std.tasks.Task<(), std.tasks.NoError> = fork { if to != 0 { keep_typing(path, to) } }
         take_turn(i, origin, mut held) catch {
-            shared.Problem { message, .. } => failure = .Some(message),
-            e => failure = .Some("Database error: $e"),
+            shared.Problem { message, kind, .. } => failure = .Some(shared.Problem { message, kind }),
+            e => failure = .Some(shared.problem("Database error: $e")),
         }
         std.tasks.Task.cancel(move typing)
     }
-    if failure is .Some(message) {
-        let _ = messenger.web_message(messenger.NewWebMessage { text: "Error: $message", thread_id: origin.thread }) catch {
+    if failure is .Some(f) {
+        let message = f.message.clone()
+        let mark = messenger.failed_reply(f.kind)
+        let _ = messenger.web_message(messenger.NewWebMessage { text: "Error: $message", descriptor: .Some(mark), thread_id: origin.thread }) catch {
             shared.Problem { message: why, .. } => { shared.Log.error("Cannot show an error: $message ($why)"); 0i64 }
             e => { shared.Log.error("Cannot show an error: $message ($e)"); 0i64 }
         }

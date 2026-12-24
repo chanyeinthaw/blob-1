@@ -15,6 +15,7 @@ priv struct WireMessage {
     priv bot: bool = false
     priv images: Vec<str> = []
     priv ui: Option<WireSurface> = .None
+    priv failure: Option<str> = .None
     priv text: str = ""
     priv thread_id: Option<i64> = .None
     priv reply_count: Option<u64> = .None
@@ -45,6 +46,8 @@ pub struct Message {
     pub blocks: Vec<MdBlock>
     pub images: Vec<str>
     pub at: i64
+    /// Why the turn failed, as the server names it; "" for a message that is not a failure.
+    pub failure: str = ""
     pub replies: u64 = 0
     pub unread: u64 = 0
     pub last_reply: i64 = 0
@@ -129,6 +132,13 @@ pub enum ChatMsg {
 
 priv fn ready(w: WireMessage) -> Message {
     let m = Message { id: w.id, bot: w.bot, text: w.text.clone(), blocks: if w.bot { parse_markdown(w.text) } else { [] }, images: w.images.clone(), at: w.created_at }
+    if w.failure is .Some(kind) { m.failure = kind.clone() }
+    // Failures stored before the server marked them carry its model client's name, and only
+    // their words say what went wrong.
+    if m.failure.is_empty() && m.bot && (w.text.starts_with("Error: OpenAiClient.") || w.text.starts_with("Error: OpenAiLanguageModel.")) {
+        let lower = std.text.lower(w.text)
+        m.failure = if lower.contains("overloaded") { "overloaded" } else if lower.contains("transporterror") { "unreachable" } else { "other" }
+    }
     m.replies = w.reply_count ?? 0
     m.unread = w.unread_count ?? 0
     m.last_reply = w.last_reply_at ?? 0
@@ -534,7 +544,7 @@ priv fn secret_form(s: App, mut v: ui.View<Msg>, m: Message, width: f32) {
 
 priv fn message_row(s: App, mut v: ui.View<Msg>, m: Message, column: f32, thread: bool, ix: u64) {
     // The server reports a failed turn as a message of its own that starts this way.
-    if m.bot && m.text.starts_with("Error: ") { return error_row(s, mut v, m, column, thread, ix) }
+    if !m.failure.is_empty() { return error_row(s, mut v, m, column, thread, ix) }
     let limit = column * 0.85
     let hovered = m.id > 0 && s.chat.hover == m.id
     // A thread's first message stands under its author's name, at the left.
@@ -579,18 +589,24 @@ priv fn message_row(s: App, mut v: ui.View<Msg>, m: Message, column: f32, thread
     }
 }
 
-/// Why a turn failed, in a few words.
-priv fn reason(text: str) -> str {
-    let lower = std.text.lower(text)
-    if lower.contains("overloaded") { return "Model provider is overloaded" }
-    if lower.contains("network error") || lower.contains("transporterror") { return "Can't reach the model provider" }
-    let said = ""
-    said.push(text[7..text.len()])
-    let cut: u64 = 0
-    for part in said.split("createResponse: ") { cut = part.len() }
-    let short = ""
-    short.push(said[said.len() - cut..said.len()])
-    preview(short, 60)
+/// Why a turn failed, in a few words. A kind with no words of its own shows the error itself.
+priv fn reason(kind: str, text: str) -> str {
+    match kind {
+        "overloaded" => "Model provider is overloaded",
+        "unreachable" => "Can't reach the model provider",
+        "rate_limit" => "Rate limit reached",
+        "quota" => "Out of credit",
+        "denied" => "The provider refused the API key",
+        _ => {
+            let said = ""
+            said.push(if text.starts_with("Error: ") { text[7..text.len()] } else { text[0..text.len()] })
+            let cut: u64 = 0
+            for part in said.split("createResponse: ") { cut = part.len() }
+            let short = ""
+            short.push(said[said.len() - cut..said.len()])
+            preview(short, 60)
+        },
+    }
 }
 
 /// A failed turn as one quiet line, which opens to the whole error. The latest can be tried again.
@@ -606,7 +622,7 @@ priv fn error_row(s: App, mut v: ui.View<Msg>, m: Message, column: f32, thread: 
                 v.on_click(.Chat { m: .ShowError { id: m.id } })
                 let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(DESTRUCTIVE)) })
                 v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
-                line(mut v, "why", "${reason(m.text)} · ${message_time(s, m.at)}", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                line(mut v, "why", "${reason(m.failure, m.text)} · ${message_time(s, m.at)}", 12.0, SANS, MUTED_FOREGROUND, 18.0)
                 icon(mut v, "go", if shown { I_CHEVRON_DOWN } else { I_CHEVRON_RIGHT }, 12.0, MUTED_FOREGROUND)
             }
             if latest { button(mut v, "retry", "Retry", 0, .Ghost, !pane.sending, .Chat { m: .Retry { thread } }) }

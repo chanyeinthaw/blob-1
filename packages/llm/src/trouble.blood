@@ -9,12 +9,33 @@ pub enum TroubleKind {
     RateLimited { wait: Option<i64> },
     /// The account is out of credit.
     OutOfQuota,
+    /// The provider could not be reached.
+    Unreachable,
+    /// The provider is too busy to answer.
+    Overloaded,
+    /// The key is wrong or may not do this.
+    Denied,
     /// The model wrote tool arguments that are not JSON.
     BadArguments { tool: str, detail: str },
     Other,
 }
 
-priv fn other(message: str) -> Trouble { Trouble { message: "OpenAiClient.createResponse: $message", kind: .Other } }
+priv fn trouble(message: str, move kind: TroubleKind) -> Trouble { Trouble { message: "OpenAiClient.createResponse: $message", kind } }
+
+priv fn other(message: str) -> Trouble { trouble(message, .Other) }
+
+/// The name a failed reply is stored with, which clients word for the owner.
+priv fn kind_name(kind: TroubleKind) -> str {
+    match kind {
+        .RateLimited { .. } => "rate_limit",
+        .OutOfQuota => "quota",
+        .Unreachable => "unreachable",
+        .Overloaded => "overloaded",
+        .Denied => "denied",
+        .BadArguments { .. } => "other",
+        .Other => "other",
+    }
+}
 
 /// `1d 2h 3m 4s`, without the parts that are zero.
 priv fn show_seconds(n: i64) -> str {
@@ -86,15 +107,20 @@ priv fn status_trouble(url: str, r: native.HttpResponse, is_responses: bool) -> 
         || (if is_responses { e.code == "billing_insufficient_balance" || e.kind == "billing_insufficient_balance" } else { e.kind.contains("quota") || e.kind.contains("exhausted") })
     match r.status {
         400 | 404 | 409 | 422 => other("Invalid request. $described"),
-        401 => other("InvalidKey: Verify your API key is correct. $described"),
-        403 => other("InsufficientPermissions: Your API key lacks required permissions. $described"),
+        401 => trouble("InvalidKey: Verify your API key is correct. $described", .Denied),
+        403 => trouble("InsufficientPermissions: Your API key lacks required permissions. $described", .Denied),
         402 => if is_responses { out_of_quota() } else { unknown(e) },
         429 => {
             if is_broke { return out_of_quota() }
             let wait = std.text.parse_i64((r.header("retry-after") ?? "").trim()) catch { std.Malformed { .. } | std.Overflow { .. } => return rate_limited(.None) }
             rate_limited(.Some(wait))
         },
-        _ => if r.status >= 500 { other("Internal provider error: ${e.message ?? "Server error"}") } else { unknown(e) },
+        _ => if r.status >= 500 {
+            // Providers say "too busy" by status, by code, or only in words.
+            let said = std.text.ascii_lower_str("${e.code} ${e.kind} ${e.message ?? ""}")
+            let busy = r.status == 503 || r.status == 529 || said.contains("overloaded")
+            trouble("Internal provider error: ${e.message ?? "Server error"}", if busy { .Overloaded } else { .Other })
+        } else { unknown(e) },
     }
 }
 

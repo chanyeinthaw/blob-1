@@ -8,6 +8,8 @@ pub const VERSION: str = "0.0.0"
 pub struct Problem {
     pub message: str
     pub status: u32 = 400
+    /// Why a model call failed, for the owner's screen: "" anywhere else.
+    pub kind: str = ""
 }
 
 pub fn problem(message: str) -> Problem { Problem { message: message.clone() } }

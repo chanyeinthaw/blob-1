@@ -13,8 +13,8 @@ pub layer Language.Live: Language needs { native.Ffi, native.Http, native.Crypto
         try {
             provide { native.Sqlite("${shared.Settings.data_dir()}/agent.db", false) } { answer(request, exhausted)? }
         } catch {
-            shared.Problem { message, status } => fail shared.Problem { message, status },
-            Trouble { message, .. } => fail shared.problem(message),
+            shared.Problem { message, status, kind } => fail shared.Problem { message, status, kind },
+            Trouble { message, kind } => fail shared.Problem { message, kind: kind_name(kind) },
             _ => fail shared.Problem { message: "Database error", status: 500 },
         }
     }
@@ -77,7 +77,7 @@ priv fn call(api: str, c: Credentials, slot: storage.sessions.Slot, request: Req
     let retries: i64 = 0
     loop {
         let r = native.Http.send(native.HttpRequest { method: "POST", url: url.clone(), headers: headers.clone(), body: shared.bytes(body) }) catch {
-            _ => fail other("TransportError: A network error occurred. (POST $url)\n\nCheck your network connection and verify that the requested URL is accessible."),
+            _ => fail trouble("TransportError: A network error occurred. (POST $url)\n\nCheck your network connection and verify that the requested URL is accessible.", .Unreachable),
         }
         if r.status >= 200 && r.status <= 299 {
             let text = r.text()

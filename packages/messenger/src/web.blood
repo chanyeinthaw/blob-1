@@ -4,6 +4,17 @@ namespace messenger
 /// JavaScript's largest exact number, which pages use as "from the newest".
 priv const NEWEST: i64 = 9007199254740991
 
+@derive(std.Json)
+priv struct Failure { priv component: str, priv kind: str }
+
+/// The descriptor that marks a message as a failed reply, of a kind `llm` names.
+pub fn failed_reply(kind: str) -> str { std.json.encode(Failure { component: "Failure", kind: if kind.is_empty() { "other" } else { kind.clone() } }) }
+
+priv fn failure_of(descriptor: Option<str>) -> Option<str> {
+    let f = std.json.decode<Failure>(descriptor ?? "") catch { std.json.Bad { .. } => return .None }
+    if f.component == "Failure" { .Some(f.kind.clone()) } else { .None }
+}
+
 /// A form in the chat where the owner enters a secret.
 @derive(std.Json, Eq)
 pub struct Surface { pub component: str, pub request: str, pub name: str, pub label: str }
@@ -27,6 +38,7 @@ pub struct ChatMessage {
     pub bot: bool
     pub images: Vec<str>
     @std.Json(omit_empty: true) pub ui: Option<Surface>
+    @std.Json(omit_empty: true) pub failure: Option<str>
 }
 
 @derive(std.Json)
@@ -100,6 +112,7 @@ priv fn show_message(m: storage.messenger.WebMessage) -> ChatMessage fails { sha
         bot: m.bot != 0,
         images: names_of(m.names)?,
         ui: surface_of(m.descriptor),
+        failure: failure_of(m.descriptor),
     }
 }
 
