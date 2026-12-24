@@ -52,6 +52,9 @@ import {
   SubmitUnlock,
 } from '~/features/session/SignInScreen'
 import { CopySharedLink, RemoveSharedItem } from '~/features/sharing/SharingPage'
+import { LookUpDiscordLink } from '~/components/ui/DiscordLink'
+import { RetryReply } from '~/features/webchat/FailedReply'
+import { LoadFavorites, SaveFavorites, SetMainModel } from '~/features/webchat/ModelPicker'
 import { FetchOlderThread, MarkChatRead, SendThreadReply } from '~/features/webchat/ThreadPane'
 import { FetchOlderWebChat, SendWebChat } from '~/features/webchat/WebChatPage'
 import { ChangeWebhook, CopyWebhookUrl } from '~/features/webhooks/WebhooksPage'
@@ -69,6 +72,11 @@ const AllCommandsLayer = Layer.mergeAll(
   SubmitLogin.layer,
   CopyEncryptionKey.layer,
   FetchOlderWebChat.layer,
+  RetryReply.layer,
+  LookUpDiscordLink.layer,
+  LoadFavorites.layer,
+  SaveFavorites.layer,
+  SetMainModel.layer,
   SendWebChat.layer,
   FetchOlderThread.layer,
   SendThreadReply.layer,

@@ -1,10 +1,10 @@
-/// The tasks there are, and what the chat agent should have heard of them.
+/// The tasks there are, and what the memory harness should have heard of them.
 namespace simulation.tasks
 
 pub struct Known {
     pub name: str
     pub is_queued: bool = false
-    /// Texts the chat agent was told had been sent.
+    /// Texts the memory harness was told had been sent.
     pub told: Vec<str> = []
 }
 

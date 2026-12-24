@@ -1,4 +1,4 @@
-/// The `pin` tool: owner instructions the chat agent sees on every turn.
+/// The `pin` tool: owner instructions the memory harness sees on every turn.
 namespace harness
 
 @derive(std.Json)

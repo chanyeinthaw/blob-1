@@ -199,6 +199,21 @@ export const ChatImageGallery = Html.component({
   },
 })
 
+/** Adds picked, pasted or dropped images to the pending ones, without doubles. */
+export function mergeFiles(existing: ReadonlyArray<File>, incoming: ReadonlyArray<File>) {
+  const seen = new Set(existing.map(chatImageFileKey))
+  const next = [...existing]
+  for (const file of incoming) {
+    if (!isAcceptedChatImage(file)) continue
+    const key = chatImageFileKey(file)
+    if (!seen.has(key)) {
+      seen.add(key)
+      next.push(file)
+    }
+  }
+  return next
+}
+
 export function PendingFilesStrip<M>(
   h: Html.H<M>,
   files: ReadonlyArray<File>,

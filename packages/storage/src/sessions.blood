@@ -152,6 +152,28 @@ pub fn title(name: str) -> str needs { sql.Db } fails { sql.Error } {
     sql"select title from task_titles where id=$name".scalar_opt<str>()? ?? ""
 }
 
+pub fn log_start(name: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or replace into task_log(id,status,tokens,started,ended) values($name,'running',0,$now,null)".exec()?
+}
+
+pub fn log_tokens(name: str, tokens: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update task_log set tokens=tokens+$tokens where id=$name".exec()?
+}
+
+pub fn log_end(name: str, status: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update task_log set status=$status,ended=$now where id=$name".exec()?
+}
+
+/// A task and how its latest run went. `status` is "" for one from before runs were logged, and
+/// `brief` is its first message.
+@derive(sql.Row)
+pub struct Logged { pub id: str, pub title: str, pub provider: str, pub model: str, pub reasoning: str, pub status: str, pub tokens: i64, pub started: i64, pub ended: i64, pub brief: str }
+
+/// The tasks that ended last, newest first.
+pub fn recent_tasks(limit: i64) -> Vec<Logged> needs { sql.Db } fails { sql.Error } {
+    sql"select c.id id,coalesce(t.title,'') title,c.provider provider,c.model model,c.reasoning reasoning,coalesce(l.status,'') status,coalesce(l.tokens,0) tokens,coalesce(l.started,0) started,coalesce(l.ended,0) ended,coalesce((select content from messages where session_id='task:'||c.id and position=0),'') brief from task_choices c left join task_titles t on t.id=c.id left join task_log l on l.id=c.id order by coalesce(l.ended,0) desc,c.rowid desc limit $limit".query_as<Logged>()?
+}
+
 pub fn usage(name: str) -> Option<Usage> needs { sql.Db } fails { sql.Error } {
     let session = "task:$name"
     sql"select usage_tokens tokens,usage_boundary boundary from sessions where id=$session and usage_tokens is not null".query_opt<Usage>()?

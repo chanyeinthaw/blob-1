@@ -1,4 +1,4 @@
-/// The model behind the chat agent. It answers every `Hello N.` with `Re: Hello N.`, and tells the owner of every
+/// The model behind the memory harness. It answers every `Hello N.` with `Re: Hello N.`, and tells the owner of every
 /// `Event N.`, each once.
 namespace simulation.messages
 

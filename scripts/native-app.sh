@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 root=$PWD
 scripts/setup.sh
 
-blood_version=0.0.19
+blood_version=0.0.22
 src=.toolchain/blood-src-$blood_version
 if [ ! -d "$src" ]; then
   rm -rf "$src.tmp"
@@ -50,7 +50,7 @@ if [ "$(uname -s)" = Linux ]; then
   cmp -s "$wgpu/lib/libwgpu_native.so" apps/desktop/bin/libwgpu_native.so || cp "$wgpu/lib/libwgpu_native.so" apps/desktop/bin/
 fi
 # Our changes to Blood's UI: what the app calls on every platform, and on Linux what lets Blood
-# 0.0.19 link its host, with font fallback and colour emoji.
+# 0.0.22 link its host, with font fallback and colour emoji.
 patch -s -p1 -d "$stage" <"${BLOB_1_PATCH:-apps/desktop/blood-ui.patch}"
 
 # Networking is the server's Rust library, for its TLS.

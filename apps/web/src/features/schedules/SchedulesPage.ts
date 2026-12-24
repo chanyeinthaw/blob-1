@@ -22,7 +22,7 @@ import {
   PlusIcon,
   RepeatIcon,
 } from '~/components/icons'
-import { FieldError, FieldRow, PageError, panelClassName } from '~/components/layout/Page'
+import { FieldError, FieldRow, Framed, PageError, panelClassName } from '~/components/layout/Page'
 import { PanelNavigation } from '~/components/layout/PanelToolbar'
 import { Picker } from '~/components/Picker'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
@@ -232,6 +232,9 @@ const AnchorSchema = Schema.Struct({
   day: Schema.Int,
 })
 
+/** Holds the card's place under the title strip until the page has its data. */
+const unloadedClassName = cn(panelClassName, 'linear-canvas md:mt-[38px] md:mr-2 md:mb-2')
+
 const SchedulesMessage = UiSchema.TaggedEnum({
   RefreshRequested: {},
   ClockTick: {},
@@ -257,6 +260,9 @@ const SchedulesMessage = UiSchema.TaggedEnum({
     value: Schema.String,
   },
   SubmittedAddWatch: {},
+  SelectedWatch: { id: Schema.NullOr(Schema.String) },
+  TypedCheckinMinutes: { value: Schema.String },
+  SubmittedCheckinMinutes: { config: CheckinConfig },
 })
 
 export class RunScheduleAction extends Command.Service<RunScheduleAction>()('schedules/Action', {
@@ -327,6 +333,8 @@ export const SchedulesPage = Html.component({
     addWatchOpen: Schema.Boolean,
     addWatchText: Schema.String,
     addWatchUntil: Schema.String,
+    selectedWatchId: Schema.NullOr(Schema.String),
+    checkinMinutes: Schema.String,
   }),
   message: SchedulesMessage,
   queries: {
@@ -361,6 +369,8 @@ export const SchedulesPage = Html.component({
     addWatchOpen: false,
     addWatchText: '',
     addWatchUntil: '',
+    selectedWatchId: null,
+    checkinMinutes: '',
   }),
   subscriptions: () => [
     Subscription.make(
@@ -439,6 +449,17 @@ export const SchedulesPage = Html.component({
     ClosedAddWatch: $ => $.evolve({ addWatchOpen: false }),
     SetAddWatchField: ($, { field, value }) =>
       field === 'text' ? $.evolve({ addWatchText: value }) : $.evolve({ addWatchUntil: value }),
+    SelectedWatch: ($, { id }) => $.evolve({ selectedWatchId: id }),
+    TypedCheckinMinutes: ($, { value }) => $.evolve({ checkinMinutes: value }),
+    SubmittedCheckinMinutes: ($, { config }) =>
+      $.evolve({ checkinMinutes: '', busy: true }).run(
+        RunScheduleAction.make({
+          action: {
+            kind: 'setCheckin',
+            config: { ...config, every: Number($.model.checkinMinutes) * 60 },
+          },
+        }),
+      ),
     SubmittedAddWatch: $ => {
       const text = $.model.addWatchText.trim()
       if (!text) return $.model
@@ -457,10 +478,10 @@ export const SchedulesPage = Html.component({
       if (AsyncResult.isFailure(schedulesResult)) {
         const message = queryErrorMessage(schedulesResult, 'Failed to load schedules')
         return h.div
-          .class(cn(panelClassName, 'items-center justify-center p-6'))
+          .class(cn(unloadedClassName, 'items-center justify-center p-6'))
           .children(PageError(h, message, SchedulesMessage.RefreshRequested()))
       }
-      return h.div.class(panelClassName)
+      return h.div.class(unloadedClassName)
     }
     const occurrences = queryValue(h.queries.occurrences)?.occurrences ?? []
     const today = toZonedDate(model.nowSeconds, data.timezone)
@@ -468,7 +489,85 @@ export const SchedulesPage = Html.component({
     const { cells, title } = visibleGrid(model.view, anchor, today.key)
     const selectedSchedule = data.schedules.find(s => s.id === model.selectedId) ?? null
 
-    return h.div
+    const toolbar = PanelNavigation(
+      h,
+      h.div.class('contents').children(
+        h.button
+          .attrs({ type: 'button' })
+          .class(buttonClass({ variant: 'secondary', size: 'sm' }))
+          .on('click', SchedulesMessage.ClickedToday())
+          .children('Today'),
+        h.div.class('flex items-center').children(
+          h.button
+            .attrs({
+              type: 'button',
+              'aria-label': model.view === 'week' ? 'Previous week' : 'Previous month',
+            })
+            .class(buttonClass({ variant: 'ghost', size: 'icon-sm' }))
+            .on('click', SchedulesMessage.ClickedPrev())
+            .children(ChevronLeftIcon(h, { className: 'size-4' })),
+          h.button
+            .attrs({
+              type: 'button',
+              'aria-label': model.view === 'week' ? 'Next week' : 'Next month',
+            })
+            .class(buttonClass({ variant: 'ghost', size: 'icon-sm' }))
+            .on('click', SchedulesMessage.ClickedNext())
+            .children(ChevronRightIcon(h, { className: 'size-4' })),
+        ),
+        h.h1.class('mr-auto truncate px-1 text-[13px] font-medium text-foreground').children(title),
+        Picker(h, {
+          key: 'sched-tz',
+          props: {
+            items: TIMEZONE_ITEMS,
+            value: data.timezone,
+            ariaLabel: `Change timezone (${data.timezone})`,
+            className: 'w-36 shrink-0',
+            triggerClassName: 'h-7 text-xs text-muted-foreground',
+          },
+          onEmit: {
+            Changed: ({ value }) =>
+              value && value !== data.timezone
+                ? SchedulesMessage.RunAction({
+                    action: { kind: 'setTimezone', timezone: value },
+                  })
+                : undefined,
+          },
+        }),
+        h.div
+          .attrs({ role: 'tablist', 'aria-label': 'Calendar view' })
+          .class('inline-flex h-7 items-center gap-0.5 rounded-[8px] bg-secondary p-0.5')
+          .children(
+            (['week', 'month'] as const).map(v =>
+              h.button
+                .key(v)
+                .attrs({
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': model.view === v ? 'true' : 'false',
+                })
+                .class(
+                  cn(
+                    'h-full rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
+                    model.view === v
+                      ? 'bg-card text-foreground shadow-[var(--shadow-card)]'
+                      : 'text-muted-foreground hover:text-foreground',
+                  ),
+                )
+                .on('click', SchedulesMessage.ChangedView({ view: v }))
+                .children(v === 'week' ? 'Week' : 'Month'),
+            ),
+          ),
+        h.button
+          .attrs({ type: 'button' })
+          .disabled(model.busy)
+          .class(buttonClass({ size: 'sm' }))
+          .on('click', SchedulesMessage.OpenedAddSchedule({ prefillWhen: null }))
+          .children(PlusIcon(h, { className: 'size-3.5' }), 'New'),
+      ),
+    )
+
+    const content = h.div
       .class(cn(panelClassName, 'flex-col overflow-auto @3xl/calendar:flex-row'))
       .children(
         h.div
@@ -476,85 +575,6 @@ export const SchedulesPage = Html.component({
             'flex h-[46dvh] min-h-[300px] max-h-[420px] min-w-0 flex-col @3xl/calendar:h-auto @3xl/calendar:max-h-none @3xl/calendar:min-h-0 @3xl/calendar:flex-1',
           )
           .children(
-            PanelNavigation(
-              h,
-              h.div.class('contents').children(
-                h.button
-                  .attrs({ type: 'button' })
-                  .class(buttonClass({ variant: 'secondary', size: 'sm' }))
-                  .on('click', SchedulesMessage.ClickedToday())
-                  .children('Today'),
-                h.div.class('flex items-center').children(
-                  h.button
-                    .attrs({
-                      type: 'button',
-                      'aria-label': model.view === 'week' ? 'Previous week' : 'Previous month',
-                    })
-                    .class(buttonClass({ variant: 'ghost', size: 'icon-sm' }))
-                    .on('click', SchedulesMessage.ClickedPrev())
-                    .children(ChevronLeftIcon(h, { className: 'size-4' })),
-                  h.button
-                    .attrs({
-                      type: 'button',
-                      'aria-label': model.view === 'week' ? 'Next week' : 'Next month',
-                    })
-                    .class(buttonClass({ variant: 'ghost', size: 'icon-sm' }))
-                    .on('click', SchedulesMessage.ClickedNext())
-                    .children(ChevronRightIcon(h, { className: 'size-4' })),
-                ),
-                h.h1
-                  .class('mr-auto truncate px-1 text-[13px] font-medium text-foreground')
-                  .children(title),
-                Picker(h, {
-                  key: 'sched-tz',
-                  props: {
-                    items: TIMEZONE_ITEMS,
-                    value: data.timezone,
-                    ariaLabel: `Change timezone (${data.timezone})`,
-                    className: 'w-36 shrink-0',
-                    triggerClassName: 'h-7 text-xs text-muted-foreground',
-                  },
-                  onEmit: {
-                    Changed: ({ value }) =>
-                      value && value !== data.timezone
-                        ? SchedulesMessage.RunAction({
-                            action: { kind: 'setTimezone', timezone: value },
-                          })
-                        : undefined,
-                  },
-                }),
-                h.div
-                  .attrs({ role: 'tablist', 'aria-label': 'Calendar view' })
-                  .class('inline-flex h-7 items-center gap-0.5 rounded-[8px] bg-secondary p-0.5')
-                  .children(
-                    (['week', 'month'] as const).map(v =>
-                      h.button
-                        .key(v)
-                        .attrs({
-                          type: 'button',
-                          role: 'tab',
-                          'aria-selected': model.view === v ? 'true' : 'false',
-                        })
-                        .class(
-                          cn(
-                            'h-full rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
-                            model.view === v
-                              ? 'bg-card text-foreground shadow-[var(--shadow-card)]'
-                              : 'text-muted-foreground hover:text-foreground',
-                          ),
-                        )
-                        .on('click', SchedulesMessage.ChangedView({ view: v }))
-                        .children(v === 'week' ? 'Week' : 'Month'),
-                    ),
-                  ),
-                h.button
-                  .attrs({ type: 'button' })
-                  .disabled(model.busy)
-                  .class(buttonClass({ size: 'sm' }))
-                  .on('click', SchedulesMessage.OpenedAddSchedule({ prefillWhen: null }))
-                  .children(PlusIcon(h, { className: 'size-3.5' }), 'New'),
-              ),
-            ),
             model.view === 'week'
               ? renderWeekCalendar(h, cells, data, occurrences, model.nowSeconds)
               : renderMonthCalendar(h, cells, data, occurrences),
@@ -564,7 +584,7 @@ export const SchedulesPage = Html.component({
             'flex shrink-0 flex-col divide-y divide-border/80 border-t border-border/80 pb-[var(--mobile-nav-clearance)] md:pb-0 @3xl/calendar:w-80 @3xl/calendar:overflow-y-auto @3xl/calendar:border-t-0 @3xl/calendar:border-l',
           )
           .children(
-            renderCheckinSidebar(h, data, model.busy),
+            renderCheckinSidebar(h, data, model.busy, model.checkinMinutes),
             h.div.class('p-4').children(
               h.div.class('mb-2 flex items-center justify-between gap-2').children(
                 h.h2.class('text-sm font-semibold').children('Scheduled jobs'),
@@ -603,9 +623,12 @@ export const SchedulesPage = Html.component({
             ),
           ),
         renderScheduleDetailDialog(h, selectedSchedule, model.busy),
+        renderWatchDetailDialog(h, data.watches, model.selectedWatchId, data.timezone, model.busy),
         renderAddScheduleDialog(h, model),
         renderAddWatchDialog(h, model),
       )
+
+    return Framed(h, toolbar, content)
   },
 })
 
@@ -878,6 +901,7 @@ function renderCheckinSidebar(
   h: Html.H<typeof SchedulesMessage.Type>,
   data: ScheduleState,
   busy: boolean,
+  minutes: string,
 ) {
   const config = data.checkin
   return h.div.class('p-4').children(
@@ -939,6 +963,30 @@ function renderCheckinSidebar(
                   .children(preset.label),
               ),
             ),
+            // The browser holds back a number outside the range and says why.
+            h.form
+              .class('flex items-center gap-1')
+              .on('submit', SchedulesMessage.SubmittedCheckinMinutes({ config }))
+              .children(
+                h.input
+                  .attrs({
+                    type: 'number',
+                    min: '5',
+                    max: '10080',
+                    step: '1',
+                    required: '',
+                    placeholder: 'Minutes',
+                    'aria-label': 'Custom interval in minutes',
+                  })
+                  .value(minutes)
+                  .class(inputClass('h-7 min-w-0 flex-1 font-mono text-xs md:h-7'))
+                  .on('input', ({ value }) => SchedulesMessage.TypedCheckinMinutes({ value })),
+                h.button
+                  .attrs({ type: 'submit' })
+                  .disabled(busy)
+                  .class(buttonClass({ variant: 'secondary', size: 'xs' }))
+                  .children('Set'),
+              ),
           ),
           h.div.class('space-y-1.5').children(
             h.span.class('text-xs text-muted-foreground').children('Days'),
@@ -1114,18 +1162,20 @@ function renderWatchRow(
     .key(item.id)
     .class('flex items-start justify-between gap-2 py-2')
     .children(
-      h.div
-        .class('min-w-0 flex-1')
+      h.button
+        .attrs({ type: 'button' })
+        .class('min-w-0 flex-1 cursor-pointer text-left')
+        .on('click', SchedulesMessage.SelectedWatch({ id: item.id }))
         .children(
-          h.p
+          h.span
             .class('flex items-center gap-1.5 text-xs font-medium text-foreground')
             .children(
               EyeIcon(h, { className: 'size-3 shrink-0 text-muted-foreground' }),
               h.span.class('truncate').children(item.text),
             ),
           item.until !== null
-            ? h.p
-                .class('mt-0.5 font-mono text-[11px] text-muted-foreground')
+            ? h.span
+                .class('mt-0.5 block font-mono text-[11px] text-muted-foreground')
                 .children(`Until ${formatTimestamp(item.until, timezone)}`)
             : null,
         ),
@@ -1149,6 +1199,76 @@ function renderWatchRow(
         },
       }),
     )
+}
+
+function renderWatchDetailDialog(
+  h: Html.H<typeof SchedulesMessage.Type>,
+  watches: ReadonlyArray<WatchItem>,
+  selectedId: string | null,
+  timezone: string,
+  busy: boolean,
+) {
+  const watch = watches.find(item => item.id === selectedId) ?? null
+  const close = SchedulesMessage.SelectedWatch({ id: null })
+  return Dialog(h, {
+    props: { open: watch !== null },
+    onEmit: {
+      RequestedOpen: () => undefined,
+      RequestedClose: () => close,
+      Settled: () => undefined,
+    },
+    view: dialog =>
+      dialog.portal(h.div)?.children(
+        dialog.backdrop(h.div)?.class(dialogBackdropClass) ?? null,
+        dialog
+          .viewport(h.div)
+          .class(dialogViewportClass)
+          .children(
+            dialog
+              .popup(h.div)
+              .class(`${dialogPopupClass} sm:max-w-md`)
+              .children(
+                watch !== null
+                  ? h.div.class('contents').children(
+                      h.div
+                        .class(dialogHeaderClass)
+                        .children(dialog.title(h.h2).class(dialogTitleClass).children('Watch')),
+                      h.div
+                        .class('space-y-2 text-sm')
+                        .children(
+                          h.p
+                            .class('text-foreground whitespace-pre-wrap [overflow-wrap:anywhere]')
+                            .children(watch.text),
+                          watch.until !== null
+                            ? h.p
+                                .class('font-mono text-xs text-muted-foreground')
+                                .children(`Until ${formatTimestamp(watch.until, timezone)}`)
+                            : null,
+                        ),
+                      h.div.class(`${dialogFooterClass} mt-4`).children(
+                        h.button
+                          .attrs({ type: 'button' })
+                          .class(buttonClass({ variant: 'ghost' }))
+                          .on('click', close)
+                          .children('Close'),
+                        h.button
+                          .attrs({ type: 'button' })
+                          .disabled(busy)
+                          .class(buttonClass({ variant: 'destructive' }))
+                          .on(
+                            'click',
+                            SchedulesMessage.RunAction({
+                              action: { kind: 'removeWatch', id: watch.id },
+                            }),
+                          )
+                          .children('Delete'),
+                      ),
+                    )
+                  : null,
+              ),
+          ),
+      ) ?? h.text(''),
+  })
 }
 
 function renderScheduleDetailDialog(

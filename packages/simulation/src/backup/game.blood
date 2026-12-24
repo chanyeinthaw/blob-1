@@ -132,7 +132,8 @@ priv fn harm(mut w: World, copy: u64, how: Damage) -> str needs { std.sys.Fs } f
     let raw = std.sys.Fs.read(file) catch { _ => fail unexpected("Cannot read a backup") }
     match how {
         .Cut => raw = raw.slice(0, raw.len() * 2 / 3),
-        .Flipped => { let at = raw.len() / 2; raw[at] = raw[at] ^ 1 },
+        // The same bit flipped twice would make the copy whole again.
+        .Flipped => { let at = raw.len() / 2; if !w.copies[copy].is_damaged { raw[at] = raw[at] ^ 1 } },
         .Longer => raw.push(1),
     }
     std.sys.Fs.write(file, raw) catch { _ => fail unexpected("Cannot write a backup") }

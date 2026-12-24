@@ -1,0 +1,164 @@
+import type { RunningTask } from '@blob-1/contracts'
+import { Schema, Stream } from 'effect'
+import { Command, Subscription, UiSchema } from 'effect/ui'
+import { Html } from 'effect/ui/html'
+
+import { CheckIcon, XIcon } from '~/components/icons'
+import { focusRingClassName } from '~/components/layout/Page'
+import { InvalidateQueries, queryErrorMessage, queryValue, TasksQuery } from '~/lib/queries'
+import { cn } from '~/lib/utils'
+
+const TasksMessage = UiSchema.TaggedEnum({
+  Ticked: {},
+  Synced: {},
+  ClickedClose: {},
+})
+
+export const TasksPanelEvents = UiSchema.TaggedEnum({ Closed: {} })
+
+function spent(tokens: number): string {
+  if (tokens < 1000) return `${tokens} tokens`
+  if (tokens < 1_000_000) return `${(tokens / 1000).toFixed(1)}k tokens`
+  return `${(tokens / 1_000_000).toFixed(1)}M tokens`
+}
+
+function elapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`
+}
+
+function ago(seconds: number): string {
+  if (seconds < 60) return 'just now'
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`
+  return `${Math.floor(seconds / 86400)}d ago`
+}
+
+const OUTCOMES = new Map([
+  ['done', 'Done'],
+  ['failed', 'Failed'],
+  ['stopped', 'Stopped'],
+])
+
+/** The tasks running now and those that ended last, beside the chat where a thread would be. */
+export const TasksPanel = Html.component({
+  name: 'TasksPanel',
+  model: Schema.Struct({ now: Schema.Finite, receivedAt: Schema.Finite }),
+  message: TasksMessage,
+  events: TasksPanelEvents,
+  queries: {
+    tasks: { query: TasksQuery, args: () => ({}), onChange: () => TasksMessage.Synced() },
+  },
+}).make({
+  init: () => ({ now: Date.now(), receivedAt: Date.now() }),
+  subscriptions: () => [
+    Subscription.make('tasks-tick', Stream.tick('1 second').pipe(Stream.as(TasksMessage.Ticked()))),
+  ],
+  update: {
+    Ticked: $ =>
+      $.evolve({ now: Date.now() }).run(
+        InvalidateQueries.make({ keys: ['tasks'] }).pipe(Command.asNoop),
+      ),
+    Synced: $ => $.evolve({ receivedAt: Date.now(), now: Date.now() }),
+    ClickedClose: $ => $.emit(TasksPanelEvents.Closed()),
+  },
+  view: (h, model) => {
+    const tasks = queryValue(h.queries.tasks)?.tasks
+    const since = Math.max(0, Math.floor((model.now - model.receivedAt) / 1000))
+    return h.aside
+      .attrs({ 'aria-label': 'Tasks' })
+      .class(
+        'linear-canvas fixed inset-0 z-30 flex min-h-0 flex-col overflow-hidden md:static md:z-auto md:w-[280px] md:shrink-0',
+      )
+      .children(
+        h.header
+          .class('flex h-11 shrink-0 items-center justify-between border-b border-border px-3')
+          .children(
+            h.h2.class('text-[13px] font-semibold').children('Tasks'),
+            h.button
+              .attrs({ type: 'button', 'aria-label': 'Close tasks' })
+              .class(
+                cn('grid size-7 place-items-center rounded-md hover:bg-accent', focusRingClassName),
+              )
+              .on('click', TasksMessage.ClickedClose())
+              .children(XIcon(h, { className: 'size-3.5 text-muted-foreground' })),
+          ),
+        tasks === undefined
+          ? h.p
+              .class('px-3 py-3 text-xs text-muted-foreground')
+              .children(queryErrorMessage(h.queries.tasks, 'Loading…'))
+          : tasks.length === 0
+            ? empty(h)
+            : h.div.class('min-h-0 flex-1 overflow-y-auto').children(rows(h, tasks, since)),
+      )
+  },
+})
+
+type H = Html.H<typeof TasksMessage.Type>
+
+function empty(h: H) {
+  return h.div
+    .class('flex flex-1 flex-col items-center justify-center gap-3 pb-11')
+    .children(
+      h.div
+        .class('grid size-[72px] place-items-center rounded-full bg-primary/[0.07]')
+        .children(
+          h.div
+            .class('grid size-12 place-items-center rounded-full bg-primary/[0.13]')
+            .children(CheckIcon(h, { className: 'size-[22px] text-primary' })),
+        ),
+      h.p.class('text-[13px] font-medium text-muted-foreground').children('No tasks yet'),
+    )
+}
+
+function rows(h: H, tasks: ReadonlyArray<typeof RunningTask.Type>, since: number) {
+  const firstEnded = tasks.findIndex(task => task.status !== 'running')
+  return tasks.flatMap((task, index) => {
+    const live = task.status === 'running'
+    const outcome = OUTCOMES.get(task.status)
+    const usage = live
+      ? `${spent(task.tokens)} · ${elapsed(task.seconds + since)} · ${task.step}`
+      : outcome === undefined
+        ? null
+        : `${outcome} · ${spent(task.tokens)} · ${elapsed(task.seconds)} · ${ago(task.ago + since)}`
+    const row = h.div
+      .key(task.id)
+      .class(cn('flex gap-2 px-3 py-2', index > 0 && 'border-t border-border/70'))
+      .children(
+        h.span
+          .class('flex h-5 w-3 shrink-0 items-center justify-center')
+          .children(
+            task.status === 'done'
+              ? CheckIcon(h, { className: 'size-3 text-emerald-600' })
+              : task.status === 'failed'
+                ? XIcon(h, { className: 'size-3 text-destructive' })
+                : h.span.class(cn('size-[7px] rounded-full', live ? 'bg-amber-600' : 'bg-input')),
+          ),
+        h.div
+          .class('min-w-0 flex-1')
+          .children(
+            h.p
+              .class(cn('text-[13px] leading-5 break-words', !live && 'text-muted-foreground'))
+              .children(task.title || `Task ${task.id}`),
+            h.p
+              .class('truncate text-xs text-muted-foreground/80')
+              .children(`${task.model} · ${task.reasoning}`),
+            usage === null
+              ? null
+              : h.p
+                  .class(cn('text-xs', live ? 'text-muted-foreground' : 'text-muted-foreground/70'))
+                  .children(usage),
+          ),
+      )
+    return index === firstEnded
+      ? [
+          h.p
+            .key('earlier')
+            .class('px-3 pt-3 pb-1 text-[11px] font-semibold text-muted-foreground/70')
+            .children('Earlier'),
+          row,
+        ]
+      : [row]
+  })
+}

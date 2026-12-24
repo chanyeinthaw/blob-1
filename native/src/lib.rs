@@ -109,3 +109,16 @@ pub unsafe extern "C" fn blob_buf_take(handle: u64, out: *mut u8, cap: usize) ->
     map.remove(&handle);
     len as u64
 }
+
+/// Sets the directory of a program about to be spawned. Returns 0 or an errno.
+///
+/// # Safety
+/// `actions` must be initialised file actions, and `path` readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blob_spawn_chdir(actions: *mut libc::posix_spawn_file_actions_t, path: *const u8, len: usize) -> i32 {
+    let path = unsafe { std::slice::from_raw_parts(path, len) };
+    match std::ffi::CString::new(path) {
+        Ok(path) => unsafe { libc::posix_spawn_file_actions_addchdir_np(actions, path.as_ptr()) },
+        Err(_) => libc::EINVAL,
+    }
+}

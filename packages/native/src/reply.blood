@@ -4,6 +4,8 @@ namespace native
 /// Symbols exported by `native/`. Layers in this package provide it, callers never need it.
 pub shareable extern service Ffi {
     priv fn configure_allocator() = "blob_configure_allocator";
+    /// Sets the directory a spawned program starts in. Returns 0 or an errno.
+    priv fn spawn_chdir(mut actions: std.sys.SpawnActions, path: [u8]) -> i32 = "blob_spawn_chdir";
     priv fn buf_len(handle: u64) -> u64 = "blob_buf_len";
     priv fn buf_take(handle: u64, mut out: [u8]) -> u64 = "blob_buf_take";
     priv fn argon2id(pass: [u8], salt: [u8]) -> u64 = "blob_argon2id";

@@ -297,7 +297,34 @@ export class SharedItemsQuery extends Query.Service<SharedItemsQuery>()('blob1/s
   static readonly layer = this.toLayer(apiLayerFor('share.list'))
 }
 
+export class TasksQuery extends Query.Service<TasksQuery>()('blob1/chat.tasks', {
+  args: requests['chat.tasks'].request,
+  success: requests['chat.tasks'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['tasks', 'chat', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('chat.tasks'))
+}
+
+export class InboxFollowUpsQuery extends Query.Service<InboxFollowUpsQuery>()(
+  'blob1/inbox.followUps',
+  {
+    args: requests['inbox.followUps'].request,
+    success: requests['inbox.followUps'].reply,
+    error: ApiError,
+    staleTime: STALE_TIME,
+    idleTimeToLive: IDLE_TTL,
+    reactivityKeys: () => ['chat', 'inbox', 'resync'],
+  },
+) {
+  static readonly layer = this.toLayer(apiLayerFor('inbox.followUps'))
+}
+
 export const AllQueryFetchersLayer = Layer.mergeAll(
+  TasksQuery.layer,
+  InboxFollowUpsQuery.layer,
   ChatHistoryQuery.layer,
   ChatThreadQuery.layer,
   ChatUnreadQuery.layer,

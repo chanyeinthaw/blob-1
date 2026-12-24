@@ -25,6 +25,7 @@ import {
   EmptyLine,
   FieldError,
   FieldRow,
+  Framed,
   Page,
   PageError,
   columnClassName,
@@ -549,8 +550,7 @@ export const ModelsPage = Html.component({
 
     const body = renderModelsBody(h, tab, models, providers, model)
 
-    return h.div.class(cn(panelClassName, 'flex-col overflow-hidden')).children(
-      toolbar,
+    const content = h.div.class('contents').children(
       h.div
         .class(
           cn(
@@ -660,6 +660,13 @@ export const ModelsPage = Html.component({
           ) ?? h.text(''),
       }),
     )
+
+    // First-run setup draws its own card around the page.
+    return setup
+      ? h.div
+          .class(cn(panelClassName, 'flex-col overflow-hidden'))
+          .children(h.div.class('shrink-0 md:px-6').children(toolbar), content)
+      : Framed(h, toolbar, content)
   },
 })
 

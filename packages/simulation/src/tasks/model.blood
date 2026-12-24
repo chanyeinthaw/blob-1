@@ -7,9 +7,9 @@ pub enum Reply { Tool, Done, Fail, TooLong }
 @derive(Copy, Eq)
 pub enum Aside {
     Nothing,
-    /// The chat agent tells the task something.
+    /// The memory harness tells the task something.
     Tell,
-    /// The chat agent stops the task.
+    /// The memory harness stops the task.
     Stop,
     /// The server goes down.
     Crash,
@@ -28,7 +28,7 @@ pub shareable service Script {
     /// What the task said last.
     fn said() -> str
     fn say(text: str)
-    /// What the chat agent should do now, while the model waits.
+    /// What the memory harness should do now, while the model waits.
     fn asked() -> Aside
     fn ask(what: Aside)
     fn did_stop() -> bool
@@ -127,7 +127,7 @@ priv fn act(aside: Aside) needs { Script, harness.Board, std.tasks.Tasks } {
             for t in harness.Board.all() { harness.Board.remove(t.name) }
         },
         .Tell | .Stop => {
-            // The chat agent does it now, from its own task, and this waits until it took effect.
+            // The memory harness does it now, from its own task, and this waits until it took effect.
             Script.ask(aside)
             for _ in 0..2000 {
                 let has_stopped = match harness.Board.get(Script.task()) { .Some(t) => t.is_stopped, .None => false }

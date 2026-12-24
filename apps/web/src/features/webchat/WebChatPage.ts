@@ -8,7 +8,7 @@ import { Html } from 'effect/ui/html'
 
 import { BlobTile } from '~/components/BlobMark'
 import { ChevronRightIcon, MessageSquareIcon } from '~/components/icons'
-import { PageError, focusRingClassName } from '~/components/layout/Page'
+import { PageError, TitleStrip, focusRingClassName } from '~/components/layout/Page'
 import {
   ChatHistoryQuery,
   ChatUnreadQuery,
@@ -20,7 +20,7 @@ import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 import { AppNavigation } from '~/routes'
 
-import { chatImageFileKey, isAcceptedChatImage } from './ChatImages'
+import { mergeFiles } from './ChatImages'
 import {
   AttachChatScroller,
   AttachImageDropZone,
@@ -41,6 +41,9 @@ import {
   formatShortTime,
   latestBotId,
 } from './ChatParts'
+import { retryFor } from './FailedReply'
+import { ModelPicker } from './ModelPicker'
+import { TasksPanel } from './TasksPanel'
 import { MarkChatRead, ThreadPane, uploadChatImage } from './ThreadPane'
 
 const taskCount = (page: ChatPage): number => page.workingTasks ?? (page.working ? 1 : 0)
@@ -52,20 +55,6 @@ const pendingMessage = (seq: number, text: string, afterId: number): PendingChat
   text,
   createdAt: Math.floor(Date.now() / 1000),
 })
-
-function mergeFiles(existing: ReadonlyArray<File>, incoming: ReadonlyArray<File>) {
-  const seen = new Set(existing.map(chatImageFileKey))
-  const next = [...existing]
-  for (const file of incoming) {
-    if (!isAcceptedChatImage(file)) continue
-    const key = chatImageFileKey(file)
-    if (!seen.has(key)) {
-      seen.add(key)
-      next.push(file)
-    }
-  }
-  return next
-}
 
 function mergeChatMessages(
   older: ReadonlyArray<ChatMessage>,
@@ -99,6 +88,8 @@ const WebChatMessage = UiSchema.TaggedEnum({
   TypingExpired: {},
   OpenedThread: { id: Schema.Int },
   ClosedThread: {},
+  ToggledTasks: {},
+  ClosedTasks: {},
   ChangedChatRatio: { ratio: Schema.Finite },
   ChangedResizing: { resizing: Schema.Boolean },
 })
@@ -192,6 +183,7 @@ export const WebChatPage = Html.component({
     sendError: Schema.NullOr(Schema.String),
     chatRatio: Schema.Finite,
     resizing: Schema.Boolean,
+    tasksOpen: Schema.Boolean,
   }),
   message: WebChatMessage,
   queries: {
@@ -225,6 +217,7 @@ export const WebChatPage = Html.component({
     sendError: null,
     chatRatio: DEFAULT_CHAT_RATIO,
     resizing: false,
+    tasksOpen: false,
   }),
   update: {
     ChatSynced: ($, { page }) => {
@@ -315,7 +308,18 @@ export const WebChatPage = Html.component({
       }),
     TypingExpired: $ => $.evolve({ typingNow: Date.now() / 1000 }),
     OpenedThread: ($, { id }) =>
-      $.run(AppNavigation.Thread.push({ params: { threadId: String(id) } }).pipe(Command.asNoop)),
+      $.evolve({ tasksOpen: false }).run(
+        AppNavigation.Thread.push({ params: { threadId: String(id) } }).pipe(Command.asNoop),
+      ),
+    // The panel takes the thread's place, so opening it closes the thread.
+    ToggledTasks: $ => {
+      if ($.model.tasksOpen) return $.evolve({ tasksOpen: false })
+      const next = $.evolve({ tasksOpen: true })
+      return $.props.threadId === undefined
+        ? next
+        : next.run(AppNavigation.Chat.push().pipe(Command.asNoop))
+    },
+    ClosedTasks: $ => $.evolve({ tasksOpen: false }),
     ClosedThread: $ => $.run(AppNavigation.Chat.push().pipe(Command.asNoop)),
     ChangedChatRatio: ($, { ratio }) => $.evolve({ chatRatio: ratio }),
     ChangedResizing: ($, { resizing }) => $.evolve({ resizing }),
@@ -323,17 +327,7 @@ export const WebChatPage = Html.component({
   view: (h, model) => {
     const chatResult = h.queries.chat
     const page = queryValue(chatResult)
-    if (page === undefined) {
-      if (AsyncResult.isFailure(chatResult)) {
-        const message = queryErrorMessage(chatResult, 'Failed to load chat')
-        return h.div
-          .class(
-            'linear-canvas flex min-h-0 min-w-0 flex-1 items-center justify-center p-6 md:my-2 md:mr-2',
-          )
-          .children(PageError(h, message, WebChatMessage.RefreshRequested()))
-      }
-      return h.div.class('linear-canvas flex min-h-0 min-w-0 flex-1 md:my-2 md:mr-2')
-    }
+    if (page === undefined) return renderUnloaded(h, chatResult)
     const lastReadId = page.lastReadId ?? 0
     const messages = mergeChatMessages(model.olderMessages, page.messages, model.pendingMessages)
     const hasMore = model.olderHasMore !== null ? model.olderHasMore : page.hasMore
@@ -342,50 +336,124 @@ export const WebChatPage = Html.component({
     const threadId = h.props.threadId
     const hasThread = threadId !== undefined
 
+    const tasksOpen = model.tasksOpen && !hasThread
     return h.div
       .class(
-        cn('relative flex min-h-0 min-w-0 flex-1 md:my-2 md:mr-2', model.resizing && 'select-none'),
+        cn('flex min-h-0 min-w-0 flex-1 flex-col md:mr-2 md:mb-2', model.resizing && 'select-none'),
       )
       .children(
-        renderChatPane(
-          h,
-          {
-            messages,
-            hasMore,
-            lastReadId,
-            initialBoundary: model.initialBoundary ?? lastReadId,
-            scrollToEndSeq: model.scrollToEndSeq,
-            scrolledUp: model.scrolledUp,
-            typingUntil,
-            typingNow: model.typingNow,
-            workingTasks: taskCount(page),
-            dragging: model.dragging,
-            text: model.text,
-            files: model.files,
-            sending: model.sending,
-            sendError: model.sendError,
-            replyTo: model.replyTo,
-            focusSeq: model.focusSeq,
-            chatRatio: model.chatRatio,
-          },
-          threadId,
+        renderHeader(h, taskCount(page), tasksOpen, hasThread),
+        h.div.class(cn('relative flex min-h-0 min-w-0 flex-1', tasksOpen && 'gap-2')).children(
+          renderChatPane(
+            h,
+            {
+              messages,
+              hasMore,
+              lastReadId,
+              initialBoundary: model.initialBoundary ?? lastReadId,
+              scrollToEndSeq: model.scrollToEndSeq,
+              scrolledUp: model.scrolledUp,
+              typingUntil,
+              typingNow: model.typingNow,
+              workingTasks: taskCount(page),
+              dragging: model.dragging,
+              text: model.text,
+              files: model.files,
+              sending: model.sending,
+              sendError: model.sendError,
+              replyTo: model.replyTo,
+              focusSeq: model.focusSeq,
+              chatRatio: model.chatRatio,
+            },
+            threadId,
+          ),
+          ...renderSidePane(h, model, threadId, tasksOpen),
         ),
-        hasThread ? renderSplitResizeHandle(h, model.chatRatio, model.resizing) : null,
-        hasThread
-          ? ThreadPane(h, {
-              key: `thread-${threadId}`,
-              props: { threadId, variant: 'split' },
-              onEmit: {
-                Closed: () => WebChatMessage.ClosedThread(),
-                OpenedInChat: () => undefined,
-                MarkedDone: () => undefined,
-                Reopened: () => undefined,
-              },
-            })
-          : null,
       )
   },
 })
+
+/** What sits beside the chat: a thread behind its resize handle, the task list, or nothing. */
+function renderSidePane(
+  h: Html.H<typeof WebChatMessage.Type>,
+  model: { readonly chatRatio: number; readonly resizing: boolean },
+  threadId: number | undefined,
+  tasksOpen: boolean,
+) {
+  if (threadId === undefined) {
+    if (!tasksOpen) return []
+    return [TasksPanel(h, { key: 'tasks', onEmit: { Closed: () => WebChatMessage.ClosedTasks() } })]
+  }
+  return [
+    renderSplitResizeHandle(h, model.chatRatio, model.resizing),
+    ThreadPane(h, {
+      key: `thread-${threadId}`,
+      props: { threadId, variant: 'split' },
+      onEmit: {
+        Closed: () => WebChatMessage.ClosedThread(),
+        OpenedInChat: () => undefined,
+        MarkedDone: () => undefined,
+        Reopened: () => undefined,
+      },
+    }),
+  ]
+}
+
+/** The pane before there is anything to show: blank while loading, or why it could not load. */
+function renderUnloaded(
+  h: Html.H<typeof WebChatMessage.Type>,
+  result: Parameters<typeof queryErrorMessage>[0],
+) {
+  const pane = 'linear-canvas flex min-h-0 min-w-0 flex-1 md:my-2 md:mr-2'
+  if (!AsyncResult.isFailure(result)) return h.div.class(pane)
+  return h.div
+    .class(cn(pane, 'items-center justify-center p-6'))
+    .children(
+      PageError(
+        h,
+        queryErrorMessage(result, 'Failed to load chat'),
+        WebChatMessage.RefreshRequested(),
+      ),
+    )
+}
+
+/** The title strip: the name, then how many tasks are running and the model picker. */
+function renderHeader(
+  h: Html.H<typeof WebChatMessage.Type>,
+  workingTasks: number,
+  tasksOpen: boolean,
+  hasThread: boolean,
+) {
+  return TitleStrip(
+    h,
+    'Blob-1',
+    [
+      h.button
+        .attrs({ type: 'button', 'aria-expanded': tasksOpen ? 'true' : 'false' })
+        .class(
+          cn(
+            'flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground hover:bg-accent',
+            tasksOpen && 'bg-accent',
+            focusRingClassName,
+          ),
+        )
+        .on('click', WebChatMessage.ToggledTasks())
+        .children(
+          workingTasks > 0
+            ? h.span.attrs({ 'aria-hidden': 'true' }).class('size-[7px] rounded-full bg-amber-600')
+            : null,
+          workingTasks === 0
+            ? 'Tasks'
+            : workingTasks === 1
+              ? '1 task running'
+              : `${workingTasks} tasks running`,
+        ),
+      ModelPicker(h, { key: 'model-picker', props: {} }),
+    ],
+    // A thread on a phone fills the screen with a header of its own.
+    { mobile: !hasThread },
+  )
+}
 
 function renderSplitResizeHandle(
   h: Html.H<typeof WebChatMessage.Type>,
@@ -456,7 +524,6 @@ function renderChatPane(
     )
     .attrs(hasThread ? { style: `width: calc((100% - 8px) * ${model.chatRatio})` } : {})
     .children(
-      renderChatMobileHeader(h, model.workingTasks),
       h.div
         .class('relative flex min-h-0 flex-1 flex-col')
         .onMount(AttachImageDropZone().pipe(Mount.map(mapDropEvent)))
@@ -538,26 +605,6 @@ function mapResizeEvent(event: SplitResizeEvent) {
     : WebChatMessage.ChangedResizing({ resizing: event.resizing })
 }
 
-function renderChatMobileHeader(h: Html.H<typeof WebChatMessage.Type>, workingTasks: number) {
-  return h.header
-    .class(
-      'flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border/70 bg-background px-4 md:hidden',
-    )
-    .children(
-      BlobTile(h, 'size-6 rounded-[6px]'),
-      h.h1
-        .class('mr-auto text-[17px] font-semibold tracking-[-0.01em] text-foreground')
-        .children('Chat'),
-      workingTasks > 0
-        ? h.span
-            .class(
-              'inline-flex h-8 items-center rounded-full bg-secondary px-3 text-[13px] font-medium text-muted-foreground',
-            )
-            .children(workingTasks === 1 ? '1 task' : `${workingTasks} tasks`)
-        : null,
-    )
-}
-
 function renderChatTimeline(
   h: Html.H<typeof WebChatMessage.Type>,
   opts: {
@@ -623,6 +670,7 @@ function renderChatTimeline(
               .children(
                 MessageBubble(h, {
                   message,
+                  retry: retryFor(items, message, null),
                   onReply: m => WebChatMessage.StartedReply({ message: m }),
                   onOpenThread: id => WebChatMessage.OpenedThread({ id }),
                 }),

@@ -1,0 +1,75 @@
+/// Images dragged onto the window go to the composer of whatever they are dropped on.
+///
+/// The window code reports `O x y` while files are over it, `L` when they leave and
+/// `D x y` with one path to a line when they are dropped.
+namespace app
+
+/// The part of the window a composer answers for: `left` points in, `width` wide.
+priv struct Zone { priv what: str, priv left: f32, priv width: f32 }
+
+/// The composer at `x` points from the window's left edge.
+priv fn zone(s: App, x: f32) -> Option<Zone> {
+    if !(s.auth is .SignedIn) { return .None }
+    let after_rail: f32 = 48.0
+    if s.page is .Chat {
+        let all = Zone { what: "chat-main", left: after_rail, width: s.width - after_rail - 8.0 }
+        if s.tasks.open { return .Some(Zone { what: "chat-main", left: after_rail, width: s.width - after_rail - 16.0 - TASKS_WIDTH }) }
+        if s.chat.open.thread == 0 { return .Some(all) }
+        let area = s.width - 56.0
+        let main_w = split_width(s.chat.split, area)
+        if x < after_rail + main_w + 4.0 { return .Some(Zone { what: "chat-main", left: after_rail, width: main_w }) }
+        return .Some(Zone { what: "chat-thread", left: after_rail + main_w + 8.0, width: area - 8.0 - main_w })
+    }
+    if s.page is .Inbox {
+        // Past the list, on whatever is being read.
+        let left = after_rail + 310.0
+        if x < left { return .None }
+        let what = inbox_composer(s)
+        if what.is_empty() { return .None }
+        return .Some(Zone { what, left, width: s.width - left - 8.0 })
+    }
+    .None
+}
+
+priv fn drag_number(words: Vec<str>, i: u64) -> f32 {
+    if i >= words.len() { return 0.0 }
+    (std.num.parse_i64(words[i]) catch { _ => 0 }).to_f64().to_f32()
+}
+
+/// Acts on one report from the window code.
+pub fn drag_report(mut s: App, report: str) needs { Rust, std.sys.Fs } {
+    let lines: Vec<str> = []
+    for line in report.split("\n") { lines.push(line.clone()) }
+    if lines.is_empty() { return }
+    let words: Vec<str> = []
+    for word in lines[0].split(" ") { words.push(word.clone()) }
+    s.dragging = if words[0] == "O" { .Some(drag_number(words, 1)) } else { .None }
+    if words[0] != "D" { return }
+    let found = zone(s, drag_number(words, 1))
+    let .Some(z) = found else { return }
+    let paths: Vec<str> = []
+    for i in 1..lines.len() { if !lines[i].is_empty() { paths.push(lines[i].clone()) } }
+    picked(mut s, z.what, paths)
+}
+
+/// Takes what the window code has to report.
+pub fn drag_poll(mut s: App) needs { Rust, std.sys.Fs } {
+    let raw: Vec<u8> = Vec.zeroed_u8(65536)
+    let n = Rust.dragged(mut raw.slice_mut(0, 65536))
+    if n > 0 { drag_report(mut s, std.text.from_utf8_lossy(raw.view_of()[0..n])) }
+}
+
+/// Marks the composer's part of the window while files are over it.
+pub fn drag_hint(s: App, mut v: ui.View<Msg>) {
+    let .Some(x) = s.dragging else { return }
+    let found = zone(s, x)
+    let .Some(z) = found else { return }
+    let top = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.row("drop-over", ui.Box { style: top, w: .Fill, h: .Fill, pad: pad(z.left, title_bar() + 8.0, 0.0, 8.0) }) { mut v =>
+        let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgba(PRIMARY, 0.08)), border: .Some(rgb(PRIMARY)), border_w: 2.0 })
+        v.col("drop-zone", ui.Box { style: st, w: .Fixed { pt: z.width }, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, "i", I_IMAGE_PLUS, 28.0, PRIMARY)
+            line(mut v, "t", "Drop images to attach", 13.0, MEDIUM, PRIMARY, 20.0)
+        }
+    }
+}

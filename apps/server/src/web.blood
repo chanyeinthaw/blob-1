@@ -25,7 +25,7 @@ layer Browsers.Live: Browsers {
 }
 
 /// Handles what arrives until the server stops. Each worker opens the database at `path` for itself.
-priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.ChatState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try {
         provide { native.Sqlite(path, false) } {
             while serve_one() {}
@@ -34,7 +34,7 @@ priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets,
 }
 
 /// Finish this call and release the request body before waiting for another arrival.
-priv fn serve_one() -> bool needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.ChatState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn serve_one() -> bool needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     match native.Server.next() {
         .Request { request } => native.Server.answer(request.id, answer_request(request)),
         .Message { id, text } => handle_frame(id, text),
@@ -268,7 +268,7 @@ priv fn secret_page(q: native.WebRequest, id: str, reveal: bool) -> native.Answe
 priv fn reply_error(id: str, message: str) -> str { "{\"id\":${std.json.encode(id)},\"ok\":false,\"error\":${std.json.encode(message)}}" }
 
 /// Handles one message from a browser: a sign of life, or a call.
-priv fn handle_frame(socket: u64, message: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.ChatState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn handle_frame(socket: u64, message: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let f = std.json.Value.parse(message) catch { std.json.Bad { .. } => return }
     let kind = shared.text_field(f, "type")
     if kind == "presence" {

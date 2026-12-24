@@ -692,11 +692,7 @@ function renderRouteView(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRout
     })
   }
   if (route._tag === 'Schedules') {
-    return h.section
-      .class(
-        'linear-canvas @container/calendar flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:my-2 md:mr-2',
-      )
-      .children(SchedulesPage(h, { key: 'schedules' }))
+    return SchedulesPage(h, { key: 'schedules' })
   }
   const settings = settingsPropsFor(route)
   if (settings !== null) {
@@ -718,7 +714,9 @@ function renderIconRail(
 
   return h.nav
     .attrs({ 'aria-label': 'Primary' })
-    .class('desktop-rail hidden w-12 shrink-0 flex-col items-center bg-shelf pt-3.5 pb-2.5 md:flex')
+    .class(
+      'desktop-rail hidden w-12 shrink-0 flex-col items-center bg-shelf pt-[3px] pb-2.5 md:flex',
+    )
     .children(
       RailLink(h, {
         key: 'rail-logo',
@@ -730,7 +728,7 @@ function renderIconRail(
           unread: 0,
         },
       }),
-      h.div.class('mt-3 flex flex-col items-center gap-1.5').children(
+      h.div.class('mt-1.5 flex flex-col items-center gap-1.5').children(
         RailLink(h, {
           key: 'rail-chat',
           props: {

@@ -33,6 +33,7 @@ export {
   PresenceFrame,
   PushStatus,
   ChatSurface,
+  RunningTask,
 } from './chat.ts'
 export {
   UsageKind,

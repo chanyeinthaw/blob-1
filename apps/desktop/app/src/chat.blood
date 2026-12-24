@@ -387,6 +387,7 @@ priv fn form_value(value: str) -> str {
 /// Opens the thread under the message `id` beside the conversation.
 pub fn chat_show_thread(mut s: App, id: i64) needs { Rust } {
     s.chat.open = Pane { thread: id }
+    s.tasks.open = false
     thread_page(mut s)
     s.asks.push(.ScrollToEnd)
 }
@@ -460,22 +461,26 @@ pub fn chat_picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys
     for path in paths {
         let have = if thread { s.chat.open.images.len() + s.chat.open.uploading } else { s.chat.main.images.len() + s.chat.main.uploading }
         if have >= 20 { return notify(mut s, "At most 20 images") }
-        let lower = std.text.lower(path)
-        let kind = if lower.ends_with(".png") { "image/png" } else if lower.ends_with(".gif") { "image/gif" } else if lower.ends_with(".webp") { "image/webp" } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg" } else { "" }
-        if kind.is_empty() {
-            notify(mut s, "Only PNG, JPEG, GIF and WebP images can be attached")
-            continue
-        }
-        let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
-            std.sys.IoError { .. } => {
-                notify(mut s, "Cannot read $path")
-                continue
-            },
-        }
-        if net_http(mut s.net, "POST", "/api/images", kind, bytes.view_of(), .Http { what: "chat-image", ctx: what.clone() }).is_none() {
-            if thread { s.chat.open.uploading += 1 } else { s.chat.main.uploading += 1 }
-        }
+        if upload_image(mut s, path, what) { if thread { s.chat.open.uploading += 1 } else { s.chat.main.uploading += 1 } }
     }
+}
+
+/// Starts uploading the image at `path` for `what`, a composer. False when it cannot be sent.
+pub fn upload_image(mut s: App, path: str, what: str) -> bool needs { Rust, std.sys.Fs } {
+    let lower = std.text.lower(path)
+    let kind = if lower.ends_with(".png") { "image/png" } else if lower.ends_with(".gif") { "image/gif" } else if lower.ends_with(".webp") { "image/webp" } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg" } else { "" }
+    if kind.is_empty() {
+        notify(mut s, "Only PNG, JPEG, GIF and WebP images can be attached")
+        return false
+    }
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => {
+            notify(mut s, "Cannot read $path")
+            return false
+        },
+    }
+    let owner = if what.starts_with("inbox") { "inbox-upload" } else { "chat-image" }
+    net_http(mut s.net, "POST", "/api/images", kind, bytes.view_of(), .Http { what: owner, ctx: what.clone() }).is_none()
 }
 
 pub fn chat_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
@@ -793,22 +798,23 @@ priv fn chat_head(s: App, mut v: ui.View<Msg>) {
     space(mut v, "inset", 1.0, 1.0)
     line(mut v, "title", "Blob-1", 13.0, SEMIBOLD, FOREGROUND, 20.0)
     grow(mut v, "grow")
+    // Always there, so that ended tasks can be looked up too.
     let tasks = s.chat.main.tasks
-    if tasks > 0 {
-        let st = v.style(ui.Style { radius: 8.0, bg: if s.tasks.open { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
-        v.row("running", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
-            v.on_click(.Tasks { m: .Toggle })
+    let st = v.style(ui.Style { radius: 8.0, bg: if s.tasks.open { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+    v.row("running", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        v.on_click(.Tasks { m: .Toggle })
+        if tasks > 0 {
             let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(0xd9822b)) })
             v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
-            line(mut v, "tasks", if tasks == 1 { "1 task running" } else { "$tasks tasks running" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
         }
-        // After the chip: an input handler attaches to what was declared last.
-        v.on_input() { move event =>
-            match event.kind {
-                .Move => .Send(.Chat { m: .Link { over: true, dest: "" } }),
-                .Leave => .Send(.Chat { m: .Link { over: false, dest: "" } }),
-                _ => .Pass,
-            }
+        line(mut v, "tasks", if tasks == 0 { "Tasks" } else if tasks == 1 { "1 task running" } else { "$tasks tasks running" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+    }
+    // After the chip: an input handler attaches to what was declared last.
+    v.on_input() { move event =>
+        match event.kind {
+            .Move => .Send(.Chat { m: .Link { over: true, dest: "" } }),
+            .Leave => .Send(.Chat { m: .Link { over: false, dest: "" } }),
+            _ => .Pass,
         }
     }
     picker_button(s, mut v)
@@ -823,16 +829,21 @@ pub fn chat_draw(s: App, mut v: ui.View<Msg>) {
             v.row("picker-over", ui.Box { style: over, w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 36.0, 4.0, 0.0) }) { mut v => picker_popover(s, mut v) }
         }
         close_on_outside(mut v, s.picker.open, .Picker { m: .Close })
-        if s.tasks.open {
-            let over = v.style(ui.Style { overlay: true, blocks_input: false })
-            v.row("tasks-over", ui.Box { style: over, w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 36.0, 4.0, 0.0) }) { mut v => tasks_popover(s, mut v) }
-        }
-        close_on_outside(mut v, s.tasks.open, .Tasks { m: .Close })
     }
 }
 
 priv fn chat_body(s: App, mut v: ui.View<Msg>) {
     if title_bar() > 0.0 { chat_head(s, mut v) }
+    if s.tasks.open {
+        // Two cards, the list of tasks a fixed one at the right.
+        let chat_w = v.width() - 56.0 - 8.0 - TASKS_WIDTH
+        let card = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(BACKGROUND)), border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true })
+        v.row("chat", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+            v.col("main", ui.Box { style: card, w: .Fixed { pt: chat_w }, h: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v => conversation(s, mut v, s.chat.main, chat_w - 2.0, false) }
+            v.col("tasks", ui.Box { style: card, w: .Fixed { pt: TASKS_WIDTH }, h: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v => tasks_panel(s, mut v) }
+        }
+        return
+    }
     if s.chat.open.thread == 0 {
         // From the viewport itself, so a resized window lays out again: less the rail and margins.
         let width = v.width() - 58.0

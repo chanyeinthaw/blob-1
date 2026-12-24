@@ -78,7 +78,7 @@ priv fn await_end(pid: i32, ms: i64) -> Option<Exit> needs { std.sys.ProcSys, st
     }
 }
 
-pub layer Process.Live: Process needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.ProcSys, std.tasks.Tasks } {
+pub layer Process.Live: Process needs { Ffi, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.ProcSys, std.tasks.Tasks } {
     let running: std.sync.Mutex<Vec<Running>> = std.sync.Mutex.new(Vec.new<Running>())
     let count: std.sync.Atomic<u64> = std.sync.Atomic.new(1u64)
 

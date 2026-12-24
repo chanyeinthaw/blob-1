@@ -20,6 +20,7 @@ import { AppRoute } from '~/routes'
 
 import { CHAT_IMAGE_FORMATS, ChatImageGallery, PendingFilesStrip } from './ChatImages'
 import { AttachComposerInput, type ComposerInputEvent } from './chatMounts'
+import { FailedReply, failureKind, type Retry } from './FailedReply'
 import { SecretRequestForm } from './SecretRequestForm'
 import { pickThinkingVerb } from './thinkingVerbs'
 
@@ -272,10 +273,24 @@ export function MessageBubble<M>(
     readonly message: ChatMessage
     readonly onReply?: ((message: ChatMessage) => M) | undefined
     readonly onOpenThread?: ((id: number) => M) | undefined
+    /** What answering this failed reply again would send, for the latest one. */
+    readonly retry?: typeof Retry.Type | null | undefined
   },
 ) {
   const { message, onReply, onOpenThread } = options
   const images = message.images ?? []
+  const failed = failureKind(message)
+  if (failed !== undefined) {
+    return FailedReply(h, {
+      key: `failed-${message.id}`,
+      props: {
+        message,
+        kind: failed,
+        time: formatMessageTime(message.createdAt),
+        retry: options.retry ?? null,
+      },
+    })
+  }
 
   return h.div
     .class(cn('flex max-w-full flex-col gap-1', message.bot ? 'items-start' : 'items-end'))
@@ -329,7 +344,7 @@ export const ThinkingIndicator = Html.component({
 })
 
 export interface ChatComposerViewOptions<M> {
-  readonly composerName: 'chat' | 'thread'
+  readonly composerName: 'chat' | 'thread' | 'inbox'
   readonly placeholder: string
   readonly text: string
   readonly files: ReadonlyArray<File>

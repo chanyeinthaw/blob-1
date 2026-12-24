@@ -1,4 +1,4 @@
-/// Events waiting for the chat agent, pinned instructions and web surfaces.
+/// Events waiting for the memory harness, pinned instructions and web surfaces.
 namespace storage.events
 
 @derive(sql.Row, std.Json)

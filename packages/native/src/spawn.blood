@@ -78,7 +78,7 @@ priv struct Child { priv pid: i32, priv input: i32, priv output: i32 }
 
 /// Starts a program at the head of its own process group. With `input`, it gets a pipe to read from and its log
 /// is dropped. Otherwise both its outputs go into one pipe, which keeps the order they were written in.
-priv fn spawn(s: Spawn, input: bool) -> Child needs { std.os.Libc, std.sys.Fs, std.sys.ProcSys } fails { Failure } {
+priv fn spawn(s: Spawn, input: bool) -> Child needs { Ffi, std.os.Libc, std.sys.Fs, std.sys.ProcSys } fails { Failure } {
     let env = environment_of(s)
     let program = locate(s.program, env)?
     let argv: Vec<str> = [s.program.clone()]
@@ -105,10 +105,11 @@ priv fn spawn(s: Spawn, input: bool) -> Child needs { std.os.Libc, std.sys.Fs, s
     let _ = std.sys.ProcSys.attrs_pgroup(mut attrs, 0)
     let _ = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETPGROUP | std.sys.SPAWN_SETSIGDEF | std.sys.SPAWN_SETSIGMASK)
     let pid = std.sys.SpawnPid { value: 0 }
-    let code = try {
-        let _ = std.sys.ProcSys.actions_dir(mut actions, s.cwd)?
-        std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(actions), .Some(attrs), argv, env)?
-    } catch { e => e.code }
+    // Blood only offers this call on macOS, so the library makes it for both.
+    let unmoved = Ffi.spawn_chdir(mut actions, std.bytes.of_str(s.cwd))
+    let code = if unmoved != 0 { unmoved } else {
+        try { std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(actions), .Some(attrs), argv, env)? } catch { e => e.code }
+    }
     let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
     let _ = std.sys.ProcSys.actions_destroy(mut actions)
     close_raw(to.read)

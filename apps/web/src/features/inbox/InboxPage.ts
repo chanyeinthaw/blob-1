@@ -1,12 +1,13 @@
 import { Api } from '@blob-1/client/api'
-import { InboxItem, InboxPage as InboxPagePayload } from '@blob-1/contracts'
+import { type ChatMessage, InboxItem, InboxPage as InboxPagePayload } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
+import { HttpClient } from 'effect/http'
 import { AsyncResult } from 'effect/reactivity'
-import { Command, Component, Mount, UiSchema } from 'effect/ui'
+import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import {
-  ArrowUpIcon,
+  ArrowUpRightIcon,
   BellIcon,
   CheckIcon,
   ChevronLeftIcon,
@@ -17,16 +18,22 @@ import {
   SearchIcon,
   XIcon,
 } from '~/components/icons'
-import { PageError, focusRingClassName } from '~/components/layout/Page'
+import { Framed, PageError, focusRingClassName } from '~/components/layout/Page'
 import { MarkdownView } from '~/components/ui/Markdown'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass } from '~/components/ui/styles'
-import { ChatImageGallery } from '~/features/webchat/ChatImages'
-import { AttachComposerInput, type ComposerInputEvent } from '~/features/webchat/chatMounts'
+import { ChatImageGallery, mergeFiles } from '~/features/webchat/ChatImages'
+import { ChatComposerView, floatingComposerPaddingClass } from '~/features/webchat/ChatParts'
+import {
+  AttachImageDropZone,
+  type ComposerInputEvent,
+  type DropZoneEvent,
+} from '~/features/webchat/chatMounts'
 import { SecretRequestForm } from '~/features/webchat/SecretRequestForm'
-import { ThreadPane } from '~/features/webchat/ThreadPane'
+import { ThreadPane, uploadChatImage } from '~/features/webchat/ThreadPane'
 import {
   ChatUnreadQuery,
+  InboxFollowUpsQuery,
   InboxItemQuery,
   InboxListQuery,
   InvalidateQueries,
@@ -38,6 +45,10 @@ import { cn } from '~/lib/utils'
 import { AppNavigation, AppRoute } from '~/routes'
 
 import { InboxAttachments } from './InboxAttachments'
+
+/** Holds the card's place under the title strip until the list has its data. */
+const unloadedClassName =
+  'linear-canvas flex min-h-0 min-w-0 flex-1 overflow-hidden md:mt-[38px] md:mr-2 md:mb-2'
 
 const InboxFilter = Schema.Literals(['all', 'notify', 'thread'])
 type InboxFilter = typeof InboxFilter.Type
@@ -126,6 +137,10 @@ const InboxMessage = UiSchema.TaggedEnum({
   ClickedMarkAllDone: {},
   UpdatedFollowUp: { value: Schema.String },
   SubmittedFollowUp: {},
+  AddedFollowUpFiles: { files: Schema.Array(Schema.instanceOf(File)) },
+  RemovedFollowUpFile: { index: Schema.Int },
+  DraggingOverFollowUp: { active: Schema.Boolean },
+  IgnoredComposer: {},
   FollowUpSent: { quoteId: Schema.Int },
   FollowUpFailed: { error: Schema.String },
   ClosedDetail: {},
@@ -213,19 +228,29 @@ export class ReopenInboxItem extends Command.Service<ReopenInboxItem>()('inbox/R
 }
 
 export class SendInboxFollowUp extends Command.Service<SendInboxFollowUp>()('inbox/SendFollowUp', {
-  args: { quoteId: Schema.Int, text: Schema.String },
+  args: {
+    quoteId: Schema.Int,
+    text: Schema.String,
+    files: Schema.Array(Schema.instanceOf(File)),
+  },
   success: InboxMessage,
-  invalidates: () => [InboxListQuery, InboxItemQuery, ChatUnreadQuery],
+  invalidates: () => [InboxListQuery, InboxItemQuery, InboxFollowUpsQuery, ChatUnreadQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      return ({ quoteId, text }) =>
-        api.request('chat.send', { text, quoteId }).pipe(
-          Effect.match({
-            onSuccess: () => InboxMessage.FollowUpSent({ quoteId }),
-            onFailure: err => InboxMessage.FollowUpFailed({ error: formatApiError(err) }),
-          }),
+      const http = yield* HttpClient.HttpClient
+      return ({ quoteId, text, files }) =>
+        Effect.gen(function* () {
+          const images = yield* Effect.forEach(files, uploadChatImage, { concurrency: 2 }).pipe(
+            Effect.provideService(HttpClient.HttpClient, http),
+          )
+          yield* api.request('chat.send', { text, images: [...new Set(images)], quoteId })
+          return InboxMessage.FollowUpSent({ quoteId })
+        }).pipe(
+          Effect.catch(err =>
+            Effect.succeed(InboxMessage.FollowUpFailed({ error: formatApiError(err) })),
+          ),
         )
     }),
   )
@@ -274,10 +299,15 @@ export const InboxPage = Html.component({
     followUpText: Schema.String,
     followUpSending: Schema.Boolean,
     followUpError: Schema.NullOr(Schema.String),
-    lastRepliedId: Schema.NullOr(Schema.Int),
+    followUpFiles: Schema.Array(Schema.instanceOf(File)),
+    followUpDragging: Schema.Boolean,
   }),
   message: InboxMessage,
   queries: {
+    followUps: {
+      query: InboxFollowUpsQuery,
+      args: ({ props }) => (props.selectedId === undefined ? undefined : { id: props.selectedId }),
+    },
     open: {
       query: InboxListQuery,
       args: () => ({ limit: 50 }),
@@ -332,7 +362,8 @@ export const InboxPage = Html.component({
       followUpText: '',
       followUpSending: false,
       followUpError: null,
-      lastRepliedId: null,
+      followUpFiles: [],
+      followUpDragging: false,
     })
     return $.props.selectedId === undefined
       ? initial
@@ -344,7 +375,7 @@ export const InboxPage = Html.component({
     prev.selectedId !== next.selectedId ? InboxMessage.SelectedIdChanged() : undefined,
   update: {
     SelectedIdChanged: $ => {
-      const next = $.evolve({ followUpText: '', followUpError: null })
+      const next = $.evolve({ followUpText: '', followUpError: null, followUpFiles: [] })
       const id = $.props.selectedId
       if (id === undefined) return next
       const selected = queryValue($.queries.open)?.items.find(item => item.id === id)
@@ -436,17 +467,25 @@ export const InboxPage = Html.component({
     SubmittedFollowUp: $ => {
       const id = $.props.selectedId
       const text = $.model.followUpText.trim()
-      if (id === undefined || text === '' || $.model.followUpSending) return $.model
+      const files = $.model.followUpFiles
+      if (id === undefined || $.model.followUpSending) return $.model
+      if (text === '' && files.length === 0) return $.model
       return $.evolve({ followUpSending: true, followUpError: null }).run(
-        SendInboxFollowUp.make({ quoteId: id, text }),
+        SendInboxFollowUp.make({ quoteId: id, text, files }),
       )
     },
-    FollowUpSent: ($, { quoteId }) =>
+    AddedFollowUpFiles: ($, { files }) =>
+      $.evolve({ followUpFiles: current => mergeFiles(current, files) }),
+    RemovedFollowUpFile: ($, { index }) =>
+      $.evolve({ followUpFiles: current => current.filter((_, i) => i !== index) }),
+    DraggingOverFollowUp: ($, { active }) => $.evolve({ followUpDragging: active }),
+    IgnoredComposer: $ => $.model,
+    FollowUpSent: $ =>
       $.evolve({
         followUpText: '',
+        followUpFiles: [],
         followUpSending: false,
         followUpError: null,
-        lastRepliedId: quoteId,
       }),
     FollowUpFailed: ($, { error }) => $.evolve({ followUpSending: false, followUpError: error }),
     ClosedDetail: $ => $.run(AppNavigation.Inbox.push().pipe(Command.asNoop)),
@@ -459,9 +498,7 @@ export const InboxPage = Html.component({
     if (openData === undefined) {
       if (AsyncResult.isFailure(openResult)) {
         return h.div
-          .class(
-            'linear-canvas flex min-h-0 min-w-0 flex-1 items-center justify-center p-6 md:my-2 md:mr-2',
-          )
+          .class(cn(unloadedClassName, 'items-center justify-center p-6'))
           .children(
             PageError(
               h,
@@ -470,9 +507,7 @@ export const InboxPage = Html.component({
             ),
           )
       }
-      return h.div.class(
-        'linear-canvas flex min-h-0 min-w-0 flex-1 overflow-hidden md:my-2 md:mr-2',
-      )
+      return h.div.class(unloadedClassName)
     }
 
     const { sidebarModel, detailModel, selectedItem } = buildInboxViewData(
@@ -484,12 +519,18 @@ export const InboxPage = Html.component({
       h.props.selectedId,
     )
 
-    return h.div
-      .class('linear-canvas flex min-h-0 min-w-0 flex-1 overflow-hidden md:my-2 md:mr-2')
-      .children(
-        renderInboxSidebar(h, sidebarModel, h.props.selectedId),
-        renderInboxDetailPane(h, detailModel, h.props.selectedId, selectedItem),
-      )
+    const followUps = queryValue(h.queries.followUps)?.messages ?? []
+
+    return Framed(
+      h,
+      renderInboxStrip(h, model.showArchive, sidebarModel.openItems.length > 0, selectedItem),
+      h.div
+        .class('flex min-h-0 min-w-0 flex-1')
+        .children(
+          renderInboxSidebar(h, sidebarModel, h.props.selectedId),
+          renderInboxDetailPane(h, { ...detailModel, followUps }, h.props.selectedId, selectedItem),
+        ),
+    )
   },
 })
 
@@ -526,7 +567,8 @@ function buildInboxViewData(
     readonly followUpText: string
     readonly followUpSending: boolean
     readonly followUpError: string | null
-    readonly lastRepliedId: number | null
+    readonly followUpFiles: ReadonlyArray<File>
+    readonly followUpDragging: boolean
   },
   selectedId: number | undefined,
 ) {
@@ -581,7 +623,8 @@ function buildInboxViewData(
       followUpText: model.followUpText,
       followUpSending: model.followUpSending,
       followUpError: model.followUpError,
-      lastRepliedId: model.lastRepliedId,
+      followUpFiles: model.followUpFiles,
+      followUpDragging: model.followUpDragging,
     },
   }
 }
@@ -667,6 +710,119 @@ function renderInboxFeed(
     )
 }
 
+/** The archive toggle and "Mark all done"; `place` keeps their component keys apart. */
+function renderInboxListButtons(
+  h: Html.H<typeof InboxMessage.Type>,
+  place: 'strip' | 'list',
+  showArchive: boolean,
+  hasOpenItems: boolean,
+) {
+  return h.div.class('flex items-center gap-0.5').children(
+    TipButton(h, {
+      key: `toggle-archive-${place}`,
+      props: {
+        tip: showArchive ? 'Back to Inbox' : 'Archived',
+        ariaLabel: showArchive ? 'Show open Inbox' : 'Show archived items',
+        icon: 'archive',
+        variant: showArchive ? 'secondary' : 'ghost',
+        size: 'icon-sm',
+        iconClassName: 'size-4',
+        side: 'bottom',
+        sideOffset: 6,
+      },
+      onEmit: { Clicked: () => InboxMessage.ToggledArchive() },
+    }),
+    !showArchive && hasOpenItems
+      ? TipButton(h, {
+          key: `mark-all-done-${place}`,
+          props: {
+            tip: 'Mark all done',
+            ariaLabel: 'Mark all done',
+            icon: 'check-check',
+            variant: 'ghost',
+            size: 'icon-sm',
+            iconClassName: 'size-4',
+            side: 'bottom',
+            sideOffset: 6,
+          },
+          onEmit: { Clicked: () => InboxMessage.ClickedMarkAllDone() },
+        })
+      : null,
+  )
+}
+
+/** The desktop title strip: the list's name and buttons, then the open item's actions. */
+function renderInboxStrip(
+  h: Html.H<typeof InboxMessage.Type>,
+  showArchive: boolean,
+  hasOpenItems: boolean,
+  item: InboxItem | null,
+) {
+  return h.header
+    .class('hidden h-[38px] shrink-0 items-center gap-2 md:flex')
+    .children(
+      h.h1
+        .class('shrink-0 pl-[9px] text-[13px] font-semibold text-foreground')
+        .children(showArchive ? 'Archived' : 'Inbox'),
+      renderInboxListButtons(h, 'strip', showArchive, hasOpenItems),
+      h.div
+        .class('ml-auto flex items-center gap-1')
+        .children(item === null ? null : renderItemActions(h, item)),
+    )
+}
+
+const itemActionClassName =
+  'h-9 rounded-full px-3.5 text-[14px] md:h-7 md:rounded-[7px] md:px-2.5 md:text-xs'
+
+/** "Done" or "Reopen", and the way to the item's place in chat. */
+function renderItemActions(h: Html.H<typeof InboxMessage.Type>, item: InboxItem) {
+  const thread = item.kind === 'thread'
+  const chatClassName = buttonClass({
+    variant: 'ghost',
+    size: 'sm',
+    className: cn(itemActionClassName, 'text-muted-foreground'),
+  })
+  return h.div.class('contents').children(
+    thread
+      ? h.button
+          .attrs({ type: 'button' })
+          .class(chatClassName)
+          .on('click', InboxMessage.OpenedThreadInChat({ id: item.id }))
+          .children('Open in chat', ArrowUpRightIcon(h, { className: 'size-3.5' }))
+      : item.replyCount > 0
+        ? h.a
+            .attrs({ href: AppRoute.Chat.href() })
+            .class(chatClassName)
+            .children(
+              MessageSquareIcon(h, { className: 'size-3.5', strokeWidth: 1.75 }),
+              'View in chat',
+            )
+        : null,
+    h.button
+      .attrs({ type: 'button' })
+      .class(buttonClass({ variant: 'outline', size: 'sm', className: itemActionClassName }))
+      .on(
+        'click',
+        item.archived
+          ? InboxMessage.ReopenedItem({ id: item.id })
+          : InboxMessage.MarkedDone({ id: item.id }),
+      )
+      .children(
+        item.archived
+          ? RotateCcwIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 })
+          : CheckIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 }),
+        item.archived ? 'Reopen' : 'Done',
+      ),
+    thread
+      ? h.button
+          .attrs({ type: 'button', 'aria-label': 'Close' })
+          .class(buttonClass({ variant: 'ghost', size: 'icon-sm' }))
+          .on('click', InboxMessage.ClosedDetail())
+          .children(XIcon(h, { className: 'size-4' }))
+      : null,
+  )
+}
+
 function renderInboxSidebarHeader(
   h: Html.H<typeof InboxMessage.Type>,
   showArchive: boolean,
@@ -674,51 +830,18 @@ function renderInboxSidebarHeader(
 ) {
   return h.header
     .class(
-      'flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 md:h-[44px] md:border-b-0 md:px-3.5',
+      'flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 md:hidden',
     )
     .children(
       h.h1
-        .class(
-          'text-[17px] font-semibold tracking-[-0.01em] text-foreground md:text-[14px] md:font-medium',
-        )
+        .class('text-[17px] font-semibold tracking-[-0.01em] text-foreground')
         .children(showArchive ? 'Archived' : 'Inbox'),
-      h.div.class('flex items-center gap-0.5').children(
-        TipButton(h, {
-          key: 'toggle-archive',
-          props: {
-            tip: showArchive ? 'Back to Inbox' : 'Archived',
-            ariaLabel: showArchive ? 'Show open Inbox' : 'Show archived items',
-            icon: 'archive',
-            variant: showArchive ? 'secondary' : 'ghost',
-            size: 'icon-sm',
-            iconClassName: 'size-4',
-            side: 'bottom',
-            sideOffset: 6,
-          },
-          onEmit: { Clicked: () => InboxMessage.ToggledArchive() },
-        }),
-        !showArchive && hasOpenItems
-          ? TipButton(h, {
-              key: 'mark-all-done',
-              props: {
-                tip: 'Mark all done',
-                ariaLabel: 'Mark all done',
-                icon: 'check-check',
-                variant: 'ghost',
-                size: 'icon-sm',
-                iconClassName: 'size-4',
-                side: 'bottom',
-                sideOffset: 6,
-              },
-              onEmit: { Clicked: () => InboxMessage.ClickedMarkAllDone() },
-            })
-          : null,
-      ),
+      renderInboxListButtons(h, 'list', showArchive, hasOpenItems),
     )
 }
 
 function renderInboxSearchBar(h: Html.H<typeof InboxMessage.Type>, searchQuery: string) {
-  return h.div.class('shrink-0 px-3 pt-2 pb-1.5 md:px-2.5 md:pt-0 md:pb-1.5').children(
+  return h.div.class('shrink-0 px-3 pt-2 pb-1.5 md:px-2.5 md:pt-2.5 md:pb-1.5').children(
     h.div.class('relative flex items-center').children(
       SearchIcon(h, {
         className: 'pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground',
@@ -859,7 +982,9 @@ function renderInboxDetailPane(
     readonly followUpText: string
     readonly followUpSending: boolean
     readonly followUpError: string | null
-    readonly lastRepliedId: number | null
+    readonly followUpFiles: ReadonlyArray<File>
+    readonly followUpDragging: boolean
+    readonly followUps: ReadonlyArray<ChatMessage>
   },
   selectedId: number | undefined,
   selectedItem: InboxItem | null,
@@ -1069,31 +1194,6 @@ function renderInboxRowMeta(
     )
 }
 
-function renderNotificationFollowUpStatus(
-  h: Html.H<typeof InboxMessage.Type>,
-  followUpError: string | null,
-  justReplied: boolean,
-) {
-  if (followUpError === null && !justReplied) return null
-  return h.div
-    .class(
-      'mb-1.5 flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-[14px] shadow-[var(--shadow-card)] md:px-2 md:py-1 md:text-xs',
-    )
-    .children(
-      followUpError !== null
-        ? h.p.attrs({ role: 'alert' }).class('truncate text-destructive').children(followUpError)
-        : h.div
-            .class('contents')
-            .children(
-              h.span.class('text-muted-foreground').children('Follow-up sent to chat.'),
-              h.a
-                .attrs({ href: AppRoute.Chat.href() })
-                .class('font-medium text-primary underline underline-offset-2')
-                .children('Open chat'),
-            ),
-    )
-}
-
 function renderNotificationHeader(h: Html.H<typeof InboxMessage.Type>, item: InboxItem) {
   return h.header
     .class(
@@ -1112,49 +1212,41 @@ function renderNotificationHeader(h: Html.H<typeof InboxMessage.Type>, item: Inb
       h.time
         .class('mr-auto truncate text-[15px] font-medium text-muted-foreground md:text-[12px]')
         .children(formatFullTime(item.createdAt)),
-      item.replyCount > 0
-        ? h.a
-            .attrs({ href: AppRoute.Chat.href() })
-            .class(
-              cn(
-                'inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[14px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:h-7 md:rounded-[7px] md:px-2 md:text-xs',
-                focusRingClassName,
-              ),
-            )
-            .children(
-              MessageSquareIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 }),
-              h.span.class('hidden sm:inline').children('View in chat'),
-              h.span.class('sm:hidden').children('Chat'),
-            )
-        : null,
-      !item.archived
-        ? h.button
-            .attrs({ type: 'button' })
-            .class(
-              buttonClass({
-                variant: 'outline',
-                size: 'sm',
-                className:
-                  'h-9 rounded-full px-3.5 text-[14px] md:h-7 md:rounded-[7px] md:px-2.5 md:text-xs',
-              }),
-            )
-            .on('click', InboxMessage.MarkedDone({ id: item.id }))
-            .children(CheckIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 }), 'Done')
-        : h.button
-            .attrs({ type: 'button' })
-            .class(
-              buttonClass({
-                variant: 'outline',
-                size: 'sm',
-                className:
-                  'h-9 rounded-full px-3.5 text-[14px] md:h-7 md:rounded-[7px] md:px-2.5 md:text-xs',
-              }),
-            )
-            .on('click', InboxMessage.ReopenedItem({ id: item.id }))
-            .children(
-              RotateCcwIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 }),
-              'Reopen',
-            ),
+      h.div.class('flex items-center gap-2 md:hidden').children(renderItemActions(h, item)),
+    )
+}
+
+/** The follow-ups already sent about a notification. */
+function renderFollowUps(
+  h: Html.H<typeof InboxMessage.Type>,
+  messages: ReadonlyArray<ChatMessage>,
+) {
+  if (messages.length === 0) return null
+  return h.ol
+    .attrs({ 'aria-label': 'Follow-ups' })
+    .class('flex flex-col items-end gap-3')
+    .children(
+      messages.map(message => {
+        const images = message.images ?? []
+        return h.li
+          .key(String(message.id))
+          .class('flex max-w-[88%] flex-col items-end gap-1')
+          .children(
+            images.length > 0
+              ? ChatImageGallery(h, { key: `follow-img-${message.id}`, props: { images } })
+              : null,
+            message.text.trim() !== ''
+              ? h.p
+                  .class(
+                    'rounded-2xl rounded-br-sm bg-primary px-3.5 py-2 text-[15px] whitespace-pre-wrap text-primary-foreground [overflow-wrap:anywhere] md:text-[13px]',
+                  )
+                  .children(message.text)
+              : null,
+            h.time
+              .class('px-1 text-[11px] text-muted-foreground/75 tabular-nums')
+              .children(formatFullTime(message.createdAt)),
+          )
+      }),
     )
 }
 
@@ -1165,111 +1257,112 @@ function renderNotificationDetail(
     readonly followUpText: string
     readonly followUpSending: boolean
     readonly followUpError: string | null
-    readonly lastRepliedId: number | null
+    readonly followUpFiles: ReadonlyArray<File>
+    readonly followUpDragging: boolean
+    readonly followUps: ReadonlyArray<ChatMessage>
   },
 ) {
   const title = item.title?.trim() || null
   const images = item.images ?? []
   const files = item.files ?? []
-  const canSend = model.followUpText.trim() !== '' && !model.followUpSending
-  const justReplied = model.lastRepliedId === item.id
-
-  const onComposerEvent = (event: ComposerInputEvent) =>
-    event._tag === 'Submitted' ? InboxMessage.SubmittedFollowUp() : Component.noop
-
-  return h.div.class('flex min-h-0 flex-1 flex-col').children(
-    renderNotificationHeader(h, item),
-    h.div
-      .class(
-        'scrollbar-gutter-both flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain',
-      )
-      .children(
-        h.div
-          .class(
-            'mx-auto mb-auto flex w-full max-w-[640px] shrink-0 flex-col gap-4 px-4 pt-5 pb-6 md:px-8 md:pt-6',
-          )
-          .children(
-            title
-              ? h.h1
-                  .class(
-                    'text-[22px] leading-[28px] font-semibold tracking-[-0.02em] text-foreground md:text-[17px] md:leading-snug md:tracking-[-0.015em]',
-                  )
-                  .children(title)
-              : null,
-            images.length > 0
-              ? ChatImageGallery(h, { key: `inbox-img-${item.id}`, props: { images } })
-              : null,
-            item.text.trim() !== ''
-              ? MarkdownView(
-                  h,
-                  item.text,
-                  'text-[16px] leading-[1.55] break-words [overflow-wrap:anywhere] md:text-[14px] md:leading-[1.6]',
-                )
-              : null,
-            files.length > 0
-              ? InboxAttachments(h, { key: `inbox-files-${item.id}`, props: { files } })
-              : null,
-            item.ui?.component === 'SecretRequest'
-              ? h.div
-                  .class(
-                    'rounded-[10px] border border-border bg-card p-4 shadow-[var(--shadow-card)]',
-                  )
-                  .children(
-                    SecretRequestForm(h, {
-                      key: `inbox-secret-${item.id}`,
-                      props: {
-                        request: item.ui.request,
-                        name: item.ui.name,
-                        label: item.ui.label,
-                      },
-                    }),
-                  )
-              : null,
-          ),
-      ),
-    h.div
-      .class(
-        'shrink-0 bg-background px-4 pt-2 pb-[calc(0.75rem+var(--mobile-nav-clearance))] md:px-8 md:pt-1 md:pb-2.5',
-      )
-      .children(
-        h.div.class('mx-auto w-full max-w-[640px]').children(
-          renderNotificationFollowUpStatus(h, model.followUpError, justReplied),
-          h.form
+  return h.div
+    .class('relative flex min-h-0 flex-1 flex-col')
+    .onMount(AttachImageDropZone().pipe(Mount.map(mapDropEvent)))
+    .children(
+      model.followUpDragging
+        ? h.div
             .class(
-              'flex items-end gap-1 rounded-[26px] border border-border bg-card/95 p-1.5 shadow-[var(--shadow-popover)] backdrop-blur-md transition-colors focus-within:border-ring/70 md:rounded-[10px] md:bg-card md:shadow-[var(--shadow-card)] md:backdrop-blur-none',
+              'pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-primary bg-background/90 text-sm font-medium',
             )
-            .on('submit', InboxMessage.SubmittedFollowUp())
+            .children('Drop images to attach')
+        : null,
+      renderNotificationHeader(h, item),
+      h.div
+        .class(
+          'scrollbar-gutter-both flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain',
+        )
+        .children(
+          h.div
+            .class(
+              cn(
+                'mx-auto mb-auto flex w-full max-w-[640px] shrink-0 flex-col gap-4 px-4 pt-5 md:px-8 md:pt-6',
+                floatingComposerPaddingClass(false, model.followUpFiles.length > 0),
+              ),
+            )
             .children(
-              h.textarea
-                .attrs({
-                  'aria-label': 'Follow up in chat',
-                  placeholder: 'Follow up in chat…',
-                  rows: '1',
-                })
-                .value(model.followUpText)
-                .class(
-                  'block min-h-11 max-h-40 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-2.5 py-2.5 text-base leading-[22px] outline-none placeholder:text-[#87888a] md:min-h-0 md:h-7 md:px-2 md:py-[4px] md:text-[13px] md:leading-5',
-                )
-                .on('input', ({ value }) => InboxMessage.UpdatedFollowUp({ value }))
-                .onMount(
-                  AttachComposerInput({
-                    text: model.followUpText,
-                    hasReply: false,
-                    focusSeq: 0,
-                  }).pipe(Mount.map(onComposerEvent)),
-                ),
-              h.button
-                .attrs({ type: 'submit', 'aria-label': 'Send follow-up' })
-                .disabled(!canSend)
-                .class(
-                  buttonClass({
-                    size: 'icon',
-                    className: 'size-11 shrink-0 rounded-full md:size-7',
-                  }),
-                )
-                .children(ArrowUpIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 2 })),
+              title
+                ? h.h1
+                    .class(
+                      'text-[22px] leading-[28px] font-semibold tracking-[-0.02em] text-foreground md:text-[17px] md:leading-snug md:tracking-[-0.015em]',
+                    )
+                    .children(title)
+                : null,
+              images.length > 0
+                ? ChatImageGallery(h, { key: `inbox-img-${item.id}`, props: { images } })
+                : null,
+              item.text.trim() !== ''
+                ? MarkdownView(
+                    h,
+                    item.text,
+                    'text-[16px] leading-[1.55] break-words [overflow-wrap:anywhere] md:text-[14px] md:leading-[1.6]',
+                  )
+                : null,
+              files.length > 0
+                ? InboxAttachments(h, { key: `inbox-files-${item.id}`, props: { files } })
+                : null,
+              item.ui?.component === 'SecretRequest'
+                ? h.div
+                    .class(
+                      'rounded-[10px] border border-border bg-card p-4 shadow-[var(--shadow-card)]',
+                    )
+                    .children(
+                      SecretRequestForm(h, {
+                        key: `inbox-secret-${item.id}`,
+                        props: {
+                          request: item.ui.request,
+                          name: item.ui.name,
+                          label: item.ui.label,
+                        },
+                      }),
+                    )
+                : null,
+              renderFollowUps(h, model.followUps),
             ),
         ),
-      ),
-  )
+      ChatComposerView(h, {
+        composerName: 'inbox',
+        placeholder: 'Follow up in chat…',
+        text: model.followUpText,
+        files: model.followUpFiles,
+        sending: model.followUpSending,
+        typing: false,
+        error: model.followUpError,
+        replyTo: null,
+        focusSeq: 0,
+        scrolledUp: false,
+        onInput: value => InboxMessage.UpdatedFollowUp({ value }),
+        onFilesChosen: picked => InboxMessage.AddedFollowUpFiles({ files: picked }),
+        onRemoveFile: index => InboxMessage.RemovedFollowUpFile({ index }),
+        onCancelReply: InboxMessage.IgnoredComposer(),
+        onSubmit: InboxMessage.SubmittedFollowUp(),
+        onComposerEvent: mapComposerEvent,
+      }),
+    )
+}
+
+function mapDropEvent(event: DropZoneEvent) {
+  return event._tag === 'Dragging'
+    ? InboxMessage.DraggingOverFollowUp({ active: event.active })
+    : InboxMessage.AddedFollowUpFiles({ files: event.files })
+}
+
+function mapComposerEvent(event: ComposerInputEvent) {
+  switch (event._tag) {
+    case 'Submitted':
+      return InboxMessage.SubmittedFollowUp()
+    case 'CancelledReply':
+      return InboxMessage.IgnoredComposer()
+    case 'PastedFiles':
+      return InboxMessage.AddedFollowUpFiles({ files: event.files })
+  }
 }

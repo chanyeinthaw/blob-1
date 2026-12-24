@@ -618,7 +618,9 @@ pub fn area(s: App, mut v: ui.View<Msg>, spec: Area, submit: Option<Msg>, change
     }
     // A box used for the first time takes its caret from the first event, with focus.
     let start = c.clone()
-    start.scroll = first.to_f64().to_f32() * line_h
+    // While the wheel moves it, the exact place is kept: rounding it to a line here would throw
+    // away every small step downwards, as a trackpad sends.
+    if !start.wheeled { start.scroll = first.to_f64().to_f32() * line_h }
     if !mine { start.blurred = s.caret.field != spec.key }
     let from = if first > 0 { first - 1 } else { 0 }
     let through = if first + visible + 1 < count { first + visible + 1 } else { count }

@@ -2,7 +2,7 @@
 # Installs the pinned Blood compiler into .toolchain, so nothing is written outside the repo.
 set -eu
 cd "$(dirname "$0")/.."
-version=0.0.19
+version=0.0.22
 case "$(uname -sm)" in
   "Darwin arm64") host=macos-arm64 ;;
   "Linux x86_64") host=linux-x86_64 ;;

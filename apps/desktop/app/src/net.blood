@@ -10,6 +10,8 @@ pub extern service Rust {
     priv fn bell() -> i32 = "blob_bell";
     /// Nonzero while the Mac window is full screen, where it has no traffic lights.
     pub fn fullscreen() -> u32 = "blob_fullscreen";
+    /// What files dragged over the Mac window have done since the last call: see `drop.blood`.
+    pub fn dragged(mut out: [u8]) -> u64 = "blob_dragged";
     priv fn bell_take() -> u64 = "blob_bell_take";
     priv fn http_start(head: [u8], body: [u8]) -> u64 = "blob_http_start";
     priv fn websocket_open_as(url: [u8], token: [u8]) -> u64 = "blob_websocket_open_as";

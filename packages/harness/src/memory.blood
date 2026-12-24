@@ -1,4 +1,4 @@
-/// The chat agent: one conversation with the owner across every messenger, one message at a time.
+/// The memory harness: one conversation with the owner across every messenger, one message at a time.
 namespace harness
 
 /// The most images one request may carry.
@@ -43,7 +43,7 @@ pub fn drain(seen: i64) -> i64 needs { sql.Db, messenger.Inbox } fails { sql.Err
 }
 
 /// Brings new events to the chat, keeps the web app's typing sign alive, and reminds of long tasks. Runs until cancelled.
-pub fn run_feed() needs { sql.Db, messenger.Inbox, shared.Changes, shared.Topics, shared.Log, Board, ChatState, std.sys.Clock, std.tasks.Tasks } {
+pub fn run_feed() needs { sql.Db, messenger.Inbox, shared.Changes, shared.Topics, shared.Log, Board, MemoryState, std.sys.Clock, std.tasks.Tasks } {
     let (seen, _) = shared.Topics.since(0)
     let last: i64 = 0
     let is_due = true
@@ -57,7 +57,7 @@ pub fn run_feed() needs { sql.Db, messenger.Inbox, shared.Changes, shared.Topics
             }
         }
         if beat.elapsed_ms() >= 6000 {
-            if ChatState.get().is_busy { shared.Changes.publish("chat") }
+            if MemoryState.get().is_busy { shared.Changes.publish("chat") }
             beat = std.time.Timer.start()
         }
         if reminder.elapsed_ms() >= 900000 {
@@ -72,7 +72,7 @@ pub fn run_feed() needs { sql.Db, messenger.Inbox, shared.Changes, shared.Topics
 }
 
 /// A page of a skill's instructions from line `offset`.
-priv fn chat_skill(name: str, offset: i64) -> str needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
+priv fn memory_skill(name: str, offset: i64) -> str needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let s = skills.read(name)?
     if s.mode != "both" && s.mode != "chat" { fail shared.problem("Skill disabled in chat") }
     let lines = s.content.split("\n")
@@ -82,23 +82,23 @@ priv fn chat_skill(name: str, offset: i64) -> str needs { sql.Db, shared.Setting
     "${std.text.join(lines.slice(from, to), "\n")}$rest"
 }
 
-priv fn chat_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn memory_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "task" => shown(task_actions(p)?),
         "job" => shown(job_actions(p)?),
         "send" => shown(messenger.send(p)?),
         "notify" => shown(messenger.notify_owner(p)?),
         "pin" => shown(pin_tool(p)?),
-        "skill" => shown(chat_skill(shared.text_field(p, "name"), shared.int_field(p, "offset", 1))?),
+        "skill" => shown(memory_skill(shared.text_field(p, "name"), shared.int_field(p, "offset", 1))?),
         "schedule" | "watch" | "settings" => shown(automation.run_tool(name, p.encode()) catch { native.Failure { message, .. } => fail shared.problem(message), _ => ? }),
         _ => shared_tool(c, name, p, origin)?,
     }
 }
 
-priv fn run_chat_call(c: Context, call: llm.ToolCall, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn run_memory_call(c: Context, call: llm.ToolCall, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try {
         let p = check_call(c.tools, call)?
-        chat_tool(c, call.name, p, origin)?
+        memory_tool(c, call.name, p, origin)?
     } catch {
         shared.Problem { message, .. } => failure_text(message),
         e => failure_text("Database error: $e"),
@@ -229,7 +229,7 @@ priv fn take_turn(i: messenger.Input, origin: Origin, mut held: Held) needs { sq
         for call in calls {
             let is_kept = call.name != "pin"
             if is_kept { let _ = memory.append("tool", "${call.name} ${llm.compact(call.arguments)}", .None)? }
-            let out = run_chat_call(c, call, origin)
+            let out = run_memory_call(c, call, origin)
             let content = if call.name == "zoom" || call.name == "skill" { out.text.clone() } else { memory.clip_tool(out.text) }
             let answer = add_reply(mut replies, call.id, call.name, content, out.images)
             prompt.push(answer)
@@ -271,9 +271,9 @@ priv fn origin_of(i: messenger.Input) -> Origin needs { sql.Db } fails { sql.Err
     Origin { is_web: true, thread }
 }
 
-priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, ChatState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, MemoryState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let origin = origin_of(i) ?? Origin {}
-    ChatState.set(TurnState { is_busy: true, thread: origin.thread })
+    MemoryState.set(TurnState { is_busy: true, thread: origin.thread })
     shared.Changes.publish("chat")
     let failure: Option<shared.Problem> = .None
     scope {
@@ -294,12 +294,12 @@ priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, n
         }
     }
     messenger.Turn.end()
-    ChatState.set(TurnState {})
+    MemoryState.set(TurnState {})
     shared.Changes.publish("chat")
 }
 
 /// Answers inputs one after another until `Inbox` closes. `path` is the database.
-pub fn run_chat(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, ChatState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+pub fn run_memory(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, MemoryState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let held = Held { input: .None }
     loop {
         let next = if held.input is .Some(i) { Option.Some(i.clone()) } else { messenger.Inbox.take() }

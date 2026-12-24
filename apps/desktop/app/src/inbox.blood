@@ -80,6 +80,12 @@ pub struct Inbox {
     pub follow_up: str = ""
     pub follow_sent: str = ""
     pub follow_error: str = ""
+    pub follow_images: Vec<str> = []
+    pub follow_uploading: u64 = 0
+    priv follow_sent_images: Vec<str> = []
+    /// What the owner has sent about the notification `follow_of`.
+    priv follow_ups: Vec<Message> = []
+    priv follow_of: i64 = 0
     pub replied: bool = false
     pub secret: str = ""
 }
@@ -96,6 +102,8 @@ pub enum InboxMsg {
     DoneAll,
     FollowUp { text: str },
     SendFollowUp,
+    AttachFollowUp,
+    UnattachFollowUp { index: u64 },
     OpenThread { id: i64 },
     Download { file: str, name: str },
     Secret { text: str },
@@ -170,15 +178,35 @@ priv fn ib_load_thread(mut s: App, id: i64) needs { Rust } {
     net_call(mut s.net, "chat.thread", "latest", "{\"threadId\":$id,\"limit\":60}")
 }
 
-pub fn inbox_picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys.Fs } {}
+/// Which composer the open inbox entry has, as `picked` names it; "" for none.
+pub fn inbox_composer(s: App) -> str {
+    if s.inbox.selected == 0 { return "" }
+    match ib_selected_entry(s) { .Some(e) => if e.thread { "chat-thread" } else { "inbox-follow" }, .None => "" }
+}
+
+pub fn inbox_picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys.Fs } {
+    if what != "inbox-follow" { return }
+    for path in paths {
+        if s.inbox.follow_images.len() + s.inbox.follow_uploading >= 20 { return notify(mut s, "At most 20 images") }
+        if upload_image(mut s, path, "inbox-follow") { s.inbox.follow_uploading += 1 }
+    }
+}
 
 pub fn inbox_open(mut s: App) needs { Rust } {
     net_call(mut s.net, "inbox.list", "open", "{\"limit\":50}")
     if s.inbox.archive { net_call(mut s.net, "inbox.list", "done", "{\"limit\":100,\"status\":\"done\"}") }
     ib_search(mut s)
     if s.inbox.selected != 0 {
-        if ib_selected_entry(s) is .Some(e) && e.thread { ib_load_thread(mut s, e.id) }
+        if ib_selected_entry(s) is .Some(e) && e.thread { ib_load_thread(mut s, e.id) } else { ib_follow_ups(mut s) }
     }
+}
+
+@derive(std.Json)
+priv struct IbWireSent { priv messages: Vec<WireMessage> = [] }
+
+priv fn ib_follow_ups(mut s: App) needs { Rust } {
+    let id = s.inbox.selected
+    if id != 0 { net_call(mut s.net, "inbox.followUps", "$id", "{\"id\":$id}") }
 }
 
 priv fn ib_older(mut s: App) needs { Rust } {
@@ -195,11 +223,26 @@ pub fn inbox_reply(mut s: App, reply: Reply) needs { Rust } {
     if reply.method == "chat.send" {
         if reply.ok {
             s.inbox.replied = true
+            ib_follow_ups(mut s)
         } else {
             s.inbox.replied = false
             s.inbox.follow_up = s.inbox.follow_sent.clone()
+            s.inbox.follow_images = s.inbox.follow_sent_images.clone()
             s.inbox.follow_error = reply.body.clone()
         }
+        return
+    }
+    if reply.method == "inbox.followUps" {
+        if !reply.ok { return }
+        let page = std.json.decode<IbWireSent>(reply.body) catch { std.json.Bad { .. } => return }
+        // An answer for an entry since left behind is dropped.
+        if reply.ctx != "${s.inbox.selected}" { return }
+        s.inbox.follow_ups = []
+        for w in page.messages {
+            s.inbox.follow_ups.push(ready(w.clone()))
+            for image in w.images { want_picture(mut s, "/api/images/$image") }
+        }
+        s.inbox.follow_of = s.inbox.selected
         return
     }
     if reply.method == "inbox.get" {
@@ -281,6 +324,9 @@ pub fn inbox_show(mut s: App, id: i64) needs { Rust } { ib_select_entry(mut s, i
 priv fn ib_select_entry(mut s: App, id: i64) needs { Rust } {
     s.inbox.selected = id
     s.inbox.follow_up = ""
+    s.inbox.follow_images = []
+    s.inbox.follow_ups = []
+    s.inbox.follow_of = 0
     s.inbox.follow_error = ""
     s.inbox.replied = false
     s.inbox.secret = ""
@@ -295,8 +341,9 @@ priv fn ib_select_entry(mut s: App, id: i64) needs { Rust } {
     }
     if was_unread && s.inbox.unread > 0 { s.inbox.unread -= 1 }
     if ib_selected_entry(s) is .Some(e) {
-        if e.thread { ib_load_thread(mut s, id) }
+        if e.thread { ib_load_thread(mut s, id) } else { ib_follow_ups(mut s) }
     } else {
+        ib_follow_ups(mut s)
         net_call(mut s.net, "inbox.get", "item", "{\"id\":$id}")
     }
     net_call(mut s.net, "inbox.seen", "", "{\"id\":$id}")
@@ -381,13 +428,24 @@ pub fn inbox_update(mut s: App, m: InboxMsg, mut cmds: ui.Cmds<Msg>) needs { Rus
         },
         .SendFollowUp => {
             let text = s.inbox.follow_up.trim()
-            if text.is_empty() || s.inbox.selected == 0 { return }
+            if (text.is_empty() && s.inbox.follow_images.is_empty()) || s.inbox.selected == 0 || s.inbox.follow_uploading > 0 { return }
+            let payload = "{\"text\":${std.json.encode(text)},\"quoteId\":${s.inbox.selected}"
+            if !s.inbox.follow_images.is_empty() { payload.push(",\"images\":${std.json.encode(s.inbox.follow_images)}") }
+            payload.push("}")
             s.inbox.follow_sent = s.inbox.follow_up.clone()
+            s.inbox.follow_sent_images = s.inbox.follow_images.clone()
             s.inbox.follow_up = ""
+            s.inbox.follow_images = []
             s.inbox.replied = true
             // Chat restores its own draft from here if a send fails; hand it back unchanged.
             s.chat.main.sent_text = s.chat.main.draft.clone()
-            net_call(mut s.net, "chat.send", "inbox", "{\"text\":${std.json.encode(text)},\"quoteId\":${s.inbox.selected}}")
+            net_call(mut s.net, "chat.send", "inbox", payload)
+        },
+        .AttachFollowUp => s.asks.push(.PickFiles { what: "inbox-follow" }),
+        .UnattachFollowUp { index } => {
+            let kept: Vec<str> = []
+            for i in 0..s.inbox.follow_images.len() { if i != index { kept.push(s.inbox.follow_images[i].clone()) } }
+            s.inbox.follow_images = kept
         },
         .OpenThread { id } => {
             s.page = .Chat
@@ -409,6 +467,14 @@ pub fn inbox_update(mut s: App, m: InboxMsg, mut cmds: ui.Cmds<Msg>) needs { Rus
 
 /// Saves a downloaded attachment under the app's folder.
 pub fn inbox_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
+    if what == "inbox-upload" {
+        if s.inbox.follow_uploading > 0 { s.inbox.follow_uploading -= 1 }
+        if result.status < 200 || result.status >= 300 { return notify(mut s, "The image could not be uploaded") }
+        let id = std.text.from_utf8_lossy(result.body.view_of()).trim()
+        want_picture(mut s, "/api/images/$id")
+        s.inbox.follow_images.push(id)
+        return
+    }
     if result.status < 200 || result.status >= 300 { return notify(mut s, "The file could not be downloaded") }
     let name = ""
     for c in ctx.chars() { if c != '/' && c != '\\' { name.push_char(c) } }
@@ -616,8 +682,9 @@ priv fn ib_secret_form(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) {
 /// The bordered one-line composer under a detail pane.
 priv fn ib_composer(mut v: ui.View<Msg>, hint: str, value: str, width: f32, can: bool, move send: Msg, change: |move str| -> Msg) {
     let frame = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.05 })
-    v.row("box", ui.Box { style: frame, w: .Fixed { pt: width }, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad(14.0, 0.0, 7.0, 0.0) }) { mut v =>
+    v.row("box", ui.Box { style: frame, w: .Fixed { pt: width }, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad(7.0, 0.0, 7.0, 0.0) }) { mut v =>
         v.key(.Enter, ui.Mods {}, send.clone())
+        icon_button(mut v, "attach", I_IMAGE_PLUS, 28.0, MUTED_FOREGROUND, .Inbox { m: .AttachFollowUp })
         v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
             if value.is_empty() { line_fill(mut v, "hint", hint, 13.0, SANS, SUBTLE, 22.0) }
             let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), font: font(13.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
@@ -672,11 +739,12 @@ priv fn ib_notification(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) 
     v.stack("reading", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
-                v.col("column", ui.Box { w: .Fixed { pt: column }, gap: 14.0, pad: pad(0.0, 24.0, 0.0, if s.inbox.replied || !s.inbox.follow_error.is_empty() { 114.0 } else { 80.0 }) }) { mut v =>
+                v.col("column", ui.Box { w: .Fixed { pt: column }, gap: 14.0, pad: pad(0.0, 24.0, 0.0, (if s.inbox.replied || !s.inbox.follow_error.is_empty() { 114.0 } else { 80.0 }) + (if s.inbox.follow_images.is_empty() && s.inbox.follow_uploading == 0 { 0.0 } else { 70.0 })) }) { mut v =>
                     if !e.title.is_empty() { line_fill(mut v, "title", e.title, 17.0, SEMIBOLD, FOREGROUND, 26.0) }
                     if !e.text.trim().is_empty() { selectable(s, mut v, e.id * 2, 0, chipped(s, e.blocks), column, 14.0, FOREGROUND) }
                     if !e.request.is_empty() { ib_secret_form(s, mut v, e, std.f32.min(column, 360.0)) }
                     ib_attachments(s, mut v, e, column)
+                if s.inbox.follow_of == e.id { for i in 0..s.inbox.follow_ups.len() { ib_sent(s, mut v, s.inbox.follow_ups[i], column, i) } }
                 }
             }
         }
@@ -698,7 +766,20 @@ priv fn ib_notification(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) 
                         }
                     }
                 }
-                ib_composer(mut v, "Follow up in chat…", s.inbox.follow_up, wide, !s.inbox.follow_up.trim().is_empty(), .Inbox { m: .SendFollowUp }, |move t| .Inbox { m: .FollowUp { text: t.clone() } })
+                if !s.inbox.follow_images.is_empty() || s.inbox.follow_uploading > 0 {
+                let chip = v.style(ui.Style { radius: 14.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+                v.row("files", ui.Box { style: chip, w: .Fill, h: .Fixed { pt: 64.0 }, gap: 10.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+                    for i in 0..s.inbox.follow_images.len() {
+                        v.row_ix(i, ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                            picture(s, mut v, "p", "/api/images/${s.inbox.follow_images[i]}", 72.0, 48.0, .Zoom { path: "/api/images/${s.inbox.follow_images[i]}" })
+                            icon_button(mut v, "x", I_X, 20.0, MUTED_FOREGROUND, .Inbox { m: .UnattachFollowUp { index: i } })
+                        }
+                    }
+                    if s.inbox.follow_uploading > 0 { line(mut v, "up", "Uploading…", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+                }
+            }
+            let can = (!s.inbox.follow_up.trim().is_empty() || !s.inbox.follow_images.is_empty()) && s.inbox.follow_uploading == 0
+            ib_composer(mut v, "Follow up in chat…", s.inbox.follow_up, wide, can, .Inbox { m: .SendFollowUp }, |move t| .Inbox { m: .FollowUp { text: t.clone() } })
             }
         }
     }
@@ -756,4 +837,24 @@ pub fn inbox_pictures(mut s: App) needs { Rust } {
     for e in s.inbox.found { for i in e.images { paths.push("/api/images/$i") } }
     for e in s.inbox.remote { for i in e.images { paths.push("/api/images/$i") } }
     for p in paths { want_picture(mut s, p) }
+}
+
+/// One follow-up the owner sent, drawn as their messages are in chat.
+priv fn ib_sent(s: App, mut v: ui.View<Msg>, m: Message, column: f32, ix: u64) {
+    v.col_at("sent", ix, ui.Box { w: .Fill, gap: 4.0, align: .End }) { mut v =>
+        if !m.images.is_empty() {
+            v.row("images", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                for i in 0..m.images.len() {
+                    v.row_ix(i, ui.Box { w: .Hug }) { mut v => picture(s, mut v, "p", "/api/images/${m.images[i]}", 160.0, 160.0, .Zoom { path: "/api/images/${m.images[i]}" }) }
+                }
+            }
+        }
+        if !m.text.trim().is_empty() {
+            let blocks: Vec<MdBlock> = [MdBlock { kind: .Para, spans: [Span { text: m.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }]
+            let width = markdown_width(mut v, blocks, 14.0, column * 0.85 - 30.0)
+            let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(PRIMARY)) })
+            v.col("bubble", ui.Box { style: st, w: .Hug, pad: pad_xy(14.0, 10.0) }) { mut v => markdown(mut v, "text", blocks, width, 14.0, PRIMARY_FOREGROUND, "") }
+        }
+        line(mut v, "time", message_time(s, m.at), 11.0, SANS, SUBTLE, 16.0)
+    }
 }

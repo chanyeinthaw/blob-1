@@ -47,6 +47,19 @@ fn bell() -> std::sync::MutexGuard<'static, Option<Bell>> {
     BELL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Wakes the Mac app for something that is not a job: its window code calls this.
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_ring() {
+    ring(0);
+}
+
+/// Only the Mac window reports dragged files.
+#[cfg(not(target_os = "macos"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_dragged(_out: *mut u8, _cap: usize) -> u64 {
+    0
+}
+
 fn ring(id: u64) {
     if let Some(bell) = bell().as_mut() {
         bell.done.push(id);

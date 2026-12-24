@@ -113,6 +113,8 @@ pub struct App {
     pub connected: bool = false
     /// Whether this server's connection has opened, so that losing it is worth saying.
     pub was_connected: bool = false
+    /// Where files are being dragged over the window, in points from its left.
+    pub dragging: Option<f32> = .None
     /// The Discord addresses seen, and what each names.
     pub chips: Vec<Chip> = []
     pub tasks: Tasks = Tasks {}
@@ -385,6 +387,7 @@ fn submit(mut s: App) needs { Rust, std.sys.Fs, std.sys.Stdio } {
 }
 
 fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.Stdio } {
+    drag_poll(mut s)
     for event in net_arrived(mut s.net) {
         match event {
             .Connected => {
@@ -689,7 +692,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                     if is_settings(s.page) { settings_nav(s, mut v) }
                     v.col("outer", ui.Box { w: .Fill, h: .Fill, pad: pad(0.0, if title_bar() > 0.0 { 0.0 } else { 8.0 }, 8.0, 8.0) }) { mut v =>
                         // A chat with a thread open draws two cards of its own.
-                        let split = s.page is .Chat && s.chat.open.thread != 0
+                        let split = s.page is .Chat && (s.chat.open.thread != 0 || s.tasks.open)
                         // On macOS each page draws its own card, under its header in the title strip.
                         let bare = split || title_bar() > 0.0
                         let panel = v.style(if bare { ui.Style {} } else { ui.Style { radius: 10.0, bg: .Some(rgb(BACKGROUND)), border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true } })
@@ -740,6 +743,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         if s.auth is .SignedIn && s.was_connected && !s.connected { reconnecting(s, mut v) }
         if !s.files.what.is_empty() { files_draw(s, mut v) }
         if !s.zoom.is_empty() { zoomed(s, mut v) }
+        drag_hint(s, mut v)
         if !s.notice.is_empty() {
             v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: pad(0.0, 0.0, 0.0, 24.0) }) { mut v =>
                 let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(FOREGROUND)), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2 })
@@ -1017,7 +1021,19 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
                 if next_step == steps.len() { break }
                 let step = steps[next_step].trim()
                 next_step += 1
-                if step.starts_with("shot ") {
+                if step.starts_with("drop ") || step.starts_with("drag-over ") {
+                    let words = step.split(" ")
+                    let report = ""
+                    let dropping = step.starts_with("drop ")
+                    let at: u64 = 0
+                    for word in words {
+                        if at == 1 { report = if dropping { "D $word 0" } else { "O $word 0" } }
+                        if at == 2 { report = "$report\n$word" }
+                        at += 1
+                    }
+                    drag_report(mut s, report)
+                    r.invalidate_all()
+                } else if step.starts_with("shot ") {
                     let file = step[5..step.len()].clone()
                     let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.screenshot(file) }
                 } else {

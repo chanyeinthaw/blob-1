@@ -1,7 +1,7 @@
 diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
---- a/pkg/ui/app/runner.blood	2026-12-24 22:01:43.903247985 +0900
-+++ b/pkg/ui/app/runner.blood	2026-12-24 22:01:43.964063867 +0900
-@@ -2796,3 +2796,40 @@
+--- a/pkg/ui/app/runner.blood	2026-12-25 07:17:05.322320067 +0900
++++ b/pkg/ui/app/runner.blood	2026-12-25 07:17:05.349965376 +0900
+@@ -2828,3 +2828,40 @@
      }
      0u8
  }
@@ -43,8 +43,8 @@ diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 +    r.live[0].session.scene.hold_tails(on)
 +}
 diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
---- a/pkg/ui/app.blood	2026-12-24 22:01:43.903168037 +0900
-+++ b/pkg/ui/app.blood	2026-12-24 22:01:43.933240499 +0900
+--- a/pkg/ui/app.blood	2026-12-25 07:17:05.322225633 +0900
++++ b/pkg/ui/app.blood	2026-12-25 07:17:05.350086580 +0900
 @@ -184,3 +184,78 @@
  pub fn Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id) {
      c.items.push(ui.Effect<Msg>.Authority { change: ui.engine.AuthorityChange.Retire { id } })
@@ -125,8 +125,8 @@ diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
 +    true
 +}
 diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
---- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-24 22:01:43.906673938 +0900
-+++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-24 22:01:43.933298958 +0900
+--- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-25 07:17:05.328292593 +0900
++++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-25 07:17:05.350146274 +0900
 @@ -77,6 +77,7 @@
  @group(0) @binding(5) var<storage, read> images: array<ImageInst>;
  @group(0) @binding(6) var atlas: texture_2d<f32>;
@@ -150,9 +150,9 @@ diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
      if (in.frac.x > 0.0 || in.frac.y > 0.0) {
          // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
 diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
---- a/pkg/ui/linux/text_linux.c	2026-12-24 22:01:43.906808340 +0900
-+++ b/pkg/ui/linux/text_linux.c	2026-12-24 22:01:43.933366811 +0900
-@@ -22,6 +22,7 @@
+--- a/pkg/ui/linux/text_linux.c	2026-12-25 07:17:05.328484969 +0900
++++ b/pkg/ui/linux/text_linux.c	2026-12-25 07:17:05.350225536 +0900
+@@ -22,24 +22,20 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
  #include <hb-ft.h>
@@ -160,7 +160,16 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
  
  #define FONT_CACHE   96u
  // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
-@@ -31,8 +32,10 @@
+ #define GLYPH_BITS   14u
+ #define GLYPH_CAP    (1u << GLYPH_BITS)
+ #define SHAPE_CAP    4096u
+-#define SHAPE_CACHE_SETS       128u
+-#define SHAPE_CACHE_WAYS       4u
+-#define SHAPE_CACHE_CAP        (SHAPE_CACHE_SETS * SHAPE_CACHE_WAYS)
+-#define SHAPE_CACHE_MAX_BYTES  512u
+-#define SHAPE_CACHE_MAX_GLYPHS 256u
+-_Static_assert((SHAPE_CACHE_SETS & (SHAPE_CACHE_SETS - 1u)) == 0u, "SHAPE_CACHE_SETS must be power of two");
+-_Static_assert(SHAPE_CACHE_MAX_GLYPHS <= SHAPE_CAP, "SHAPE_CACHE_MAX_GLYPHS must fit SHAPE_CAP");
  #define MAX_LINES    64u
  #define PATH_CAP     1024u
  #define GLYPH_MAX_PX 256u
@@ -172,7 +181,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
  
  // Where a face slot's glyphs come from: a font file and the face inside it.
  typedef struct {
-@@ -50,6 +53,8 @@
+@@ -57,6 +53,8 @@
      float      descent_px;
      float      line_px;
      float      cap_px;
@@ -181,7 +190,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      uint64_t   last_use;
      bool       used;
  } SizedFont;
-@@ -59,27 +64,30 @@
+@@ -66,54 +64,34 @@
      uint16_t x, y, w, h;
      int16_t  bx, by;
      bool     used;
@@ -198,6 +207,28 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
 +    int8_t   font; // Into ui_fb_fonts, or UI_FB_PRIMARY.
  } Shaped;
  
+-// One cached shaped run: keyed by (font_key, fb_key, byte_len, bytes[0..byte_len]).
+-// `buf` holds a single allocation: `glyph_count` `Shaped` records followed by `byte_len` UTF-8 bytes.
+-typedef struct {
+-    uint64_t hash;
+-    uint64_t last_use;
+-    uint32_t font_key;
+-    uint32_t fb_key;
+-    uint32_t byte_len;
+-    uint32_t glyph_count;
+-    float    width_px;
+-    void    *buf;
+-    bool     used;
+-} ShapeEntry;
+-
+-static inline const Shaped *shape_entry_glyphs(const ShapeEntry *e) {
+-    return (const Shaped *)e->buf;
+-}
+-
+-static inline const uint8_t *shape_entry_bytes(const ShapeEntry *e) {
+-    return (const uint8_t *)e->buf + (size_t)e->glyph_count * sizeof(Shaped);
+-}
+-
  struct UiText {
      FT_Library   ft;
      float        scale;
@@ -209,13 +240,19 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      uint8_t     *atlas;
      uint32_t     shelf_x, shelf_y, shelf_h;
      uint32_t     dirty_y0, dirty_y1;
+-    // Set when a glyph did not fit: ui_text_begin_frame starts the atlas over.
 +    uint8_t     *colors;
 +    uint32_t     color_x, color_y, color_h;
 +    uint32_t     color_y0, color_y1;
-     // Set when a glyph did not fit: the next frame starts the atlas over before it shapes.
++    // Set when a glyph did not fit: the next frame starts the atlas over before it shapes.
      bool         atlas_full;
      hb_buffer_t *buf;
-@@ -139,6 +147,9 @@
+     Shaped       shaped[SHAPE_CAP];
+-    ShapeEntry   shapes[SHAPE_CACHE_CAP];
+ };
+ 
+ static float srgb_to_lin(uint8_t c) {
+@@ -169,16 +147,12 @@
      memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
      t->shelf_x = 1; t->shelf_y = 1; t->shelf_h = 0;
      t->dirty_y0 = 0; t->dirty_y1 = UI_ATLAS_DIM;
@@ -225,7 +262,17 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      t->atlas_full = false;
  }
  
-@@ -152,8 +163,9 @@
+-static void forget_shapes(UiText *t) {
+-    for (uint32_t i = 0; i < SHAPE_CACHE_CAP; i++) {
+-        free(t->shapes[i].buf);
+-    }
+-    memset(t->shapes, 0, sizeof(t->shapes));
+-}
+-
+ static void drop_font(SizedFont *f) {
+     if (f->hb) hb_font_destroy(f->hb);
+     if (f->ft) FT_Done_Face(f->ft);
+@@ -189,8 +163,9 @@
      UiText *t = calloc(1, sizeof(UiText));
      if (!t) return NULL;
      t->atlas = calloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM, 1);
@@ -236,7 +283,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
          ui_text_destroy(t);
          return NULL;
      }
-@@ -162,10 +174,6 @@
+@@ -199,10 +174,6 @@
      fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_MONO]);
      fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[UI_FACE_LIGHT]);
      fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_TABULAR_MONO]);
@@ -247,15 +294,32 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      if (!t->faces[0].set) {
          fprintf(stderr, "ui text: Fontconfig found no sans-serif face\n");
          ui_text_destroy(t);
-@@ -183,6 +191,7 @@
+@@ -220,7 +191,7 @@
      if (t->buf) hb_buffer_destroy(t->buf);
      if (t->ft) FT_Done_FreeType(t->ft);
      free(t->atlas);
+-    forget_shapes(t);
 +    free(t->colors);
      free(t);
  }
  
-@@ -234,8 +243,12 @@
+@@ -232,7 +203,6 @@
+         if (t->fonts[i].used) drop_font(&t->fonts[i]);
+     }
+     t->atlas_full = true;
+-    forget_shapes(t);
+ }
+ 
+ bool ui_text_begin_frame(UiText *t) {
+@@ -265,7 +235,6 @@
+         if (t->fonts[i].used && (t->fonts[i].key >> 16) == face) drop_font(&t->fonts[i]);
+     }
+     t->atlas_full = true;
+-    forget_shapes(t);
+     t->faces[face] = found;
+     return found.set;
+ }
+@@ -276,8 +245,12 @@
      // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
      if (!t || size_milli == 0u) return NULL;
      const FaceFile *ff;
@@ -270,7 +334,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      } else {
          if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) slot = 0;
          ff = &t->faces[slot];
-@@ -264,9 +277,13 @@
+@@ -306,9 +279,13 @@
      if (f->used) drop_font(f);
      FT_Face face = NULL;
      if (FT_New_Face(t->ft, ff->path, ff->index, &face) != 0) return NULL;
@@ -286,7 +350,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      }
      hb_font_t *hb = hb_ft_font_create_referenced(face);
      if (!hb) {
-@@ -278,6 +295,10 @@
+@@ -320,6 +297,10 @@
      f->hb = hb;
      f->ascent_px = (float)face->size->metrics.ascender / 64.0f;
      f->descent_px = -(float)face->size->metrics.descender / 64.0f;
@@ -297,7 +361,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      f->line_px = fmaxf((float)face->size->metrics.height / 64.0f, f->ascent_px + f->descent_px);
      float cap_px = 0.0f;
      const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
-@@ -295,11 +316,71 @@
+@@ -337,11 +318,71 @@
          }
      }
      f->cap_px = cap_px > 0.0f ? cap_px : 0.0f;
@@ -369,7 +433,14 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
  static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin) {
      // slot and size 25 bits | glyph 24 | subpixel bin 2.
      uint64_t key = ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
-@@ -316,12 +397,13 @@
+@@ -352,18 +393,19 @@
+         if (!t->glyphs[i].used) { ix = i; break; }
+         if (t->glyphs[i].key == key) return &t->glyphs[i];
+     }
+-    // 64 occupied probes is a saturated map, not a missing glyph: start over.
++    // 64 occupied probes is a saturated map, not a missing glyph: start over on the next frame.
+     if (ix == GLYPH_CAP) { t->atlas_full = true; return NULL; }
+     GlyphEntry *e = &t->glyphs[ix];
  
      FT_Vector delta = { (FT_Pos)(subbin * 16u), 0 };
      FT_Set_Transform(f->ft, NULL, &delta);
@@ -384,13 +455,67 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      size_t stride = bm->pitch >= 0 ? (size_t)bm->pitch : (size_t)(-(ptrdiff_t)bm->pitch);
      if (gw == 0 || gh == 0 || gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX || !bm->buffer || stride < gw || bm->pixel_mode != FT_PIXEL_MODE_GRAY) {
          // Nothing to draw (a space, a colour bitmap): remember that, so it is not loaded again.
-@@ -358,35 +440,38 @@
+@@ -376,7 +418,7 @@
+         t->shelf_h = 0u;
+     }
+     if (t->shelf_y + gh + 1u >= UI_ATLAS_DIM) {
+-        // Never wipe here: glyphs this frame already placed name these texels.
++        // Never wipe mid-frame: glyphs this frame already placed name these texels.
+         t->atlas_full = true;
+         return NULL;
+     }
+@@ -400,101 +442,40 @@
      return e;
  }
  
--// Shapes 'len' bytes into t->shaped; a glyph 'f' lacks comes from the fallback face. Answers the
--// glyph count and, through width_px, their whole advance.
--static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px) {
+-static uint64_t hash_shape_key(uint32_t font_key, uint32_t fb_key, const uint8_t *s, uint32_t len) {
+-    uint64_t h = 0xcbf29ce484222325uLL;
+-    uint64_t hdr = ((uint64_t)font_key << 32) | (uint64_t)fb_key;
+-    for (uint32_t b = 0; b < 8u; b++) {
+-        h = (h ^ ((hdr >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
+-    }
+-    for (uint32_t b = 0; b < 4u; b++) {
+-        h = (h ^ (((uint64_t)len >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
+-    }
+-    for (uint32_t i = 0; i < len; i++) {
+-        h = (h ^ (uint64_t)s[i]) * 0x00000100000001b3uLL;
+-    }
+-    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9uLL;
+-    h = (h ^ (h >> 27)) * 0x94d049bb133111ebuLL;
+-    return h ^ (h >> 31);
+-}
+-
+-// Shapes 'len' bytes; a glyph 'f' lacks comes from the fallback face. Answers the glyph count
+-// and, through width_px, their whole advance, and returns the glyphs in *out_glyphs.
+-static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
+-    if (!s || len == 0u) {
+-        *width_px = 0.0f;
+-        *out_glyphs = t->shaped;
+-        return 0u;
+-    }
+-    uint32_t fb_key = fb ? fb->key : 0u;
+-    bool cacheable = len <= SHAPE_CACHE_MAX_BYTES;
+-    uint64_t key_hash = 0uLL;
+-    ShapeEntry *victim = NULL;
+-    if (cacheable) {
+-        key_hash = hash_shape_key(f->key, fb_key, s, len);
+-        ShapeEntry *set = &t->shapes[(key_hash & (SHAPE_CACHE_SETS - 1u)) * SHAPE_CACHE_WAYS];
+-        for (uint32_t way = 0; way < SHAPE_CACHE_WAYS; way++) {
+-            if (set[way].used && set[way].hash == key_hash && set[way].font_key == f->key &&
+-                set[way].fb_key == fb_key && set[way].byte_len == len &&
+-                memcmp(shape_entry_bytes(&set[way]), s, (size_t)len) == 0) {
+-                set[way].last_use = ++t->clock;
+-                *width_px = set[way].width_px;
+-                *out_glyphs = set[way].glyph_count > 0u ? shape_entry_glyphs(&set[way]) : t->shaped;
+-                return set[way].glyph_count;
+-            }
+-            if (!set[way].used) {
+-                if (!victim || victim->used) victim = &set[way];
+-            } else if (!victim || (victim->used && set[way].last_use < victim->last_use)) {
+-                victim = &set[way];
+-            }
+-        }
+-    }
 -    hb_buffer_clear_contents(t->buf);
 +// Shapes 'len' bytes into t->shaped, each stretch in the font that covers it. Answers the glyph
 +// count and, through width_px, their whole advance.
@@ -421,6 +546,24 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
 -            if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
 -                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
 -            }
+-        }
+-        t->shaped[i] = g;
+-        w += g.adv;
+-    }
+-    *width_px = w;
+-    if (cacheable && victim && count <= SHAPE_CACHE_MAX_GLYPHS) {
+-        size_t glyph_bytes = (size_t)n * sizeof(Shaped);
+-        size_t total = glyph_bytes + (size_t)len;
+-        void *raw = malloc(total);
+-        if (raw) {
+-            if (n > 0u) memcpy(raw, t->shaped, glyph_bytes);
+-            memcpy((uint8_t *)raw + glyph_bytes, s, (size_t)len);
+-            free(victim->buf);
+-            *victim = (ShapeEntry){
+-                .hash = key_hash, .last_use = ++t->clock,
+-                .font_key = f->key, .fb_key = fb_key,
+-                .byte_len = len, .glyph_count = n, .width_px = w,
+-                .buf = raw, .used = true,
 +    UiFbRun run;
 +    while (n < SHAPE_CAP && ui_fb_run(get_font(t, primary, size_milli)->ft, s, len, &at, &run)) {
 +        SizedFont *font = run.font == UI_FB_PRIMARY ? NULL : get_font(t, FALLBACK_SLOT + (uint32_t)run.font, size_milli);
@@ -440,16 +583,19 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
 +                .adv = (float)pos[i].x_advance * k,
 +                .dx = (float)pos[i].x_offset * k, .dy = (float)pos[i].y_offset * k,
 +                .font = used,
-+            };
+             };
+-            *out_glyphs = n > 0u ? shape_entry_glyphs(victim) : t->shaped;
+-            return n;
 +            t->shaped[n++] = g;
 +            w += g.adv;
          }
--        t->shaped[i] = g;
--        w += g.adv;
      }
-     *width_px = w;
+-    *out_glyphs = t->shaped;
++    *width_px = w;
      return n;
-@@ -422,6 +507,11 @@
+ }
+ 
+@@ -528,6 +509,11 @@
          };
      }
      g->color = em->color;
@@ -461,16 +607,17 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      g->size = (blood_f16x2){ (_Float16)e->w, (_Float16)e->h };
      g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
      g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * inv), (_Float16)((float)e->h * inv) };
-@@ -429,20 +519,25 @@
+@@ -535,21 +521,25 @@
  }
  
  // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
--static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, uint32_t i0, uint32_t i1, float x_px, float base_px) {
+-static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const Shaped *shaped, uint32_t i0, uint32_t i1, float x_px, float base_px) {
 +static void emit_range(UiText *t, Emit *em, uint32_t slot, uint16_t size_milli, uint32_t i0, uint32_t i1, float x_px, float base_px) {
      float pen = x_px;
      for (uint32_t i = i0; i < i1; i++) {
-         const Shaped *g = &t->shaped[i];
+-        const Shaped *g = &shaped[i];
 -        emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
++        const Shaped *g = &t->shaped[i];
 +        uint32_t from = g->font == UI_FB_PRIMARY ? slot : FALLBACK_SLOT + (uint32_t)g->font;
 +        SizedFont *f = get_font(t, from, size_milli);
 +        if (f) emit_glyph(t, em, f, g->gid, pen + g->dx, base_px, g->dy);
@@ -483,7 +630,8 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      float sc = t->scale;
      float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
      float tw = 0.0f;
--    uint32_t n = shape(t, f, fb, s, len, &tw);
+-    const Shaped *shaped = NULL;
+-    uint32_t n = shape(t, f, fb, s, len, &tw, &shaped);
 +    // Shaping may load fallback fonts, which can evict f: take what's needed from it first.
 +    uint32_t slot = f->key >> 16;
 +    uint32_t n = shape(t, f, tr->size_milli, s, len, &tw);
@@ -491,17 +639,28 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      uint32_t keep = n;
      uint32_t ell = 0;
      if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
-@@ -462,7 +557,8 @@
+@@ -559,7 +549,7 @@
+         if (ell && FT_Load_Glyph(f->ft, ell, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) ell_adv = (float)f->ft->glyph->advance.x / 64.0f;
+         float w = 0.0f;
+         keep = 0;
+-        while (keep < n && w + shaped[keep].adv <= box_w - ell_adv) w += shaped[keep++].adv;
++        while (keep < n && w + t->shaped[keep].adv <= box_w - ell_adv) w += t->shaped[keep++].adv;
+         tw = w + ell_adv;
+     }
+     float ox = box_x;
+@@ -569,49 +559,51 @@
      float base = ((tr->align & UI_RUN_TRIM_CAP) != 0u && f->cap_px > 0.0f)
          ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
          : (tr->rect[1] * sc + (tr->rect[3] * sc + f->ascent_px - f->descent_px) * 0.5f);
--    emit_range(t, em, f, fb, 0, keep, ox, base);
+-    emit_range(t, em, f, fb, shaped, 0, keep, ox, base);
 +    emit_range(t, em, slot, tr->size_milli, 0, keep, ox, base);
 +    f = get_font(t, slot, tr->size_milli);
      if (keep < n && ell) {
          float pen = ox;
-         for (uint32_t i = 0; i < keep; i++) pen += t->shaped[i].adv;
-@@ -471,34 +567,41 @@
+-        for (uint32_t i = 0; i < keep; i++) pen += shaped[i].adv;
++        for (uint32_t i = 0; i < keep; i++) pen += t->shaped[i].adv;
+         emit_glyph(t, em, f, ell, pen, base, 0.0f);
+     }
  }
  
  // A run taller than 2.2 lines: each paragraph wrapped greedily at its spaces.
@@ -521,7 +680,8 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
          uint32_t p1 = p0;
          while (p1 < len && s[p1] != '\n') p1++;
          float pw = 0.0f;
--        uint32_t n = p1 > p0 ? shape(t, f, fb, s + p0, p1 - p0, &pw) : 0;
+-        const Shaped *shaped = NULL;
+-        uint32_t n = p1 > p0 ? shape(t, f, fb, s + p0, p1 - p0, &pw, &shaped) : 0u;
 +        uint32_t n = p1 > p0 ? shape(t, get_font(t, slot, tr->size_milli), tr->size_milli, s + p0, p1 - p0, &pw) : 0;
          uint32_t start = 0;
          do {
@@ -530,26 +690,30 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
              float w = 0.0f;
              uint32_t i = start, brk = UINT32_MAX;
              while (i < n) {
-                 float a = t->shaped[i].adv;
--                if (w + a > box_w && i > start) break;
-+                if (w + a > box_w && i > start) {
+-                float a = shaped[i].adv;
+-                bool space = s[p0 + shaped[i].cluster] == ' ';
++                float a = t->shaped[i].adv;
+                 if (w + a > box_w && i > start) {
+-                    // HostText.wrap consumes the first space if none in this run fit.
+-                    if (space && brk != i - 1u) brk = i;
 +                    uint32_t cut = i;
 +                    while (cut > start && t->shaped[cut].cluster == t->shaped[cut - 1u].cluster) cut--;
 +                    if (cut > start) i = cut;
-+                    break;
-+                }
-                 if (s[p0 + t->shaped[i].cluster] == ' ') brk = i;
+                     break;
+                 }
+-                if (space) brk = i;
++                if (s[p0 + t->shaped[i].cluster] == ' ') brk = i;
                  w += a;
                  i++;
              }
              uint32_t end = i, next = i;
              if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
--            emit_range(t, em, f, fb, start, end, box_x, base);
+-            emit_range(t, em, f, fb, shaped, start, end, box_x, base);
 +            emit_range(t, em, slot, tr->size_milli, start, end, box_x, base);
              lines++;
              base += pitch;
              start = next;
-@@ -579,7 +682,6 @@
+@@ -692,7 +684,6 @@
          if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
          // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
          if (!clips || !clip_count || *clip_count >= clip_cap) continue;
@@ -557,7 +721,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
          SizedFont *f = get_font(t, tr->face, tr->size_milli);
          if (!f) continue;
          uint32_t slot = (*clip_count)++;
-@@ -609,13 +711,10 @@
+@@ -722,13 +713,10 @@
              (_Float16)(srgb_to_lin(tr->rgba[0]) * a), (_Float16)(srgb_to_lin(tr->rgba[1]) * a),
              (_Float16)(srgb_to_lin(tr->rgba[2]) * a), (_Float16)a,
          };
@@ -573,7 +737,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      }
      return em.n - start;
  }
-@@ -629,6 +728,19 @@
+@@ -742,6 +730,19 @@
      return true;
  }
  
@@ -593,7 +757,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
  const uint8_t *ui_text_atlas(const UiText *t) {
      return t ? t->atlas : NULL;
  }
-@@ -727,6 +839,16 @@
+@@ -841,6 +842,16 @@
      return false;
  }
  
@@ -612,7 +776,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      errno = ENOSYS;
 diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 --- a/pkg/ui/linux/ui_fallback.h	1970-01-01 09:00:00.000000000 +0900
-+++ b/pkg/ui/linux/ui_fallback.h	2026-12-24 22:01:43.933453729 +0900
++++ b/pkg/ui/linux/ui_fallback.h	2026-12-25 07:17:05.350329322 +0900
 @@ -0,0 +1,125 @@
 +// Splits a UTF-8 string into stretches that one font can draw, so each is shaped whole: the
 +// requested face where it covers the text, else the font Fontconfig names for it. Shared by drawing
@@ -740,8 +904,8 @@ diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 +
 +#endif
 diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
---- a/pkg/ui/linux/ui_linux.h	2026-12-24 22:01:43.906958016 +0900
-+++ b/pkg/ui/linux/ui_linux.h	2026-12-24 22:01:43.933503052 +0900
+--- a/pkg/ui/linux/ui_linux.h	2026-12-25 07:17:05.328667389 +0900
++++ b/pkg/ui/linux/ui_linux.h	2026-12-25 07:17:05.350377891 +0900
 @@ -70,7 +70,7 @@
  // On ELF (Clang or GCC), emit SHT_LLVM_DEPENDENT_LIBRARIES (0x6fff4c04) records only when the
  // matching system headers were present above, so headless links never require desktop -dev libs.
@@ -751,7 +915,7 @@ diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
  #  define UI_LINUX_DEP_LIB(lib) \
       __asm__(".section .deplibs,\"MS\",%0x6fff4c04,1\n.asciz \"" lib "\"\n.previous")
  #else
-@@ -176,6 +176,8 @@
+@@ -179,6 +179,8 @@
  // The atlas rows written since the last call, [*y0, *y1); false when there are none.
  bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
  const uint8_t *ui_text_atlas(const UiText *t);
@@ -761,9 +925,9 @@ diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
  // out[0..4] = ascent, descent (positive), leading, cap height in points.
  bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
 diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
---- a/pkg/ui/linux/wgpu_linux.c	2026-12-24 22:01:43.907044563 +0900
-+++ b/pkg/ui/linux/wgpu_linux.c	2026-12-24 22:01:43.933587578 +0900
-@@ -87,6 +87,8 @@
+--- a/pkg/ui/linux/wgpu_linux.c	2026-12-25 07:17:05.328785040 +0900
++++ b/pkg/ui/linux/wgpu_linux.c	2026-12-25 07:17:05.350507015 +0900
+@@ -115,6 +115,8 @@
      WGPUBuffer          stroke_buf;
      WGPUBuffer          image_buf;
      WGPUTexture         atlas_tex;
@@ -772,7 +936,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      WGPUTextureView     atlas_view;
      WGPUSampler         nearest;
      WGPUSampler         linear;
-@@ -351,7 +353,7 @@
+@@ -493,7 +495,7 @@
      if (!g->shader) return false;
  
      // Group 0, every pipeline: uniforms, the six instance and clip buffers, the glyph atlas.
@@ -781,7 +945,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      memset(fe, 0, sizeof(fe));
      for (uint32_t b = 0; b < 6; b++) {
          fe[b].binding = b;
-@@ -363,7 +365,8 @@
+@@ -505,7 +507,8 @@
      fe[7].binding = 7; fe[7].visibility = WGPUShaderStage_Fragment; fe[7].sampler.type = WGPUSamplerBindingType_Filtering;
      WGPUBindGroupLayoutDescriptor fd = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
      fe[8] = fe[1]; fe[8].binding = 8;
@@ -791,7 +955,27 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      g->frame_bgl = wgpuDeviceCreateBindGroupLayout(g->device, &fd);
  
      // Group 1, images only: the image's texture and a linear sampler.
-@@ -415,6 +418,12 @@
+@@ -541,7 +544,7 @@
+ }
+ 
+ static WGPUBindGroup make_frame_group(UiGpu *g) {
+-    WGPUBindGroupEntry be[9];
++    WGPUBindGroupEntry be[10];
+     memset(be, 0, sizeof(be));
+     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
+     for (uint32_t b = 0; b < 6; b++) {
+@@ -552,8 +555,9 @@
+     be[8].binding = 8; be[8].buffer = g->tri_buf; be[8].size = wgpuBufferGetSize(g->tri_buf);
+     be[6].binding = 6; be[6].textureView = g->atlas_view;
+     be[7].binding = 7; be[7].sampler = g->nearest;
++    be[9].binding = 9; be[9].textureView = g->color_view;
+     WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+-    bgd.layout = g->frame_bgl; bgd.entryCount = 9; bgd.entries = be;
++    bgd.layout = g->frame_bgl; bgd.entryCount = 10; bgd.entries = be;
+     return wgpuDeviceCreateBindGroup(g->device, &bgd);
+ }
+ 
+@@ -691,6 +695,12 @@
      g->atlas_tex = wgpuDeviceCreateTexture(g->device, &ad);
      g->atlas_view = g->atlas_tex ? wgpuTextureCreateView(g->atlas_tex, NULL) : NULL;
  
@@ -804,26 +988,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
      sd.addressModeU = WGPUAddressMode_ClampToEdge;
      sd.addressModeV = WGPUAddressMode_ClampToEdge;
-@@ -424,7 +433,7 @@
-     g->linear = wgpuDeviceCreateSampler(g->device, &sd);
-     if (!g->atlas_view || !g->nearest || !g->linear) return false;
- 
--    WGPUBindGroupEntry be[9];
-+    WGPUBindGroupEntry be[10];
-     memset(be, 0, sizeof(be));
-     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
-     for (uint32_t b = 0; b < 6; b++) {
-@@ -436,7 +445,8 @@
-     be[6].binding = 6; be[6].textureView = g->atlas_view;
-     be[7].binding = 7; be[7].sampler = g->nearest;
-     WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
--    bgd.layout = g->frame_bgl; bgd.entryCount = 9; bgd.entries = be;
-+    be[9].binding = 9; be[9].textureView = g->color_view;
-+    bgd.layout = g->frame_bgl; bgd.entryCount = 10; bgd.entries = be;
-     g->frame_bg = wgpuDeviceCreateBindGroup(g->device, &bgd);
- 
-     g->quads = calloc(MAX_QUADS, sizeof(QuadInst));
-@@ -999,6 +1009,16 @@
+@@ -1426,6 +1436,16 @@
          WGPUExtent3D ext = { UI_ATLAS_DIM, dy1 - dy0, 1 };
          wgpuQueueWriteTexture(g->queue, &dst, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)(dy1 - dy0) * UI_ATLAS_DIM, &lay, &ext);
      }
@@ -839,8 +1004,8 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
 +    }
      FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
      wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
-     if (qn) wgpuQueueWriteBuffer(g->queue, g->quad_buf, 0, g->quads, (size_t)qn * sizeof(QuadInst));
-@@ -1453,6 +1473,8 @@
+     if (in_n) wgpuQueueWriteBuffer(g->queue, g->image_buf, 0, g->imgs, (size_t)in_n * sizeof(ImageInst));
+@@ -1954,6 +1974,8 @@
      if (g->nearest) wgpuSamplerRelease(g->nearest);
      if (g->atlas_view) wgpuTextureViewRelease(g->atlas_view);
      if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
@@ -849,7 +1014,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
      for (int i = 0; i < 6; i++) if (bufs[i]) wgpuBufferRelease(bufs[i]);
      WGPURenderPipeline psos[5] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso };
-@@ -1603,6 +1625,7 @@
+@@ -2184,6 +2206,7 @@
  #include FT_FREETYPE_H
  #include <hb.h>
  #include <hb-ft.h>
@@ -857,7 +1022,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
  
  #define MEASURE_PATH_CAP  1024u
  #define MEASURE_FONT_CAP  64u
-@@ -1639,7 +1662,6 @@
+@@ -2221,7 +2244,6 @@
      FT_Library        ft;
      hb_buffer_t      *buf;
      MeasureFaceFile   sys_faces[UI_FACE_USER];
@@ -865,7 +1030,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      MeasureRegFace    reg_faces[MEASURE_REG_CAP];
      MeasureSizedFont  fonts[MEASURE_FONT_CAP];
      uint64_t          clock;
-@@ -1732,10 +1754,6 @@
+@@ -2315,10 +2337,6 @@
      ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
      ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
      ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
@@ -876,7 +1041,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      if (!g_measure.sys_faces[0].set) {
          g_measure.failed = true;
          return false;
-@@ -1934,35 +1952,36 @@
+@@ -2528,35 +2546,36 @@
          if (!ff) ff = &g_measure.sys_faces[0];
      }
  
@@ -941,98 +1106,9 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
      if (cacheable) {
 diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
---- a/pkg/ui/mac/metal_mac.m	2026-12-24 22:01:43.907401154 +0900
-+++ b/pkg/ui/mac/metal_mac.m	2026-12-24 22:01:43.933978358 +0900
-@@ -106,7 +106,8 @@
-     int16_t  bx, by;
-     bool     used;
-     bool     evicted;
--    uint16_t texture; // 0: small atlas; 1..CAP: dedicated coverage; FALLBACK: missing-glyph box.
-+    uint16_t texture; // 0: small atlas; 1..CAP: dedicated coverage or colour; FALLBACK: missing-glyph box.
-+    bool     color;   // A colour glyph (emoji), BGRA in its own texture.
- } AtlasEntry;
- 
- typedef struct {
-@@ -2469,6 +2470,44 @@
-     return GLYPH_RASTER_BUDGET_NS;
- }
- 
-+// Draws a colour glyph into its own premultiplied BGRA texture, kept in the dedicated-glyph cache.
-+// NULL when the cache is full or the system refuses a buffer.
-+static const AtlasEntry *raster_color_glyph(
-+    UiMetal *m, CTFontRef font, CGGlyph glyph, AtlasEntry *entry, uint64_t key,
-+    int px0, int py0, int py1, int gw, int gh
-+) {
-+    size_t bytes = (size_t)gw * (size_t)gh * 4u;
-+    if (m->large_glyph_count == LARGE_GLYPH_CAP || bytes > LARGE_GLYPH_BYTES - m->large_glyph_bytes) {
-+        m->atlas_overflowed = true;
-+        return NULL;
-+    }
-+    uint8_t *pixels = (uint8_t *)calloc(1, bytes);
-+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-+    CGContextRef ctx = (pixels && cs) ? CGBitmapContextCreate(
-+        pixels, (size_t)gw, (size_t)gh, 8, (size_t)gw * 4u, cs,
-+        (CGBitmapInfo)(kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst)) : NULL;
-+    if (cs) CGColorSpaceRelease(cs);
-+    id<MTLTexture> tex = nil;
-+    if (ctx) {
-+        CGContextScaleCTM(ctx, m->scale, m->scale);
-+        CGPoint pos = CGPointMake((double)-px0 / m->scale, (double)-py0 / m->scale);
-+        CTFontDrawGlyphs(font, &glyph, &pos, 1, ctx);
-+        CGContextRelease(ctx);
-+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:(NSUInteger)gw height:(NSUInteger)gh mipmapped:NO];
-+        td.usage = MTLTextureUsageShaderRead;
-+        td.storageMode = cpu_tex_storage_mode(m->device);
-+        tex = [m->device newTextureWithDescriptor:td];
-+        if (tex) [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)gw, (NSUInteger)gh) mipmapLevel:0 withBytes:pixels bytesPerRow:(NSUInteger)gw * 4u];
-+    }
-+    free(pixels);
-+    if (!tex) return NULL;
-+    m->large_glyph_tex[m->large_glyph_count++] = tex;
-+    m->large_glyph_bytes += bytes;
-+    *entry = (AtlasEntry){ .key = key, .used = true, .color = true, .w = (uint16_t)gw, .h = (uint16_t)gh,
-+        .bx = (int16_t)px0, .by = (int16_t)-py1, .texture = (uint16_t)m->large_glyph_count };
-+    return entry;
-+}
-+
- static const AtlasEntry *atlas_lookup_or_raster(
-     UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t subbin
- ) {
-@@ -2521,6 +2560,11 @@
-         return &m->glyph_map[idx];
-     }
-     if (gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX) goto fallback;
-+    if (CTFontGetSymbolicTraits(font) & kCTFontColorGlyphsTrait) {
-+        const AtlasEntry *colored = raster_color_glyph(m, font, glyph, &m->glyph_map[idx], key, px0, py0, py1, gw, gh);
-+        if (colored) return colored;
-+        goto fallback;
-+    }
- 
-     bool was_large = gw > 124 || gh > 124;
-     bool dedicated = was_large;
-@@ -2692,7 +2736,8 @@
-     if (!isfinite(gx_px) || !isfinite(gy_px)) return true;
-     float floor_x = floorf(gx_px);
-     uint8_t subbin = (uint8_t)floorf((gx_px - floor_x) * 4.0f) & 3u;
--    if (single_bin) {
-+    // One bitmap is enough for a colour glyph, so it sits on whole pixels.
-+    if (single_bin || (CTFontGetSymbolicTraits(rf) & kCTFontColorGlyphsTrait)) {
-         subbin = 0;
-         floor_x = roundf(gx_px); // Integer placement matches the unshifted raster.
-     }
-@@ -2727,6 +2772,11 @@
-         gi->uv_size[1] = (_Float16)((float)e->h * inv_atlas);
-     }
-     memcpy(&gi->color, col, sizeof(gi->color));
-+    if (e->color) {
-+        // A negative red tells glyph_fs to draw the texture's own colours at the run's opacity.
-+        _Float16 marked[4] = { (_Float16)-1.0f, (_Float16)0.0f, (_Float16)0.0f, col[3] };
-+        memcpy(&gi->color, marked, sizeof(gi->color));
-+    }
-     gi->clip_ix = clip_ix;
-     return true;
- }
-@@ -3403,7 +3453,10 @@
+--- a/pkg/ui/mac/metal_mac.m	2026-12-25 07:17:05.329250090 +0900
++++ b/pkg/ui/mac/metal_mac.m	2026-12-25 07:17:05.350924499 +0900
+@@ -3625,7 +3625,10 @@
              rclip[0] >= tr->rect[0] - 0.5f &&
              (rclip[0] + rclip[2]) <= (tr->rect[0] + tr->rect[2] + 0.5f);
          float reach_w = self_clipped_scroll ? (tr->rect[2] - shift_x) : tr->rect[2];
@@ -1044,39 +1120,73 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
          if (has_clip) {
              float x0 = fmaxf(cx, rclip[0]);
              float y0 = fmaxf(cy, rclip[1]);
-@@ -5108,8 +5161,8 @@
-         if (srgb) { m->layer.colorspace = srgb; CGColorSpaceRelease(srgb); }
+@@ -5340,7 +5343,8 @@
          m->layer.contentsScale = m->scale;
          m->layer.drawableSize = CGSizeMake(width_pt * m->scale, height_pt * m->scale);
--        // Keep 3 on the main layer to match RING_COUNT for stall-free 120 Hz ProMotion triple buffering.
+         // Keep 3 on the main layer to match RING_COUNT for stall-free 120 Hz ProMotion triple buffering.
 -        m->layer.maximumDrawableCount = 3;
 +        // Two, not three: each is a full screen buffer (16 MB at 1280x800 Retina).
 +        m->layer.maximumDrawableCount = 2;
      } else {
          // A windowed renderer without a drawable layer can never present a frame.
          fprintf(stderr, "ui metal: windowed renderer without a CAMetalLayer\n");
-diff -ruN a/pkg/ui/mac/shaders.metal.inc b/pkg/ui/mac/shaders.metal.inc
---- a/pkg/ui/mac/shaders.metal.inc	2026-12-24 22:01:43.907506746 +0900
-+++ b/pkg/ui/mac/shaders.metal.inc	2026-12-24 22:01:43.934234240 +0900
-@@ -580,6 +580,14 @@
-         }
-     }
-     constexpr sampler s(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
-+    if (float(in.color.r) < 0.0f) {
-+        // A colour glyph: premultiplied sRGB texels, blended in linear like everything else.
-+        float4 tex = atlas.sample(s, in.uv);
-+        if (tex.a <= 0.002f) discard_fragment();
-+        float3 srgb = saturate(tex.rgb / tex.a);
-+        float3 linear = select(pow((srgb + 0.055f) / 1.055f, float3(2.4f)), srgb / 12.92f, srgb <= 0.04045f);
-+        return float4(linear * tex.a, tex.a) * (float(in.color.a) * coverage_scale);
-+    }
-     float cov = atlas.sample(s, in.uv).r;
-     if (in.frac.x > 0.0f || in.frac.y > 0.0f) {
-         // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
 diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
---- a/pkg/ui/mac/shell_mac.m	2026-12-24 22:01:43.907723301 +0900
-+++ b/pkg/ui/mac/shell_mac.m	2026-12-24 22:01:43.934497245 +0900
-@@ -1929,13 +1929,28 @@
+--- a/pkg/ui/mac/shell_mac.m	2026-12-25 07:17:05.329569222 +0900
++++ b/pkg/ui/mac/shell_mac.m	2026-12-25 07:17:05.374110752 +0900
+@@ -1363,6 +1363,52 @@
+ static uint32_t translate_mods(NSEventModifierFlags flags);
+ 
+ @implementation UiMetalView
++// Files dragged over the window, for the app to read once the bell has rung.
++extern void blob_ring(void);
++static uint8_t g_drag[65536];
++static size_t g_drag_len = 0;
++
++uint64_t blob_dragged(uint8_t *out, uint64_t cap) {
++    size_t n = g_drag_len;
++    g_drag_len = 0;
++    if (n == 0 || n > cap) return 0;
++    memcpy(out, g_drag, n);
++    return n;
++}
++
++static NSArray<NSURL *> *dragged_files(id<NSDraggingInfo> info) {
++    return [info.draggingPasteboard readObjectsForClasses:@[[NSURL class]]
++                                                  options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }];
++}
++
++- (void)reportDrag:(id<NSDraggingInfo>)info kind:(char)kind files:(NSArray<NSURL *> *)files {
++    NSPoint at = [self convertPoint:info.draggingLocation fromView:nil];
++    NSMutableString *report = [NSMutableString stringWithFormat:@"%c %d %d", kind, (int)at.x,
++                               (int)(self.isFlipped ? at.y : self.bounds.size.height - at.y)];
++    for (NSURL *file in files) if (file.path) [report appendFormat:@"\n%@", file.path];
++    NSData *bytes = [report dataUsingEncoding:NSUTF8StringEncoding];
++    if (bytes.length > sizeof(g_drag)) return;
++    memcpy(g_drag, bytes.bytes, bytes.length);
++    g_drag_len = bytes.length;
++    blob_ring();
++}
++
++- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
++    if (dragged_files(info).count == 0) return NSDragOperationNone;
++    [self reportDrag:info kind:'O' files:nil];
++    return NSDragOperationCopy;
++}
++- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { return [self draggingEntered:info]; }
++- (void)draggingExited:(id<NSDraggingInfo>)info { [self reportDrag:info kind:'L' files:nil]; }
++- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
++    NSArray<NSURL *> *files = dragged_files(info);
++    [self reportDrag:info kind:'D' files:files];
++    return files.count > 0;
++}
++- (void)viewDidMoveToWindow {
++    [super viewDidMoveToWindow];
++    [self registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
++}
+ - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
+ - (BOOL)isFlipped { return YES; }
+ - (BOOL)wantsUpdateLayer { return YES; }
+@@ -1929,13 +1975,28 @@
  
  // Per-window delegate routing focus, close, failed full-screen transitions, and display-link
  // ticks strictly to its own shell.
@@ -1105,7 +1215,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      notify_fullscreen_transition_failed(
          self.shellHandle, window, @UI_MAC_WINDOW_DID_FAIL_TO_ENTER_FULLSCREEN_NOTIFICATION
      );
-@@ -1979,6 +1994,11 @@
+@@ -1979,6 +2040,11 @@
      if (have) sync_close_menu_item(tabbed);
  }
  - (BOOL)windowShouldClose:(NSWindow *)sender {
@@ -1117,7 +1227,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      (void)sender;
      bool live = false;
      bool wake = false;
-@@ -2379,7 +2399,8 @@
+@@ -2379,7 +2445,8 @@
              win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
              win.titlebarAppearsTransparent = YES;
              win.titleVisibility = NSWindowTitleHidden;
@@ -1127,7 +1237,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
                  NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"blood.unified"];
  #pragma clang diagnostic push
  #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-@@ -2387,7 +2408,7 @@
+@@ -2387,7 +2454,7 @@
  #pragma clang diagnostic pop
                  toolbar.displayMode = NSToolbarDisplayModeIconOnly;
                  if (@available(macOS 11.0, *)) {
@@ -1137,9 +1247,9 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
                  win.toolbar = toolbar;
                  [win setContentSize:rect.size];
 diff -ruN a/pkg/ui/package.blood b/pkg/ui/package.blood
---- a/pkg/ui/package.blood	2026-12-24 22:01:43.908345880 +0900
-+++ b/pkg/ui/package.blood	2026-12-24 22:01:43.934672803 +0900
-@@ -32,17 +32,20 @@
+--- a/pkg/ui/package.blood	2026-12-25 07:17:05.330344432 +0900
++++ b/pkg/ui/package.blood	2026-12-25 07:17:05.351515358 +0900
+@@ -33,17 +33,20 @@
              c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
              libs: [
                  "m",
@@ -1171,8 +1281,8 @@ diff -ruN a/pkg/ui/package.blood b/pkg/ui/package.blood
          // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
          windows: Link {
 diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
---- a/pkg/ui/slab/field.blood	2026-12-24 22:01:43.909276298 +0900
-+++ b/pkg/ui/slab/field.blood	2026-12-24 22:01:43.934728240 +0900
+--- a/pkg/ui/slab/field.blood	2026-12-25 07:17:05.331343434 +0900
++++ b/pkg/ui/slab/field.blood	2026-12-25 07:17:05.351570638 +0900
 @@ -218,6 +218,15 @@
      shown.field_text.clear()
      shown.field_preedit_node = ui.NO_NODE
@@ -1190,9 +1300,9 @@ diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
 diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
---- a/pkg/ui/step.blood	2026-12-24 22:01:43.909775709 +0900
-+++ b/pkg/ui/step.blood	2026-12-24 22:01:43.963635528 +0900
-@@ -191,6 +191,8 @@
+--- a/pkg/ui/step.blood	2026-12-25 07:17:05.331868740 +0900
++++ b/pkg/ui/step.blood	2026-12-25 07:17:05.351745225 +0900
+@@ -194,6 +194,8 @@
      priv last_projects_paint: bool = false
      /// `auto_confirm` recorded at the latest full commit.
      priv last_commit_auto_confirm: bool = true
@@ -1201,16 +1311,16 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
      /// `eph.scroll_clock` recorded at the latest full commit.
      priv last_commit_scroll_clock: u64 = 0u64
      /// `sidecars` recorded at the latest full commit (invalidates if `Scene.trim` resets `prev`).
-@@ -1213,6 +1215,8 @@
-                 w.motion, w.now_ns, mut w.slab.sizes, mut w.slab.laid)
+@@ -1327,6 +1329,8 @@
          }
+         if w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, w.now_ns) { w.scroll_moved = true }
          w.slab.ran.push(ui.engine.Phase.Layout)
 +        // Placed here, before anything is painted, so a reflow never shows at the old position.
 +        for i in 0..w.held_gaps.len() { w.scroll_to_gap(i, w.held_gaps[i]) }
      }
      w.surfaces_dirty = false
      if paint {
-@@ -4054,3 +4058,8 @@
+@@ -4317,3 +4321,8 @@
      }
      done = true
  }

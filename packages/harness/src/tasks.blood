@@ -7,25 +7,26 @@ priv struct TaskSpec { priv task: str, priv title: Option<str>, priv r#for: Opti
 @derive(std.Json)
 priv struct ListedTask { priv id: str, priv provider: str, priv model: str, priv reasoning: str, priv step: str }
 
-/// Queues an event for the chat agent.
+/// Queues an event for the memory harness.
 priv fn report(source: str, name: str, payload: str, reply: Option<str>) needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
     let _ = storage.events.add(source, name, payload, reply, shared.now())?
     shared.Changes.publish("events")
 }
 
-/// Ends a run and tells the chat agent how, in one step, so that every run is told once.
+/// Ends a run and tells the memory harness how, in one step, so that every run is told once.
 priv fn end_run(name: str, status: str, text: str, reply: Option<str>) needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
             // What the task was told but never read, for when it goes on.
             read_texts(name)?
             storage.sessions.end_run(name)?
+            storage.sessions.log_end(name, status, shared.now())?
             report("task:$status", name, text, reply)?
         }
     }?
 }
 
-/// Tells the chat agent of tasks that a restart cut off. Call it once, before anything runs.
+/// Tells the memory harness of tasks that a restart cut off. Call it once, before anything runs.
 pub fn report_lost() needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
     for r in storage.sessions.runs()? { end_run(r.id, "failed", "The server restarted before this task ended. Tell it to go on, or start it again.", r.reply)? }
 }
@@ -64,6 +65,7 @@ priv fn spawn_tasks(p: std.json.Value) -> str needs { sql.Db, memory.Memory, sha
                 storage.sessions.create(ready[i].name, ready[i].choice, "$view\n\nYour task:\n\n${specs[i].task}")?
                 storage.sessions.start_run(ready[i].name, ready[i].reply)?
                 storage.sessions.set_title(ready[i].name, ready[i].title)?
+                storage.sessions.log_start(ready[i].name, ready[i].started)?
             }
         }
     }?
@@ -80,6 +82,7 @@ priv fn tell_task(p: std.json.Value) -> str needs { sql.Db, shared.Changes, Boar
     // One that is just ending starts again once it is off the board.
     while Board.get(name).is_some() { std.tasks.sleep(std.time.millis(10)) catch { _ => fail shared.problem("Cancelled") } }
     storage.sessions.start_run(name, .None)?
+    storage.sessions.log_start(name, shared.now())?
     launch(Running { has_news: true, ..new_task(name, storage.sessions.title(name)?, choice, .None) })
     "Sent to $name"
 }
@@ -117,7 +120,7 @@ priv fn list_models(search: str) -> str needs { sql.Db } fails { sql.Error } {
     std.json.encode(llm.Models { providers: kept, ..all })
 }
 
-/// The `task` tool of the chat agent.
+/// The `task` tool of the memory harness.
 pub fn task_actions(p: std.json.Value) -> str needs { sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match shared.text_field(p, "action") {
         "spawn" => spawn_tasks(p)?,
@@ -129,7 +132,7 @@ pub fn task_actions(p: std.json.Value) -> str needs { sql.Db, memory.Memory, sha
     }
 }
 
-/// Reminds the chat agent of tasks that are still running.
+/// Reminds the memory harness of tasks that are still running.
 priv fn remind() needs { sql.Db, shared.Changes, Board, std.sys.Clock } fails { sql.Error } {
     let now = shared.now()
     for t in Board.all() { report("reminder", t.name, "Running ${now - t.started}s, last activity ${now - t.activity}s ago: ${t.step}", t.reply)? }
@@ -167,7 +170,7 @@ priv fn supervise(path: str, name: str) needs { native.Ffi, native.Assets, nativ
     try { provide { native.Sqlite(path, false) } { conclude(name, outcome) } } catch { e => shared.Log.error("Cannot report task $name: $e") }
 }
 
-/// Takes a task off the board and tells the chat agent how it went. One that was stopped is told by `stop_task`.
+/// Takes a task off the board and tells the memory harness how it went. One that was stopped is told by `stop_task`.
 priv fn conclude(name: str, o: Outcome) needs { sql.Db, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     for file in Board.expired(name, std.i64.MAX) { std.sys.Fs.remove(file) ?? () }
     let t = Board.get(name)

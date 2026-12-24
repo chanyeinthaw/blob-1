@@ -18,6 +18,8 @@
 ## Blood
 
 - `.agents/skills/blood` is Blood's own skill for the pinned compiler, copied from `skills/blood` in `anomalyco/blood`. Copy it again when the compiler changes.
+- `docs/blood-workarounds.md` lists code we carry because of Blood bugs. When the compiler changes, check each entry and switch back to Blood's own call where it is fixed.
+- `packages/harness` holds two agents. The memory harness (`memory.blood`, `memory.txt`) is the one conversation with the owner and works from long-term memory. The task harness (`tasks.blood`, `sessions.blood`, `task.txt`) runs background tasks on a transcript. Stored values and API names still say `chat`.
 - Sources are in `packages/<name>/src/*.blood`, one namespace per package, with `package.blood` listing dependencies and capabilities.
 - Functions name the services they need. Wire concrete layers in `apps/server/src/main.blood`. Tests and tools provide their own.
 - Each forked task opens the database for itself with `native.Sqlite(path, false)`. Rust shares one connection per path.

@@ -296,6 +296,9 @@ pub fn web_history(before: Option<i64>, limit: Option<i64>) -> ChatPage needs { 
     ChatPage { messages: page.messages.clone(), has_more: page.has_more, last_read_id: last_read(0)?, unread_count: storage.messenger.unread_main_chat_count()? }
 }
 
+/// The newest follow-ups the owner sent to the message `id`.
+pub fn web_follow_ups(id: i64) -> MessagePage needs { sql.Db } fails { sql.Error, shared.Problem } { show_page(storage.messenger.follow_ups(id)?, 50)? }
+
 priv fn last_read(thread: i64) -> i64 needs { sql.Db } fails { sql.Error } {
     match storage.messenger.read_cursor(thread)? { .Some(c) => c.last_read_id, .None => 0i64 }
 }

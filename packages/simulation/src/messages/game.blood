@@ -65,7 +65,7 @@ priv fn shown_errors() -> Vec<str> needs { sql.Db } fails { sql.Error } {
 }
 
 /// Lets the agent deal with everything that waits.
-priv fn answer(mut w: World, mut ears: discord.Ears, path: str, trouble: Trouble, at: u64) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, native.Variables, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, discord.State, discord.Work, discord.Watch, discord.Bursts, harness.Board, harness.Jobs, harness.Features, harness.ChatState, simulation.Faults, Temper, Town, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+priv fn answer(mut w: World, mut ears: discord.Ears, path: str, trouble: Trouble, at: u64) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, native.Variables, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, discord.State, discord.Work, discord.Watch, discord.Bursts, harness.Board, harness.Jobs, harness.Features, harness.MemoryState, simulation.Faults, Temper, Town, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
     discord.catch_up()
     match trouble {
         .Model => Temper.fail_at(at),
@@ -75,7 +75,7 @@ priv fn answer(mut w: World, mut ears: discord.Ears, path: str, trouble: Trouble
     let outcome: Option<bool> = try { w.drained = harness.drain(w.drained)?; true }
     let is_fed = outcome.is_some()
     if !is_fed { w.drained = harness.drain(w.drained) catch { _ => fail unexpected("Events cannot be read") } }
-    harness.run_chat(path)
+    harness.run_memory(path)
     let did_fail = simulation.Faults.settle() || trouble == .Model
     Temper.fail_at(0)
     for i in 0..w.said.len() { if !w.said[i].is_settled {
@@ -94,7 +94,7 @@ priv fn answer(mut w: World, mut ears: discord.Ears, path: str, trouble: Trouble
     if did_fail { "ok: answers with trouble" } else { "ok: answers" }
 }
 
-priv fn make(mut w: World, mut ears: discord.Ears, path: str, act: Act) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, native.Variables, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, discord.State, discord.Work, discord.Watch, discord.Bursts, harness.Board, harness.Jobs, harness.Features, harness.ChatState, simulation.Faults, simulation.Time, Mailbox, Temper, Town, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+priv fn make(mut w: World, mut ears: discord.Ears, path: str, act: Act) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, native.Variables, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, discord.State, discord.Work, discord.Watch, discord.Bursts, harness.Board, harness.Jobs, harness.Features, harness.MemoryState, simulation.Faults, simulation.Time, Mailbox, Temper, Town, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
     match act {
         .SayOnWeb { thread } => {
             let text = w.fresh("Hello")
@@ -150,7 +150,7 @@ priv fn make(mut w: World, mut ears: discord.Ears, path: str, act: Act) -> str n
     }
 }
 
-pub fn play(run: simulation.Run, path: str) -> simulation.Diary needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, native.Variables, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, discord.State, discord.Work, discord.Watch, discord.Bursts, harness.Board, harness.Jobs, harness.Features, harness.ChatState, simulation.Faults, simulation.Time, Mailbox, Temper, Town, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+pub fn play(run: simulation.Run, path: str) -> simulation.Diary needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, native.Http, native.Variables, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, discord.State, discord.Work, discord.Watch, discord.Bursts, harness.Board, harness.Jobs, harness.Features, harness.MemoryState, simulation.Faults, simulation.Time, Mailbox, Temper, Town, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let diary = simulation.Diary { run }
     let r = std.rand.seeded(run.seed)
     let w = World {}

@@ -1,4 +1,4 @@
-/// What the background tasks are doing, in a popover under the header's "N tasks running".
+/// What the background tasks are doing, in a panel beside the chat, where a thread would be.
 namespace app
 
 @derive(std.Json)
@@ -11,6 +11,9 @@ priv struct RunningTask {
     priv step: str = ""
     priv tokens: i64 = 0
     priv seconds: i64 = 0
+    /// "running", "done", "failed", "stopped", or "" when it was not recorded.
+    priv status: str = ""
+    priv ago: i64 = 0
 }
 
 @derive(std.Json)
@@ -32,6 +35,7 @@ pub fn tasks_update(mut s: App, m: TasksMsg) needs { Rust } {
         .Toggle => {
             s.tasks = Tasks { open: !s.tasks.open }
             s.picker.open = false
+            if s.tasks.open { s.chat.open = Pane {} }
             tasks_refresh(mut s)
         },
         .Close => s.tasks.open = false,
@@ -65,26 +69,89 @@ priv fn elapsed(seconds: i64) -> str {
     "${seconds / 3600}h ${seconds % 3600 / 60}m"
 }
 
-/// The open popover. Declare it over the page.
-pub fn tasks_popover(s: App, mut v: ui.View<Msg>) {
-    let menu = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.14, skip_text_measure: true })
-    v.col("tasks", ui.Box { style: menu, w: .Fixed { pt: 340.0 }, gap: 2.0, pad: pad_xy(6.0, 6.0) }) { mut v =>
-        v.on_click(.Ignore)
-        v.key(.Escape, ui.Mods {}, .Tasks { m: .Close })
-        let note = if !s.tasks.loaded { "Loading…" } else if s.tasks.failed { "This server can't list tasks yet." } else if s.tasks.running.is_empty() { "Nothing is running." } else { "" }
+priv const DONE: u32 = 0x2f9e5b
+
+/// The panel's width, which is not adjustable.
+pub const TASKS_WIDTH: f32 = 280.0
+
+/// The panel's content, inside the card the chat page gives it.
+pub fn tasks_panel(s: App, mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, .Tasks { m: .Close })
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v =>
+        line(mut v, "t", "Tasks", 13.0, SEMIBOLD, FOREGROUND, 20.0)
+        grow(mut v, "grow")
+        icon_button(mut v, "close", I_X, 26.0, MUTED_FOREGROUND, .Tasks { m: .Close })
+    }
+    divider(mut v, "line")
+    if s.tasks.loaded && !s.tasks.failed && s.tasks.running.is_empty() { return no_tasks(mut v) }
+    v.scroll("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let note = if !s.tasks.loaded { "Loading…" } else if s.tasks.failed { "This server can't list tasks yet." } else { "" }
         if !note.is_empty() {
-            v.row("note", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", note, 12.5, SANS, MUTED_FOREGROUND, 18.0) }
+            v.row("note", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v => line_fill(mut v, "t", note, 12.0, SANS, MUTED_FOREGROUND, 18.0) }
             return
         }
+        let earlier = false
         for i in 0..s.tasks.running.len() {
             let task = s.tasks.running[i].clone()
-            if i > 0 { divider(mut v, "line${i}") }
-            v.col_ix(i, ui.Box { w: .Fill, gap: 2.0, pad: pad_xy(8.0, 6.0) }) { mut v =>
-                v.row("title", ui.Box { w: .Fill }) { mut v => line_fill(mut v, "t", if task.title.is_empty() { "Task ${task.id}" } else { task.title }, 13.0, MEDIUM, FOREGROUND, 20.0) }
-                v.row("model", ui.Box { w: .Fill }) { mut v => line_fill(mut v, "t", "${task.model} · ${effort_name(task.reasoning)}", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
-                let age = elapsed(task.seconds + std.num.max(s.now - s.tasks.at, 0i64))
-                v.row("use", ui.Box { w: .Fill }) { mut v => line_fill(mut v, "t", "${spent(task.tokens)} · $age · ${task.step}", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
-            }
+            let live = task.status == "running" || task.status.is_empty() && !task.step.is_empty()
+            if !live && !earlier {
+                earlier = true
+                if i > 0 { divider(mut v, "earlier-line") }
+                v.row("earlier", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .End, pad: pad_xy(12.0, 0.0) }) { mut v => line(mut v, "t", "Earlier", 11.0, SEMIBOLD, SUBTLE, 18.0) }
+            } else if i > 0 { divider(mut v, "line${i}") }
+            task_row(s, mut v, task, live, i)
         }
     }
+}
+
+/// The panel before any task has run.
+priv fn no_tasks(mut v: ui.View<Msg>) {
+    v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center, pad: pad(0.0, 0.0, 0.0, 44.0) }) { mut v =>
+        let halo = v.style(ui.Style { radius: 36.0, bg: .Some(rgba(PRIMARY, 0.07)) })
+        v.col("halo", ui.Box { style: halo, w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 72.0 }, align: .Center, justify: .Center }) { mut v =>
+            let disc = v.style(ui.Style { radius: 24.0, bg: .Some(rgba(PRIMARY, 0.13)) })
+            v.col("disc", ui.Box { style: disc, w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", I_CHECK_CHECK, 22.0, PRIMARY) }
+        }
+        line(mut v, "t", "No tasks yet", 13.0, MEDIUM, MUTED_FOREGROUND, 20.0)
+    }
+}
+
+/// How an ended task went, in a word.
+priv fn outcome(status: str) -> str { match status { "done" => "Done", "failed" => "Failed", "stopped" => "Stopped", _ => "Ended" } }
+
+/// A running task stands out; an ended one is muted and marked with how it went.
+priv fn task_row(s: App, mut v: ui.View<Msg>, task: RunningTask, live: bool, i: u64) {
+    v.row_ix(i, ui.Box { w: .Fill, gap: 8.0, pad: pad(12.0, 8.0, 12.0, 8.0) }) { mut v =>
+        v.col("mark", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
+            if task.status == "done" {
+                icon(mut v, "i", I_CHECK, 12.0, DONE)
+            } else if task.status == "failed" {
+                icon(mut v, "i", I_X, 12.0, DESTRUCTIVE)
+            } else {
+                let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(if live { 0xd9822b } else { INPUT })) })
+                v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
+            }
+        }
+        v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            let title = if task.title.is_empty() { "Task ${task.id}" } else { task.title.clone() }
+            markdown(mut v, "title", [MdBlock { kind: .Para, spans: [Span { text: title, style: STYLE_PLAIN, dest: "" }], quote: 0 }], TASKS_WIDTH - 46.0, 13.0, if live { FOREGROUND } else { MUTED_FOREGROUND }, "")
+            v.row("model", ui.Box { w: .Fill, pad: pad(0.0, 3.0, 0.0, 0.0) }) { mut v => line_fill(mut v, "t", "${task.model} · ${effort_name(task.reasoning)}", 12.0, SANS, SUBTLE, 18.0) }
+            let age = elapsed(task.seconds + std.num.max(s.now - s.tasks.at, 0i64))
+            let use = if live {
+                "${spent(task.tokens)} · $age · ${task.step}"
+            } else if task.status.is_empty() {
+                ""
+            } else {
+                "${outcome(task.status)} · ${spent(task.tokens)} · ${elapsed(task.seconds)} · ${elapsed_ago(task.ago)}"
+            }
+            if !use.is_empty() { v.row("use", ui.Box { w: .Fill }) { mut v => line_fill(mut v, "t", use, 12.0, SANS, if live { MUTED_FOREGROUND } else { SUBTLE }, 18.0) } }
+        }
+    }
+}
+
+priv fn elapsed_ago(seconds: i64) -> str {
+    if seconds < 60 { return "just now" }
+    if seconds < 3600 { return "${seconds / 60}m ago" }
+    if seconds < 86400 { return "${seconds / 3600}h ago" }
+    "${seconds / 86400}d ago"
 }

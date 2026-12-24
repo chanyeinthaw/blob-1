@@ -48,7 +48,7 @@ priv fn open_context(kind: str, task: Option<str>) -> Context needs { sql.Db, na
     fields.insert("chatSkills", chat_skills.clone())
     fields.insert("taskSkills", skill_list(all, ["both", "task"], !is_chat))
     fields.insert("servers", std.text.join(servers, ", "))
-    let template = native.Assets.text(if is_chat { "chat.txt" } else { "task.txt" }) catch { e => fail shared.problem(e.message) }
+    let template = native.Assets.text(if is_chat { "memory.txt" } else { "task.txt" }) catch { e => fail shared.problem(e.message) }
     let parts: Vec<str> = [fill_template(template, fields)?]
     for section in Features.prompts(kind) { parts.push(section.clone()) }
     let tools = tools_for(kind, !chat_skills.is_empty())?

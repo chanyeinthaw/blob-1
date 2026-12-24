@@ -63,9 +63,9 @@ file that declares a private helper can use its qualified name. A private compan
 Inside a type, `priv` has a different job. If `p.Code` has `priv raw: u64`, keep construction,
 struct updates, struct patterns, writes and `mut` borrows at home: in the same package, bound
 directly in `p` or on `p.Code`. A companion on `p.Other` is outside that home. A test title
-starting with `Name.` can also put it outside. Plain reads of a user type's field can work
-elsewhere, but application code cannot read the private fields of standard library or compiler
-types.
+starting with `Name.` can also put it outside. Plain reads can cross namespaces in the
+declaring package, but cannot cross into another user package or between user and platform
+packages. The vouched standard library and compiler can read each other's private fields.
 
 ## Write Idiomatic Blood (Prefer → Avoid)
 
@@ -314,8 +314,8 @@ Canonical syntax (`v0.0.17`+) uses brace closures and arrow types; unambiguous l
   use normal closure lowering rather than forced splicing. Struct literals (`Thing { a, b }`,
   `.{ a, b }`) have no depth-0 `=>`, so they stay distinct; a newline before `{` does not attach a
   trailing closure. Inside `if`, `while`, `match`, and `for` headers, parenthesize the callback or
-  call (`if xs.any({ x => x > 0 }) { ... }` or `if (xs.any { x => x > 0 }) { ... }`; `if`, `while`,
-  and `for` emit a targeted `syntax_error` hint — see `traps.md`).
+  call (`if xs.any({ x => x > 0 }) { ... }` or `if (xs.any { x => x > 0 }) { ... }`; each header
+  emits a targeted `syntax_error` hint; see `traps.md`).
 - **Zero-argument closures:** Prefer `retry() { refresh() }` (or `retry() {}`) for trailing calls;
   paren-free `retry { => refresh() }` also parses, and `{ => refresh() }` is required in argument
   position (`schedule({ => refresh() })`). `{ refresh() }` stays an ordinary eager block, and bare

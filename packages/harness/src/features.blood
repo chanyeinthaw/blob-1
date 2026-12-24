@@ -2,7 +2,7 @@
 namespace harness
 
 pub shareable service Features {
-    /// Sections for the system prompt of the `chat` agent or of each `task`.
+    /// Sections for the system prompt of the memory harness or of each `task`.
     fn prompts(kind: str) -> Vec<str>
     fn tools(kind: str) -> Vec<ToolSpec> fails { shared.Problem }
     /// Runs one of those tools with arguments that fit its schema.

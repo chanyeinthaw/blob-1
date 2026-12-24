@@ -14,7 +14,7 @@ import {
 export function PanelNavigation<M, R = never>(h: Html.H<M>, children: View.Content<M, R>) {
   return h.header
     .class(
-      '@container/bar flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-border/80 bg-background px-4 py-1.5 md:h-[44px] md:min-h-[44px] md:flex-nowrap md:gap-x-3 md:bg-transparent md:px-6 md:py-0',
+      '@container/bar flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-border/80 bg-background px-4 py-1.5 md:h-[38px] md:min-h-[38px] md:flex-nowrap md:gap-x-3 md:border-0 md:bg-transparent md:px-0 md:py-0',
     )
     .children(children)
 }

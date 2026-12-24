@@ -1,7 +1,7 @@
 /// What must always hold.
 namespace simulation.tasks
 
-/// The chat agent hears of every run once: how it ended, or that it was cut off.
+/// The memory harness hears of every run once: how it ended, or that it was cut off.
 pub fn check(mut w: World) needs { sql.Db, harness.Board, Script } fails { simulation.Broken } {
     try {
         for e in storage.events.pending(w.seen)? {

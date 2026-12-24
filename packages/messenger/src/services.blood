@@ -1,7 +1,7 @@
 /// What the parts of messaging share while the server runs.
 namespace messenger
 
-/// Something for the chat agent to answer or handle.
+/// Something for the memory harness to answer or handle.
 pub struct Input {
     pub text: str
     /// `user` or `work`.
@@ -11,7 +11,7 @@ pub struct Input {
     pub event_id: Option<i64> = .None
 }
 
-/// Messages waiting for the chat agent.
+/// Messages waiting for the memory harness.
 pub shareable service Inbox {
     fn offer(move input: Input)
     /// Waits for the next one. Nothing once closed.

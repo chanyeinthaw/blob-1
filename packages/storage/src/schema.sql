@@ -70,6 +70,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     usage_boundary INTEGER
 ) STRICT;
 
+-- How each task's latest run went. `ended` is null while it runs.
+CREATE TABLE IF NOT EXISTS task_log (id TEXT PRIMARY KEY, status TEXT NOT NULL, tokens INTEGER NOT NULL, started INTEGER NOT NULL, ended INTEGER) STRICT;
+
 CREATE TABLE IF NOT EXISTS task_titles (id TEXT PRIMARY KEY, title TEXT NOT NULL) STRICT;
 
 CREATE TABLE IF NOT EXISTS task_runs (id TEXT PRIMARY KEY, reply TEXT) STRICT;

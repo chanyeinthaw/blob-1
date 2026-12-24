@@ -176,16 +176,16 @@ pub layer Jobs.Live: Jobs {
     fn close() { std.sync.Channel.close(waiting) }
 }
 
-/// The turn the chat agent is on.
+/// The turn the memory harness is on.
 @derive(Copy)
 pub struct TurnState { pub is_busy: bool = false, pub thread: Option<i64> = .None }
 
-pub shareable service ChatState {
+pub shareable service MemoryState {
     fn get() -> TurnState
     fn set(state: TurnState)
 }
 
-pub layer ChatState.Live: ChatState {
+pub layer MemoryState.Live: MemoryState {
     let state: std.sync.Mutex<TurnState> = std.sync.Mutex.new(TurnState {})
     fn get() -> TurnState { state.with { s => s } }
     fn set(next: TurnState) { state.with { s => s = next } }
@@ -196,19 +196,42 @@ pub layer ChatState.Live: ChatState {
 pub struct Status { pub working: bool, pub working_tasks: i64, pub typing_until: Option<i64>, pub typing_thread_id: Option<i64> }
 
 /// What the web app shows about the agent.
-pub fn status() -> Status needs { Board, ChatState, std.sys.Clock } {
+pub fn status() -> Status needs { Board, MemoryState, std.sys.Clock } {
     let count = Board.all().len().to_i64()
-    let s = ChatState.get()
+    let s = MemoryState.get()
     Status { working: count > 0, working_tasks: count, typing_until: if s.is_busy { .Some(shared.now() + 12) } else { .None }, typing_thread_id: if s.is_busy { s.thread } else { .None } }
 }
 
+/// A task for the owner's list. `status` is "running", how it ended, or "" when that was not
+/// recorded. `seconds` is how long it ran and `ago` how long since it ended, so no clocks are compared.
 @derive(std.Json)
-pub struct ShownTask { pub id: str, pub title: str, pub provider: str, pub model: str, pub reasoning: str, pub step: str, pub tokens: i64, pub seconds: i64 }
+pub struct ShownTask { pub id: str, pub title: str, pub provider: str, pub model: str, pub reasoning: str, pub step: str, pub tokens: i64, pub seconds: i64, pub status: str, pub ago: i64 }
 
-/// The tasks running now, for the owner. `seconds` is each one's age, so no clocks are compared.
-pub fn running_tasks() -> Vec<ShownTask> needs { Board, std.sys.Clock } {
+/// The first line of what a task was asked to do, for one started without a title.
+priv fn asked(brief: str) -> str {
+    let last: u64 = 0
+    for part in brief.split("Your task:\n\n") { last = part.len() }
+    let body = ""
+    body.push(brief[brief.len() - last..brief.len()])
+    let line = ""
+    for part in body.split("\n") {
+        line.push(part)
+        break
+    }
+    shared.clip_bytes(line.trim(), 120)
+}
+
+/// The tasks running now, then those that ended last.
+pub fn listed_tasks() -> Vec<ShownTask> needs { sql.Db, Board, std.sys.Clock } fails { sql.Error } {
     let now = shared.now()
     let out: Vec<ShownTask> = []
-    for t in Board.all() { out.push(ShownTask { id: t.name.clone(), title: t.title.clone(), provider: t.choice.provider.clone(), model: t.choice.model.clone(), reasoning: t.choice.reasoning.clone(), step: t.step.clone(), tokens: t.tokens, seconds: now - t.started }) }
+    for t in Board.all() { out.push(ShownTask { id: t.name.clone(), title: t.title.clone(), provider: t.choice.provider.clone(), model: t.choice.model.clone(), reasoning: t.choice.reasoning.clone(), step: t.step.clone(), tokens: t.tokens, seconds: now - t.started, status: "running", ago: 0 }) }
+    for r in storage.sessions.recent_tasks(30)? {
+        if Board.get(r.id).is_some() { continue }
+        let title = if r.title.is_empty() { asked(r.brief) } else { r.title.clone() }
+        let seconds = if r.ended > 0 { r.ended - r.started } else { 0 }
+        let ago = if r.ended > 0 { now - r.ended } else { 0 }
+        out.push(ShownTask { id: r.id.clone(), title, provider: r.provider.clone(), model: r.model.clone(), reasoning: r.reasoning.clone(), step: "", tokens: r.tokens, seconds, status: r.status.clone(), ago })
+    }
     out
 }

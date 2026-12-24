@@ -26,7 +26,7 @@ import {
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
-import { chatImageFileKey, isAcceptedChatImage } from './ChatImages'
+import { mergeFiles } from './ChatImages'
 import {
   AttachChatScroller,
   AttachImageDropZone,
@@ -44,6 +44,7 @@ import {
   formatShortTime,
   latestBotId,
 } from './ChatParts'
+import { retryFor } from './FailedReply'
 
 const decodeImage = Schema.decodeUnknownEffect(ChatImage)
 
@@ -216,20 +217,6 @@ const TypingTimeout = Command.make(
       Effect.as(ThreadMessage.TypingExpired()),
     ),
 )
-
-function mergeFiles(existing: ReadonlyArray<File>, incoming: ReadonlyArray<File>) {
-  const seen = new Set(existing.map(chatImageFileKey))
-  const next = [...existing]
-  for (const file of incoming) {
-    if (!isAcceptedChatImage(file)) continue
-    const key = chatImageFileKey(file)
-    if (!seen.has(key)) {
-      seen.add(key)
-      next.push(file)
-    }
-  }
-  return next
-}
 
 const splitPaneClassName = 'linear-canvas flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
 const inboxPaneClassName = 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background'
@@ -720,6 +707,7 @@ function renderThreadTimeline(
                   .children(
                     MessageBubble(h, {
                       message,
+                      retry: retryFor(items, message, message.threadId ?? null),
                       onReply: m => ThreadMessage.StartedReply({ message: m }),
                     }),
                   )
@@ -800,7 +788,8 @@ function renderThreadHeader(
             },
             onEmit: { Clicked: () => ThreadMessage.ClickedClose() },
           })
-        : h.div.class('flex shrink-0 items-center gap-1').children(
+        : // The Inbox's title strip carries these on desktop.
+          h.div.class('flex shrink-0 items-center gap-1 md:hidden').children(
             options.showOpenInChat
               ? h.button
                   .attrs({ type: 'button' })

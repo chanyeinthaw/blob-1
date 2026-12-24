@@ -71,7 +71,7 @@ priv fn spawn(mut w: World, count: u64, statement: u64) -> str needs { sql.Db, m
     "ok: starts tasks"
 }
 
-/// The chat agent's side: tells or stops the task when its script says so, until cancelled.
+/// The memory harness's side: tells or stops the task when its script says so, until cancelled.
 priv fn act_as_chat(database: str, name: str, run: u64) needs { native.Ffi, memory.Memory, shared.Changes, shared.Log, harness.Board, Script, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     loop {
         let asked = Script.asked()

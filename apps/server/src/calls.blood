@@ -54,7 +54,7 @@ priv fn topic_of(name: str) -> Option<str> {
 }
 
 /// Runs a call and tells browsers what it changed.
-priv fn run_call(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.PushCrypto, native.Rpc, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.ChatState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn run_call(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.PushCrypto, native.Rpc, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let out = match name.split(".")[0] {
         "general" | "usage" | "schedules" | "watches" | "checkin" | "skills" => call_shared(name, p)?,
         "backups" => call_backups(name, p)?,
@@ -152,11 +152,11 @@ priv fn call_backups(name: str, p: std.json.Value) -> str needs { sql.Db, native
 /// Two JSON objects as one.
 priv fn merged(a: str, b: str) -> str { "${a[0..a.len() - 1]},${b[1..]}" }
 
-priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Crypto, native.Http, native.PushCrypto, harness.Board, harness.ChatState, llm.Language, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Crypto, native.Http, native.PushCrypto, harness.Board, harness.MemoryState, llm.Language, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "chat.history" => return merged(std.json.encode(messenger.web_history(opt_int(p, "before")?, opt_int(p, "limit")?)?), std.json.encode(harness.status())),
         "chat.thread" => return merged(std.json.encode(messenger.web_thread(int(p, "threadId")?, opt_int(p, "before")?, opt_int(p, "limit")?)?), std.json.encode(harness.status())),
-        "chat.tasks" => return "{\"tasks\":${std.json.encode(harness.running_tasks())}}",
+        "chat.tasks" => return "{\"tasks\":${std.json.encode(harness.listed_tasks()?)}}",
         "chat.send" => messenger.receive_web(read<messenger.WebInput>(p)?)?,
         "chat.markRead" => messenger.mark_chat_read(opt_int(p, "threadId")?, int(p, "upToId")?, shared.field(p, "dismiss").as_bool() ?? false)?,
         "chat.unread" => return std.json.encode(messenger.web_unread()?),
@@ -165,6 +165,7 @@ priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
             one_of(status, ["open", "done", "all"])?
             return std.json.encode(messenger.web_inbox(opt_int(p, "before")?, opt_int(p, "limit")?, status, opt_text(p, "query")? ?? "")?)
         },
+        "inbox.followUps" => return std.json.encode(messenger.web_follow_ups(int(p, "id")?)?),
         "inbox.get" => return "{\"item\":${std.json.encode(messenger.web_inbox_item(int(p, "id")?)?)}}",
         "inbox.seen" => messenger.mark_inbox(int(p, "id")?, .Seen)?,
         "inbox.read" => messenger.mark_inbox(int(p, "id")?, .Done)?,

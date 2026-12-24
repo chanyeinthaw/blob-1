@@ -2,6 +2,7 @@ import type { View } from 'effect/ui'
 import type { Html } from 'effect/ui/html'
 
 import { BlobTile } from '~/components/BlobMark'
+import { PanelNavigation } from '~/components/layout/PanelToolbar'
 import { buttonClass } from '~/components/ui/styles'
 import { isConnectionError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
@@ -24,6 +25,50 @@ export const columnClassName = {
 
 export const tableRowHoverClassName = 'transition-colors hover:bg-muted/70'
 
+/**
+ * The title strip above a page's card, as the Mac app draws it in full screen: the page's name at
+ * the card's edge, its actions at the right. A phone shows it as a header unless `mobile` is off.
+ */
+export function TitleStrip<M, R = never>(
+  h: Html.H<M>,
+  title: string,
+  actions?: ReadonlyArray<View.Content<M, R>> | undefined,
+  options?: { readonly mobile?: boolean | undefined; readonly className?: string | undefined },
+) {
+  const mobile = options?.mobile ?? true
+  return h.header
+    .class(
+      cn(
+        '@container/bar h-[52px] shrink-0 items-center gap-2 border-b border-border/70 bg-background px-4 md:flex md:h-[38px] md:border-0 md:bg-transparent md:px-0',
+        mobile ? 'flex' : 'hidden',
+        options?.className,
+      ),
+    )
+    .children(
+      // A button pads its word by this much, so a plain title starts level with one.
+      h.h1
+        .class('mr-auto shrink-0 truncate text-[17px] font-semibold md:pl-[9px] md:text-[13px]')
+        .children(title),
+      ...(actions ?? []),
+    )
+}
+
+/** A page's card under its title strip. */
+export function Framed<M, R = never>(
+  h: Html.H<M>,
+  header: View.Content<M, R> | null,
+  body: View.Content<M, R>,
+) {
+  return h.div
+    .class('@container/calendar flex min-h-0 min-w-0 flex-1 flex-col md:mr-2 md:mb-2')
+    .children(
+      header,
+      h.div
+        .class('linear-canvas flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden')
+        .children(body),
+    )
+}
+
 export function Page<M, R = never>(
   h: Html.H<M>,
   options: {
@@ -36,43 +81,36 @@ export function Page<M, R = never>(
 ) {
   const width = options.width ?? 'form'
   const hasActions = options.actions !== undefined
-  return h.div
-    .class(cn(panelClassName, 'flex-col bg-transparent'))
-    .children(
-      options.hideHeader === true
-        ? null
-        : hasActions
-          ? h.header
-              .class(
-                '@container/bar flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-border/80 bg-background px-4 py-1.5 md:h-[44px] md:min-h-[44px] md:flex-nowrap md:gap-x-3 md:bg-transparent md:px-6 md:py-0',
-              )
+  const title = h.h1
+    .class('mr-auto hidden shrink-0 truncate text-[13px] font-semibold md:block md:pl-[9px]')
+    .children(options.title)
+  const header =
+    options.hideHeader === true
+      ? null
+      : hasActions
+        ? PanelNavigation(
+            h,
+            h.div
+              .class('contents')
               .children(
-                h.h1
-                  .class(
-                    'hidden shrink-0 truncate text-[13px] font-medium text-foreground md:block',
-                  )
-                  .children(options.title),
+                title,
                 h.div
                   .class('flex min-w-0 flex-1 items-center justify-end gap-1.5')
                   .children(options.actions),
-              )
-          : h.header
-              .class(
-                '@container/bar hidden h-[44px] shrink-0 items-center gap-x-3 border-b border-border/80 px-6 md:flex',
-              )
-              .children(
-                h.h1
-                  .class('shrink-0 truncate text-[13px] font-medium text-foreground')
-                  .children(options.title),
               ),
-      h.div
-        .class(cn(scrollClassName, hasActions && 'pt-3', width === 'full' && 'px-4 pt-2 md:px-6'))
-        .children(
-          h.div
-            .class(cn('mx-auto flex w-full flex-col md:flex-1', columnClassName[width]))
-            .children(children ?? null),
-        ),
-    )
+          )
+        : h.header.class('hidden h-[38px] shrink-0 items-center md:flex').children(title)
+  return Framed(
+    h,
+    header,
+    h.div
+      .class(cn(scrollClassName, hasActions && 'pt-3', width === 'full' && 'px-4 pt-2 md:px-6'))
+      .children(
+        h.div
+          .class(cn('mx-auto flex w-full flex-col md:flex-1', columnClassName[width]))
+          .children(children ?? null),
+      ),
+  )
 }
 
 export function Section<M, R = never>(

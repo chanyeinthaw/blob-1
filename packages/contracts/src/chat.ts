@@ -151,6 +151,8 @@ export const RunningTask = Schema.Struct({
   step: Schema.String,
   tokens: Schema.Int,
   seconds: Schema.Int,
+  status: Schema.String,
+  ago: Schema.Int,
 })
 
 export const chatRequests = {
@@ -193,6 +195,10 @@ export const chatRequests = {
   'chat.unread': {
     request: EmptyPayload,
     reply: UnreadSummary,
+  },
+  'inbox.followUps': {
+    request: Schema.Struct({ id: Schema.Int }),
+    reply: Schema.Struct({ messages: Schema.Array(ChatMessage), hasMore: Schema.Boolean }),
   },
   'inbox.list': {
     request: Schema.Struct({

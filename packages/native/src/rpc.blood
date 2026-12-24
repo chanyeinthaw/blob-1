@@ -156,7 +156,7 @@ priv fn abandon(links: std.sync.Mutex<Vec<Link>>, link: u64, id: i64) {
     }
 }
 
-pub layer Rpc.Live: Rpc needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.ProcSys, std.tasks.Tasks } {
+pub layer Rpc.Live: Rpc needs { Ffi, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.ProcSys, std.tasks.Tasks } {
     let links: std.sync.Mutex<Vec<Link>> = std.sync.Mutex.new(Vec.new<Link>())
     let count: std.sync.Atomic<u64> = std.sync.Atomic.new(1u64)
 

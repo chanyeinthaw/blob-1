@@ -115,26 +115,26 @@ export const SettingsLayout = Html.component({
     const sidebar = h.aside
       .class(
         cn(
-          'flex min-h-0 min-w-0 flex-col bg-background md:w-[236px] md:flex-none md:border-l md:border-border md:bg-shelf',
+          'flex min-h-0 min-w-0 flex-col bg-background md:w-[236px] md:flex-none md:bg-shelf',
           isIndex ? 'flex-1 md:flex-none' : 'hidden md:flex',
         ),
       )
       .children(
         h.header
           .class(
-            'flex h-[52px] shrink-0 items-center border-b border-border/70 px-4 md:h-12 md:border-b-0 md:px-4 md:pt-3.5 md:pb-2',
+            'flex h-[52px] shrink-0 items-center border-b border-border/70 px-4 md:h-[38px] md:border-0 md:px-[9px]',
           )
           .children(
             h.h1
               .class(
-                'mr-auto truncate text-[17px] font-semibold tracking-[-0.01em] text-foreground md:text-[13px] md:font-medium',
+                'mr-auto truncate text-[17px] font-semibold tracking-[-0.01em] text-foreground md:text-[13px]',
               )
               .children('Settings'),
           ),
         h.nav
           .attrs({ 'aria-label': 'Settings navigation' })
           .class(
-            'flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2.5 pt-2 pb-[calc(1rem+var(--mobile-nav-clearance))] md:px-3 md:pt-1 md:pb-6',
+            'flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2.5 pt-2 pb-[calc(1rem+var(--mobile-nav-clearance))] md:border-l md:border-border md:px-3 md:pt-1 md:pb-6',
           )
           .children(
             SplitItem(h, {
@@ -217,7 +217,7 @@ export const SettingsLayout = Html.component({
       h.section
         .class(
           cn(
-            'linear-canvas @container/calendar flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:my-2 md:mr-2',
+            'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background md:bg-transparent',
             isIndex ? 'hidden md:flex' : 'flex',
           ),
         )
