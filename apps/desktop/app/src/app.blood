@@ -98,6 +98,10 @@ pub struct App {
     pub password: str = ""
     pub app_key: str = ""
     pub server_draft: str = ""
+    /// Whether the connect screen was opened to change server, so it can be left again.
+    pub changing: bool = false
+    /// The menu on the sign-out button.
+    pub server_menu: bool = false
     pub auth_error: str = ""
     pub busy: bool = false
     pub connected: bool = false
@@ -166,6 +170,9 @@ pub enum Msg {
     Password { text: str },
     AppKey { text: str },
     Submit,
+    ServerMenu,
+    ChangeServer,
+    KeepServer,
     SignOut,
     Retry,
     Chat { m: ChatMsg },
@@ -255,11 +262,13 @@ fn remember(s: App) needs { std.sys.Fs, std.sys.Stdio } {
     } catch { e => std.sys.Stdio.eprintln("Cannot save the session: $e") }
 }
 
+const CANNOT_REACH: str = "Can't reach that server."
+
 fn check_session(mut s: App) needs { Rust } {
     s.auth = .Checking
     if net_http(mut s.net, "GET", "/api/session", "", std.bytes.of_str(""), .Session { step: "state" }) is .Some(why) {
         s.auth = .Unreachable
-        s.auth_error = why
+        s.auth_error = CANNOT_REACH
     }
 }
 
@@ -333,7 +342,15 @@ fn submit(mut s: App) needs { Rust } {
     if s.busy { return }
     if s.auth is .Unreachable {
         let server = s.server_draft.trim()
-        if !server.is_empty() { s.net.server = if server.contains("://") { server } else { "https://$server" } }
+        let next = if server.is_empty() { s.net.server.clone() } else if server.contains("://") { server } else { "https://$server" }
+        if next.is_empty() { return }
+        if next != s.net.server {
+            net_disconnect(mut s.net)
+            s.net.token = ""
+            forget_pages(mut s)
+            s.net.server = next
+        }
+        s.changing = false
         s.auth_error = ""
         return check_session(mut s)
     }
@@ -379,7 +396,7 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
             .Failed { job, why } => {
                 if job is .Session { .. } {
                     s.busy = false
-                    s.auth_error = why.clone()
+                    s.auth_error = CANNOT_REACH
                     s.auth = .Unreachable
                 } else {
                     notify(mut s, why)
@@ -439,6 +456,13 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Password { text } => s.password = text.clone(),
         .AppKey { text } => s.app_key = text.clone(),
         .Submit => submit(mut s),
+        .ServerMenu => s.server_menu = !s.server_menu,
+        .ChangeServer => change_server(mut s),
+        .KeepServer => {
+            s.changing = false
+            s.server_draft = ""
+            check_session(mut s)
+        },
         .SignOut => {
             let _ = net_http(mut s.net, "POST", "/api/logout", "application/json", std.bytes.of_str("{}"), .Session { step: "logout" })
         },
@@ -512,7 +536,7 @@ fn rail(s: App, mut v: ui.View<Msg>) {
         rail_item(mut v, "schedules", I_SCHEDULES, s.page is .Schedules, 0, .Schedules)
         v.rect("grow", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill })
         rail_item(mut v, "settings", I_SETTINGS, is_settings(s.page), 0, .General)
-        icon_button(mut v, "out", I_LOGOUT, 32.0, MUTED_FOREGROUND, .SignOut)
+        icon_button(mut v, "out", I_LOGOUT, 32.0, MUTED_FOREGROUND, .ServerMenu)
     }
 }
 
@@ -573,7 +597,7 @@ fn auth_screen(s: App, mut v: ui.View<Msg>) {
             v.col("fields", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
                 v.key(.Enter, ui.Mods {}, .Submit)
                 match s.auth {
-                    .Unreachable => input(mut v, "server", s.net.server, s.server_draft, .Fill, false, |move t| .Server { text: t.clone() }),
+                    .Unreachable => input(mut v, "server", if s.net.server.is_empty() { "https://blob.example.com" } else { s.net.server }, s.server_draft, .Fill, false, |move t| .Server { text: t.clone() }),
                     .Setup => {
                         secret_input(mut v, "password", "New password", s.password, |move t| .Password { text: t.clone() })
                         secret_input(mut v, "key", "Encryption key", s.app_key, |move t| .AppKey { text: t.clone() })
@@ -598,6 +622,7 @@ fn auth_screen(s: App, mut v: ui.View<Msg>) {
                     if ready { v.on_click(.Submit) }
                     line(mut v, "l", label, 12.0, MEDIUM, WHITE, 18.0)
                 }
+                server_line(s, mut v)
             }
         }
     }
@@ -643,8 +668,12 @@ fn draw(s: App, mut v: ui.View<Msg>) {
             }
         }
         if s.auth is .SignedIn && title_bar() > 0.0 {
-            v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: pad(82.0, 8.0, 0.0, 0.0) }) { mut v => logo(s, mut v, 22.0) }
+            v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: pad(88.0, 8.0, 0.0, 0.0) }) { mut v => logo(s, mut v, 22.0) }
         }
+        if s.auth is .SignedIn && s.server_menu {
+            v.col("server-over", ui.Box { w: .Hug, h: .Fill, justify: .End, pad: pad(48.0, 0.0, 0.0, 8.0) }) { mut v => server_popup(s, mut v) }
+        }
+        close_on_outside(mut v, s.auth is .SignedIn && s.server_menu, .ServerMenu)
         if s.auth is .SignedIn && dialog_open(s) {
             // A page's own shade covers its panel; this covers what is left of the window.
             let beside = 48.0 + (if is_settings(s.page) { 236.0 } else { 0.0 })
@@ -717,14 +746,14 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
     load_favorites(mut s)
     let server = env_var("BLOB_1_SERVER")
     if !server.is_empty() { s.net.server = server }
-    if s.net.server.is_empty() { s.net.server = "http://127.0.0.1:4321" }
     s.password = env_var("BLOB_1_PASSWORD")
     s.page = page_named(env_var("BLOB_1_PAGE"))
     s.now = std.sys.Clock.wall().ns / 1_000_000_000
     s.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => 0 }
 
     net_start(mut s.net)
-    check_session(mut s)
+    // With no server chosen yet there is nothing to try, so ask for one.
+    if s.net.server.is_empty() { s.auth = .Unreachable } else { check_session(mut s) }
 
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
@@ -752,7 +781,7 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
                 // Light, not the shorthand's dark: the system draws the window's controls to match.
                 let spec = ui.app.WindowSpec.standard(1280.0, 800.0)
                 spec.theme = ui.tokens.Theme.Light
-                sh.window_with(ui.app.MAIN, "Blob-1 Blood", spec)
+                sh.window_with(ui.app.MAIN, "Blob-1", spec)
                 sh.fd(s.net.bell, .Bell)
                 // Each tick redraws the window, so it runs every second only while something on
                 // screen counts in seconds.

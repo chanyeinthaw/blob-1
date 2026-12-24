@@ -441,7 +441,7 @@ priv fn ib_search_bar(s: App, mut v: ui.View<Msg>) {
             icon(mut v, "i", I_SEARCH, 12.0, MUTED_FOREGROUND)
             v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
                 if s.inbox.query.is_empty() { v.row("behind", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => line_fill(mut v, "hint", "Search inbox & archive…", 12.0, SANS, SUBTLE, 18.0) } }
-                let st = v.style(ui.Style { font: font(12.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+                let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), font: font(12.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
                 v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => v.field("field", "", s.inbox.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 18.0 }, style: st }, |move t| .Inbox { m: .Query { text: t.clone() } }) }
             }
             if !s.inbox.query.is_empty() { icon_button(mut v, "clear", I_X, 20.0, MUTED_FOREGROUND, .Inbox { m: .Query { text: "" } }) }
@@ -606,7 +606,7 @@ priv fn ib_composer(mut v: ui.View<Msg>, hint: str, value: str, width: f32, can:
         v.key(.Enter, ui.Mods {}, send.clone())
         v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
             if value.is_empty() { line_fill(mut v, "hint", hint, 13.0, SANS, SUBTLE, 22.0) }
-            let st = v.style(ui.Style { font: font(13.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+            let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), font: font(13.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
             v.field("field", "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, change)
         }
         let ink = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(if can { PRIMARY } else { PRIMARY_FAINT })) })
@@ -705,7 +705,7 @@ pub fn inbox_draw(s: App, mut v: ui.View<Msg>) {
     }
     let width = content_width(s) - 310.0
     if title_bar() > 0.0 {
-        let row = head_begin(mut v, 4.0, 0.0, 68.0)
+        let row = head_begin(mut v, 4.0, 0.0, 74.0)
         ib_list_head(s, mut v)
         grow(mut v, "grow")
         if ib_selected_entry(s) is .Some(e) { if e.thread { ib_thread_actions(mut v, e) } else { ib_note_actions(mut v, e) } }

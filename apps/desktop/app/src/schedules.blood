@@ -520,7 +520,7 @@ priv fn ok_dot(mut v: ui.View<Msg>, side: f32) {
 }
 
 priv fn toolbar(s: App, mut v: ui.View<Msg>, width: f32) {
-    v.row("toolbar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: if title_bar() > 0.0 { title_bar() } else { 43.0 } }, gap: 8.0, align: .Center, pad: pad(if title_bar() > 0.0 { 68.0 } else { 24.0 }, 0.0, if title_bar() > 0.0 { 4.0 } else { 24.0 }, 0.0) }) { mut v =>
+    v.row("toolbar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: if title_bar() > 0.0 { title_bar() } else { 43.0 } }, gap: 8.0, align: .Center, pad: pad(if title_bar() > 0.0 { 74.0 } else { 24.0 }, 0.0, if title_bar() > 0.0 { 4.0 } else { 24.0 }, 0.0) }) { mut v =>
         soft_button(mut v, "today", "Today", 0, 24.0, false, .Schedules { m: .Today })
         v.row("turn", ui.Box { w: .Hug, align: .Center, pad: pad(6.0, 0.0, 6.0, 0.0) }) { mut v =>
             icon_button(mut v, "prev", I_CHEVRON_LEFT, 28.0, FOREGROUND, .Schedules { m: .Turn { by: -1 } })

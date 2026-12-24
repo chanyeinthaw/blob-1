@@ -145,11 +145,11 @@ jobs:
           sort -u -o SHA256SUMS SHA256SUMS
           gh release upload "$TAG" "${files[@]}" SHA256SUMS --clobber
       # After the rest is up, so a failure here holds nothing else back.
-      - name: Add Blob-1 Blood
+      - name: Add the Mac app
         run: |
           scripts/native-app.sh
-          zip="Blob-1-Blood-$BLOB_1_VERSION-arm64.zip"
-          ditto -c -k --keepParent "apps/desktop/bin/Blob-1 Blood.app" "$zip"
+          zip="Blob-1-$BLOB_1_VERSION-arm64.zip"
+          ditto -c -k --keepParent "apps/desktop/bin/Blob-1.app" "$zip"
           gh release download "$TAG" --pattern SHA256SUMS --clobber
           shasum -a 256 "$zip" >> SHA256SUMS
           sort -u -o SHA256SUMS SHA256SUMS

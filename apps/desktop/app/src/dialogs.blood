@@ -36,6 +36,7 @@ pub fn close_menus(mut s: App) {
     s.models.menu = ""
     s.schedules.menu = .None
     s.picker.open = false
+    s.server_menu = false
 }
 
 /// Closes the current page's dialog.

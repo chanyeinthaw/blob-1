@@ -249,7 +249,7 @@ priv fn token_field(s: App, mut v: ui.View<Msg>) {
                 line_fill(mut v, "dots", dots, 13.0, MONO, FOREGROUND, 20.0)
             }
         }
-        let st = v.style(ui.Style { font: font(13.0, MONO), color: .Some(rgba(FOREGROUND, 0.0)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+        let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), font: font(13.0, MONO), color: .Some(rgba(FOREGROUND, 0.0)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
         v.field("field", "", s.discord.token, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, |move t| .Discord { m: .Token { text: t } })
     }
 }

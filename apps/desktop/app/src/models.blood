@@ -315,7 +315,7 @@ priv fn models_secret(mut v: ui.View<Msg>, key: str, hint: str, value: str, chan
             for c in value.chars() { dots.push("•") }
             line_fill(mut v, "dots", dots, 13.0, MONO, FOREGROUND, 20.0)
         }
-        let st = v.style(ui.Style { font: font(13.0, MONO), color: .Some(rgba(FOREGROUND, 0.0)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+        let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), font: font(13.0, MONO), color: .Some(rgba(FOREGROUND, 0.0)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
         v.field("field", "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, change)
     } }
 }
@@ -327,7 +327,7 @@ pub fn models_input(mut v: ui.View<Msg>, key: str, hint: str, value: str, mono: 
     v.row(key, ui.Box { style: frame, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v =>
         v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 } }) { mut v =>
             if value.is_empty() { line_fill(mut v, "hint", hint, 13.0, face, SUBTLE, 22.0) }
-            let st = v.style(ui.Style { font: font(13.0, face), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+            let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), font: font(13.0, face), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
             v.field("field", "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, change)
         }
     }
@@ -364,7 +364,7 @@ priv fn models_toolbar(s: App, mut v: ui.View<Msg>) -> ui.Group {
             icon(mut v, "i", I_SEARCH, 13.0, MUTED_FOREGROUND)
             v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
                 if s.models.search.is_empty() { v.row("behind", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => line_fill(mut v, "hint", "Filter models", 13.0, SANS, SUBTLE, 20.0) } }
-                let st = v.style(ui.Style { font: font(13.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+                let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), font: font(13.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
                 v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => v.field("field", "", s.models.search, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, |move t| .Models { m: .Search { text: t } }) }
             }
         }

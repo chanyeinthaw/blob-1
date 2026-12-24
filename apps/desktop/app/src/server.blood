@@ -1,0 +1,61 @@
+/// Choosing which Blob-1 server the app talks to: the menu on the sign-out button, and the link
+/// under the sign-in box.
+namespace app
+
+/// `url` as people name a server: without the scheme or a trailing slash.
+pub fn host_of(url: str) -> str {
+    let from = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { 0 }
+    let to = if url.ends_with("/") { url.len() - 1 } else { url.len() }
+    if to > from { url[from..to].clone() } else { url.clone() }
+}
+
+/// Shows the connect screen. The session is kept until another server is connected to.
+pub fn change_server(mut s: App) needs { Rust } {
+    s.server_menu = false
+    s.server_draft = s.net.server.clone()
+    s.auth_error = ""
+    s.changing = true
+    s.auth = .Unreachable
+    net_disconnect(mut s.net)
+}
+
+/// Text that does something when pressed, in the sign-in card.
+priv fn link(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 } }) { mut v =>
+        v.on_click(msg.clone())
+        line(mut v, "l", label, 12.0, MEDIUM, PRIMARY, 18.0)
+    }
+}
+
+/// Under the sign-in card's button: which server this is and a way to change it, or a way back.
+pub fn server_line(s: App, mut v: ui.View<Msg>) {
+    if s.auth is .Unreachable && s.changing {
+        link(mut v, "cancel", "Cancel", .KeepServer)
+        return
+    }
+    if !(s.auth is .SignedOut | .Locked | .Setup) { return }
+    v.row("server", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, gap: 6.0, align: .Center }) { mut v =>
+        line(mut v, "host", "${host_of(s.net.server)} ·", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        link(mut v, "change", "Change", .ChangeServer)
+    }
+}
+
+priv fn menu_item(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(ACCENT)) })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+        v.on_click(msg.clone())
+        line(mut v, "l", label, 12.5, SANS, FOREGROUND, 20.0)
+    }
+}
+
+/// The menu beside the sign-out button.
+pub fn server_popup(s: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.14 })
+    v.col("server-menu", ui.Box { style: st, w: .Fixed { pt: 220.0 }, gap: 2.0, pad: pad_xy(4.0, 4.0) }) { mut v =>
+        v.on_click(.Ignore)
+        v.key(.Escape, ui.Mods {}, .ServerMenu)
+        v.row("host", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v => line_fill(mut v, "h", host_of(s.net.server), 11.5, SANS, MUTED_FOREGROUND, 18.0) }
+        menu_item(mut v, "change", "Change server…", .ChangeServer)
+        menu_item(mut v, "out", "Sign out", .SignOut)
+    }
+}

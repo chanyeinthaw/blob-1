@@ -86,7 +86,7 @@ for f in "$fonts"/*; do cmp -s "$f" "apps/desktop/bin/assets/${f##*/}" || cp "$f
 # macOS only raises alerts for an app bundle, so wrap the program in one. Its identifier differs from
 # the Electron app's once was, so one that is still installed is left alone.
 if [ "$(uname -s)" = Darwin ]; then
-  bundle="apps/desktop/bin/Blob-1 Blood$suffix.app"
+  bundle="apps/desktop/bin/Blob-1$suffix.app"
   rm -rf "$bundle"
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/assets"
   cp apps/desktop/bin/blob-1-app$suffix "$bundle/Contents/MacOS/blob-1-app"
@@ -97,7 +97,7 @@ if [ "$(uname -s)" = Darwin ]; then
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>com.blob1.blood</string>
-  <key>CFBundleName</key><string>Blob-1 Blood</string>
+  <key>CFBundleName</key><string>Blob-1</string>
   <key>CFBundleExecutable</key><string>blob-1-app</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>

@@ -528,13 +528,15 @@ priv fn ruled(mut v: ui.View<Msg>, key: str, label: str, color: u32) {
 priv fn composer(s: App, mut v: ui.View<Msg>, pane: Pane, hint: str, column: f32, thread: bool) {
     v.col("composer", ui.Box { w: .Fixed { pt: column }, gap: 6.0 }) { mut v =>
         let chip = v.style(ui.Style { radius: 14.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0 })
-        if (thread || !(title_bar() > 0.0)) && (pane.typing_until > s.now || pane.tasks > 0) {
+        // The header counts the main conversation's tasks; elsewhere they are shown here.
+        let tasks_here = if thread || !(title_bar() > 0.0) { pane.tasks } else { 0 }
+        if pane.typing_until > s.now || tasks_here > 0 {
             v.row("status", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
                 if pane.typing_until > s.now {
                     v.row("typing", ui.Box { style: chip, w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v => line(mut v, "t", "${thinking(s.now)}…", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
                 }
                 grow(mut v, "grow")
-                if pane.tasks > 0 {
+                if tasks_here > 0 {
                     v.row("tasks", ui.Box { style: chip, w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v => line(mut v, "t", if pane.tasks == 1 { "Working on 1 task" } else { "Working on ${pane.tasks} tasks" }, 12.0, SANS, MUTED_FOREGROUND, 18.0) }
                 }
             }
@@ -633,20 +635,18 @@ priv fn split_width(ratio: f32, area: f32) -> f32 {
     (area - 8.0) * std.f32.min(std.f32.max(ratio, least), most)
 }
 
-/// The title strip's name, what Blob-1 is doing while it does it, and the model picker.
+/// The title strip: the name, then how many tasks are running and the model picker.
 priv fn chat_head(s: App, mut v: ui.View<Msg>) {
-    let row = head_begin(mut v, 8.0, 0.0, 68.0)
-    line(mut v, "title", "Blob-1", 14.0, SEMIBOLD, FOREGROUND, 22.0)
-    let typing = s.chat.main.typing_until > s.now
+    let row = head_begin(mut v, 8.0, 0.0, 74.0)
+    line(mut v, "title", "Blob-1", 13.0, SEMIBOLD, FOREGROUND, 20.0)
+    grow(mut v, "grow")
     let tasks = s.chat.main.tasks
-    if typing || tasks > 0 {
+    if tasks > 0 {
         let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(0xd9822b)) })
         v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
-        let count = if tasks == 0 { "" } else if tasks == 1 { "1 task running" } else { "$tasks tasks running" }
-        let doing = if !typing { count } else if tasks == 0 { "${thinking(s.now)}…" } else { "${thinking(s.now)}… · $count" }
-        line(mut v, "doing", doing, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        line(mut v, "tasks", if tasks == 1 { "1 task running" } else { "$tasks tasks running" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        space(mut v, "after-tasks", 4.0, 1.0)
     }
-    grow(mut v, "grow")
     picker_button(s, mut v)
     v.end(move row)
 }

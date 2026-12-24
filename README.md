@@ -14,10 +14,10 @@ The installer puts the release in `~/.blob-1` and links `blob-1` into `~/.local/
 
 ## Mac app
 
-Releases carry Blob-1 Blood (`Blob-1-Blood-<version>-arm64.zip`), a native app written in Blood, for Apple silicon. It is not signed by Apple. After unzipping it into `/Applications`, allow it once:
+Releases carry Blob-1 (`Blob-1-<version>-arm64.zip`), a native app written in Blood, for Apple silicon. It is not signed by Apple. After unzipping it into `/Applications`, allow it once:
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/Blob-1 Blood.app"
+xattr -dr com.apple.quarantine "/Applications/Blob-1.app"
 ```
 
 ## Run
@@ -61,7 +61,7 @@ pnpm dev                   # web dashboard with hot reload
 | --- | --- |
 | `apps/server` | Command line, HTTP and dashboard calls, service wiring |
 | `apps/web` | Dashboard |
-| `apps/desktop` | Blob-1 Blood, built by `scripts/native-app.sh` |
+| `apps/desktop` | Mac app, built by `scripts/native-app.sh` |
 | `packages/*` | One Blood package per domain, plus `contracts` and `client` for the dashboard |
 | `native` | The Rust library that links into the binary |
 
