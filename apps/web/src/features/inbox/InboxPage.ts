@@ -790,7 +790,7 @@ function renderInboxSidebar(
   return h.aside
     .class(
       cn(
-        'flex min-h-0 flex-col bg-background md:w-[310px] md:shrink-0 md:border-r md:border-border/70 md:bg-transparent',
+        'flex min-h-0 min-w-0 flex-col bg-background md:w-[310px] md:shrink-0 md:border-r md:border-border/70 md:bg-transparent',
         selectedId !== undefined ? 'hidden md:flex' : 'flex-1 md:flex-none',
       ),
     )
@@ -1003,7 +1003,7 @@ function renderInboxRow(
                   h.p
                     .class(
                       cn(
-                        'text-[16px] leading-[22px] break-words [overflow-wrap:anywhere] md:text-[13px] md:leading-[18px]',
+                        'min-w-0 text-[16px] leading-[22px] break-words [overflow-wrap:anywhere] md:text-[13px] md:leading-[18px]',
                         mutedTitle
                           ? 'font-normal text-foreground/80'
                           : 'font-semibold text-foreground md:font-medium',
@@ -1020,7 +1020,7 @@ function renderInboxRow(
               subtitle
                 ? h.p
                     .class(
-                      'mt-1 line-clamp-2 text-[14px] leading-[20px] text-muted-foreground md:mt-0.5 md:line-clamp-1 md:text-[12px] md:leading-[16px]',
+                      'mt-1 line-clamp-2 text-[14px] leading-[20px] [overflow-wrap:anywhere] text-muted-foreground md:mt-0.5 md:line-clamp-1 md:text-[12px] md:leading-[16px]',
                     )
                     .children(subtitle)
                 : null,

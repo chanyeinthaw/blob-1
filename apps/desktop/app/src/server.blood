@@ -27,26 +27,60 @@ priv fn link(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     }
 }
 
-priv fn other_servers(s: App, mut v: ui.View<Msg>) {
+priv fn others(s: App) -> u64 {
     let n: u64 = 0
-    for one in s.sessions {
-        if one.server == s.net.server { continue }
-        v.row_ix(n, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 } }) { mut v =>
-            v.on_click(.SwitchServer { server: one.server.clone() })
-            line(mut v, "l", host_of(one.server), 12.0, SANS, FOREGROUND, 18.0)
-        }
-        n += 1
+    for one in s.sessions { if one.server != s.net.server { n += 1 } }
+    n
+}
+
+priv fn switcher_row(mut v: ui.View<Msg>, ix: u64, name: str, note: str, current: bool, signed_in: bool, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 7.0, bg: if current { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(if current { MUTED } else { ACCENT })) })
+    v.row_ix(ix, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        if !current { v.on_click(msg.clone()) }
+        // Green: a password is not needed to go there.
+        let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(if signed_in { OK } else { INPUT })) })
+        v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
+        line_fill(mut v, "name", name, 12.5, MEDIUM, FOREGROUND, 20.0)
+        line(mut v, "note", note, 11.0, SANS, MUTED_FOREGROUND, 16.0)
     }
 }
 
-/// Under the sign-in card's button: which server this is and a way to change it, or a way back.
+/// The current server, the others signed in to, and a way to add one.
+priv fn server_list(s: App, mut v: ui.View<Msg>) {
+    let rule = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+    v.rect("rule", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+    v.col("servers", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        let signed_in = false
+        for one in s.sessions { if one.server == s.net.server { signed_in = true } }
+        switcher_row(mut v, 0, host_of(s.net.server), "current", true, signed_in, .Ignore)
+        let n: u64 = 1
+        for one in s.sessions {
+            if one.server == s.net.server { continue }
+            switcher_row(mut v, n, host_of(one.server), "signed in", false, true, .SwitchServer { server: one.server.clone() })
+            n += 1
+        }
+        if !(s.auth is .Unreachable) {
+            let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(rgb(ACCENT)) })
+            v.row("add", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, pad: pad_xy(5.0, 0.0) }) { mut v =>
+                v.on_click(.ChangeServer)
+                // A plain plus: this screen is drawn before the icon face loads, and an icon
+                // first shaped then stays wrong.
+                line(mut v, "l", "+  Add server", 12.5, MEDIUM, PRIMARY, 20.0)
+            }
+        }
+    }
+}
+
+/// Under the sign-in card's button: which server this is and how to get to another.
 pub fn server_line(s: App, mut v: ui.View<Msg>) {
-    if s.auth is .Unreachable && s.changing {
-        other_servers(s, mut v)
-        link(mut v, "cancel", "Cancel", .KeepServer)
+    if s.auth is .Unreachable {
+        if others(s) > 0 { server_list(s, mut v) }
+        if s.changing { link(mut v, "cancel", "Cancel", .KeepServer) }
         return
     }
     if !(s.auth is .SignedOut | .Locked | .Setup) { return }
+    // With one server a list would only repeat it.
+    if others(s) > 0 { return server_list(s, mut v) }
     v.row("server", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, gap: 6.0, align: .Center }) { mut v =>
         line(mut v, "host", "${host_of(s.net.server)} ·", 12.0, SANS, MUTED_FOREGROUND, 18.0)
         link(mut v, "change", "Change", .ChangeServer)
