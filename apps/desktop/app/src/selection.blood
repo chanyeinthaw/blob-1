@@ -171,7 +171,7 @@ pub fn selectable(s: App, mut v: ui.View<Msg>, at: i64, hover: i64, blocks: Vec<
                 }
             }
         }
-        markdown(mut v, "text", blocks, width, size, ink)
+        markdown(mut v, "text", blocks, width, size, ink, s.chat.lit_link)
         // Over the words, as a browser tints them: a code block's own background would hide it beneath.
         let shade = v.style(ui.Style { bg: .Some(if ink == PRIMARY_FOREGROUND { rgba(WHITE, 0.28) } else { rgba(PRIMARY, 0.2) }) })
         for i in 0..marks.len() {

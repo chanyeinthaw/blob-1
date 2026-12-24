@@ -119,3 +119,41 @@ priv fn look_up(method: str, frame: str) -> str needs { State, native.Http, nati
         _ => fail Refusal { message: "Unknown request messenger.$method" },
     }
 }
+
+@derive(std.Json)
+pub struct Linked { pub server: str, pub icon: str, pub channel: str, pub thread: bool }
+
+/// What a link to a channel, or to a message in it, points at. None when the bot cannot see it.
+pub fn linked(guild: str, channel: str) -> Option<Linked> needs { State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } {
+    // Ids go into request paths, so only digits are taken.
+    if !is_id(guild) || !is_id(channel) || State.token().is_none() { return .None }
+    let d = directory(false) catch { Refusal { .. } => return .None }
+    let server = ""
+    let icon = ""
+    for g in d.guilds {
+        if g.id != guild { continue }
+        server = g.name.clone()
+        if g.icon is .Some(hash) { icon = "https://cdn.discordapp.com/icons/$guild/$hash.png?size=64" }
+    }
+    if server.is_empty() { return .None }
+    let name = ""
+    let parent: Option<str> = .None
+    let thread = false
+    for c in d.channels {
+        if c.id != channel || c.guild != guild { continue }
+        name = c.name.clone()
+        parent = c.parent.clone()
+        thread = c.is_thread
+    }
+    // An archived thread is not listed, so it is asked for by itself.
+    if name.is_empty() {
+        let c = get<Channel>("/channels/$channel") catch { Refusal { .. } => return .None }
+        if c.guild_id != .Some(guild.clone()) { return .None }
+        name = c.name.clone() ?? channel.clone()
+        thread = is_thread(c.kind)
+        parent = if thread { c.parent_id.clone() } else { .None }
+    }
+    // A thread is shown under the channel it hangs from.
+    if parent is .Some(above) { for c in d.channels { if c.id == above { name = c.name.clone() } } }
+    .Some(Linked { server, icon, channel: name, thread })
+}

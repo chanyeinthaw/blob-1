@@ -1,0 +1,96 @@
+/// Discord links drawn as Discord draws them: the server's icon and name, the channel, and a
+/// bubble when the link is into a thread. Links the bot cannot see stay as they are.
+namespace app
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Linked { priv server: str = "", priv icon: str = "", priv channel: str = "", priv thread: bool = false }
+
+/// What is known about one address. `server` is empty until the answer, or for good.
+pub struct Chip {
+    pub url: str
+    priv server: str = ""
+    priv icon: str = ""
+    priv channel: str = ""
+    priv thread: bool = false
+}
+
+priv struct Ids { priv guild: str, priv channel: str }
+
+priv const DISCORD: [str; 3] = ["https://discord.com/channels/", "https://ptb.discord.com/channels/", "https://canary.discord.com/channels/"]
+
+priv fn all_digits(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b < 48 || b > 57 { return false } }
+    !text.is_empty()
+}
+
+/// The server and channel a Discord address names.
+priv fn ids(url: str) -> Option<Ids> {
+    for prefix in DISCORD {
+        if !url.starts_with(prefix) { continue }
+        let rest = ""
+        rest.push(url[prefix.len()..url.len()])
+        let parts: Vec<str> = []
+        for part in rest.split("/") { parts.push(part.clone()) }
+        if parts.len() >= 2 && all_digits(parts[0]) && all_digits(parts[1]) { return .Some(Ids { guild: parts[0].clone(), channel: parts[1].clone() }) }
+    }
+    .None
+}
+
+priv fn ask(mut s: App, blocks: Vec<MdBlock>) needs { Rust } {
+    for b in blocks {
+        for span in b.spans {
+            // Only a bare address: one given its own words keeps them.
+            if span.dest.is_empty() || span.text != span.dest { continue }
+            let .Some(at) = ids(span.dest) else { continue }
+            let asked = false
+            for c in s.chips { asked = asked || c.url == span.dest }
+            if asked { continue }
+            s.chips.push(Chip { url: span.dest.clone() })
+            net_call(mut s.net, "discord.link", span.dest, "{\"guildId\":\"${at.guild}\",\"channelId\":\"${at.channel}\"}")
+        }
+    }
+}
+
+/// Asks about the Discord addresses in what is loaded.
+pub fn chips_scan(mut s: App) needs { Rust } {
+    let found: Vec<Vec<MdBlock>> = []
+    for m in s.chat.main.messages { if m.bot { found.push(m.blocks.clone()) } }
+    for m in s.chat.open.messages { if m.bot { found.push(m.blocks.clone()) } }
+    for m in s.chat.open.starter { if m.bot { found.push(m.blocks.clone()) } }
+    for e in s.inbox.open { found.push(e.blocks.clone()) }
+    for blocks in found { ask(mut s, blocks) }
+}
+
+pub fn chips_reply(mut s: App, reply: Reply) needs { Rust } {
+    // A server from before this call, or one without the bot, leaves the address as it is.
+    if !reply.ok { return }
+    let linked = std.json.decode<Linked>(reply.body) catch { std.json.Bad { .. } => return }
+    if linked.server.is_empty() { return }
+    for i in 0..s.chips.len() {
+        if s.chips[i].url != reply.ctx { continue }
+        s.chips[i].server = linked.server.clone()
+        s.chips[i].icon = linked.icon.clone()
+        s.chips[i].channel = linked.channel.clone()
+        s.chips[i].thread = linked.thread
+    }
+    if !linked.icon.is_empty() { want_picture(mut s, linked.icon) }
+}
+
+/// `blocks` with each known address turned into its chip.
+pub fn chipped(s: App, blocks: Vec<MdBlock>) -> Vec<MdBlock> {
+    let out = blocks.clone()
+    for i in 0..out.len() {
+        for j in 0..out[i].spans.len() {
+            let dest = out[i].spans[j].dest.clone()
+            if dest.is_empty() || out[i].spans[j].text != dest { continue }
+            for c in s.chips {
+                if c.url != dest || c.server.is_empty() { continue }
+                out[i].spans[j].text = "${c.server} › ${c.channel}${if c.thread { " ›" } else { "" }}"
+                out[i].spans[j].style = STYLE_LINK | STYLE_CHIP | (if c.thread { STYLE_THREAD } else { STYLE_PLAIN })
+                for p in s.pictures { if p.path == c.icon { out[i].spans[j].mark = p.id } }
+            }
+        }
+    }
+    out
+}

@@ -51,6 +51,16 @@ export const SharedItem = Schema.Struct({
 export type SharedItem = typeof SharedItem.Type
 
 export const featureRequests = {
+  'discord.link': {
+    request: Schema.Struct({ guildId: Schema.String, channelId: Schema.String }),
+    // Empty when the bot cannot see what the link points at.
+    reply: Schema.Struct({
+      server: Schema.optional(Schema.String),
+      icon: Schema.optional(Schema.String),
+      channel: Schema.optional(Schema.String),
+      thread: Schema.optional(Schema.Boolean),
+    }),
+  },
   'discord.status': {
     request: Schema.Struct({ refresh: Schema.optional(Schema.Boolean) }),
     reply: DiscordStatus,

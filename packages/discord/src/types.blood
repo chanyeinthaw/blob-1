@@ -56,7 +56,7 @@ priv struct Channel {
 }
 
 @derive(std.Json)
-pub struct Guild { pub id: str, pub name: str }
+pub struct Guild { pub id: str, pub name: str, pub icon: Option<str> = .None }
 
 @derive(std.Json)
 priv struct Member { priv user: Option<User>, priv nick: Option<str> }

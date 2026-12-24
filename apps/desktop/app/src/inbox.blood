@@ -674,7 +674,7 @@ priv fn ib_notification(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) 
             v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
                 v.col("column", ui.Box { w: .Fixed { pt: column }, gap: 14.0, pad: pad(0.0, 24.0, 0.0, if s.inbox.replied || !s.inbox.follow_error.is_empty() { 114.0 } else { 80.0 }) }) { mut v =>
                     if !e.title.is_empty() { line_fill(mut v, "title", e.title, 17.0, SEMIBOLD, FOREGROUND, 26.0) }
-                    if !e.text.trim().is_empty() { selectable(s, mut v, e.id * 2, 0, e.blocks, column, 14.0, FOREGROUND) }
+                    if !e.text.trim().is_empty() { selectable(s, mut v, e.id * 2, 0, chipped(s, e.blocks), column, 14.0, FOREGROUND) }
                     if !e.request.is_empty() { ib_secret_form(s, mut v, e, std.f32.min(column, 360.0)) }
                     ib_attachments(s, mut v, e, column)
                 }

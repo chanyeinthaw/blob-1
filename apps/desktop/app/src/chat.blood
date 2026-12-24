@@ -84,8 +84,9 @@ pub struct Chat {
     pub dragging: bool = false
     /// Whether the pointer is over the split handle.
     pub over_split: bool = false
-    /// Whether the pointer is on a link, which shows the hand.
+    /// Whether the pointer is on something to click that shows the hand, and the address when it is a link.
     pub over_link: bool = false
+    pub lit_link: str = ""
     /// The failed reply whose full text is shown, or 0.
     pub open_error: i64 = 0
     /// The pointer's height on the split handle, where its grip is drawn.
@@ -120,7 +121,7 @@ pub enum ChatMsg {
     Jump { thread: bool },
     SplitDrag { on: bool },
     SplitHover { on: bool, y: f32 },
-    Link { over: bool },
+    Link { over: bool, dest: str },
     ShowError { id: i64 },
     Retry { thread: bool },
     Split { ratio: f32, y: f32 },
@@ -408,7 +409,10 @@ pub fn chat_update(mut s: App, m: ChatMsg, mut cmds: ui.Cmds<Msg>) needs { Rust 
             s.chat.dragging = on
             if !on { s.chat.over_split = false }
         },
-        .Link { over } => s.chat.over_link = over,
+        .Link { over, dest } => {
+            s.chat.over_link = over
+            s.chat.lit_link = dest.clone()
+        },
         .ShowError { id } => s.chat.open_error = if s.chat.open_error == id { 0 } else { id },
         .Retry { thread } => retry(mut s, thread),
         .SplitHover { on, y } => {
@@ -495,7 +499,7 @@ priv fn bubble(s: App, mut v: ui.View<Msg>, m: Message, limit: f32, thread: bool
     let inner = limit - 30.0
     let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(if m.bot { CARD } else { PRIMARY })), border: if m.bot { .Some(rgb(BORDER)) } else { .None }, border_w: if m.bot { 1.0 } else { 0.0 }, shadow_blur: if m.bot { 6.0 } else { 0.0 }, shadow_dy: 2.0, shadow_alpha: 0.03 })
     let ink = if m.bot { FOREGROUND } else { PRIMARY_FOREGROUND }
-    let blocks: Vec<MdBlock> = if m.bot { m.blocks.clone() } else { [MdBlock { kind: .Para, spans: [Span { text: m.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }] }
+    let blocks: Vec<MdBlock> = if m.bot { chipped(s, m.blocks) } else { [MdBlock { kind: .Para, spans: [Span { text: m.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }] }
     let width = markdown_width(mut v, blocks, 14.0, inner)
     v.col("bubble", ui.Box { style: st, w: .Hug, pad: pad_xy(14.0, 10.0), gap: 8.0 }) { mut v =>
         if !m.text.trim().is_empty() {
@@ -503,7 +507,7 @@ priv fn bubble(s: App, mut v: ui.View<Msg>, m: Message, limit: f32, thread: bool
             if m.id > 0 {
                 selectable(s, mut v, m.id * 2 + (if thread { 1 } else { 0 }), m.id, blocks, width, 14.0, ink)
             } else {
-                markdown(mut v, "text", blocks, width, 14.0, ink)
+                markdown(mut v, "text", blocks, width, 14.0, ink, s.chat.lit_link)
             }
         }
         if !m.request.is_empty() { secret_form(s, mut v, m, std.f32.min(limit - 30.0, 300.0)) }
@@ -609,7 +613,7 @@ priv fn error_row(s: App, mut v: ui.View<Msg>, m: Message, column: f32, thread: 
         }
         if shown {
             v.row("full", ui.Box { w: .Fill, pad: pad(19.0, 0.0, 0.0, 0.0) }) { mut v =>
-                markdown(mut v, "t", [MdBlock { kind: .Para, spans: [Span { text: m.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - 19.0, 12.0, MUTED_FOREGROUND)
+                markdown(mut v, "t", [MdBlock { kind: .Para, spans: [Span { text: m.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - 19.0, 12.0, MUTED_FOREGROUND, "")
             }
         }
     }
@@ -785,8 +789,8 @@ priv fn chat_head(s: App, mut v: ui.View<Msg>) {
         // After the chip: an input handler attaches to what was declared last.
         v.on_input() { move event =>
             match event.kind {
-                .Move => .Send(.Chat { m: .Link { over: true } }),
-                .Leave => .Send(.Chat { m: .Link { over: false } }),
+                .Move => .Send(.Chat { m: .Link { over: true, dest: "" } }),
+                .Leave => .Send(.Chat { m: .Link { over: false, dest: "" } }),
                 _ => .Pass,
             }
         }

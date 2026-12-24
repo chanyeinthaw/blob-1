@@ -70,6 +70,7 @@ priv fn public_feature(q: native.WebRequest, path: str) -> native.Answer needs {
 priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, native.Crypto, native.Http, native.Variables, discord.State, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "discord.status" => std.json.encode(discord.status(shared.field(p, "refresh").as_bool() ?? false)?),
+        "discord.link" => match discord.linked(text(p, "guildId")?, text(p, "channelId")?) { .Some(l) => std.json.encode(l), .None => "{}" },
         "discord.setToken" => {
             discord.set_token(opt_text(p, "token")?)?
             OK

@@ -1000,7 +1000,7 @@ priv fn dialogs(s: App, mut v: ui.View<Msg>) {
         .AddWatch => watch_form(s, mut v),
         .Detail { id } => {
             let job = job_named(s, id)
-            markdown(mut v, "text", [MdBlock { kind: .Para, spans: [Span { text: job.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - 32.0, 14.0, FOREGROUND)
+            markdown(mut v, "text", [MdBlock { kind: .Para, spans: [Span { text: job.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - 32.0, 14.0, FOREGROUND, s.chat.lit_link)
             line(mut v, "when", job.spec, 12.0, MONO, MUTED_FOREGROUND, 18.0)
             v.row("footer", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
                 button(mut v, "close", "Close", 0, .Ghost, true, .Schedules { m: .Close })
@@ -1014,7 +1014,7 @@ priv fn dialogs(s: App, mut v: ui.View<Msg>) {
         .Watching { id } => {
             for w in s.schedules.watches {
                 if w.id != id { continue }
-                markdown(mut v, "text", [MdBlock { kind: .Para, spans: [Span { text: w.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - 32.0, 14.0, FOREGROUND)
+                markdown(mut v, "text", [MdBlock { kind: .Para, spans: [Span { text: w.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - 32.0, 14.0, FOREGROUND, s.chat.lit_link)
                 if w.until is .Some(until) { line(mut v, "until", "Until ${moment(until, offset_at(s, until))}", 12.0, MONO, MUTED_FOREGROUND, 18.0) }
             }
             v.row("footer", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>

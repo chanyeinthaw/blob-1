@@ -107,8 +107,9 @@ pub fn net_download(mut net: Net, path: str, job: Job) -> Option<str> needs { Ru
 priv fn request(mut net: Net, method: str, path: str, content_type: str, body: [u8], job: Job, timeout_ms: u64, max_bytes: u64) -> Option<str> needs { Rust } {
     let headers: Vec<Vec<str>> = [["origin", "blob1://app"]]
     if !content_type.is_empty() { headers.push(["content-type", content_type.clone()]) }
-    if !net.token.is_empty() { headers.push(["authorization", "Bearer ${net.token}"]) }
-    let head = std.json.encode(RequestHead { method: method.clone(), url: "${net.server}$path", headers, timeout_ms, follow: true, max_bytes })
+    let outside = path.starts_with("https://cdn.discordapp.com/")
+    if !net.token.is_empty() && !outside { headers.push(["authorization", "Bearer ${net.token}"]) }
+    let head = std.json.encode(RequestHead { method: method.clone(), url: if outside { path.clone() } else { "${net.server}$path" }, headers, timeout_ms, follow: true, max_bytes })
     track(mut net, Rust.http_start(std.bytes.of_str(head), body), job)
 }
 

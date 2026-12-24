@@ -300,7 +300,7 @@ priv fn skill_sheet(s: App, mut v: ui.View<Msg>) {
         }
         if !described.is_empty() {
             let blocks: Vec<MdBlock> = [MdBlock { kind: .Para, spans: [Span { text: described.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }]
-            markdown(mut v, "d", blocks, width - 40.0, 12.0, MUTED_FOREGROUND)
+            markdown(mut v, "d", blocks, width - 40.0, 12.0, MUTED_FOREGROUND, s.chat.lit_link)
         }
     }
     divider(mut v, "line")
@@ -322,7 +322,7 @@ priv fn skill_sheet(s: App, mut v: ui.View<Msg>) {
                         }
                     }
                 }
-                markdown(mut v, "md", s.skills.blocks, width - 40.0, 13.0, FOREGROUND)
+                markdown(mut v, "md", s.skills.blocks, width - 40.0, 13.0, FOREGROUND, s.chat.lit_link)
             }
         }
     }
