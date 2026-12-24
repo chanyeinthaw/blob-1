@@ -55,3 +55,19 @@ pub fn tip(mut v: ui.View<Msg>, id: ui.Id, label: str, under: f32, dx: f32, dy: 
         }
     }
 }
+
+/// `tip` to the left of the control, for one whose right side is drawn over by what follows it.
+pub fn tip_left(mut v: ui.View<Msg>, id: ui.Id, label: str) {
+    // The spring is the short wait before a tooltip appears.
+    let rest = v.spring("tip", if v.hover_within(id) { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+    if !v.hover_within(id) || rest < 0.9 { return }
+    let w = tip_width(mut v, label)
+    // No width, and its content ending there, so the label lies wholly to the left.
+    v.row("tip-at", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, justify: .End }) { mut v =>
+        let top = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.col("tip", ui.Box { style: top, w: .Fixed { pt: w + 12.0 }, min_w: w + 12.0, pad: pad(0.0, 5.0, 12.0, 0.0) }) { mut v =>
+            let bubble = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(FOREGROUND)), shadow_blur: 9.0, shadow_dy: 3.0, shadow_alpha: 0.12 })
+            v.row("bubble", ui.Box { style: bubble, w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v => line(mut v, "t", label, 12.0, SANS, BACKGROUND, 18.0) }
+        }
+    }
+}

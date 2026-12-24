@@ -236,7 +236,8 @@ priv fn draw_lines(mut v: ui.View<Msg>, lines: Vec<Vec<Piece>>, size: f32, line_
     for i in 0..lines.len() {
         v.row_ix(i, ui.Box { w: .Hug, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
             for j in 0..lines[i].len() {
-                v.row_at("p", j, ui.Box { w: .Fixed { pt: lines[i][j].w + 0.5 }, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
+                v.stack_at("p", j, ui.Box { w: .Fixed { pt: lines[i][j].w + 0.5 }, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
+                    let here = v.scope_id()
                     let style = lines[i][j].style
                     let is_link = style & STYLE_LINK != 0
                     let color = if is_link && ink != PRIMARY_FOREGROUND { PRIMARY } else { ink }
@@ -244,7 +245,24 @@ priv fn draw_lines(mut v: ui.View<Msg>, lines: Vec<Vec<Piece>>, size: f32, line_
                     let code = style & STYLE_CODE != 0
                     let st = v.style(ui.Style { font: font(if code { size - 1.0 } else { size }, face_of(style, heading)), color: .Some(rgb(color)), bg: if code && ink != PRIMARY_FOREGROUND { .Some(rgb(MUTED)) } else { .None }, radius: 3.0 })
                     v.text_box("t", lines[i][j].text, .Fill, .Fixed { pt: if code { line_h - 4.0 } else { line_h } }, st)
+                    if is_link && v.hover_within(here) {
+                        v.col("under", ui.Box { w: .Fill, h: .Fill, pad: pad(0.0, line_h - 4.0, 0.0, 0.0) }) { mut v =>
+                            let rule = v.style(ui.Style { bg: .Some(rgb(color)) })
+                            v.rect("rule", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+                        }
+                    }
                 }
+                // After the piece: an input handler attaches to what was declared last.
+                if lines[i][j].style & STYLE_LINK != 0 && !lines[i][j].dest.is_empty() {
+                    v.on_input() { move event =>
+                        match event.kind {
+                            .Move => .Send(.Chat { m: .Link { over: true } }),
+                            .Leave => .Send(.Chat { m: .Link { over: false } }),
+                            _ => .Pass,
+                        }
+                    }
+                }
+                // After the piece: an input handler attaches to what was declared last.
             }
         }
     }

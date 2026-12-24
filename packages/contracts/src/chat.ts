@@ -140,7 +140,22 @@ export const PushStatus = Schema.Struct({
 })
 export type PushStatus = typeof PushStatus.Type
 
+export const RunningTask = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  provider: Schema.String,
+  model: Schema.String,
+  reasoning: Schema.String,
+  step: Schema.String,
+  tokens: Schema.Int,
+  seconds: Schema.Int,
+})
+
 export const chatRequests = {
+  'chat.tasks': {
+    request: EmptyPayload,
+    reply: Schema.Struct({ tasks: Schema.Array(RunningTask) }),
+  },
   'chat.history': {
     request: Schema.Struct({
       before: Schema.optional(Schema.Finite),

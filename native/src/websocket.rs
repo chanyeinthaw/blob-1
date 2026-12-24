@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex as Lock, MutexGuard};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, Notify};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -21,7 +21,12 @@ struct Link {
     sink: Mutex<SplitSink<Stream, Message>>,
     /// Told when this side closes, because a dead server never answers a close.
     closing: Notify,
+    /// Whether a quiet link is pinged and given up on, so that one that died in silence is noticed.
+    heartbeat: bool,
 }
+
+/// How long a link with a heartbeat may be quiet before it is pinged, and again before it counts as dead.
+const HEARTBEAT: Duration = Duration::from_secs(15);
 
 static LINKS: LazyLock<Lock<HashMap<u64, Arc<Link>>>> = LazyLock::new(Default::default);
 
@@ -37,7 +42,7 @@ fn failed(e: tokio_tungstenite::tungstenite::Error) -> Failure {
     Failure::new(ERR_NETWORK, e.to_string())
 }
 
-async fn open(url: String, token: Option<String>) -> Reply {
+async fn open(url: String, token: Option<String>, heartbeat: bool) -> Reply {
     let mut request = url.into_client_request().map_err(failed)?;
     if let Some(token) = token {
         let value = format!("Bearer {token}").parse().map_err(|_| Failure::new(ERR_INTERNAL, "bad token"))?;
@@ -47,7 +52,7 @@ async fn open(url: String, token: Option<String>) -> Reply {
     let (stream, _) = timeout(Duration::from_secs(30), connect_async(request)).await.map_err(late)?.map_err(failed)?;
     let (sink, source) = stream.split();
     let id = next_handle();
-    links().insert(id, Arc::new(Link { source: Mutex::new(source), sink: Mutex::new(sink), closing: Notify::new() }));
+    links().insert(id, Arc::new(Link { source: Mutex::new(source), sink: Mutex::new(sink), closing: Notify::new(), heartbeat }));
     Ok(id.to_le_bytes().to_vec())
 }
 
@@ -55,11 +60,21 @@ async fn open(url: String, token: Option<String>) -> Reply {
 async fn read(link: Arc<Link>) -> Reply {
     let closed = |code: u16| [&[0u8][..], &code.to_le_bytes()].concat();
     let mut source = link.source.lock().await;
+    let mut pinged = false;
     loop {
         let message = tokio::select! {
             message = source.next() => message,
             _ = link.closing.notified() => return Ok(closed(0)),
+            _ = sleep(HEARTBEAT), if link.heartbeat => {
+                let ping = async { link.sink.lock().await.send(Message::Ping(Default::default())).await };
+                if pinged || !matches!(timeout(HEARTBEAT, ping).await, Ok(Ok(()))) {
+                    return Ok(closed(0));
+                }
+                pinged = true;
+                continue;
+            }
         };
+        pinged = false;
         match message {
             Some(Ok(Message::Text(text))) => return Ok([&[1u8][..], text.as_bytes()].concat()),
             Some(Ok(Message::Close(frame))) => return Ok(closed(frame.map_or(0, |f| f.code.into()))),
@@ -76,17 +91,17 @@ async fn read(link: Arc<Link>) -> Reply {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn blob_websocket_open(url: *const u8, len: usize) -> u64 {
     let url = unsafe { slice(url, len) };
-    reply(|| job::start(open(utf8(url)?.to_owned(), None)))
+    reply(|| job::start(open(utf8(url)?.to_owned(), None, false)))
 }
 
-/// Job: like `blob_websocket_open`, signed in with a bearer token.
+/// Job: like `blob_websocket_open`, signed in with a bearer token and kept alive by a heartbeat.
 ///
 /// # Safety
 /// `url` and `token` must be readable for their lengths.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn blob_websocket_open_as(url: *const u8, url_len: usize, token: *const u8, token_len: usize) -> u64 {
     let (url, token) = unsafe { (slice(url, url_len), slice(token, token_len)) };
-    reply(|| job::start(open(utf8(url)?.to_owned(), Some(utf8(token)?.to_owned()))))
+    reply(|| job::start(open(utf8(url)?.to_owned(), Some(utf8(token)?.to_owned()), true)))
 }
 
 /// Job: waits for the next text message.

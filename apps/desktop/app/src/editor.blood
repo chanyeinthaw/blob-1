@@ -169,6 +169,9 @@ priv fn spliced(text: str, lo: u64, hi: u64, piece: str) -> str {
     joined(joined(text[0..lo].clone(), piece), text[hi..text.len()])
 }
 
+/// How many lines an unframed box of `width` points shows for `text`, up to its eight.
+pub fn line_count(mut v: ui.View<Msg>, text: str, f: ui.Font, width: f32) -> u64 { std.num.min(rows(mut v, text, f, width - 2.0).len(), 8u64) }
+
 /// Breaks `text` at newlines, and at spaces where a line is wider than `width`; a word wider than
 /// a line is cut between clusters.
 priv fn rows(mut v: ui.View<Msg>, text: str, f: ui.Font, width: f32) -> Vec<Row> {

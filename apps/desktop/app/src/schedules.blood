@@ -67,6 +67,7 @@ pub enum SchedDialog {
     Detail { id: str },
     DropJob { id: str },
     DropWatch { id: str },
+    Watching { id: str },
 }
 
 pub enum SchedMenu {
@@ -88,6 +89,8 @@ pub struct Schedules {
     pub jobs: Vec<SchedJob> = []
     pub watches: Vec<SchedWatch> = []
     pub checkin: Option<SchedCheckin> = .None
+    /// Minutes being typed for a check-in interval of one's own.
+    pub every_draft: str = ""
     pub next_checkin: i64 = 0
     pub events: Vec<SchedOccurrence> = []
     pub month: bool = false
@@ -116,11 +119,14 @@ pub enum SchedulesMsg {
     PickEnd { hour: u64 },
     Checkins,
     Every { secs: u64 },
+    EveryDraft { text: str },
+    EveryCustom,
     Day { index: u64 },
     Discord,
     Add { when: str },
     AddWatch,
     Show { id: str },
+    ShowWatch { id: str },
     AskDrop { id: str },
     AskDropWatch { id: str },
     Close,
@@ -207,6 +213,33 @@ priv fn pad2(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 priv fn moment(secs: i64, zone: i64) -> str {
     let t = stamp(secs, zone)
     "${short_date(t)}, ${pad2(t.hour)}:${pad2(t.minute)}"
+}
+
+/// A chip-sized box for an interval in minutes; Enter applies it.
+priv fn minutes_field(mut v: ui.View<Msg>, value: str) {
+    let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+    v.stack("custom", ui.Box { style: frame, w: .Fill, h: .Fixed { pt: 24.0 }, pad: pad_xy(6.0, 0.0), align: .Center }) { mut v =>
+        if value.is_empty() {
+            v.row("behind", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => line_fill(mut v, "hint", "min", 12.0, SANS, SUBTLE, 18.0) }
+        }
+        v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 3.0), font: font(12.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+            v.field("field", "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 18.0 }, style: st }, |move t| .Schedules { m: .EveryDraft { text: t } })
+        }
+    }
+}
+
+priv fn every_custom(mut s: App) needs { Rust } {
+    let typed = s.schedules.every_draft.trim()
+    if typed.is_empty() || s.schedules.busy { return }
+    let minutes = try { typed.parse_i64()? } catch { std.Overflow { .. } | std.Malformed { .. } => 0 }
+    // The server's least, and a week at most.
+    if minutes < 5 || minutes > 10080 { return notify(mut s, "Enter 5 to 10080 minutes") }
+    let .Some(c) = s.schedules.checkin else { return }
+    let next = c.clone()
+    next.every = minutes.to_u64() * 60
+    s.schedules.every_draft = ""
+    set_checkin(mut s, next)
 }
 
 priv fn interval(secs: u64) -> str {
@@ -360,6 +393,8 @@ pub fn schedules_update(mut s: App, m: SchedulesMsg, mut cmds: ui.Cmds<Msg>) nee
                 set_checkin(mut s, next)
             }
         },
+        .EveryDraft { text } => s.schedules.every_draft = text.clone(),
+        .EveryCustom => every_custom(mut s),
         .Day { index } => {
             if s.schedules.checkin is .Some(c) && !s.schedules.busy {
                 let next = c.clone()
@@ -380,6 +415,7 @@ pub fn schedules_update(mut s: App, m: SchedulesMsg, mut cmds: ui.Cmds<Msg>) nee
         },
         .Add { when } => {
             s.schedules.dialog = .AddJob
+            s.schedules.date.open = 0
             s.schedules.menu = .None
             s.schedules.cron = false
             s.schedules.text = ""
@@ -388,15 +424,18 @@ pub fn schedules_update(mut s: App, m: SchedulesMsg, mut cmds: ui.Cmds<Msg>) nee
         },
         .AddWatch => {
             s.schedules.dialog = .AddWatch
+            s.schedules.date.open = 0
             s.schedules.menu = .None
             s.schedules.text = ""
             s.schedules.until = ""
         },
         .Show { id } => s.schedules.dialog = .Detail { id: id.clone() },
+        .ShowWatch { id } => s.schedules.dialog = .Watching { id: id.clone() },
         .AskDrop { id } => s.schedules.dialog = .DropJob { id: id.clone() },
         .AskDropWatch { id } => s.schedules.dialog = .DropWatch { id: id.clone() },
         .Close => {
             s.schedules.dialog = .None
+            s.schedules.date.open = 0
             s.schedules.menu = .None
         },
         .Kind { cron } => {
@@ -407,6 +446,12 @@ pub fn schedules_update(mut s: App, m: SchedulesMsg, mut cmds: ui.Cmds<Msg>) nee
         .When { text } => s.schedules.when = text.clone(),
         .Until { text } => s.schedules.until = text.clone(),
         .DateOpen { which, month } => {
+            if which != 0 && s.schedules.date.open != which {
+                let picked = parse_picked(if which == 1 { s.schedules.when } else { s.schedules.until })
+                let at = match picked { .Some(p) => (p.hour, p.minute), .None => (9u64, 0u64) }
+                let (hour, minute) = at
+                s.asks.push(.ShowTime { hour, minute })
+            }
             s.schedules.date = DatePick { open: which, month }
             s.schedules.menu = .None
         },
@@ -520,7 +565,7 @@ priv fn ok_dot(mut v: ui.View<Msg>, side: f32) {
 }
 
 priv fn toolbar(s: App, mut v: ui.View<Msg>, width: f32) {
-    v.row("toolbar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: if title_bar() > 0.0 { title_bar() } else { 43.0 } }, gap: 8.0, align: .Center, pad: pad(if title_bar() > 0.0 { 74.0 } else { 24.0 }, 0.0, if title_bar() > 0.0 { 4.0 } else { 24.0 }, 0.0) }) { mut v =>
+    v.row("toolbar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: if title_bar() > 0.0 { title_bar() } else { 43.0 } }, gap: 8.0, align: .Center, pad: pad(if title_bar() > 0.0 { head_lead(s) } else { 24.0 }, 0.0, if title_bar() > 0.0 { 4.0 } else { 24.0 }, 0.0) }) { mut v =>
         soft_button(mut v, "today", "Today", 0, 24.0, false, .Schedules { m: .Today })
         v.row("turn", ui.Box { w: .Hug, align: .Center, pad: pad(6.0, 0.0, 6.0, 0.0) }) { mut v =>
             icon_button(mut v, "prev", I_CHEVRON_LEFT, 28.0, FOREGROUND, .Schedules { m: .Turn { by: -1 } })
@@ -749,10 +794,12 @@ priv fn checkins(s: App, mut v: ui.View<Msg>) {
                 line(mut v, "v", interval(c.every), 12.0, MONO, FOREGROUND, 18.0)
             }
             v.row("presets", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                v.key(.Enter, ui.Mods {}, .Schedules { m: .EveryCustom })
                 let presets: [u64; 5] = [900, 1800, 3600, 7200, 14400]
                 for i in 0..presets.len() {
                     soft_button(mut v, interval(presets[i]), interval(presets[i]), 0, 24.0, c.every == presets[i], .Schedules { m: .Every { secs: presets[i] } })
                 }
+                minutes_field(mut v, s.schedules.every_draft)
             }
             line(mut v, "days-label", "Days", 12.0, SANS, MUTED_FOREGROUND, 18.0)
             v.row("days", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
@@ -768,7 +815,8 @@ priv fn checkins(s: App, mut v: ui.View<Msg>) {
             line(mut v, "hours-label", "Active hours", 12.0, SANS, MUTED_FOREGROUND, 18.0)
             v.row("hours", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
                 hours_select(mut v, "start", 0, c.start_hour, s.schedules.menu is .Start, .Schedules { m: .Open { menu: if s.schedules.menu is .Start { .None } else { .Start } } }, |i| .Schedules { m: .PickStart { hour: i } })
-                line(mut v, "dash", "–", 12.0, SANS, MUTED_FOREGROUND, 30.0)
+                // As tall as the boxes beside it, so the dash sits level with their digits.
+                v.row("between", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => line(mut v, "dash", "–", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
                 hours_select(mut v, "end", 1, c.end_hour, s.schedules.menu is .End, .Schedules { m: .Open { menu: if s.schedules.menu is .End { .None } else { .End } } }, |i| .Schedules { m: .PickEnd { hour: i + 1 } })
             }
             v.row("discord", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
@@ -815,6 +863,7 @@ priv fn sidebar(s: App, mut v: ui.View<Msg>) {
                 let watch = s.schedules.watches[i].clone()
                 v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                     v.col("main", ui.Box { w: .Fill, gap: 2.0, pad: pad(0.0, 8.0, 0.0, 8.0) }) { mut v =>
+                        v.on_click(.Schedules { m: .ShowWatch { id: watch.id.clone() } })
                         v.row("text", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
                             icon(mut v, "i", I_EYE, 11.0, MUTED_FOREGROUND)
                             line_fill(mut v, "t", watch.text, 12.0, MEDIUM, FOREGROUND, 17.0)
@@ -831,7 +880,7 @@ priv fn sidebar(s: App, mut v: ui.View<Msg>) {
 
 priv fn zone_list(mut v: ui.View<Msg>, current: str, query: str, width: f32, pick: |u64| -> Msg) {
     let menu = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.12, clip_children: true, skip_text_measure: true })
-    let floated = float_begin(mut v)
+    let floated = float_below(mut v)
     v.col("zones", ui.Box { style: menu, w: .Fixed { pt: width }, gap: 4.0, pad: pad_xy(4.0, 4.0) }) { mut v =>
         v.on_click(.Ignore)
         v.key(.Escape, ui.Mods {}, .Schedules { m: .Open { menu: .None } })
@@ -927,6 +976,7 @@ priv fn dialogs(s: App, mut v: ui.View<Msg>) {
         .AddWatch => ("New watch", 448.0),
         .Detail { id } => (if job_named(s, id).kind == "cron" { "Recurring job" } else { "Scheduled job" }, 448.0),
         .DropJob { .. } => ("Delete scheduled job?", 384.0),
+        .Watching { .. } => ("Watch", 448.0),
         .DropWatch { .. } => ("Remove watch?", 384.0),
         .None => ("", 0.0),
     }
@@ -961,6 +1011,17 @@ priv fn dialogs(s: App, mut v: ui.View<Msg>) {
             line_fill(mut v, "detail", job_named(s, id).text, 13.0, SANS, MUTED_FOREGROUND, 20.0)
             footer(mut v, "Delete", .Danger, !s.schedules.busy, .Schedules { m: .Remove { id: id.clone() } })
         },
+        .Watching { id } => {
+            for w in s.schedules.watches {
+                if w.id != id { continue }
+                markdown(mut v, "text", [MdBlock { kind: .Para, spans: [Span { text: w.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - 32.0, 14.0, FOREGROUND)
+                if w.until is .Some(until) { line(mut v, "until", "Until ${moment(until, offset_at(s, until))}", 12.0, MONO, MUTED_FOREGROUND, 18.0) }
+            }
+            v.row("footer", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                button(mut v, "close", "Close", 0, .Ghost, true, .Schedules { m: .Close })
+                button(mut v, "delete", "Delete", 0, .Danger, !s.schedules.busy, .Schedules { m: .RemoveWatch { id: id.clone() } })
+            }
+        },
         .DropWatch { id } => {
             let detail = ""
             for w in s.schedules.watches { if w.id == id { detail = w.text.clone() } }
@@ -983,7 +1044,8 @@ priv fn watch_form(s: App, mut v: ui.View<Msg>) {
     date_field(s, mut v, "until", 2, s.schedules.until, today_of(s))
     v.end(move value6)
     v.end(move row6)
-    footer(mut v, "Add watch", .Primary, !s.schedules.busy && !s.schedules.text.trim().is_empty(), .Schedules { m: .CreateWatch })
+    // The open calendar covers the buttons. They would draw over it, so they are left out.
+    if s.schedules.date.open == 2 { space(mut v, "covered", 1.0, 70.0) } else { footer(mut v, "Add watch", .Primary, !s.schedules.busy && !s.schedules.text.trim().is_empty(), .Schedules { m: .CreateWatch }) }
 }
 
 pub fn schedules_draw(s: App, mut v: ui.View<Msg>) {

@@ -91,7 +91,13 @@ if [ "$(uname -s)" = Darwin ]; then
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/assets"
   cp apps/desktop/bin/blob-1-app$suffix "$bundle/Contents/MacOS/blob-1-app"
   cp apps/desktop/bin/assets/* "$bundle/Contents/Resources/assets/"
-  sips -s format icns apps/web/public/pwa-512.png --out "$bundle/Contents/Resources/icon.icns" >/dev/null
+  iconset=$(mktemp -d)/icon.iconset
+  mkdir "$iconset"
+  for side in 16 32 128 256 512; do
+    sips -z $side $side apps/desktop/icon.png --out "$iconset/icon_${side}x$side.png" >/dev/null
+    sips -z $((side * 2)) $((side * 2)) apps/desktop/icon.png --out "$iconset/icon_${side}x$side@2x.png" >/dev/null
+  done
+  iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/icon.icns"
   cat >"$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

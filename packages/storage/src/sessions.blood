@@ -143,6 +143,15 @@ pub fn choice(name: str) -> Option<Slot> needs { sql.Db } fails { sql.Error } {
     sql"select provider,model,reasoning from task_choices where id=$name".query_opt<Slot>()?
 }
 
+pub fn set_title(name: str, title: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or replace into task_titles(id,title) values($name,$title)".exec()?
+}
+
+/// What a task is for, or "" when it was started without saying.
+pub fn title(name: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select title from task_titles where id=$name".scalar_opt<str>()? ?? ""
+}
+
 pub fn usage(name: str) -> Option<Usage> needs { sql.Db } fails { sql.Error } {
     let session = "task:$name"
     sql"select usage_tokens tokens,usage_boundary boundary from sessions where id=$session and usage_tokens is not null".query_opt<Usage>()?

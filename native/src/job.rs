@@ -112,3 +112,10 @@ pub extern "C" fn blob_job_take(id: u64) -> u64 {
         value.unwrap_or_else(|| Err(Failure::new(ERR_INTERNAL, "cancelled")))
     })
 }
+
+/// The Mac app's window code answers this; elsewhere there is no full screen to report.
+#[cfg(not(target_os = "macos"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_fullscreen() -> u32 {
+    0
+}

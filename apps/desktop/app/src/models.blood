@@ -288,7 +288,7 @@ priv fn models_select(mut v: ui.View<Msg>, key: str, current: str, options: [str
         if open {
             let menu = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.1, clip_children: true, overlay: floating })
             v.col("drop", ui.Box { w: .Fill, h: .Fixed { pt: tall + 36.0 }, pad: pad(0.0, 36.0, 0.0, 0.0) }) { mut v =>
-                let floated = float_begin(mut v)
+                let floated = float_below(mut v)
                 v.scroll("menu", ui.Box { style: menu, w: .Fill, h: .Fixed { pt: tall }, pad: pad_xy(4.0, 4.0) }) { mut v =>
                     for i in 0..options.len() {
                         let st = v.style(ui.Style { radius: 6.0, bg: if i == chosen { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })

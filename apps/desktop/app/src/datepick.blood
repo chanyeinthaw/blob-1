@@ -94,7 +94,9 @@ pub fn date_field(s: App, mut v: ui.View<Msg>, key: str, which: u64, value: str,
 
 /// The hours or minutes, one to a row.
 priv fn time_column(mut v: ui.View<Msg>, key: str, count: u64, current: u64, pick: |u64| -> Msg) {
-    v.scroll(key, ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 220.0 } }) { mut v =>
+    // Marked so the app can scroll it to the chosen value when the picker opens.
+    let marked = v.style(ui.Style { snap_children: true })
+    v.scroll(key, ui.Box { style: marked, w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 220.0 } }) { mut v =>
         for i in 0..count {
             let on = i == current
             let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(PRIMARY)) } else { .None }, hover_bg: .Some(rgb(if on { PRIMARY } else { ACCENT })) })
@@ -115,7 +117,7 @@ priv fn date_menu(s: App, mut v: ui.View<Msg>, which: u64, now: Picked, today: i
     let lead = ((first % 7) + 11) % 7
     let floated = float_below(mut v)
     let menu = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.12 })
-    v.row("calendar", ui.Box { style: menu, w: .Fixed { pt: 400.0 }, gap: 8.0, pad: pad_xy(8.0, 8.0) }) { mut v =>
+    v.row("calendar", ui.Box { style: menu, w: .Fixed { pt: 354.0 }, gap: 8.0, pad: pad_xy(8.0, 8.0) }) { mut v =>
         v.on_click(.Ignore)
         v.key(.Escape, ui.Mods {}, .Schedules { m: .DateOpen { which: 0, month } })
         v.col("days", ui.Box { w: .Fixed { pt: 224.0 }, gap: 4.0 }) { mut v =>
@@ -144,22 +146,7 @@ priv fn date_menu(s: App, mut v: ui.View<Msg>, which: u64, now: Picked, today: i
                 }
             }
         }
-        // Every hour at once, so the chosen one is in sight.
-        v.col("hours", ui.Box { w: .Fixed { pt: 90.0 } }) { mut v =>
-            for row in 0..8u64 {
-                v.row_at("row", row, ui.Box { w: .Fill, h: .Fixed { pt: 27.5 } }) { mut v =>
-                    for i in 0..3u64 {
-                        let n = row * 3 + i
-                        let on = n == now.hour
-                        let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(PRIMARY)) } else { .None }, hover_bg: .Some(rgb(if on { PRIMARY } else { ACCENT })) })
-                        v.row_ix(i, ui.Box { style: st, w: .Fixed { pt: 30.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                            v.on_click(.Schedules { m: .DateSet { which, value: picked_text(Picked { days: now.days, hour: n, minute: now.minute }) } })
-                            line(mut v, "n", two(n), 12.0, MONO, if on { PRIMARY_FOREGROUND } else { FOREGROUND }, 18.0)
-                        }
-                    }
-                }
-            }
-        }
+        time_column(mut v, "hours", 24, now.hour, |n| .Schedules { m: .DateSet { which, value: picked_text(Picked { days: now.days, hour: n, minute: now.minute }) } })
         v.rect("edge", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }), w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 220.0 } })
         time_column(mut v, "minutes", 60, now.minute, |n| .Schedules { m: .DateSet { which, value: picked_text(Picked { days: now.days, hour: now.hour, minute: n }) } })
     }

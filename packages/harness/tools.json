@@ -238,6 +238,10 @@
                 "items": {
                   "type": "object",
                   "properties": {
+                    "title": {
+                      "type": "string",
+                      "description": "What the task is for, shown to the user while it runs: a short phrase under 60 characters"
+                    },
                     "task": {
                       "type": "string",
                       "description": "Task brief"
@@ -293,7 +297,8 @@
                     }
                   },
                   "required": [
-                    "task"
+                    "task",
+                    "title"
                   ],
                   "additionalProperties": true
                 }

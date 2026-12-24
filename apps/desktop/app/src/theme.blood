@@ -203,6 +203,10 @@ pub fn grow(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { w: .Fill, h: .
 /// The height of the macOS window's title strip, where the traffic lights are; 0 elsewhere.
 pub fn title_bar() -> f32 { if std.os.target() is .MacOs { 38.0 } else { 0.0 } }
 
+/// Where a header beside the rail begins: past the traffic lights, or at the card's edge in full
+/// screen, which has none.
+pub fn head_lead(s: App) -> f32 { if s.full_screen { 0.0 } else { 74.0 } }
+
 /// Opens a page's header row: in the title strip on macOS, `lead` points in so as to clear the
 /// traffic lights, and at the head of the page's card elsewhere, `inner` points in.
 pub fn head_begin(mut v: ui.View<Msg>, gap: f32, inner: f32, lead: f32) -> ui.Group {

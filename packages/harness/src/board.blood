@@ -9,6 +9,10 @@ pub struct Running {
     /// It was told something that it has not read yet.
     pub has_news: bool = false
     pub step: str = "starting"
+    /// A few words on what it is for, for the owner to read.
+    pub title: str = ""
+    /// What its model calls have used in this run.
+    pub tokens: i64 = 0
     pub started: i64
     pub activity: i64
     /// Secret files to delete, and when.
@@ -27,6 +31,8 @@ pub shareable service Board {
     /// Whether it was, since the last time this was asked.
     fn take_news(name: str) -> bool
     fn step(name: str, step: str, now: i64)
+    /// Adds what a model call used.
+    fn used(name: str, tokens: i64)
     /// Ends a task unless a message arrived. Returns whether it ended.
     fn finish(name: str) -> bool
     /// Marks a task as over, whatever its messages.
@@ -79,6 +85,7 @@ pub layer Board.Live: Board {
             all[i].activity = now
         } }
     }
+    fn used(name: str, tokens: i64) { tasks.with { all => if at_name(all, name) is .Some(i) { all[i].tokens += tokens } } }
     fn finish(name: str) -> bool {
         tasks.with { all =>
             let .Some(i) = at_name(all, name) else { return true }
@@ -193,4 +200,15 @@ pub fn status() -> Status needs { Board, ChatState, std.sys.Clock } {
     let count = Board.all().len().to_i64()
     let s = ChatState.get()
     Status { working: count > 0, working_tasks: count, typing_until: if s.is_busy { .Some(shared.now() + 12) } else { .None }, typing_thread_id: if s.is_busy { s.thread } else { .None } }
+}
+
+@derive(std.Json)
+pub struct ShownTask { pub id: str, pub title: str, pub provider: str, pub model: str, pub reasoning: str, pub step: str, pub tokens: i64, pub seconds: i64 }
+
+/// The tasks running now, for the owner. `seconds` is each one's age, so no clocks are compared.
+pub fn running_tasks() -> Vec<ShownTask> needs { Board, std.sys.Clock } {
+    let now = shared.now()
+    let out: Vec<ShownTask> = []
+    for t in Board.all() { out.push(ShownTask { id: t.name.clone(), title: t.title.clone(), provider: t.choice.provider.clone(), model: t.choice.model.clone(), reasoning: t.choice.reasoning.clone(), step: t.step.clone(), tokens: t.tokens, seconds: now - t.started }) }
+    out
 }

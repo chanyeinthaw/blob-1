@@ -1,0 +1,90 @@
+/// What the background tasks are doing, in a popover under the header's "N tasks running".
+namespace app
+
+@derive(std.Json)
+priv struct RunningTask {
+    priv id: str = ""
+    priv title: str = ""
+    priv provider: str = ""
+    priv model: str = ""
+    priv reasoning: str = ""
+    priv step: str = ""
+    priv tokens: i64 = 0
+    priv seconds: i64 = 0
+}
+
+@derive(std.Json)
+priv struct RunningList { priv tasks: Vec<RunningTask> = [] }
+
+pub struct Tasks {
+    pub open: bool = false
+    priv loaded: bool = false
+    priv failed: bool = false
+    priv running: Vec<RunningTask> = []
+    /// When `running` arrived, which its ages count from.
+    priv at: i64 = 0
+}
+
+pub enum TasksMsg { Toggle, Close }
+
+pub fn tasks_update(mut s: App, m: TasksMsg) needs { Rust } {
+    match m {
+        .Toggle => {
+            s.tasks = Tasks { open: !s.tasks.open }
+            s.picker.open = false
+            tasks_refresh(mut s)
+        },
+        .Close => s.tasks.open = false,
+    }
+}
+
+/// Asks what is running, while the popover is open.
+pub fn tasks_refresh(mut s: App) needs { Rust } {
+    if s.tasks.open { net_call(mut s.net, "chat.tasks", "", "{}") }
+}
+
+pub fn tasks_reply(mut s: App, reply: Reply) {
+    s.tasks.loaded = true
+    // A server from before this call refuses it.
+    s.tasks.failed = !reply.ok
+    if !reply.ok { return }
+    let list = std.json.decode<RunningList>(reply.body) catch { std.json.Bad { .. } => { s.tasks.failed = true; return } }
+    s.tasks.running = list.tasks.clone()
+    s.tasks.at = s.now
+}
+
+priv fn spent(tokens: i64) -> str {
+    if tokens < 1000 { return "$tokens tokens" }
+    if tokens < 1_000_000 { return "${tokens / 1000}.${tokens % 1000 / 100}k tokens" }
+    "${tokens / 1_000_000}.${tokens % 1_000_000 / 100_000}M tokens"
+}
+
+priv fn elapsed(seconds: i64) -> str {
+    if seconds < 60 { return "${seconds}s" }
+    if seconds < 3600 { return "${seconds / 60}m ${seconds % 60}s" }
+    "${seconds / 3600}h ${seconds % 3600 / 60}m"
+}
+
+/// The open popover. Declare it over the page.
+pub fn tasks_popover(s: App, mut v: ui.View<Msg>) {
+    let menu = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.14, skip_text_measure: true })
+    v.col("tasks", ui.Box { style: menu, w: .Fixed { pt: 340.0 }, gap: 2.0, pad: pad_xy(6.0, 6.0) }) { mut v =>
+        v.on_click(.Ignore)
+        v.key(.Escape, ui.Mods {}, .Tasks { m: .Close })
+        let note = if !s.tasks.loaded { "Loading…" } else if s.tasks.failed { "This server can't list tasks yet." } else if s.tasks.running.is_empty() { "Nothing is running." } else { "" }
+        if !note.is_empty() {
+            v.row("note", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", note, 12.5, SANS, MUTED_FOREGROUND, 18.0) }
+            return
+        }
+        for i in 0..s.tasks.running.len() {
+            let task = s.tasks.running[i].clone()
+            if i > 0 { divider(mut v, "line${i}") }
+            v.col_ix(i, ui.Box { w: .Fill, gap: 2.0, pad: pad_xy(8.0, 6.0) }) { mut v =>
+                v.row("title", ui.Box { w: .Fill }) { mut v => line_fill(mut v, "t", if task.title.is_empty() { "Task ${task.id}" } else { task.title }, 13.0, MEDIUM, FOREGROUND, 20.0) }
+                v.row("model", ui.Box { w: .Fill }) { mut v => line_fill(mut v, "t", "${task.model} · ${effort_name(task.reasoning)}", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+                let age = elapsed(task.seconds + std.num.max(s.now - s.tasks.at, 0i64))
+                v.row("use", ui.Box { w: .Fill }) { mut v => line_fill(mut v, "t", "${spent(task.tokens)} · $age · ${task.step}", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+            }
+        }
+    }
+}

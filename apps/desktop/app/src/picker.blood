@@ -104,6 +104,8 @@ priv fn rail_choice(mut v: ui.View<Msg>, ix: u64, on: bool, id: str, label: str)
     let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(MUTED)) })
     v.stack_at("choice", ix, ui.Box { style: st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
         v.on_click(.Picker { m: .Provider { id: id.clone() } })
+        let here = v.scope_id()
+        v.row("tip-side", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v => tip_left(mut v, here, if label.is_empty() { "Favorites" } else { label }) }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             if label.is_empty() {
                 line(mut v, "star", "★", 17.0, SANS, if on { STAR } else { MUTED_FOREGROUND }, 22.0)

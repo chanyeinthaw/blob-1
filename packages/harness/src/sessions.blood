@@ -93,6 +93,7 @@ priv fn run_task(name: str, choice: storage.sessions.Slot) -> str needs { sql.Db
         if Board.take_news(name) { sql.tx { tx => provide { sql.InTx(tx.id()) } { read_texts(name)? } }? }
         Board.step(name, "model", shared.now())
         let (g, prompt_len) = next_step(name, choice, c)?
+        Board.used(name, g.input_tokens + g.output_tokens)
         let calls = g.calls()
         let results: Vec<storage.sessions.Entry> = []
         for call in calls {

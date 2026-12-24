@@ -8,6 +8,8 @@ pub extern service Rust {
     priv fn buf_take(handle: u64, mut out: [u8]) -> u64 = "blob_buf_take";
     priv fn job_take(id: u64) -> u64 = "blob_job_take";
     priv fn bell() -> i32 = "blob_bell";
+    /// Nonzero while the Mac window is full screen, where it has no traffic lights.
+    pub fn fullscreen() -> u32 = "blob_fullscreen";
     priv fn bell_take() -> u64 = "blob_bell_take";
     priv fn http_start(head: [u8], body: [u8]) -> u64 = "blob_http_start";
     priv fn websocket_open_as(url: [u8], token: [u8]) -> u64 = "blob_websocket_open_as";
@@ -236,6 +238,7 @@ priv fn finished(mut net: Net, move job: Job, answer: Result<Vec<u8>, str>, mut 
                         heard(mut net, std.text.from_utf8_lossy(raw[1..]), mut events)
                         if net.socket != 0 { read_next(mut net) }
                     } else {
+                        Rust.websocket_close(net.socket, 1000)
                         net.socket = 0
                         net.calls.clear()
                         events.push(.Disconnected { why: "connection closed" })

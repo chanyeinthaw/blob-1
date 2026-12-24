@@ -62,6 +62,8 @@ pub struct Pane {
     pub starter: Vec<Message> = []
     pub messages: Vec<Message> = []
     pub has_more: bool = false
+    /// Earlier messages were asked for and have not arrived.
+    pub loading_older: bool = false
     pub loaded: bool = false
     /// The newest message already read when the pane was opened: newer ones sit under "New".
     pub boundary: i64 = -1
@@ -82,6 +84,12 @@ pub struct Chat {
     pub dragging: bool = false
     /// Whether the pointer is over the split handle.
     pub over_split: bool = false
+    /// Whether the pointer is on a link, which shows the hand.
+    pub over_link: bool = false
+    /// The failed reply whose full text is shown, or 0.
+    pub open_error: i64 = 0
+    /// The pointer's height on the split handle, where its grip is drawn.
+    pub grip_y: f32 = 0.0
     pub main: Pane = Pane {}
     pub open: Pane = Pane {}
     pub secret: str = ""
@@ -111,8 +119,11 @@ pub enum ChatMsg {
     /// Go to a conversation's newest message.
     Jump { thread: bool },
     SplitDrag { on: bool },
-    SplitHover { on: bool },
-    Split { ratio: f32 },
+    SplitHover { on: bool, y: f32 },
+    Link { over: bool },
+    ShowError { id: i64 },
+    Retry { thread: bool },
+    Split { ratio: f32, y: f32 },
 }
 
 priv fn ready(w: WireMessage) -> Message {
@@ -139,6 +150,35 @@ priv fn history(mut s: App) needs { Rust } {
 
 priv fn thread_page(mut s: App) needs { Rust } {
     net_call(mut s.net, "chat.thread", "latest", "{\"threadId\":${s.chat.open.thread},\"limit\":60}")
+}
+
+/// Asks for the messages before the first one shown.
+priv fn older_page(mut s: App, thread: bool) needs { Rust } {
+    if thread {
+        net_call(mut s.net, "chat.thread", "older", "{\"threadId\":${s.chat.open.thread},\"before\":${s.chat.open.messages[0].id},\"limit\":60}")
+    } else {
+        net_call(mut s.net, "chat.history", "older", "{\"before\":${s.chat.main.messages[0].id},\"limit\":60}")
+    }
+}
+
+/// Asks again for earlier messages that the lost connection was still waiting for.
+pub fn chat_resume(mut s: App) needs { Rust } {
+    if s.chat.main.loading_older { older_page(mut s, false) }
+    if s.chat.open.loading_older { older_page(mut s, true) }
+}
+
+/// A closed connection loses the answer to a send, so the words go back in the box.
+pub fn chat_dropped(mut s: App) {
+    if s.chat.main.sending {
+        s.chat.main.sending = false
+        s.chat.main.messages = sent(s.chat.main.messages)
+        if s.chat.main.draft.is_empty() { s.chat.main.draft = s.chat.main.sent_text.clone() }
+    }
+    if s.chat.open.sending {
+        s.chat.open.sending = false
+        s.chat.open.messages = sent(s.chat.open.messages)
+        if s.chat.open.draft.is_empty() { s.chat.open.draft = s.chat.open.sent_text.clone() }
+    }
 }
 
 pub fn chat_open(mut s: App) needs { Rust } {
@@ -214,12 +254,18 @@ pub fn chat_reply(mut s: App, reply: Reply) needs { Rust } {
         scroll_newest(mut s, thread)
         return chat_open(mut s)
     }
-    if !reply.ok || !(reply.method == "chat.history" || reply.method == "chat.thread") { return }
+    if !(reply.method == "chat.history" || reply.method == "chat.thread") { return }
     let page = std.json.decode<WirePage>(reply.body) catch {
         std.json.Bad { .. } => return notify(mut s, "Unexpected reply to ${reply.method}"),
     }
     let older = reply.ctx == "older"
     let thread = reply.method == "chat.thread"
+    if older {
+        // Only the first answer counts, since a reconnect can ask twice.
+        if !(if thread { s.chat.open.loading_older } else { s.chat.main.loading_older }) { return }
+        if thread { s.chat.open.loading_older = false } else { s.chat.main.loading_older = false }
+    }
+    if !reply.ok { return }
     if thread {
         let .Some(starter) = page.starter else { return }
         if starter.id != s.chat.open.thread { return }
@@ -288,6 +334,28 @@ priv fn send(mut s: App, thread: bool) needs { Rust } {
     net_call(mut s.net, "chat.send", if thread { "thread" } else { "main" }, payload)
 }
 
+/// The last thing the owner said in a pane, which a failed reply was answering.
+priv fn last_said(pane: Pane) -> Option<Message> {
+    let found: Option<Message> = .None
+    for m in pane.starter { if !m.bot { found = .Some(m.clone()) } }
+    for m in pane.messages { if !m.bot { found = .Some(m.clone()) } }
+    found
+}
+
+/// Sends that again, leaving whatever is being written as it was.
+priv fn retry(mut s: App, thread: bool) needs { Rust } {
+    let found = last_said(if thread { s.chat.open } else { s.chat.main })
+    let .Some(said) = found else { return }
+    let draft = if thread { s.chat.open.draft.clone() } else { s.chat.main.draft.clone() }
+    let images = if thread { s.chat.open.images.clone() } else { s.chat.main.images.clone() }
+    let quote = if thread { s.chat.open.reply_to } else { s.chat.main.reply_to }
+    if thread { s.chat.open.draft = said.text.clone(); s.chat.open.images = said.images.clone(); s.chat.open.reply_to = 0 }
+    else { s.chat.main.draft = said.text.clone(); s.chat.main.images = said.images.clone(); s.chat.main.reply_to = 0 }
+    send(mut s, thread)
+    if thread { s.chat.open.draft = draft; s.chat.open.images = images; s.chat.open.reply_to = quote }
+    else { s.chat.main.draft = draft; s.chat.main.images = images; s.chat.main.reply_to = quote }
+}
+
 /// `application/x-www-form-urlencoded` for one value.
 priv fn form_value(value: str) -> str {
     let hex = "0123456789ABCDEF"
@@ -321,12 +389,11 @@ pub fn chat_update(mut s: App, m: ChatMsg, mut cmds: ui.Cmds<Msg>) needs { Rust 
         .Reply { thread, id } => { if thread { s.chat.open.reply_to = id } else { s.chat.main.reply_to = id } },
         .CancelReply { thread } => { if thread { s.chat.open.reply_to = 0 } else { s.chat.main.reply_to = 0 } },
         .Older { thread } => {
+            let pane_is_empty = if thread { s.chat.open.messages.is_empty() } else { s.chat.main.messages.is_empty() }
+            if pane_is_empty { return }
             s.asks.push(.HoldPlace)
-            if thread && !s.chat.open.messages.is_empty() {
-                net_call(mut s.net, "chat.thread", "older", "{\"threadId\":${s.chat.open.thread},\"before\":${s.chat.open.messages[0].id},\"limit\":60}")
-            } else if !thread && !s.chat.main.messages.is_empty() {
-                net_call(mut s.net, "chat.history", "older", "{\"before\":${s.chat.main.messages[0].id},\"limit\":60}")
-            }
+            if thread { s.chat.open.loading_older = true } else { s.chat.main.loading_older = true }
+            older_page(mut s, thread)
         },
         .Attach { thread } => s.asks.push(.PickFiles { what: if thread { "chat-thread" } else { "chat-main" } }),
         .Unattach { thread, index } => {
@@ -337,11 +404,19 @@ pub fn chat_update(mut s: App, m: ChatMsg, mut cmds: ui.Cmds<Msg>) needs { Rust 
         },
         .Hover { id } => s.chat.hover = id,
         .SplitDrag { on } => {
+            s.asks.push(.HoldBottom { on })
             s.chat.dragging = on
             if !on { s.chat.over_split = false }
         },
-        .SplitHover { on } => s.chat.over_split = on,
-        .Split { ratio } => {
+        .Link { over } => s.chat.over_link = over,
+        .ShowError { id } => s.chat.open_error = if s.chat.open_error == id { 0 } else { id },
+        .Retry { thread } => retry(mut s, thread),
+        .SplitHover { on, y } => {
+            s.chat.over_split = on
+            if on { s.chat.grip_y = y }
+        },
+        .Split { ratio, y } => {
+            s.chat.grip_y = y
             s.chat.split = std.f32.min(std.f32.max(ratio, 0.2), 0.75)
             // Text rewraps to fewer lines, which would leave the view past its end.
             s.asks.push(.ScrollToEnd)
@@ -454,6 +529,8 @@ priv fn secret_form(s: App, mut v: ui.View<Msg>, m: Message, width: f32) {
 }
 
 priv fn message_row(s: App, mut v: ui.View<Msg>, m: Message, column: f32, thread: bool, ix: u64) {
+    // The server reports a failed turn as a message of its own that starts this way.
+    if m.bot && m.text.starts_with("Error: ") { return error_row(s, mut v, m, column, thread, ix) }
     let limit = column * 0.85
     let hovered = m.id > 0 && s.chat.hover == m.id
     // A thread's first message stands under its author's name, at the left.
@@ -498,6 +575,46 @@ priv fn message_row(s: App, mut v: ui.View<Msg>, m: Message, column: f32, thread
     }
 }
 
+/// Why a turn failed, in a few words.
+priv fn reason(text: str) -> str {
+    let lower = std.text.lower(text)
+    if lower.contains("overloaded") { return "Model provider is overloaded" }
+    if lower.contains("network error") || lower.contains("transporterror") { return "Can't reach the model provider" }
+    let said = ""
+    said.push(text[7..text.len()])
+    let cut: u64 = 0
+    for part in said.split("createResponse: ") { cut = part.len() }
+    let short = ""
+    short.push(said[said.len() - cut..said.len()])
+    preview(short, 60)
+}
+
+/// A failed turn as one quiet line, which opens to the whole error. The latest can be tried again.
+priv fn error_row(s: App, mut v: ui.View<Msg>, m: Message, column: f32, thread: bool, ix: u64) {
+    let pane = if thread { s.chat.open } else { s.chat.main }
+    let n = pane.messages.len()
+    let latest = n > 0 && pane.messages[n - 1].id == m.id && last_said(pane).is_some()
+    let shown = s.chat.open_error == m.id
+    let width = std.f32.min(column, 420.0)
+    v.col_at("m", ix, ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        v.row("line", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center, pad: pad_xy(4.0, 0.0) }) { mut v =>
+            v.row("what", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center }) { mut v =>
+                v.on_click(.Chat { m: .ShowError { id: m.id } })
+                let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(DESTRUCTIVE)) })
+                v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
+                line(mut v, "why", "${reason(m.text)} · ${message_time(s, m.at)}", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                icon(mut v, "go", if shown { I_CHEVRON_DOWN } else { I_CHEVRON_RIGHT }, 12.0, MUTED_FOREGROUND)
+            }
+            if latest { button(mut v, "retry", "Retry", 0, .Ghost, !pane.sending, .Chat { m: .Retry { thread } }) }
+        }
+        if shown {
+            v.row("full", ui.Box { w: .Fill, pad: pad(19.0, 0.0, 0.0, 0.0) }) { mut v =>
+                markdown(mut v, "t", [MdBlock { kind: .Para, spans: [Span { text: m.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - 19.0, 12.0, MUTED_FOREGROUND)
+            }
+        }
+    }
+}
+
 priv fn reply_pill(s: App, mut v: ui.View<Msg>, m: Message) {
     let fresh = m.unread > 0
     let st = v.style(ui.Style { radius: 6.0, bg: .Some(if fresh { rgba(DESTRUCTIVE, 0.06) } else { rgb(CARD) }), border: .Some(if fresh { rgba(DESTRUCTIVE, 0.4) } else { rgb(BORDER) }), border_w: 1.0, hover_bg: .Some(rgb(MUTED)) })
@@ -527,6 +644,7 @@ priv fn ruled(mut v: ui.View<Msg>, key: str, label: str, color: u32) {
 
 priv fn composer(s: App, mut v: ui.View<Msg>, pane: Pane, hint: str, column: f32, thread: bool) {
     v.col("composer", ui.Box { w: .Fixed { pt: column }, gap: 6.0 }) { mut v =>
+        v.on_click(.Ignore)
         let chip = v.style(ui.Style { radius: 14.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0 })
         // The header counts the main conversation's tasks; elsewhere they are shown here.
         let tasks_here = if thread || !(title_bar() > 0.0) { pane.tasks } else { 0 }
@@ -579,9 +697,19 @@ priv fn composer(s: App, mut v: ui.View<Msg>, pane: Pane, hint: str, column: f32
     }
 }
 
+/// The room the floating composer takes, which the list leaves below its last message.
+priv fn composer_room(s: App, mut v: ui.View<Msg>, pane: Pane, column: f32, thread: bool) -> f32 {
+    let room: f32 = 80.0
+    if pane.typing_until > s.now || (pane.tasks > 0 && (thread || !(title_bar() > 0.0))) { room += 32.0 }
+    if !pane.images.is_empty() || pane.uploading > 0 { room += 70.0 }
+    if pane.reply_to != 0 { room += 36.0 }
+    let lines = line_count(mut v, pane.draft, font(14.0, SANS), column - 92.0)
+    room + (lines - 1).to_f64().to_f32() * 22.0
+}
+
 /// A round arrow over the foot of a conversation that leads back to its newest message.
 priv fn jump_button(mut v: ui.View<Msg>, thread: bool) {
-    v.col("jump", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: pad(0.0, 0.0, 0.0, 4.0) }) { mut v =>
+    v.row("jump", ui.Box { w: .Fill, justify: .Center, pad: pad(0.0, 0.0, 0.0, 6.0) }) { mut v =>
         let st = v.style(ui.Style { radius: 16.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(ACCENT)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.1 })
         v.row("b", ui.Box { style: st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
             v.on_click(.Chat { m: .Jump { thread } })
@@ -593,12 +721,14 @@ priv fn jump_button(mut v: ui.View<Msg>, thread: bool) {
 /// The messages of a pane above its composer, in `width` points.
 pub fn conversation(s: App, mut v: ui.View<Msg>, pane: Pane, width: f32, thread: bool) {
     let column = std.f32.min(width - 32.0, if thread { 672.0 } else { 640.0 })
+    let wide = std.f32.min(width - 32.0, 672.0)
     v.stack("view", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let room = composer_room(s, mut v, pane, wide, thread)
         let tail = v.style(ui.Style { snap_children: true })
         v.scroll("messages", ui.Box { style: tail, w: .Fill, h: .Fill }) { mut v =>
-            v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v => v.col("list", ui.Box { w: .Fixed { pt: column }, gap: 12.0, pad: pad(0.0, 16.0, 0.0, 16.0) }) { mut v =>
+            v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v => v.col("list", ui.Box { w: .Fixed { pt: column }, gap: 12.0, pad: pad(0.0, 16.0, 0.0, room) }) { mut v =>
                 if pane.has_more {
-                    v.row("older", ui.Box { w: .Fill, justify: .Center }) { mut v => button(mut v, "b", "Load earlier messages", 0, .Ghost, true, .Chat { m: .Older { thread } }) }
+                    v.row("older", ui.Box { w: .Fill, justify: .Center }) { mut v => button(mut v, "b", if pane.loading_older { "Loading…" } else { "Load earlier messages" }, 0, .Ghost, !pane.loading_older, .Chat { m: .Older { thread } }) }
                 }
                 if thread && !pane.starter.is_empty() {
                     let first = pane.starter[0]
@@ -621,10 +751,11 @@ pub fn conversation(s: App, mut v: ui.View<Msg>, pane: Pane, width: f32, thread:
                 }
             } }
         }
-        if away(s, thread) { jump_button(mut v, thread) }
-    }
-    v.col("bottom", ui.Box { w: .Fill, pad: pad(0.0, 4.0, 0.0, 12.0) }) { mut v =>
-        v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v => composer(s, mut v, pane, if thread { "Reply in thread…" } else { "Message Blob-1…" }, std.f32.min(width - 32.0, 672.0), thread) }
+        // The composer floats over the foot of the list, which scrolls on under it.
+        v.col("foot", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 0.0, 0.0, 12.0) }) { mut v =>
+            if away(s, thread) { jump_button(mut v, thread) }
+            v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v => composer(s, mut v, pane, if thread { "Reply in thread…" } else { "Message Blob-1…" }, wide, thread) }
+        }
     }
 }
 
@@ -637,15 +768,28 @@ priv fn split_width(ratio: f32, area: f32) -> f32 {
 
 /// The title strip: the name, then how many tasks are running and the model picker.
 priv fn chat_head(s: App, mut v: ui.View<Msg>) {
-    let row = head_begin(mut v, 8.0, 0.0, 74.0)
+    let row = head_begin(mut v, 8.0, 0.0, head_lead(s))
+    // As far from the mark as "Today" is on the calendar, whose button pads its word.
+    space(mut v, "inset", 1.0, 1.0)
     line(mut v, "title", "Blob-1", 13.0, SEMIBOLD, FOREGROUND, 20.0)
     grow(mut v, "grow")
     let tasks = s.chat.main.tasks
     if tasks > 0 {
-        let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(0xd9822b)) })
-        v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
-        line(mut v, "tasks", if tasks == 1 { "1 task running" } else { "$tasks tasks running" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
-        space(mut v, "after-tasks", 4.0, 1.0)
+        let st = v.style(ui.Style { radius: 8.0, bg: if s.tasks.open { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+        v.row("running", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+            v.on_click(.Tasks { m: .Toggle })
+            let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(0xd9822b)) })
+            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
+            line(mut v, "tasks", if tasks == 1 { "1 task running" } else { "$tasks tasks running" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        }
+        // After the chip: an input handler attaches to what was declared last.
+        v.on_input() { move event =>
+            match event.kind {
+                .Move => .Send(.Chat { m: .Link { over: true } }),
+                .Leave => .Send(.Chat { m: .Link { over: false } }),
+                _ => .Pass,
+            }
+        }
     }
     picker_button(s, mut v)
     v.end(move row)
@@ -659,6 +803,11 @@ pub fn chat_draw(s: App, mut v: ui.View<Msg>) {
             v.row("picker-over", ui.Box { style: over, w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 36.0, 4.0, 0.0) }) { mut v => picker_popover(s, mut v) }
         }
         close_on_outside(mut v, s.picker.open, .Picker { m: .Close })
+        if s.tasks.open {
+            let over = v.style(ui.Style { overlay: true, blocks_input: false })
+            v.row("tasks-over", ui.Box { style: over, w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 36.0, 4.0, 0.0) }) { mut v => tasks_popover(s, mut v) }
+        }
+        close_on_outside(mut v, s.tasks.open, .Tasks { m: .Close })
     }
 }
 
@@ -703,12 +852,12 @@ priv fn split_handle(s: App, mut v: ui.View<Msg>) {
     let over = s.chat.over_split
     let area = v.width() - 56.0
     v.col("split-hover", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fill }) { mut v =>
-        v.col("split", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("split", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fill, align: .Center, pad: pad(0.0, std.f32.max(s.chat.grip_y - 20.0, 0.0), 0.0, 0.0) }) { mut v =>
             v.on_drag() { event =>
                 match event.kind {
                     .Start => .Some(.Chat { m: .SplitDrag { on: true } }),
                     // The chat area starts after the 48 pt rail; the handle is centred on the pointer.
-                    .Move => .Some(.Chat { m: .Split { ratio: (event.x - 52.0) / (area - 8.0) } }),
+                    .Move => .Some(.Chat { m: .Split { ratio: (event.x - 52.0) / (area - 8.0), y: event.y - event.rect.y } }),
                     .End | .Cancel => .Some(.Chat { m: .SplitDrag { on: false } }),
                 }
             }
@@ -719,8 +868,8 @@ priv fn split_handle(s: App, mut v: ui.View<Msg>) {
         // After the handle: an input handler attaches to what was declared last.
         v.on_input() { move event =>
             match event.kind {
-                .Move => if over { .Pass } else { .Send(.Chat { m: .SplitHover { on: true } }) },
-                .Leave => .Send(.Chat { m: .SplitHover { on: false } }),
+                .Move => .Send(.Chat { m: .SplitHover { on: true, y: event.y } }),
+                .Leave => .Send(.Chat { m: .SplitHover { on: false, y: 0.0 } }),
                 _ => .Pass,
             }
         }

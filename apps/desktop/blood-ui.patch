@@ -1,7 +1,7 @@
 diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
---- a/pkg/ui/app/runner.blood	2026-12-24 13:26:56.291509283 +0900
-+++ b/pkg/ui/app/runner.blood	2026-12-24 13:26:56.313734355 +0900
-@@ -2796,3 +2796,34 @@
+--- a/pkg/ui/app/runner.blood	2026-12-24 22:01:43.903247985 +0900
++++ b/pkg/ui/app/runner.blood	2026-12-24 22:01:43.964063867 +0900
+@@ -2796,3 +2796,40 @@
      }
      0u8
  }
@@ -36,9 +36,15 @@ diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 +    r.wake_now()
 +    done
 +}
++
++/// The first window's `Scene.hold_tails`.
++pub fn Runner.hold_tails<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, on: bool) {
++    if r.live.is_empty() { return }
++    r.live[0].session.scene.hold_tails(on)
++}
 diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
---- a/pkg/ui/app.blood	2026-12-24 13:26:56.291430685 +0900
-+++ b/pkg/ui/app.blood	2026-12-24 13:26:56.313847700 +0900
+--- a/pkg/ui/app.blood	2026-12-24 22:01:43.903168037 +0900
++++ b/pkg/ui/app.blood	2026-12-24 22:01:43.933240499 +0900
 @@ -184,3 +184,78 @@
  pub fn Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id) {
      c.items.push(ui.Effect<Msg>.Authority { change: ui.engine.AuthorityChange.Retire { id } })
@@ -119,8 +125,8 @@ diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
 +    true
 +}
 diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
---- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-24 13:26:56.294792965 +0900
-+++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-24 13:26:56.313907502 +0900
+--- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-24 22:01:43.906673938 +0900
++++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-24 22:01:43.933298958 +0900
 @@ -77,6 +77,7 @@
  @group(0) @binding(5) var<storage, read> images: array<ImageInst>;
  @group(0) @binding(6) var atlas: texture_2d<f32>;
@@ -144,8 +150,8 @@ diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
      if (in.frac.x > 0.0 || in.frac.y > 0.0) {
          // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
 diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
---- a/pkg/ui/linux/text_linux.c	2026-12-24 13:26:56.294916265 +0900
-+++ b/pkg/ui/linux/text_linux.c	2026-12-24 13:26:56.313973513 +0900
+--- a/pkg/ui/linux/text_linux.c	2026-12-24 22:01:43.906808340 +0900
++++ b/pkg/ui/linux/text_linux.c	2026-12-24 22:01:43.933366811 +0900
 @@ -22,6 +22,7 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
@@ -606,7 +612,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      errno = ENOSYS;
 diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 --- a/pkg/ui/linux/ui_fallback.h	1970-01-01 09:00:00.000000000 +0900
-+++ b/pkg/ui/linux/ui_fallback.h	2026-12-24 13:26:56.314059109 +0900
++++ b/pkg/ui/linux/ui_fallback.h	2026-12-24 22:01:43.933453729 +0900
 @@ -0,0 +1,125 @@
 +// Splits a UTF-8 string into stretches that one font can draw, so each is shaped whole: the
 +// requested face where it covers the text, else the font Fontconfig names for it. Shared by drawing
@@ -734,8 +740,8 @@ diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 +
 +#endif
 diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
---- a/pkg/ui/linux/ui_linux.h	2026-12-24 13:26:56.295051753 +0900
-+++ b/pkg/ui/linux/ui_linux.h	2026-12-24 13:26:56.314106707 +0900
+--- a/pkg/ui/linux/ui_linux.h	2026-12-24 22:01:43.906958016 +0900
++++ b/pkg/ui/linux/ui_linux.h	2026-12-24 22:01:43.933503052 +0900
 @@ -70,7 +70,7 @@
  // On ELF (Clang or GCC), emit SHT_LLVM_DEPENDENT_LIBRARIES (0x6fff4c04) records only when the
  // matching system headers were present above, so headless links never require desktop -dev libs.
@@ -755,8 +761,8 @@ diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
  // out[0..4] = ascent, descent (positive), leading, cap height in points.
  bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
 diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
---- a/pkg/ui/linux/wgpu_linux.c	2026-12-24 13:26:56.295131466 +0900
-+++ b/pkg/ui/linux/wgpu_linux.c	2026-12-24 13:26:56.314190398 +0900
+--- a/pkg/ui/linux/wgpu_linux.c	2026-12-24 22:01:43.907044563 +0900
++++ b/pkg/ui/linux/wgpu_linux.c	2026-12-24 22:01:43.933587578 +0900
 @@ -87,6 +87,8 @@
      WGPUBuffer          stroke_buf;
      WGPUBuffer          image_buf;
@@ -935,8 +941,8 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
      if (cacheable) {
 diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
---- a/pkg/ui/mac/metal_mac.m	2026-12-24 13:26:56.295479626 +0900
-+++ b/pkg/ui/mac/metal_mac.m	2026-12-24 13:26:56.336538757 +0900
+--- a/pkg/ui/mac/metal_mac.m	2026-12-24 22:01:43.907401154 +0900
++++ b/pkg/ui/mac/metal_mac.m	2026-12-24 22:01:43.933978358 +0900
 @@ -106,7 +106,8 @@
      int16_t  bx, by;
      bool     used;
@@ -1050,8 +1056,8 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
          // A windowed renderer without a drawable layer can never present a frame.
          fprintf(stderr, "ui metal: windowed renderer without a CAMetalLayer\n");
 diff -ruN a/pkg/ui/mac/shaders.metal.inc b/pkg/ui/mac/shaders.metal.inc
---- a/pkg/ui/mac/shaders.metal.inc	2026-12-24 13:26:56.295580822 +0900
-+++ b/pkg/ui/mac/shaders.metal.inc	2026-12-24 13:26:56.314823287 +0900
+--- a/pkg/ui/mac/shaders.metal.inc	2026-12-24 22:01:43.907506746 +0900
++++ b/pkg/ui/mac/shaders.metal.inc	2026-12-24 22:01:43.934234240 +0900
 @@ -580,6 +580,14 @@
          }
      }
@@ -1068,9 +1074,50 @@ diff -ruN a/pkg/ui/mac/shaders.metal.inc b/pkg/ui/mac/shaders.metal.inc
      if (in.frac.x > 0.0f || in.frac.y > 0.0f) {
          // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
 diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
---- a/pkg/ui/mac/shell_mac.m	2026-12-24 13:26:56.295778759 +0900
-+++ b/pkg/ui/mac/shell_mac.m	2026-12-24 13:26:56.315086690 +0900
-@@ -2379,7 +2379,8 @@
+--- a/pkg/ui/mac/shell_mac.m	2026-12-24 22:01:43.907723301 +0900
++++ b/pkg/ui/mac/shell_mac.m	2026-12-24 22:01:43.934497245 +0900
+@@ -1929,13 +1929,28 @@
+ 
+ // Per-window delegate routing focus, close, failed full-screen transitions, and display-link
+ // ticks strictly to its own shell.
++// Read by the app, which lays its header out differently with no traffic lights.
++static uint32_t g_blob_fullscreen = 0;
++uint32_t blob_fullscreen(void) { return g_blob_fullscreen; }
++
+ @interface UiWinDelegate : NSObject <NSWindowDelegate>
+ @property (nonatomic, assign) uint64_t shellHandle;
+ - (void)onDisplayLink:(id)link;
+ @end
+ 
+ @implementation UiWinDelegate
++// The toolbar only places the window's controls; in full screen it would be a bar over the content.
++- (void)windowWillEnterFullScreen:(NSNotification *)n {
++    ((NSWindow *)n.object).toolbar.visible = NO;
++    g_blob_fullscreen = 1;
++}
++- (void)windowWillExitFullScreen:(NSNotification *)n {
++    ((NSWindow *)n.object).toolbar.visible = YES;
++    g_blob_fullscreen = 0;
++}
+ - (void)windowDidFailToEnterFullScreen:(NSWindow *)window {
++    window.toolbar.visible = YES;
++    g_blob_fullscreen = 0;
+     notify_fullscreen_transition_failed(
+         self.shellHandle, window, @UI_MAC_WINDOW_DID_FAIL_TO_ENTER_FULLSCREEN_NOTIFICATION
+     );
+@@ -1979,6 +1994,11 @@
+     if (have) sync_close_menu_item(tabbed);
+ }
+ - (BOOL)windowShouldClose:(NSWindow *)sender {
++    // As Mac apps do, the close button only puts the window away: the Dock brings it back, and Quit ends.
++    if ([sender isKindOfClass:[NSWindow class]] && ![sender isKindOfClass:[NSPanel class]]) {
++        [NSApp hide:nil];
++        return NO;
++    }
+     (void)sender;
+     bool live = false;
+     bool wake = false;
+@@ -2379,7 +2399,8 @@
              win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
              win.titlebarAppearsTransparent = YES;
              win.titleVisibility = NSWindowTitleHidden;
@@ -1080,7 +1127,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
                  NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"blood.unified"];
  #pragma clang diagnostic push
  #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-@@ -2387,7 +2388,7 @@
+@@ -2387,7 +2408,7 @@
  #pragma clang diagnostic pop
                  toolbar.displayMode = NSToolbarDisplayModeIconOnly;
                  if (@available(macOS 11.0, *)) {
@@ -1090,8 +1137,8 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
                  win.toolbar = toolbar;
                  [win setContentSize:rect.size];
 diff -ruN a/pkg/ui/package.blood b/pkg/ui/package.blood
---- a/pkg/ui/package.blood	2026-12-24 13:26:56.296376587 +0900
-+++ b/pkg/ui/package.blood	2026-12-24 13:26:56.315245974 +0900
+--- a/pkg/ui/package.blood	2026-12-24 22:01:43.908345880 +0900
++++ b/pkg/ui/package.blood	2026-12-24 22:01:43.934672803 +0900
 @@ -32,17 +32,20 @@
              c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
              libs: [
@@ -1124,8 +1171,8 @@ diff -ruN a/pkg/ui/package.blood b/pkg/ui/package.blood
          // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
          windows: Link {
 diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
---- a/pkg/ui/slab/field.blood	2026-12-24 13:26:56.297283514 +0900
-+++ b/pkg/ui/slab/field.blood	2026-12-24 13:26:56.315297909 +0900
+--- a/pkg/ui/slab/field.blood	2026-12-24 22:01:43.909276298 +0900
++++ b/pkg/ui/slab/field.blood	2026-12-24 22:01:43.934728240 +0900
 @@ -218,6 +218,15 @@
      shown.field_text.clear()
      shown.field_preedit_node = ui.NO_NODE
@@ -1142,3 +1189,33 @@ diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
      if fields.len == 0 { return }
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
+diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
+--- a/pkg/ui/step.blood	2026-12-24 22:01:43.909775709 +0900
++++ b/pkg/ui/step.blood	2026-12-24 22:01:43.963635528 +0900
+@@ -191,6 +191,8 @@
+     priv last_projects_paint: bool = false
+     /// `auto_confirm` recorded at the latest full commit.
+     priv last_commit_auto_confirm: bool = true
++    /// While set, how far short of its end each marked scroll view is kept, through every layout.
++    held_gaps: Vec<f32> = []
+     /// `eph.scroll_clock` recorded at the latest full commit.
+     priv last_commit_scroll_clock: u64 = 0u64
+     /// `sidecars` recorded at the latest full commit (invalidates if `Scene.trim` resets `prev`).
+@@ -1213,6 +1215,8 @@
+                 w.motion, w.now_ns, mut w.slab.sizes, mut w.slab.laid)
+         }
+         w.slab.ran.push(ui.engine.Phase.Layout)
++        // Placed here, before anything is painted, so a reflow never shows at the old position.
++        for i in 0..w.held_gaps.len() { w.scroll_to_gap(i, w.held_gaps[i]) }
+     }
+     w.surfaces_dirty = false
+     if paint {
+@@ -4054,3 +4058,8 @@
+     }
+     done = true
+ }
++
++/// Keeps each marked scroll view as far from its end as it is now, until called with `on` false.
++pub fn Scene.hold_tails<Msg>(mut w: ui.Scene<Msg>, on: bool) {
++    w.held_gaps = if on { w.tail_gaps() } else { [] }
++}

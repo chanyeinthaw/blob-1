@@ -156,6 +156,7 @@ priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
     match name {
         "chat.history" => return merged(std.json.encode(messenger.web_history(opt_int(p, "before")?, opt_int(p, "limit")?)?), std.json.encode(harness.status())),
         "chat.thread" => return merged(std.json.encode(messenger.web_thread(int(p, "threadId")?, opt_int(p, "before")?, opt_int(p, "limit")?)?), std.json.encode(harness.status())),
+        "chat.tasks" => return "{\"tasks\":${std.json.encode(harness.running_tasks())}}",
         "chat.send" => messenger.receive_web(read<messenger.WebInput>(p)?)?,
         "chat.markRead" => messenger.mark_chat_read(opt_int(p, "threadId")?, int(p, "upToId")?, shared.field(p, "dismiss").as_bool() ?? false)?,
         "chat.unread" => return std.json.encode(messenger.web_unread()?),

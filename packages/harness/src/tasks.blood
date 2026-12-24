@@ -2,7 +2,7 @@
 namespace harness
 
 @derive(std.Json)
-priv struct TaskSpec { priv task: str, priv r#for: Option<str>, priv provider: Option<str>, priv model: Option<str>, priv reasoning: Option<str> }
+priv struct TaskSpec { priv task: str, priv title: Option<str>, priv r#for: Option<str>, priv provider: Option<str>, priv model: Option<str>, priv reasoning: Option<str> }
 
 @derive(std.Json)
 priv struct ListedTask { priv id: str, priv provider: str, priv model: str, priv reasoning: str, priv step: str }
@@ -36,9 +36,9 @@ priv fn launch(t: Running) needs { shared.Changes, Board } {
     shared.Changes.publish("chat")
 }
 
-priv fn new_task(name: str, choice: storage.sessions.Slot, reply: Option<str>) -> Running needs { std.sys.Clock } {
+priv fn new_task(name: str, title: str, choice: storage.sessions.Slot, reply: Option<str>) -> Running needs { std.sys.Clock } {
     let now = shared.now()
-    Running { name: name.clone(), choice: choice.clone(), reply: reply.clone(), started: now, activity: now }
+    Running { name: name.clone(), title: title.clone(), choice: choice.clone(), reply: reply.clone(), started: now, activity: now }
 }
 
 priv fn spawn_tasks(p: std.json.Value) -> str needs { sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
@@ -54,7 +54,7 @@ priv fn spawn_tasks(p: std.json.Value) -> str needs { sql.Db, memory.Memory, sha
         let is_known = false
         for x in all.providers { if x.id == choice.provider { for m in x.models { is_known = is_known || m.id == choice.model } } }
         if !is_known { fail shared.problem("Unknown task model") }
-        ready.push(new_task(shared.token()?[0..10].clone(), choice, s.r#for))
+        ready.push(new_task(shared.token()?[0..10].clone(), shared.clip_bytes((s.title.clone() ?? "").trim(), 120), choice, s.r#for))
     }
     let view = memory.settle()?
     // All of them start, or none.
@@ -63,6 +63,7 @@ priv fn spawn_tasks(p: std.json.Value) -> str needs { sql.Db, memory.Memory, sha
             for i in 0..ready.len() {
                 storage.sessions.create(ready[i].name, ready[i].choice, "$view\n\nYour task:\n\n${specs[i].task}")?
                 storage.sessions.start_run(ready[i].name, ready[i].reply)?
+                storage.sessions.set_title(ready[i].name, ready[i].title)?
             }
         }
     }?
@@ -79,7 +80,7 @@ priv fn tell_task(p: std.json.Value) -> str needs { sql.Db, shared.Changes, Boar
     // One that is just ending starts again once it is off the board.
     while Board.get(name).is_some() { std.tasks.sleep(std.time.millis(10)) catch { _ => fail shared.problem("Cancelled") } }
     storage.sessions.start_run(name, .None)?
-    launch(Running { has_news: true, ..new_task(name, choice, .None) })
+    launch(Running { has_news: true, ..new_task(name, storage.sessions.title(name)?, choice, .None) })
     "Sent to $name"
 }
 

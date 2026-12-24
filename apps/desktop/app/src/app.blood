@@ -78,6 +78,10 @@ pub enum Ask {
     ScrollTo { offset: f32 },
     /// Show the newest of what scrolls.
     ScrollToEnd,
+    /// Keep the conversations where they stand from the bottom while their width changes.
+    HoldBottom { on: bool },
+    /// Scroll the date picker's two columns, the last marked views declared, to a time.
+    ShowTime { hour: u64, minute: u64 },
     /// Remember where the conversations stand, then put one back after rows are added above.
     HoldPlace,
     RestorePlace { thread: bool },
@@ -107,6 +111,10 @@ pub struct App {
     pub auth_error: str = ""
     pub busy: bool = false
     pub connected: bool = false
+    /// Whether this server's connection has opened, so that losing it is worth saying.
+    pub was_connected: bool = false
+    pub tasks: Tasks = Tasks {}
+    pub full_screen: bool = false
     /// A short message at the bottom of the window, usually an error.
     pub notice: str = ""
     pub notice_left: u64 = 0
@@ -168,6 +176,7 @@ pub enum Msg {
     Clip { text: str },
     Select { m: SelectMsg },
     Picker { m: PickerMsg },
+    Tasks { m: TasksMsg },
     Server { text: str },
     Password { text: str },
     AppKey { text: str },
@@ -217,6 +226,8 @@ pub fn open_page(mut s: App) needs { Rust } {
 
 /// Sends a reply to the feature whose method it answers.
 fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
+    // Its popover says why it failed, and it is asked every second.
+    if reply.method == "chat.tasks" { return tasks_reply(mut s, reply) }
     let area = reply.method.split(".")[0].clone()
     if !reply.ok { notify(mut s, reply.body) }
     match area {
@@ -334,6 +345,7 @@ pub fn forget_pages(mut s: App) {
     s.mcp = Mcp {}
     s.secrets = Secrets {}
     s.backups = Backups {}
+    s.was_connected = false
     s.pictures.clear()
     s.zoom = ""
     s.caret = Caret {}
@@ -341,6 +353,7 @@ pub fn forget_pages(mut s: App) {
     s.files = Files {}
     s.alerts = Alerts { focused: s.alerts.focused }
     s.picker = Picker {}
+    s.tasks = Tasks {}
 }
 
 fn submit(mut s: App) needs { Rust, std.sys.Fs, std.sys.Stdio } {
@@ -370,10 +383,15 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
         match event {
             .Connected => {
                 s.connected = true
+                s.was_connected = true
                 open_page(mut s)
+                chat_resume(mut s)
+                inbox_resume(mut s)
             },
             .Disconnected { why } => {
                 s.connected = false
+                // Frames still queued will be sent; with none, a send in flight is lost.
+                if s.net.queued.is_empty() { chat_dropped(mut s) }
                 // A refused socket usually means the session ended.
                 if s.auth is .SignedIn { let _ = net_http(mut s.net, "GET", "/api/session", "", std.bytes.of_str(""), .Session { step: "state-quiet" }) }
             },
@@ -394,7 +412,9 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
             },
             .Http { what, ctx, result } => route_http(mut s, what, ctx, result),
             .Failed { job, why } => {
-                if job is .Session { .. } {
+                if job is .Session { step: "state-quiet" } {
+                    // The check after a dropped connection: the retry goes on without it.
+                } else if job is .Session { .. } {
                     s.busy = false
                     s.auth_error = CANNOT_REACH
                     s.auth = .Unreachable
@@ -416,9 +436,12 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
             if s.notice_left == 0 { s.notice = "" }
             if s.auth is .SignedIn && !s.connected { net_connect(mut s.net) }
             chat_tick(mut s)
+            tasks_refresh(mut s)
         },
         .Go { page } => {
             if s.page != page {
+                s.chat.over_link = false
+                s.tasks.open = false
                 close_menus(mut s)
                 s.schedules.placed = false
                 s.page = page
@@ -452,6 +475,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Clip { text } => s.asks.push(.Copy { text: text.clone() }),
         .Select { m } => selection_update(mut s, m),
         .Picker { m } => picker_update(mut s, m),
+        .Tasks { m } => tasks_update(mut s, m),
         .Server { text } => s.server_draft = text.clone(),
         .Password { text } => s.password = text.clone(),
         .AppKey { text } => s.app_key = text.clone(),
@@ -686,7 +710,13 @@ fn draw(s: App, mut v: ui.View<Msg>) {
             }
         }
         if s.auth is .SignedIn && title_bar() > 0.0 {
-            v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: pad(88.0, 8.0, 0.0, 0.0) }) { mut v => logo(s, mut v, 22.0) }
+            v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: pad(if s.full_screen { 13.0 } else { 88.0 }, 8.0, 0.0, 0.0) }) { mut v =>
+                v.row("name", ui.Box { gap: if s.full_screen { 22.0 } else { 21.0 }, align: .Center }) { mut v =>
+                    logo(s, mut v, 22.0)
+                    // The settings list has no heading of its own, which leaves the mark looking lost.
+                    if is_settings(s.page) { line(mut v, "title", "Settings", 13.0, SEMIBOLD, FOREGROUND, 20.0) }
+                }
+            }
         }
         if s.auth is .SignedIn && s.server_menu {
             v.col("server-over", ui.Box { w: .Hug, h: .Fill, justify: .End, pad: pad(48.0, 0.0, 0.0, 8.0) }) { mut v => server_popup(s, mut v) }
@@ -700,6 +730,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
             v.col("below", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: pad(beside, 0.0, 0.0, 0.0) }) { mut v => v.rect("strip", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 8.0 } }) }
             v.row("right", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 0.0, 0.0, 8.0) }) { mut v => v.rect("strip", ui.Box { style: st, w: .Fixed { pt: 8.0 }, h: .Fill }) }
         }
+        if s.auth is .SignedIn && s.was_connected && !s.connected { reconnecting(s, mut v) }
         if !s.files.what.is_empty() { files_draw(s, mut v) }
         if !s.zoom.is_empty() { zoomed(s, mut v) }
         if !s.notice.is_empty() {
@@ -707,6 +738,19 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                 let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(FOREGROUND)), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2 })
                 v.row("n", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, pad: pad_xy(14.0, 0.0) }) { mut v => line(mut v, "t", s.notice, 12.5, SANS, WHITE, 20.0) }
             }
+        }
+    }
+}
+
+/// Floats at the top of the page's card while the connection is being retried.
+priv fn reconnecting(s: App, mut v: ui.View<Msg>) {
+    let beside = 48.0 + (if is_settings(s.page) { 236.0 } else { 0.0 })
+    v.col("offline", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: pad(beside, title_bar() + 12.0, 8.0, 0.0) }) { mut v =>
+        let pill = v.style(ui.Style { radius: 14.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.1 })
+        v.row("pill", ui.Box { style: pill, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v =>
+            let dot = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(PRIMARY)) })
+            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+            line(mut v, "l", "Reconnecting…", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0)
         }
     }
 }
@@ -732,7 +776,7 @@ fn bundled_assets() -> str needs { std.sys.Process } {
 
 /// A toast or a copied mark running out, a connection being retried, or the bot typing.
 fn counting(s: App) -> bool {
-    s.notice_left > 0 || s.chat.copied_left > 0 || (s.auth is .SignedIn && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
+    s.notice_left > 0 || s.tasks.open || s.chat.copied_left > 0 || (s.auth is .SignedIn && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
 }
 
 /// Runs the window until it closes.
@@ -795,6 +839,10 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
     let pasted: u64 = 0
     let auto = !s.password.is_empty()
     let resize_cursor = false
+    let hand_cursor = false
+    let timing: u64 = 0
+    let hour_at: f32 = 0.0
+    let minute_at: f32 = 0.0
     loop {
         let open = r.next(
             mut s,
@@ -815,6 +863,7 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
         if !open { break }
         if !registered && r.is_open(ui.app.MAIN) {
             register_fonts(mut r, assets)
+            let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.set_min_size(900.0, 640.0) }
             // Twice the 12 pt it is drawn at, for Retina screens.
             let mark = blob_pixels(24)
             let _ = r.with_window(ui.app.MAIN) { mut sh => s.mark = sh.upload_image(mark.view_of(), 24, 24) }
@@ -824,6 +873,11 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
         if r.window(ui.app.MAIN) is .Some(info) && (info.w != s.width || info.h != s.height) && info.w > 0.0 {
             s.width = info.w
             s.height = info.h
+            r.invalidate_all()
+        }
+        let full_screen = Rust.fullscreen() != 0
+        if full_screen != s.full_screen {
+            s.full_screen = full_screen
             r.invalidate_all()
         }
         if auto && s.auth is .SignedOut {
@@ -862,6 +916,13 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
                     jumping = 2
                 },
                 .ScrollToEnd => to_end = 3,
+                .HoldBottom { on } => r.hold_tails(on),
+                .ShowTime { hour, minute } => {
+                    // Three rows of 28 points stay above the chosen one.
+                    hour_at = hour.to_f64().to_f32() * 28.0 - 84.0
+                    minute_at = minute.to_f64().to_f32() * 28.0 - 84.0
+                    timing = 2
+                },
                 .Paste => {
                     let text = ""
                     let _ = r.with_window(ui.app.MAIN) { mut sh => text = sh.clipboard_read() ?? "" }
@@ -901,6 +962,13 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
         }
         // Tried until the page it is for has been laid out, then once more as its data arrives.
         if jumping > 0 && r.scroll_tail_to(0, jump) { jumping -= 1 }
+        if timing > 0 {
+            let marked = r.tail_gaps().len()
+            if marked >= 2 {
+                let hours = r.scroll_tail_to(marked - 2, hour_at)
+                if r.scroll_tail_to(marked - 1, minute_at) && hours { timing -= 1 }
+            }
+        }
         if r.window(ui.app.MAIN) is .Some(info) && info.focused != s.alerts.focused { focus_changed(mut s, info.focused) }
         if s.alerts.raised && clicked_alert() is .Some(identifier) {
             alert_clicked(mut s, identifier)
@@ -908,9 +976,11 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
         }
         // Set only as the pointer arrives or leaves, so other cursors are left alone.
         let resizing = s.page is .Chat && s.chat.open.thread != 0 && (s.chat.over_split || s.chat.dragging)
-        if resizing != resize_cursor {
+        let linking = s.chat.over_link
+        if resizing != resize_cursor || linking != hand_cursor {
             resize_cursor = resizing
-            let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.set_cursor(if resizing { .ResizeEW } else { .Default }) }
+            hand_cursor = linking
+            let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.set_cursor(if resizing { .ResizeEW } else if linking { .Pointer } else { .Default }) }
         }
         let (focused, text_box) = r.focused_control()
         if focused != focus {
