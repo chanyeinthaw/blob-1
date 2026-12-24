@@ -506,6 +506,23 @@ priv fn rail_label(page: Page) -> str {
     match page { .Chat => "Chat", .Inbox => "Inbox", .Schedules => "Schedules", _ => "Settings" }
 }
 
+/// The rail's last button, which opens the server menu. Its label sits beside it like the other
+/// rail items', as below would be off the window; the open menu takes the label's place.
+fn sign_out_item(s: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { radius: 8.0, bg: if s.server_menu { .Some(rgb(NAV_ACTIVE)) } else { .None }, hover_bg: .Some(rgb(NAV_ACTIVE)) })
+    let id = v.scope_id().child("out")
+    v.stack("out", ui.Box { style: st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.ServerMenu)
+        if !s.server_menu {
+            v.row("tip-side", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v =>
+                space(mut v, "past", 1.0, 1.0)
+                tip(mut v, id, "Server and sign out", 0.0, 40.0, 4.0)
+            }
+        }
+        v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", I_LOGOUT, 14.0, MUTED_FOREGROUND) }
+    }
+}
+
 fn rail_item(mut v: ui.View<Msg>, key: str, code: u32, active: bool, badge: u64, page: Page) {
     let st = v.style(ui.Style { radius: 8.0, bg: if active { .Some(rgb(NAV_ACTIVE)) } else { .None }, hover_bg: .Some(rgb(NAV_ACTIVE)) })
     let id = v.scope_id().child(key)
@@ -537,7 +554,7 @@ fn rail(s: App, mut v: ui.View<Msg>) {
         rail_item(mut v, "schedules", I_SCHEDULES, s.page is .Schedules, 0, .Schedules)
         v.rect("grow", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill })
         rail_item(mut v, "settings", I_SETTINGS, is_settings(s.page), 0, .General)
-        icon_button(mut v, "out", I_LOGOUT, 32.0, MUTED_FOREGROUND, .ServerMenu)
+        sign_out_item(s, mut v)
     }
 }
 

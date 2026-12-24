@@ -4,7 +4,6 @@ namespace app
 
 pub fn tooltip_for(msg: Msg) -> str {
     match msg {
-        .ServerMenu => "Server and sign out",
         .Chat { m: .Reply { .. } } => "Reply",
         .Chat { m: .OpenThread { .. } } => "Reply in thread",
         .Chat { m: .CloseThread } => "Close thread",
