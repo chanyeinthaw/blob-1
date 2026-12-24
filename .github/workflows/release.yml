@@ -137,7 +137,7 @@ jobs:
   mac:
     name: Add darwin-arm64
     needs: [version, release]
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       GH_TOKEN: ${{ github.token }}
       BLOB_1_VERSION: ${{ needs.version.outputs.version }}
