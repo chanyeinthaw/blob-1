@@ -1,0 +1,59 @@
+/// What pages share about open dialogs and dropdown menus.
+namespace app
+
+/// Whether the current page has a dialog open, so the rail and sidebar are shaded with it.
+pub fn dialog_open(s: App) -> bool {
+    match s.page {
+        .General => s.general.confirm_reset,
+        .Models => s.models.adding || !s.models.key_for.is_empty() || !s.models.removing.is_empty(),
+        .Skills => !s.skills.open.is_empty() || s.skills.importing || !s.skills.removing.is_empty(),
+        .Discord => s.discord.confirm_remove,
+        .Webhooks => s.webhooks.adding || !s.webhooks.removing.is_empty(),
+        .Sharing => !s.sharing.removing.is_empty(),
+        .Mcp => s.mcp.adding || !s.mcp.removing.is_empty(),
+        .Secrets => s.secrets.adding || !s.secrets.removing.is_empty(),
+        .Backups => s.backups.clearing,
+        .Chat | .Inbox | .Schedules => false,
+    }
+}
+
+/// Call right after a page's content closes: while a menu is `open`, a click that nothing inside
+/// takes sends `close`. Clicks on other controls close menus in the page's update instead.
+pub fn close_on_outside(mut v: ui.View<Msg>, open: bool, move close: Msg) {
+    if !open { return }
+    v.on_input() { move event =>
+        match event.kind {
+            .Down { .. } => .Send(close.clone()),
+            _ => .Pass,
+        }
+    }
+}
+
+/// Closes every dropdown.
+pub fn close_menus(mut s: App) {
+    s.general.zone_open = false
+    s.general.timeout_open = false
+    s.models.menu = ""
+    s.schedules.menu = .None
+    s.picker.open = false
+}
+
+/// Closes the current page's dialog.
+pub fn close_dialogs(mut s: App) {
+    s.general.confirm_reset = false
+    s.models.adding = false
+    s.models.key_for = ""
+    s.models.removing = ""
+    s.skills.open = ""
+    s.skills.importing = false
+    s.skills.removing = ""
+    s.discord.confirm_remove = false
+    s.webhooks.adding = false
+    s.webhooks.removing = ""
+    s.sharing.removing = ""
+    s.mcp.adding = false
+    s.mcp.removing = ""
+    s.secrets.adding = false
+    s.secrets.removing = ""
+    s.backups.clearing = false
+}

@@ -1,0 +1,403 @@
+/// The MCP page: servers, their state, and the form that adds one, as `apps/web/src/features/mcp`
+/// draws it.
+namespace app
+
+const I_TERMINAL: u32 = 0xe184
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireServer {
+    priv id: str = ""
+    priv transport: str = "stdio"
+    priv command: Option<str> = .None
+    priv args: Vec<str> = []
+    priv url: Option<str> = .None
+    priv enabled: bool = false
+    priv auth: str = ""
+    priv status: str = ""
+    priv error: Option<str> = .None
+    priv tool_count: Option<u64> = .None
+}
+
+@derive(std.Json)
+priv struct WireServers { priv servers: Vec<WireServer> = [] }
+
+pub struct McpServer {
+    pub id: str
+    pub http: bool
+    pub target: str
+    pub enabled: bool
+    pub auth: str
+    pub status: str
+    pub error: str
+    pub tools: Option<u64>
+}
+
+pub struct Mcp {
+    pub loaded: bool = false
+    pub load_error: str = ""
+    pub servers: Vec<McpServer> = []
+    /// An action on a server is on its way.
+    pub busy: bool = false
+    /// The server whose removal is being confirmed.
+    pub removing: str = ""
+    pub adding: bool = false
+    pub saving: bool = false
+    pub add_error: str = ""
+    pub id: str = ""
+    pub stdio: bool = false
+    pub url: str = ""
+    pub headers: str = ""
+    pub command: str = ""
+    pub args: str = ""
+    pub env: str = ""
+}
+
+@derive(Copy)
+pub enum McpField {
+    Id,
+    Url,
+    Headers,
+    Command,
+    Args,
+    Env,
+}
+
+pub enum McpMsg {
+    Refresh,
+    Enable { id: str, on: bool },
+    Reconnect { id: str },
+    Logout { id: str },
+    Login { id: str },
+    AskRemove { id: str },
+    CancelRemove,
+    Remove,
+    Add,
+    CloseAdd,
+    Field { field: McpField, text: str },
+    Transport { stdio: bool },
+    Submit,
+}
+
+priv fn mcp_list(mut s: App) needs { Rust } { net_call(mut s.net, "mcp.list", "", "{}") }
+
+pub fn mcp_open(mut s: App) needs { Rust } { mcp_list(mut s) }
+
+priv fn mcp_action(mut s: App, method: str, payload: str) needs { Rust } {
+    s.mcp.busy = true
+    net_call(mut s.net, method, "action", payload)
+}
+
+/// One `KEY=VALUE` or `Name: Value` per line as a JSON object, or `.None` when a line is wrong.
+priv fn key_values(raw: str, separator: str) -> Option<str> {
+    let out = "{"
+    for l in raw.lines() {
+        let entry = l.trim()
+        if entry.is_empty() { continue }
+        let at = entry.find(separator) catch { std.NotFound { .. } => return .None }
+        if at == 0 { return .None }
+        let key = entry[0..at].trim()
+        if key.is_empty() { return .None }
+        if out.len() > 1 { out.push(",") }
+        out.push("${std.json.encode(key)}:${std.json.encode(entry[at + separator.len()..entry.len()].trim())}")
+    }
+    out.push("}")
+    .Some(out)
+}
+
+priv fn can_add(m: Mcp) -> bool {
+    !m.saving && !m.id.trim().is_empty() && !(if m.stdio { m.command.trim().is_empty() } else { m.url.trim().is_empty() })
+}
+
+priv fn submit_server(mut s: App) needs { Rust } {
+    if !can_add(s.mcp) { return }
+    let payload = "{\"id\":${std.json.encode(s.mcp.id.trim())},\"enabled\":true"
+    if s.mcp.stdio {
+        payload.push(",\"transport\":\"stdio\",\"command\":${std.json.encode(s.mcp.command.trim())}")
+        let args: Vec<str> = []
+        for part in s.mcp.args.replace("\n", " ").replace("\t", " ").split(" ") { if !part.is_empty() { args.push(part.clone()) } }
+        if !args.is_empty() { payload.push(",\"args\":${std.json.encode(args)}") }
+        if !s.mcp.env.trim().is_empty() {
+            let .Some(env) = key_values(s.mcp.env, "=") else {
+                s.mcp.add_error = "Env vars must be one \"KEY=VALUE\" per line."
+                return
+            }
+            payload.push(",\"env\":$env")
+        }
+    } else {
+        payload.push(",\"transport\":\"http\",\"url\":${std.json.encode(s.mcp.url.trim())}")
+        if !s.mcp.headers.trim().is_empty() {
+            let .Some(headers) = key_values(s.mcp.headers, ":") else {
+                s.mcp.add_error = "Headers must be one \"Name: Value\" per line."
+                return
+            }
+            payload.push(",\"headers\":$headers")
+        }
+    }
+    payload.push("}")
+    s.mcp.saving = true
+    s.mcp.add_error = ""
+    net_call(mut s.net, "mcp.add", "", payload)
+}
+
+pub fn mcp_update(mut s: App, m: McpMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
+    match m {
+        .Refresh => mcp_action(mut s, "mcp.reconnect", "{}"),
+        .Enable { id, on } => { if !s.mcp.busy { mcp_action(mut s, "mcp.setEnabled", "{\"id\":${std.json.encode(id)},\"enabled\":$on}") } },
+        .Reconnect { id } => { if !s.mcp.busy { mcp_action(mut s, "mcp.reconnect", "{\"id\":${std.json.encode(id)}}") } },
+        .Logout { id } => { if !s.mcp.busy { mcp_action(mut s, "mcp.logout", "{\"id\":${std.json.encode(id)}}") } },
+        // Sign-in happens in the browser, which must be signed in to the dashboard.
+        .Login { id } => s.asks.push(.OpenUrl { url: "${s.net.server}/api/mcp/login?server=$id" }),
+        .AskRemove { id } => { if !s.mcp.busy { s.mcp.removing = id.clone() } },
+        .CancelRemove => s.mcp.removing = "",
+        .Remove => {
+            if s.mcp.removing.is_empty() { return }
+            let id = s.mcp.removing.clone()
+            s.mcp.removing = ""
+            mcp_action(mut s, "mcp.remove", "{\"id\":${std.json.encode(id)}}")
+        },
+        .Add => {
+            s.mcp.adding = true
+            s.mcp.saving = false
+            s.mcp.add_error = ""
+            s.mcp.id = ""
+            s.mcp.stdio = false
+            s.mcp.url = ""
+            s.mcp.headers = ""
+            s.mcp.command = ""
+            s.mcp.args = ""
+            s.mcp.env = ""
+        },
+        .CloseAdd => s.mcp.adding = false,
+        .Field { field, text } => {
+            s.mcp.add_error = ""
+            match field {
+                .Id => s.mcp.id = text.clone(),
+                .Url => s.mcp.url = text.clone(),
+                .Headers => s.mcp.headers = text.clone(),
+                .Command => s.mcp.command = text.clone(),
+                .Args => s.mcp.args = text.clone(),
+                .Env => s.mcp.env = text.clone(),
+            }
+        },
+        .Transport { stdio } => {
+            s.mcp.stdio = stdio
+            s.mcp.add_error = ""
+        },
+        .Submit => submit_server(mut s),
+    }
+}
+
+pub fn mcp_reply(mut s: App, reply: Reply) needs { Rust } {
+    match reply.method {
+        "mcp.list" => {
+            if !reply.ok {
+                s.mcp.load_error = reply.body.clone()
+                return
+            }
+            let page = std.json.decode<WireServers>(reply.body) catch {
+                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to mcp.list"),
+            }
+            let servers: Vec<McpServer> = []
+            for w in page.servers {
+                let target = match w.url {
+                    .Some(u) => u.clone(),
+                    .None => {
+                        let cmd = w.command.clone() ?? ""
+                        for a in w.args { cmd.push(" "); cmd.push(a) }
+                        cmd.trim()
+                    },
+                }
+                servers.push(McpServer { id: w.id.clone(), http: w.transport == "http", target, enabled: w.enabled, auth: w.auth.clone(), status: w.status.clone(), error: w.error.clone() ?? "", tools: w.tool_count })
+            }
+            s.mcp.servers = servers
+            s.mcp.load_error = ""
+            s.mcp.loaded = true
+        },
+        "mcp.add" => {
+            s.mcp.saving = false
+            if !reply.ok {
+                s.mcp.add_error = reply.body.clone()
+                return
+            }
+            s.mcp.adding = false
+            mcp_list(mut s)
+        },
+        _ => {
+            s.mcp.busy = false
+            mcp_list(mut s)
+        },
+    }
+}
+
+// ---- Drawing ----
+
+priv fn status_label(m: McpServer) -> str {
+    if !m.enabled || m.status == "disconnected" { return "Disabled" }
+    match m.status {
+        "connected" => match m.tools {
+            .Some(n) => if n == 1 { "Connected · 1 tool" } else { "Connected · $n tools" },
+            .None => "Connected",
+        },
+        "connecting" => "Connecting…",
+        "idle" => "Standby",
+        "needs-login" => "Needs sign-in",
+        _ => "Error",
+    }
+}
+
+priv fn status_color(m: McpServer) -> u32 {
+    if !m.enabled { return RING }
+    match m.status {
+        "connected" => OK,
+        "error" | "needs-login" => DESTRUCTIVE,
+        _ => RING,
+    }
+}
+
+priv fn needs_login(m: McpServer) -> bool {
+    m.enabled && m.http && (m.status == "needs-login" || (m.auth == "oauth" && m.status != "connected"))
+}
+
+priv fn cell_head(mut v: ui.View<Msg>, key: str, label: str, w: f32) {
+    v.row(key, ui.Box { w: .Fixed { pt: w } }) { mut v => line(mut v, "t", label, 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+}
+
+priv fn server_row(s: App, mut v: ui.View<Msg>, i: u64, name_w: f32, target_w: f32) {
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(MUTED)) })
+    v.row("row", ui.Box { style: st, w: .Fill, min_h: 43.0, gap: 12.0, align: .Center }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed { pt: name_w }, gap: 8.0, align: .Center }) { mut v =>
+            icon(mut v, "i", if s.mcp.servers[i].http { I_LINK } else { I_TERMINAL }, 13.0, MUTED_FOREGROUND)
+            line_fill(mut v, "id", s.mcp.servers[i].id, 13.5, MONO_BOLD, FOREGROUND, 20.0)
+        }
+        v.col("target", ui.Box { w: .Fixed { pt: target_w }, pad: pad_xy(0.0, 4.0) }) { mut v =>
+            line_fill(mut v, "t", s.mcp.servers[i].target, 12.0, MONO, MUTED_FOREGROUND, 18.0)
+            if !s.mcp.servers[i].error.is_empty() { line_fill(mut v, "e", s.mcp.servers[i].error, 12.0, SANS, DESTRUCTIVE, 18.0) }
+        }
+        v.row("status", ui.Box { w: .Fixed { pt: 148.0 }, gap: 6.0, align: .Center }) { mut v =>
+            let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(status_color(s.mcp.servers[i]))) })
+            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+            line_fill(mut v, "l", status_label(s.mcp.servers[i]), 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        }
+        v.row("on", ui.Box { w: .Fixed { pt: 48.0 }, justify: .End }) { mut v =>
+            toggle(mut v, "switch", s.mcp.servers[i].enabled, .Mcp { m: .Enable { id: s.mcp.servers[i].id.clone(), on: !s.mcp.servers[i].enabled } })
+        }
+        v.row("act", ui.Box { w: .Fixed { pt: 124.0 }, gap: 4.0, justify: .End }) { mut v =>
+            if needs_login(s.mcp.servers[i]) {
+                icon_button(mut v, "login", I_EXTERNAL, 24.0, MUTED_FOREGROUND, .Mcp { m: .Login { id: s.mcp.servers[i].id.clone() } })
+            } else if s.mcp.servers[i].http && s.mcp.servers[i].auth == "oauth" && s.mcp.servers[i].status == "connected" {
+                icon_button(mut v, "logout", I_LOGOUT, 24.0, MUTED_FOREGROUND, .Mcp { m: .Logout { id: s.mcp.servers[i].id.clone() } })
+            }
+            icon_button(mut v, "reconnect", I_REFRESH, 24.0, MUTED_FOREGROUND, .Mcp { m: .Reconnect { id: s.mcp.servers[i].id.clone() } })
+            icon_button(mut v, "remove", I_TRASH, 24.0, MUTED_FOREGROUND, .Mcp { m: .AskRemove { id: s.mcp.servers[i].id.clone() } })
+        }
+    }
+}
+
+priv fn server_table(s: App, mut v: ui.View<Msg>) {
+    // The two flexible columns share what the fixed ones and the gaps leave, 0.8 to 1.2.
+    let flex = std.f32.max(content_width(s) - 44.0 - 320.0 - 48.0, 200.0)
+    let name_w = flex * 0.4
+    let target_w = flex * 0.6
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center }) { mut v =>
+        cell_head(mut v, "server", "Server", name_w)
+        cell_head(mut v, "target", "Target", target_w)
+        cell_head(mut v, "status", "Status", 148.0)
+        v.row("on", ui.Box { w: .Fixed { pt: 48.0 }, justify: .End }) { mut v => line(mut v, "t", "On", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+        space(mut v, "act", 124.0, 1.0)
+    }
+    divider(mut v, "head-line")
+    for i in 0..s.mcp.servers.len() {
+        v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
+            server_row(s, mut v, i, name_w, target_w)
+            if i + 1 < s.mcp.servers.len() { divider(mut v, "line") }
+        }
+    }
+}
+
+priv fn transport_choice(s: App, mut v: ui.View<Msg>) {
+    let track = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(SECONDARY)) })
+    v.row("choice", ui.Box { style: track, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 2.0, align: .Center, pad: pad_xy(2.0, 2.0) }) { mut v =>
+        for i in 0..2u64 {
+            let stdio = i == 1
+            let on = s.mcp.stdio == stdio
+            let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(CARD)) } else { .None }, shadow_blur: if on { 3.0 } else { 0.0 }, shadow_alpha: 0.08 })
+            v.row_ix(i, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+                v.on_click(.Mcp { m: .Transport { stdio } })
+                line(mut v, "l", if stdio { "Stdio" } else { "HTTP" }, 12.0, MEDIUM, if on { FOREGROUND } else { MUTED_FOREGROUND }, 18.0)
+            }
+        }
+    }
+}
+
+priv fn server_dialog(s: App, mut v: ui.View<Msg>) {
+    let dialog = dialog_begin(mut v, "Add MCP server", 448.0, .Mcp { m: .CloseAdd })
+    v.col("form", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Mcp { m: .Submit })
+        v.row("id", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+            form_label(mut v, "ID")
+            input(mut v, "in", "linear", s.mcp.id, .Fill, true, |move t| .Mcp { m: .Field { field: .Id, text: t } })
+        }
+        v.row("transport", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+            form_label(mut v, "Transport")
+            transport_choice(s, mut v)
+        }
+        if s.mcp.stdio {
+            v.row("command", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+                form_label(mut v, "Command")
+                input(mut v, "in", "npx", s.mcp.command, .Fill, true, |move t| .Mcp { m: .Field { field: .Command, text: t } })
+            }
+            v.row("args", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+                form_label(mut v, "Args")
+                input(mut v, "in", "-y @modelcontextprotocol/server-...", s.mcp.args, .Fill, true, |move t| .Mcp { m: .Field { field: .Args, text: t } })
+            }
+            v.row("env", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+                form_label(mut v, "Env")
+                area(s, mut v, Area { key: "mcp-env", hint: "Optional (KEY=VALUE per line)", value: s.mcp.env.clone(), width: 288.0, height: 64.0 }, .None, |move t| .Mcp { m: .Field { field: .Env, text: t } })
+            }
+        } else {
+            v.row("url", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+                form_label(mut v, "URL")
+                input(mut v, "in", "https://mcp.example.com/mcp", s.mcp.url, .Fill, true, |move t| .Mcp { m: .Field { field: .Url, text: t } })
+            }
+            v.row("headers", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+                form_label(mut v, "Headers")
+                area(s, mut v, Area { key: "mcp-headers", hint: "Optional (Name: Value per line)", value: s.mcp.headers.clone(), width: 288.0, height: 64.0 }, .None, |move t| .Mcp { m: .Field { field: .Headers, text: t } })
+            }
+        }
+        if !s.mcp.add_error.is_empty() { line_fill(mut v, "error", s.mcp.add_error, 12.0, SANS, DESTRUCTIVE, 18.0) }
+        v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End, pad: pad(0.0, 4.0, 0.0, 0.0) }) { mut v =>
+            button(mut v, "cancel", "Cancel", 0, .Ghost, !s.mcp.saving, .Mcp { m: .CloseAdd })
+            button(mut v, "add", if s.mcp.saving { "Adding…" } else { "Add" }, 0, .Primary, can_add(s.mcp), .Mcp { m: .Submit })
+        }
+    }
+    dialog_end(mut v, move dialog)
+}
+
+pub fn mcp_draw(s: App, mut v: ui.View<Msg>) {
+    v.stack("mcp", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("content", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let card = settings_header(mut v, "MCP") { mut v =>
+                if s.mcp.loaded {
+                    icon_button(mut v, "refresh", I_REFRESH, 24.0, MUTED_FOREGROUND, .Mcp { m: .Refresh })
+                    small_button(mut v, "add", "Add server", I_PLUS, true, true, .Mcp { m: .Add })
+                }
+            }
+            v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("column", ui.Box { w: .Fill, pad: pad(22.0, 19.0, 22.0, 24.0) }) { mut v =>
+                    if !s.mcp.load_error.is_empty() {
+                        line_fill(mut v, "error", s.mcp.load_error, 13.0, SANS, DESTRUCTIVE, 22.0)
+                        button(mut v, "retry", "Try again", 0, .Outline, true, .Mcp { m: .Refresh })
+                    } else if s.mcp.loaded {
+                        if s.mcp.servers.is_empty() { empty(mut v, "none", "No MCP servers yet.") } else { server_table(s, mut v) }
+                    }
+                }
+            }
+            v.end(move card)
+        }
+        if s.mcp.adding { server_dialog(s, mut v) }
+        if !s.mcp.removing.is_empty() {
+            confirm_dialog(mut v, "Remove ${s.mcp.removing}?", "Its configuration and OAuth credentials will be deleted.", "Remove", .Mcp { m: .Remove }, .Mcp { m: .CancelRemove })
+        }
+    }
+}

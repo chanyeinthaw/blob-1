@@ -1,0 +1,480 @@
+/// Markdown, parsed once when text arrives and drawn as native views. Lines are wrapped here,
+/// because one line can mix faces, inline code and links, which a single text node cannot.
+namespace app
+
+pub const STYLE_PLAIN: u8 = 0u8
+pub const STYLE_BOLD: u8 = 1u8
+pub const STYLE_CODE: u8 = 2u8
+pub const STYLE_LINK: u8 = 4u8
+/// Ends a line that was broken on purpose, not by wrapping.
+priv const STYLE_BREAK: u8 = 8u8
+
+/// A stretch of one style. `dest` is the address of a link.
+pub struct Span {
+    pub text: str
+    pub style: u8
+    pub dest: str
+}
+
+pub enum MdKind {
+    Para,
+    Heading { level: u64 },
+    /// `mark` is the bullet or number.
+    Item { mark: str, depth: u64 },
+    Code,
+    Rule,
+    /// Cells of one row; `head` for the first.
+    Row { head: bool, columns: u64 },
+}
+
+pub struct MdBlock {
+    pub kind: MdKind
+    pub spans: Vec<Span>
+    /// Quote nesting.
+    pub quote: u64
+}
+
+priv fn inline_item(item: md.Inline, mut out: Vec<Span>, mut bold: u64, mut link: str) {
+    match item {
+        .Text { text } => out.push(Span { text: std.text.from_utf8_lossy(text), style: (if bold > 0 { STYLE_BOLD } else { STYLE_PLAIN }) | (if link.is_empty() { STYLE_PLAIN } else { STYLE_LINK }), dest: link.clone() }),
+        .Html { text } => out.push(Span { text: std.text.from_utf8_lossy(text), style: STYLE_PLAIN, dest: "" }),
+        .Code { text } => out.push(Span { text: std.text.from_utf8_lossy(text), style: STYLE_CODE, dest: link.clone() }),
+        .Autolink { text, .. } => {
+            let s = std.text.from_utf8_lossy(text)
+            out.push(Span { text: s.clone(), style: STYLE_LINK, dest: s.clone() })
+        },
+        .Open { tag } => { if tag is .Strong { bold += 1 } },
+        .Close { tag } => { if tag is .Strong && bold > 0 { bold -= 1 } },
+        .Link { dest, .. } => { link = std.text.from_utf8_lossy(dest) },
+        .EndLink => { link = "" },
+        .Image { dest, .. } => { link = std.text.from_utf8_lossy(dest) },
+        .EndImage => { link = "" },
+        .Break { kind } => out.push(Span { text: if kind is .Hard { "\n" } else { " " }, style: STYLE_PLAIN, dest: "" }),
+    }
+}
+
+priv fn inline_spans(mut inlines: md.Inlines, text: [u8], mut out: Vec<Span>, cell: bool) {
+    let bold: u64 = 0
+    let link = ""
+    if cell {
+        inlines.parse_cell(text) { item => inline_item(item, mut out, mut bold, mut link) }
+    } else {
+        inlines.parse(text) { item => inline_item(item, mut out, mut bold, mut link) }
+    }
+}
+
+/// Splits `text` into the blocks `markdown` draws.
+pub fn parse_markdown(text: str) -> Vec<MdBlock> {
+    let out: Vec<MdBlock> = []
+    let quote: u64 = 0
+    let depth: u64 = 0
+    let numbers: Vec<u64> = []
+    let mark = ""
+    md.parse_events(text, .Gfm) { batch, mut inlines =>
+        for i in 0..batch.events.len() {
+            match batch.events[i] {
+                .Quote { count } => { quote += count },
+                .EndQuote { count } => { quote = if quote > count { quote - count } else { 0 } },
+                .Item { kind, position, task } => {
+                    if position is .First { .. } {
+                        depth += 1
+                        numbers.push(if kind is .Ordered { start } { start } else { 0 })
+                    }
+                    let ordered = kind is .Ordered { .. }
+                    let last = numbers.len() - 1
+                    mark = if task is .Checked { "☑" } else if task is .Unchecked { "☐" } else if ordered { "${numbers[last]}." } else { "•" }
+                    numbers[last] += 1
+                },
+                .EndItem => (),
+                .EndList { count, .. } => {
+                    depth = if depth > count { depth - count } else { 0 }
+                    for _ in 0..count { let _ = numbers.pop() catch { std.NotFound { .. } => 0 } }
+                },
+                .Heading { level, text: at } => {
+                    let spans: Vec<Span> = []
+                    inline_spans(mut inlines, batch.text[at.start..at.end], mut spans, false)
+                    out.push(MdBlock { kind: .Heading { level }, spans, quote })
+                },
+                .Para { text: at, .. } => {
+                    let spans: Vec<Span> = []
+                    inline_spans(mut inlines, batch.text[at.start..at.end], mut spans, false)
+                    let kind: MdKind = if mark.is_empty() { .Para } else { .Item { mark: mark.clone(), depth } }
+                    out.push(MdBlock { kind, spans, quote })
+                    mark = ""
+                },
+                .Rule => out.push(MdBlock { kind: .Rule, spans: [], quote }),
+                .Code { text: at, .. } => {
+                    let code = std.text.from_utf8_lossy(batch.text[at.start..at.end])
+                    out.push(MdBlock { kind: .Code, spans: [Span { text: code, style: STYLE_CODE, dest: "" }], quote })
+                },
+                .Raw { text: at } => out.push(MdBlock { kind: .Para, spans: [Span { text: std.text.from_utf8_lossy(batch.text[at.start..at.end]), style: STYLE_PLAIN, dest: "" }], quote }),
+                .Table { text: at, layout } => {
+                    let table = batch.text[at.start..at.end]
+                    let columns = batch.columns[layout.start..layout.end]
+                    let n = columns.len()
+                    for c in columns {
+                        let spans: Vec<Span> = []
+                        inline_spans(mut inlines, table[c.cell.start..c.cell.end], mut spans, true)
+                        out.push(MdBlock { kind: .Row { head: true, columns: n }, spans, quote })
+                    }
+                    let body = std.text.from_utf8_lossy(table[layout.body..table.len()])
+                    for row in body.lines() {
+                        let trimmed = row.trim()
+                        if trimmed.is_empty() { continue }
+                        let cells = trimmed.split("|")
+                        let first: u64 = if trimmed.starts_with("|") { 1 } else { 0 }
+                        for c in 0..n {
+                            let cell = if first + c < cells.len() { cells[first + c].trim() } else { "" }
+                            let spans: Vec<Span> = []
+                            inline_spans(mut inlines, std.bytes.of_str(cell).view_of(), mut spans, true)
+                            out.push(MdBlock { kind: .Row { head: false, columns: n }, spans, quote })
+                        }
+                    }
+                },
+            }
+        }
+    }
+    out
+}
+
+/// A word or run of spaces placed on a line.
+priv struct Piece {
+    priv text: str
+    priv style: u8
+    priv dest: str
+    priv w: f32
+}
+
+priv fn face_of(style: u8, heading: bool) -> u8 {
+    if style & STYLE_CODE != 0 { MONO } else if style & STYLE_BOLD != 0 || heading { SEMIBOLD } else { SANS }
+}
+
+/// The words of `s`, each keeping the spaces after it.
+priv fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let spaced = false
+    for c in s.chars() {
+        if c == ' ' || c == '\n' {
+            if c == '\n' {
+                if !word.is_empty() { out.push(word.clone()) }
+                out.push("\n")
+                word = ""
+                spaced = false
+                continue
+            }
+            spaced = true
+        } else if spaced {
+            out.push(word.clone())
+            word = ""
+            spaced = false
+        }
+        word.push_char(c)
+    }
+    if !word.is_empty() { out.push(word) }
+    out
+}
+
+/// Greedy wrap of `spans` into lines at most `width` wide. Neighbouring words of one style join,
+/// so each line is shaped in as few stretches as possible.
+priv fn wrap(mut v: ui.View<Msg>, spans: Vec<Span>, size: f32, heading: bool, width: f32) -> Vec<Vec<Piece>> {
+    let lines: Vec<Vec<Piece>> = []
+    let current: Vec<Piece> = []
+    let used: f32 = 0.0
+    for span in spans {
+        let f = font(if span.style & STYLE_CODE != 0 { size - 1.0 } else { size }, face_of(span.style, heading))
+        for word in words(span.text) {
+            if word == "\n" {
+                current.push(Piece { text: "", style: STYLE_BREAK, dest: "", w: 0.0 })
+                lines.push(current.clone())
+                current.clear()
+                used = 0.0
+                continue
+            }
+            let w = v.measure_text(word, f)
+            if used + w > width && !current.is_empty() {
+                lines.push(current.clone())
+                current.clear()
+                used = 0.0
+            }
+            // A word wider than the line is cut between characters.
+            if w > width {
+                let part = ""
+                for c in word.chars() {
+                    let next = part.clone()
+                    next.push_char(c)
+                    let marks = c >= 0x102b && c <= 0x103e
+                    if !part.is_empty() && !marks && v.measure_text(next, f) > width {
+                        let pw = v.measure_text(part, f)
+                        lines.push([Piece { text: part.clone(), style: span.style, dest: span.dest.clone(), w: pw }])
+                        part = ""
+                        part.push_char(c)
+                    } else {
+                        part = next
+                    }
+                }
+                let pw = v.measure_text(part, f)
+                current.push(Piece { text: part, style: span.style, dest: span.dest.clone(), w: pw })
+                used = pw
+                continue
+            }
+            let n = current.len()
+            if n > 0 && current[n - 1].style == span.style && current[n - 1].dest == span.dest {
+                current[n - 1].text.push(word)
+                current[n - 1].w += w
+            } else {
+                current.push(Piece { text: word.clone(), style: span.style, dest: span.dest.clone(), w })
+            }
+            used += w
+        }
+    }
+    if !current.is_empty() { lines.push(current) }
+    lines
+}
+
+priv fn draw_lines(mut v: ui.View<Msg>, lines: Vec<Vec<Piece>>, size: f32, line_h: f32, heading: bool, ink: u32) {
+    for i in 0..lines.len() {
+        v.row_ix(i, ui.Box { w: .Hug, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
+            for j in 0..lines[i].len() {
+                v.row_at("p", j, ui.Box { w: .Fixed { pt: lines[i][j].w + 0.5 }, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
+                    let style = lines[i][j].style
+                    let is_link = style & STYLE_LINK != 0
+                    let color = if is_link && ink != PRIMARY_FOREGROUND { PRIMARY } else { ink }
+                    if is_link && !lines[i][j].dest.is_empty() { v.on_click(.OpenUrl { url: lines[i][j].dest.clone() }) }
+                    let code = style & STYLE_CODE != 0
+                    let st = v.style(ui.Style { font: font(if code { size - 1.0 } else { size }, face_of(style, heading)), color: .Some(rgb(color)), bg: if code && ink != PRIMARY_FOREGROUND { .Some(rgb(MUTED)) } else { .None }, radius: 3.0 })
+                    v.text_box("t", lines[i][j].text, .Fill, .Fixed { pt: if code { line_h - 4.0 } else { line_h } }, st)
+                }
+            }
+        }
+    }
+}
+
+/// How wide `blocks` need to be, up to `limit`, so a bubble can hug its text.
+pub fn markdown_width(mut v: ui.View<Msg>, blocks: Vec<MdBlock>, size: f32, limit: f32) -> f32 {
+    let widest: f32 = 0.0
+    for b in blocks {
+        let natural: f32 = match b.kind {
+            .Code => {
+                let w: f32 = 0.0
+                for l in b.spans[0].text.lines() { w = std.f32.max(w, v.measure_text(l, font(size - 2.0, MONO))) }
+                w + 30.0
+            },
+            .Rule => limit,
+            .Row { columns, .. } => 110.0 * columns.to_f64().to_f32(),
+            kind => {
+                let w: f32 = 0.0
+                for s in b.spans { w += v.measure_text(s.text, font(if s.style & STYLE_CODE != 0 { size - 1.0 } else { size }, face_of(s.style, kind is .Heading { .. }))) }
+                w + (if kind is .Item { depth, .. } { 20.0 * depth.to_f64().to_f32() } else { 0.0 }) + 2.0
+            },
+        }
+        widest = std.f32.max(widest, natural + 14.0 * b.quote.to_f64().to_f32())
+    }
+    std.f32.min(widest, limit)
+}
+
+/// Draws parsed Markdown in a column `width` points wide, in `ink`.
+pub fn markdown(mut v: ui.View<Msg>, key: str, blocks: Vec<MdBlock>, width: f32, size: f32, ink: u32) {
+    let line_h = size * 1.55
+    v.col(key, ui.Box { w: .Fixed { pt: width } }) { mut v =>
+        let i: u64 = 0
+        while i < blocks.len() {
+            let indent = 14.0 * blocks[i].quote.to_f64().to_f32()
+            let inner = width - indent
+            let above: f32 = if i == 0 { 0.0 } else if blocks[i].kind is .Item { .. } && blocks[i - 1].kind is .Item { .. } { 1.0 } else { 8.0 }
+            v.row_ix(i, ui.Box { w: .Fill, pad: pad(0.0, above, 0.0, 0.0) }) { mut v =>
+                if indent > 0.0 {
+                    let bar = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+                    v.rect("quote", ui.Box { style: bar, w: .Fixed { pt: 2.0 }, h: .Fill })
+                    space(mut v, "gap", indent - 2.0, 1.0)
+                }
+                v.col("block", ui.Box { w: .Fill }) { mut v =>
+                    match blocks[i].kind {
+                        .Para => {
+                            let lines = wrap(mut v, blocks[i].spans, size, false, inner)
+                            draw_lines(mut v, lines, size, line_h, false, ink)
+                        },
+                        .Heading { level } => {
+                            let big = if level == 1 { size + 5.0 } else if level == 2 { size + 3.0 } else { size + 1.0 }
+                            let lines = wrap(mut v, blocks[i].spans, big, true, inner)
+                            draw_lines(mut v, lines, big, big * 1.5, true, ink)
+                        },
+                        .Item { mark, depth } => {
+                            let lead = 20.0 * depth.to_f64().to_f32()
+                            v.row("item", ui.Box { w: .Fill }) { mut v =>
+                                space(mut v, "lead", lead - 16.0, 1.0)
+                                v.row("mark", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: line_h }, align: .Center }) { mut v => line(mut v, "m", mark, size, SANS, ink, line_h) }
+                                v.col("text", ui.Box { w: .Fill }) { mut v =>
+                                    let lines = wrap(mut v, blocks[i].spans, size, false, inner - lead)
+                                    draw_lines(mut v, lines, size, line_h, false, ink)
+                                }
+                            }
+                        },
+                        .Code => {
+                            let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true })
+                            v.col("code", ui.Box { style: st, w: .Fill, pad: pad_xy(14.0, 10.0) }) { mut v =>
+                                let n: u64 = 0
+                                for l in blocks[i].spans[0].text.lines() {
+                                    v.row_ix(n, ui.Box { w: .Hug, h: .Fixed { pt: (size - 2.0) * 1.8 } }) { mut v => line(mut v, "l", l, size - 2.0, MONO, FOREGROUND, (size - 2.0) * 1.8) }
+                                    n += 1
+                                }
+                            }
+                        },
+                        .Rule => divider(mut v, "rule"),
+                        .Row { .. } => (),
+                    }
+                }
+            }
+            // A table is consecutive cells; draw it whole and step past them.
+            if blocks[i].kind is .Row { columns, .. } {
+                let end = i
+                while end < blocks.len() && blocks[end].kind is .Row { .. } { end += 1 }
+                draw_table(mut v, blocks, i, end, columns, inner, size)
+                i = end
+            } else {
+                i += 1
+            }
+        }
+    }
+}
+
+priv fn table_widths(mut v: ui.View<Msg>, blocks: Vec<MdBlock>, start: u64, end: u64, columns: u64, width: f32, size: f32) -> Vec<f32> {
+    let widths: Vec<f32> = []
+    for c in 0..columns { widths.push(24.0) }
+    for i in start..end {
+        let c = (i - start) % columns
+        let w: f32 = 18.0
+        for s in blocks[i].spans { w += v.measure_text(s.text, font(size, SEMIBOLD)) }
+        widths[c] = std.f32.max(widths[c], w)
+    }
+    let total: f32 = 0.0
+    for w in widths { total += w }
+    if total > width { for c in 0..columns { widths[c] = widths[c] * width / total } }
+    widths
+}
+
+priv fn draw_table(mut v: ui.View<Msg>, blocks: Vec<MdBlock>, start: u64, end: u64, columns: u64, width: f32, size: f32) {
+    if columns == 0 { return }
+    let widths = table_widths(mut v, blocks, start, end, columns, width, size)
+    let edge = v.style(ui.Style { border: .Some(rgb(BORDER)), border_w: 1.0 })
+    v.col_at("table", start, ui.Box { w: .Hug }) { mut v =>
+        for r in 0..((end - start) / columns) {
+            v.row_ix(r, ui.Box { w: .Hug }) { mut v =>
+                for c in 0..columns {
+                    let cell = start + r * columns + c
+                    v.col_ix(c, ui.Box { style: edge, w: .Fixed { pt: widths[c] }, pad: pad_xy(8.0, 4.0), min_h: 30.0, justify: .Center }) { mut v =>
+                        let lines = wrap(mut v, blocks[cell].spans, size, r == 0, widths[c] - 16.0)
+                        draw_lines(mut v, lines, size, size * 1.55, r == 0, FOREGROUND)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One stretch of drawn words and where it stands in the column `markdown` draws. `sep` is what
+/// a copy puts before it.
+pub struct MdRun {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub text: str
+    pub sep: str
+    pub size: f32
+    pub face: u8
+}
+
+/// Adds wrapped `lines` with their top left at `(x, y)`; `sep` goes before the first.
+priv fn line_runs(mut out: Vec<MdRun>, lines: Vec<Vec<Piece>>, x: f32, y: f32, size: f32, line_h: f32, heading: bool, sep: str) {
+    let before = sep.clone()
+    for i in 0..lines.len() {
+        let left = x
+        let broken = false
+        for j in 0..lines[i].len() {
+            let p = lines[i][j]
+            if p.style == STYLE_BREAK {
+                broken = true
+                if !p.text.is_empty() || lines[i].len() > 1 { continue }
+            }
+            let code = p.style & STYLE_CODE != 0
+            out.push(MdRun { x: left, y: y + i.to_f64().to_f32() * line_h, w: p.w, h: line_h, text: p.text.clone(), sep: before.clone(), size: if code { size - 1.0 } else { size }, face: face_of(p.style, heading) })
+            before = ""
+            left += p.w + 0.5
+        }
+        if broken { before = "\n" }
+    }
+}
+
+/// The words of `blocks` as `markdown` lays them out in a column `width` wide. It follows that
+/// function's measures block for block, so change the two together.
+pub fn md_runs(mut v: ui.View<Msg>, blocks: Vec<MdBlock>, width: f32, size: f32) -> Vec<MdRun> {
+    let out: Vec<MdRun> = []
+    let line_h = size * 1.55
+    let y: f32 = 0.0
+    let i: u64 = 0
+    while i < blocks.len() {
+        let indent = 14.0 * blocks[i].quote.to_f64().to_f32()
+        let inner = width - indent
+        let listed = i > 0 && blocks[i].kind is .Item { .. } && blocks[i - 1].kind is .Item { .. }
+        y += if i == 0 { 0.0 } else if listed { 1.0 } else { 8.0 }
+        let sep = if out.is_empty() { "" } else if listed { "\n" } else { "\n\n" }
+        match blocks[i].kind {
+            .Para => {
+                let lines = wrap(mut v, blocks[i].spans, size, false, inner)
+                line_runs(mut out, lines, indent, y, size, line_h, false, sep)
+                y += lines.len().to_f64().to_f32() * line_h
+            },
+            .Heading { level } => {
+                let big = if level == 1 { size + 5.0 } else if level == 2 { size + 3.0 } else { size + 1.0 }
+                let lines = wrap(mut v, blocks[i].spans, big, true, inner)
+                line_runs(mut out, lines, indent, y, big, big * 1.5, true, sep)
+                y += lines.len().to_f64().to_f32() * big * 1.5
+            },
+            .Item { depth, .. } => {
+                let lead = 20.0 * depth.to_f64().to_f32()
+                let lines = wrap(mut v, blocks[i].spans, size, false, inner - lead)
+                line_runs(mut out, lines, indent + lead, y, size, line_h, false, sep)
+                y += std.f32.max(lines.len().to_f64().to_f32(), 1.0) * line_h
+            },
+            .Code => {
+                let h = (size - 2.0) * 1.8
+                let before = sep.clone()
+                y += 10.0
+                for l in blocks[i].spans[0].text.lines() {
+                    out.push(MdRun { x: indent + 14.0, y, w: v.measure_text(l, font(size - 2.0, MONO)), h, text: l.clone(), sep: before.clone(), size: size - 2.0, face: MONO })
+                    before = "\n"
+                    y += h
+                }
+                y += 10.0
+            },
+            .Rule => y += 1.0,
+            .Row { .. } => (),
+        }
+        if blocks[i].kind is .Row { columns, .. } {
+            let end = i
+            while end < blocks.len() && blocks[end].kind is .Row { .. } { end += 1 }
+            if columns > 0 {
+                let widths = table_widths(mut v, blocks, i, end, columns, inner, size)
+                for r in 0..((end - i) / columns) {
+                    let x = indent
+                    let tall: f32 = 30.0
+                    for c in 0..columns {
+                        let lines = wrap(mut v, blocks[i + r * columns + c].spans, size, r == 0, widths[c] - 16.0)
+                        let body = lines.len().to_f64().to_f32() * line_h
+                        let cell = std.f32.max(30.0, body + 8.0)
+                        let before = if c > 0 { "\t" } else if r > 0 { "\n" } else if out.is_empty() { "" } else { "\n\n" }
+                        line_runs(mut out, lines, x + 8.0, y + (cell - body) * 0.5, size, line_h, r == 0, before)
+                        tall = std.f32.max(tall, cell)
+                        x += widths[c]
+                    }
+                    y += tall
+                }
+            }
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    out
+}

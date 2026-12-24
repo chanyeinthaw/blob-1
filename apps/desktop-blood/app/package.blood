@@ -1,0 +1,19 @@
+/// The native desktop app. Built by `scripts/native-app.sh`, outside the server's workspace.
+Package {
+    name: "app"
+    src: "src"
+    entry: "app.main"
+    deps: [
+        Dep { name: "image" }
+        Dep { name: "md" }
+        Dep { name: "time", caps: [.Fs] }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.desktop", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["blob_*"]
+        linux: Link { libs: ["blob_native", "m", "gcc_s"], lib_dirs: ["lib"] }
+        macos: Link { libs: ["blob_native"], lib_dirs: ["lib"], frameworks: ["CoreFoundation", "Security", "SystemConfiguration"] }
+    }
+}

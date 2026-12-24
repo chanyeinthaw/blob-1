@@ -1,0 +1,132 @@
+/// The Sharing settings page: files shared by link.
+namespace app
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SharingWireItem { priv id: str = "", priv name: str = "", priv url: str = "", priv size: u64 = 0, priv updated_at: i64 = 0 }
+
+@derive(std.Json)
+priv struct SharingWireList { priv items: Vec<SharingWireItem> = [] }
+
+pub struct SharedFile {
+    pub id: str
+    pub name: str
+    pub url: str
+    pub size: u64
+    pub updated: i64
+}
+
+pub struct Sharing {
+    pub loaded: bool = false
+    pub items: Vec<SharedFile> = []
+    pub busy: bool = false
+    /// The id of the item whose removal is being confirmed.
+    pub removing: str = ""
+    pub error: str = ""
+}
+
+pub enum SharingMsg {
+    AskRemove { id: str },
+    CloseRemove,
+    Remove,
+}
+
+pub fn sharing_open(mut s: App) needs { Rust } {
+    net_call(mut s.net, "share.list", "", "{}")
+}
+
+pub fn sharing_draw(s: App, mut v: ui.View<Msg>) {
+    let width = content_width(s) - 48.0
+    let name_w = std.f32.max(width - 90.0 - 130.0 - 72.0 - 36.0, 80.0)
+    v.stack("sharing", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            settings_page(mut v, "Sharing", 4000.0, { mut _v => () }) { mut v =>
+                if !s.sharing.error.is_empty() { line_fill(mut v, "error", s.sharing.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
+                if !s.sharing.loaded {
+                    empty(mut v, "loading", "Loading…")
+                } else if s.sharing.items.is_empty() {
+                    empty(mut v, "none", "Nothing is shared.")
+                } else {
+                    v.col("table", ui.Box { w: .Fill }) { mut v =>
+                        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center }) { mut v =>
+                            v.row("name", ui.Box { w: .Fixed { pt: name_w } }) { mut v => line(mut v, "t", "Name", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+                            v.row("size", ui.Box { w: .Fixed { pt: 90.0 } }) { mut v => line(mut v, "t", "Size", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+                            v.row("shared", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => line(mut v, "t", "Shared", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+                        }
+                        divider(mut v, "head-line")
+                        for i in 0..s.sharing.items.len() {
+                            v.col_ix(i, ui.Box { w: .Fill }) { mut v => shared_row(s, mut v, s.sharing.items[i], name_w) }
+                        }
+                    }
+                }
+            }
+        }
+        if !s.sharing.removing.is_empty() {
+            let name = ""
+            for item in s.sharing.items { if item.id == s.sharing.removing { name = item.name.clone() } }
+            v.key(.Escape, ui.Mods {}, .Sharing { m: .CloseRemove })
+            modal(mut v, "Stop sharing $name?", 420.0, .Sharing { m: .CloseRemove }) { mut v =>
+                line_fill(mut v, "detail", "Its link stops working.", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+                v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                    button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Sharing { m: .CloseRemove })
+                    button(mut v, "confirm", "Stop sharing", 0, .Danger, true, .Sharing { m: .Remove })
+                }
+            }
+        }
+    }
+}
+
+priv fn size_label(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    if bytes < 1024 * 1024 { return "${(bytes + 512) / 1024} KB" }
+    let tenths = (bytes * 10 + 524288) / 1048576
+    "${tenths / 10}.${tenths % 10} MB"
+}
+
+priv fn shared_row(s: App, mut v: ui.View<Msg>, item: SharedFile, name_w: f32) {
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(MUTED)) })
+    v.row("row", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed { pt: name_w }, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+            v.on_click(.OpenUrl { url: item.url.clone() })
+            line_fill(mut v, "t", item.name, 13.0, MEDIUM, FOREGROUND, 20.0)
+        }
+        v.row("size", ui.Box { w: .Fixed { pt: 90.0 } }) { mut v => line(mut v, "t", size_label(item.size), 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+        v.row("shared", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => line(mut v, "t", full_date(stamp(item.updated, s.zone)), 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+        v.row("actions", ui.Box { w: .Fixed { pt: 72.0 }, gap: 4.0, justify: .End }) { mut v =>
+            icon_button(mut v, "copy", I_COPY, 24.0, MUTED_FOREGROUND, .Copy { text: item.url.clone() })
+            icon_button(mut v, "remove", I_TRASH, 24.0, MUTED_FOREGROUND, .Sharing { m: .AskRemove { id: item.id.clone() } })
+        }
+    }
+}
+
+pub fn sharing_update(mut s: App, m: SharingMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
+    match m {
+        .AskRemove { id } => { if !s.sharing.busy { s.sharing.removing = id.clone() } },
+        .CloseRemove => s.sharing.removing = "",
+        .Remove => {
+            s.sharing.busy = true
+            s.sharing.error = ""
+            net_call(mut s.net, "share.remove", "", "{\"id\":${std.json.encode(s.sharing.removing)}}")
+            s.sharing.removing = ""
+        },
+    }
+}
+
+pub fn sharing_reply(mut s: App, reply: Reply) needs { Rust } {
+    if reply.method == "share.remove" {
+        s.sharing.busy = false
+        if !reply.ok { s.sharing.error = reply.body.clone() }
+        return sharing_open(mut s)
+    }
+    if !reply.ok {
+        s.sharing.error = reply.body.clone()
+        return
+    }
+    let list = std.json.decode<SharingWireList>(reply.body) catch {
+        std.json.Bad { .. } => return notify(mut s, "Unexpected reply to share.list"),
+    }
+    let items: Vec<SharedFile> = []
+    for w in list.items { items.push(SharedFile { id: w.id.clone(), name: w.name.clone(), url: w.url.clone(), size: w.size, updated: w.updated_at }) }
+    s.sharing.items = items
+    s.sharing.loaded = true
+}

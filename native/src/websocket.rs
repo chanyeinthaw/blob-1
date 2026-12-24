@@ -10,6 +10,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
@@ -36,9 +37,14 @@ fn failed(e: tokio_tungstenite::tungstenite::Error) -> Failure {
     Failure::new(ERR_NETWORK, e.to_string())
 }
 
-async fn open(url: String) -> Reply {
+async fn open(url: String, token: Option<String>) -> Reply {
+    let mut request = url.into_client_request().map_err(failed)?;
+    if let Some(token) = token {
+        let value = format!("Bearer {token}").parse().map_err(|_| Failure::new(ERR_INTERNAL, "bad token"))?;
+        request.headers_mut().insert("authorization", value);
+    }
     let late = |_| Failure::new(ERR_NETWORK, "connection timed out");
-    let (stream, _) = timeout(Duration::from_secs(30), connect_async(url)).await.map_err(late)?.map_err(failed)?;
+    let (stream, _) = timeout(Duration::from_secs(30), connect_async(request)).await.map_err(late)?.map_err(failed)?;
     let (sink, source) = stream.split();
     let id = next_handle();
     links().insert(id, Arc::new(Link { source: Mutex::new(source), sink: Mutex::new(sink), closing: Notify::new() }));
@@ -70,7 +76,17 @@ async fn read(link: Arc<Link>) -> Reply {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn blob_websocket_open(url: *const u8, len: usize) -> u64 {
     let url = unsafe { slice(url, len) };
-    reply(|| job::start(open(utf8(url)?.to_owned())))
+    reply(|| job::start(open(utf8(url)?.to_owned(), None)))
+}
+
+/// Job: like `blob_websocket_open`, signed in with a bearer token.
+///
+/// # Safety
+/// `url` and `token` must be readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blob_websocket_open_as(url: *const u8, url_len: usize, token: *const u8, token_len: usize) -> u64 {
+    let (url, token) = unsafe { (slice(url, url_len), slice(token, token_len)) };
+    reply(|| job::start(open(utf8(url)?.to_owned(), Some(utf8(token)?.to_owned()))))
 }
 
 /// Job: waits for the next text message.

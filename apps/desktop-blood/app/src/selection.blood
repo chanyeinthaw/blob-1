@@ -1,0 +1,210 @@
+/// Selecting the words of one message. Only the two ends of the drag are kept, as points in the
+/// message's text; drawing turns them into places in the words, so nothing is measured for a
+/// message that holds no selection.
+namespace app
+
+pub struct Selection {
+    /// Which drawn message, or 0.
+    pub at: i64 = 0
+    pub ax: f32 = 0.0
+    pub ay: f32 = 0.0
+    pub hx: f32 = 0.0
+    pub hy: f32 = 0.0
+    /// `SEL_PRESSED` until the pointer moves, then what is selected.
+    pub mode: u8 = 0
+    pub held: bool = false
+}
+
+const SEL_PRESSED: u8 = 0u8
+const SEL_DRAG: u8 = 1u8
+const SEL_WORDS: u8 = 2u8
+const SEL_ALL: u8 = 3u8
+
+pub enum SelectMsg {
+    Press { at: i64, x: f32, y: f32, clicks: u32 },
+    Move { x: f32, y: f32 },
+    Release,
+    All { at: i64 },
+    Clear,
+}
+
+pub fn selection_update(mut s: App, m: SelectMsg) {
+    match m {
+        .Press { at, x, y, clicks } => s.selection = Selection { at, ax: x, ay: y, hx: x, hy: y, mode: if clicks > 2 { SEL_ALL } else if clicks == 2 { SEL_WORDS } else { SEL_PRESSED }, held: true },
+        .Move { x, y } => {
+            // A press that barely moves stays a click.
+            if s.selection.mode == SEL_PRESSED && std.f32.abs(x - s.selection.ax) < 3.0 && std.f32.abs(y - s.selection.ay) < 3.0 { return }
+            if s.selection.mode == SEL_PRESSED { s.selection.mode = SEL_DRAG }
+            s.selection.hx = x
+            s.selection.hy = y
+        },
+        .Release => s.selection.held = false,
+        .All { at } => s.selection = Selection { at, mode: SEL_ALL },
+        .Clear => s.selection = Selection {},
+    }
+}
+
+/// A place in a message's words: byte `off` of run `run`.
+priv struct Spot {
+    priv run: u64
+    priv off: u64
+}
+
+/// Whether `c` is drawn onto the character before it: Burmese vowels and medials, accents,
+/// emoji modifiers and joiners.
+priv fn attaches(c: i32) -> bool {
+    (c >= 0x102b && c <= 0x103e) || (c >= 0x1056 && c <= 0x1059) || (c >= 0x105e && c <= 0x1060) || (c >= 0x1062 && c <= 0x1064) || (c >= 0x1067 && c <= 0x106d) || (c >= 0x1071 && c <= 0x1074) || (c >= 0x1082 && c <= 0x108d) || (c >= 0x109a && c <= 0x109d) || (c >= 0x0300 && c <= 0x036f) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0x1f3fb && c <= 0x1f3ff) || c == 0x200d
+}
+
+/// The byte offsets a selection may end at: after each whole character as it is drawn.
+priv fn cluster_ends(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    // A virama stacks the next consonant, and a joiner binds the next emoji.
+    let joined = false
+    for c in text.chars() {
+        let code = c.to_i32()
+        if at > 0 && !joined && !attaches(code) { out.push(at) }
+        joined = code == 0x1039 || code == 0x200d
+        let piece = ""
+        piece.push_char(c)
+        at += piece.len()
+    }
+    if at > 0 { out.push(at) }
+    out
+}
+
+priv fn run_x(mut v: ui.View<Msg>, r: MdRun, off: u64) -> f32 {
+    r.x + v.measure_text(r.text[0..off].clone(), font(r.size, r.face))
+}
+
+/// The place nearest a point: first the line, then the run on it (a table has several), then
+/// the character.
+priv fn spot(mut v: ui.View<Msg>, runs: Vec<MdRun>, x: f32, y: f32) -> Spot {
+    let n = runs.len()
+    if y < runs[0].y { return Spot { run: 0, off: 0 } }
+    let found: u64 = 0
+    let best: f32 = 1000000.0
+    for i in 0..n {
+        let r = runs[i]
+        let dy = if y < r.y { r.y - y } else if y >= r.y + r.h { y - r.y - r.h + 0.01 } else { 0.0 }
+        let dx = if x < r.x { r.x - x } else if x >= r.x + r.w { x - r.x - r.w } else { 0.0 }
+        let d = dy * 10000.0 + dx
+        if d < best {
+            best = d
+            found = i
+        }
+    }
+    let r = runs[found]
+    if y >= runs[n - 1].y + runs[n - 1].h { return Spot { run: n - 1, off: runs[n - 1].text.len() } }
+    let at: u64 = 0
+    let last: f32 = 0.0
+    for end in cluster_ends(r.text) {
+        let w = v.measure_text(r.text[0..end].clone(), font(r.size, r.face))
+        if x - r.x < (last + w) * 0.5 { break }
+        last = w
+        at = end
+    }
+    Spot { run: found, off: at }
+}
+
+/// Where a double-clicked word ends: spaces, brackets, quotes and Burmese punctuation.
+priv fn sel_is_break(c: i32) -> bool {
+    c == 32 || c == 10 || c == 40 || c == 41 || c == 91 || c == 93 || c == 44 || c == 59 || c == 34 || c == 0x104a || c == 0x104b
+}
+
+/// The word around `off`, as `[start, end)` bytes of `text`.
+priv fn sel_word_at(text: str, off: u64) -> (u64, u64) {
+    let start: u64 = 0
+    let here: u64 = 0
+    for c in text.chars() {
+        let piece = ""
+        piece.push_char(c)
+        let next = here + piece.len()
+        if sel_is_break(c.to_i32()) {
+            if here >= off { return (start, here) }
+            start = next
+        }
+        here = next
+    }
+    (start, text.len())
+}
+
+/// A message's text that can be selected: `blocks` drawn as `markdown` draws them, with the
+/// selection behind the words. `at` names this drawing of the message; `hover` is the chat
+/// message to mark as under the pointer, or 0.
+pub fn selectable(s: App, mut v: ui.View<Msg>, at: i64, hover: i64, blocks: Vec<MdBlock>, width: f32, size: f32, ink: u32) {
+    let mine = s.selection.at == at
+    let copy = ""
+    v.stack("select", ui.Box { w: .Fixed { pt: width } }) { mut v =>
+        // Where the tint goes: `(x, y, width, height)` for each selected stretch.
+        let marks: Vec<(f32, f32, f32, f32)> = []
+        if mine && s.selection.mode != SEL_PRESSED {
+            let runs = md_runs(mut v, blocks, width, size)
+            if !runs.is_empty() {
+                let last = runs.len() - 1
+                let from = Spot { run: 0, off: 0 }
+                let to = Spot { run: last, off: runs[last].text.len() }
+                if s.selection.mode != SEL_ALL {
+                    let a = spot(mut v, runs, s.selection.ax, s.selection.ay)
+                    let b = spot(mut v, runs, s.selection.hx, s.selection.hy)
+                    let forward = a.run < b.run || (a.run == b.run && a.off <= b.off)
+                    from = if forward { a } else { b }
+                    to = if forward { b } else { a }
+                    if s.selection.mode == SEL_WORDS {
+                        let (start, _) = sel_word_at(runs[from.run].text, from.off)
+                        let (_, end) = sel_word_at(runs[to.run].text, to.off)
+                        from = Spot { run: from.run, off: start }
+                        to = Spot { run: to.run, off: end }
+                    }
+                }
+                for i in from.run..(to.run + 1) {
+                    let r = runs[i]
+                    let start = if i == from.run { from.off } else { 0 }
+                    let end = if i == to.run { to.off } else { r.text.len() }
+                    if i > from.run { copy.push(r.sep) }
+                    if end <= start { continue }
+                    copy.push(r.text[start..end])
+                    let x0 = run_x(mut v, r, start)
+                    let x1 = std.f32.min(run_x(mut v, r, end), width)
+                    marks.push((x0, r.y, std.f32.max(x1 - x0, 0.0), r.h))
+                }
+            }
+        }
+        markdown(mut v, "text", blocks, width, size, ink)
+        // Over the words, as a browser tints them: a code block's own background would hide it beneath.
+        let shade = v.style(ui.Style { bg: .Some(if ink == PRIMARY_FOREGROUND { rgba(WHITE, 0.28) } else { rgba(PRIMARY, 0.2) }) })
+        for i in 0..marks.len() {
+            let (x, y, w, h) = marks[i]
+            v.col_at("mark", i, ui.Box { w: .Hug, pad: pad(x, y, 0.0, 0.0) }) { mut v =>
+                v.rect("r", ui.Box { style: shade, w: .Fixed { pt: w }, h: .Fixed { pt: h } })
+            }
+        }
+    }
+    let held = mine && s.selection.held
+    let hovered = hover == 0 || s.chat.hover == hover
+    let text = copy.clone()
+    v.on_input() { move event =>
+        match event.kind {
+            .Down { button, clicks } => if button is .Left { .Send(.Select { m: .Press { at, x: event.x, y: event.y, clicks } }) } else { .Pass },
+            .Move => if held { .Send(.Select { m: .Move { x: event.x, y: event.y } }) } else if !hovered { .Send(.Chat { m: .Hover { id: hover } }) } else { .Pass },
+            .Up { .. } => .Send(.Select { m: .Release }),
+            .Key { key, .. } => {
+                let command = event.mods.cmd || event.mods.ctrl
+                match key {
+                    .Escape => .Send(.Select { m: .Clear }),
+                    .Char { ch } => if command && ch == 99 && !text.is_empty() {
+                        .Send(.Clip { text: text.clone() })
+                    } else if command && ch == 97 {
+                        .Send(.Select { m: .All { at } })
+                    } else {
+                        .Pass
+                    },
+                    _ => .Pass,
+                }
+            },
+            .Blur => if mine { .Send(.Select { m: .Clear }) } else { .Pass },
+            _ => .Pass,
+        }
+    }
+}

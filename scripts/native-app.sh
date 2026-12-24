@@ -1,0 +1,116 @@
+#!/bin/sh
+# Builds the native app in apps/desktop-blood into apps/desktop-blood/bin/blob-1-app$suffix. Everything it needs is fetched
+# into .toolchain, and the workspace is staged in .blood so the server's checks never see it.
+#
+#   scripts/native-app.sh            build
+#   scripts/native-app.sh shot PNG   build, then draw the window into PNG without a display (Linux)
+#
+# A shot signs in to BLOB_1_SERVER with BLOB_1_PASSWORD and opens BLOB_1_PAGE.
+set -eu
+cd "$(dirname "$0")/.."
+root=$PWD
+scripts/setup.sh
+
+blood_version=0.0.19
+src=.toolchain/blood-src-$blood_version
+if [ ! -d "$src" ]; then
+  rm -rf "$src.tmp"
+  git clone -q --depth 1 --branch "v$blood_version" https://github.com/anomalyco/blood.git "$src.tmp"
+  mv "$src.tmp" "$src"
+fi
+
+# BLOB_1_STAGE names a separate stage, so several builds can run at once.
+suffix=${BLOB_1_STAGE:+-$BLOB_1_STAGE}
+stage=.blood/native-app$suffix
+rm -rf "$stage/pkg" "$stage/app"
+mkdir -p "$stage/pkg"
+cp -r "$src/pkg/ui" "$src/pkg/abi" "$src/pkg/verify" "$src/pkg/md" "$src/pkg/ansi" "$src/pkg/image" "$src/pkg/time" "$stage/pkg/"
+# BLOB_1_APP and BLOB_1_PATCH build other copies of the app and of the UI patch.
+cp -r "${BLOB_1_APP:-apps/desktop-blood/app}" "$stage/app"
+printf 'Workspace { members: ["app", "pkg/verify", "pkg/abi", "pkg/md", "pkg/ansi", "pkg/image", "pkg/time", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"] }\n' >"$stage/workspace.blood"
+
+if [ "$(uname -s)" = Linux ]; then
+  # wgpu-native draws the window on Linux. The app loads it from beside itself.
+  wgpu=.toolchain/wgpu-native-v29.0.1.1
+  if [ ! -d "$wgpu" ]; then
+    rm -rf "$wgpu.tmp"
+    mkdir -p "$wgpu.tmp"
+    curl -fsSL https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o "$wgpu.tmp/sdk.zip"
+    echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $wgpu.tmp/sdk.zip" | sha256sum -c -
+    unzip -q "$wgpu.tmp/sdk.zip" -d "$wgpu.tmp"
+    mv "$wgpu.tmp" "$wgpu"
+  fi
+  ui=$stage/pkg/ui
+  cp -r "$wgpu/include/webgpu" "$ui/linux/third_party/"
+  mkdir -p "$ui/wgpu"
+  # Shared, not static: it carries its own Rust std, which would clash with blob_native's.
+  cp "$wgpu/lib/libwgpu_native.so" "$ui/wgpu/"
+  mkdir -p apps/desktop-blood/bin
+  # Left alone when unchanged: a running app may have it mapped.
+  cmp -s "$wgpu/lib/libwgpu_native.so" apps/desktop-blood/bin/libwgpu_native.so || cp "$wgpu/lib/libwgpu_native.so" apps/desktop-blood/bin/
+fi
+# Our changes to Blood's UI: what the app calls on every platform, and on Linux what lets Blood
+# 0.0.19 link its host, with font fallback and colour emoji.
+patch -s -p1 -d "$stage" <"${BLOB_1_PATCH:-apps/desktop-blood/blood-ui.patch}"
+
+# Networking is the server's Rust library, for its TLS.
+scripts/native.sh
+mkdir -p "$stage/app/lib"
+cp packages/native/lib/libblob_native.a "$stage/app/lib/"
+
+# The dashboard's typefaces and icons, which the app loads from beside itself.
+fonts=.toolchain/app-fonts-2
+if [ ! -d "$fonts" ]; then
+  rm -rf "$fonts.tmp"
+  mkdir -p "$fonts.tmp/out"
+  fetch() {
+    curl -fsSL "$2" -o "$fonts.tmp/$1"
+    echo "$3  $fonts.tmp/$1" | sha256sum -c -
+  }
+  fetch inter.zip https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip 9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e
+  fetch mono.zip https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf
+  fetch lucide.tgz https://registry.npmjs.org/lucide-static/-/lucide-static-0.468.0.tgz d87c47325f0b2ac3ad2d6f056889da32b8f1216eafe4ed6534bc02786effe8cc
+  unzip -qj "$fonts.tmp/inter.zip" extras/ttf/Inter-Regular.ttf extras/ttf/Inter-Medium.ttf extras/ttf/Inter-SemiBold.ttf extras/ttf/Inter-Bold.ttf -d "$fonts.tmp/out"
+  unzip -qj "$fonts.tmp/mono.zip" fonts/ttf/JetBrainsMono-Regular.ttf fonts/ttf/JetBrainsMono-Bold.ttf -d "$fonts.tmp/out"
+  tar -xzf "$fonts.tmp/lucide.tgz" -C "$fonts.tmp/out" --strip-components=2 package/font/lucide.ttf
+  unzip -p "$fonts.tmp/inter.zip" LICENSE.txt >"$fonts.tmp/out/Inter-LICENSE.txt"
+  unzip -p "$fonts.tmp/mono.zip" OFL.txt >"$fonts.tmp/out/JetBrainsMono-OFL.txt"
+  tar -xzOf "$fonts.tmp/lucide.tgz" package/LICENSE >"$fonts.tmp/out/Lucide-LICENSE.txt"
+  mv "$fonts.tmp/out" "$fonts"
+  rm -rf "$fonts.tmp"
+fi
+mkdir -p apps/desktop-blood/bin/assets
+for f in "$fonts"/*; do cmp -s "$f" "apps/desktop-blood/bin/assets/${f##*/}" || cp "$f" apps/desktop-blood/bin/assets/; done
+(cd "$stage" && "$root/.toolchain/$blood_version/blood" --db "$root/.blood/native-app-db$suffix" build app.main -o "$root/apps/desktop-blood/bin/blob-1-app$suffix")
+
+# macOS only raises alerts for an app bundle, so wrap the program in one. Its identifier differs from
+# the Electron app's, so both can be installed.
+if [ "$(uname -s)" = Darwin ]; then
+  bundle="apps/desktop-blood/bin/Blob-1 Blood$suffix.app"
+  rm -rf "$bundle"
+  mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/assets"
+  cp apps/desktop-blood/bin/blob-1-app$suffix "$bundle/Contents/MacOS/blob-1-app"
+  cp apps/desktop-blood/bin/assets/* "$bundle/Contents/Resources/assets/"
+  sips -s format icns apps/web/public/pwa-512.png --out "$bundle/Contents/Resources/icon.icns" >/dev/null
+  cat >"$bundle/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.blob1.blood</string>
+  <key>CFBundleName</key><string>Blob-1 Blood</string>
+  <key>CFBundleExecutable</key><string>blob-1-app</string>
+  <key>CFBundleIconFile</key><string>icon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${BLOB_1_VERSION:-0.0.0}</string>
+  <key>CFBundleVersion</key><string>${BLOB_1_VERSION:-0.0.0}</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+  codesign --force --sign - "$bundle"
+fi
+
+if [ "${1:-}" = shot ]; then
+  # A window with no screen: the app signs in, waits for its data, saves the PNG and quits.
+  env -u WAYLAND_DISPLAY -u DISPLAY LD_LIBRARY_PATH="$root/apps/desktop-blood/bin" BLOB_1_SHOT="${2:?usage: scripts/native-app.sh shot PNG}" BLOB_1_APP_DIR="$stage/home" \
+    timeout 30 apps/desktop-blood/bin/blob-1-app$suffix --headless-daemon
+fi

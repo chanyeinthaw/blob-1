@@ -1,0 +1,193 @@
+/// The Webhooks settings page.
+namespace app
+
+@derive(std.Json)
+priv struct WebhooksWireItem {
+    priv id: str = ""
+    priv name: str = ""
+    priv enabled: bool = false
+    priv expires: Option<i64> = .None
+    priv url: str = ""
+}
+
+@derive(std.Json)
+priv struct WebhooksWireList { priv webhooks: Vec<WebhooksWireItem> = [] }
+
+pub struct Hook {
+    pub id: str
+    pub name: str
+    pub enabled: bool
+    /// Milliseconds since 1970; 0 for never.
+    pub expires: i64
+    pub url: str
+}
+
+pub struct Webhooks {
+    pub loaded: bool = false
+    pub items: Vec<Hook> = []
+    pub busy: bool = false
+    pub adding: bool = false
+    pub name: str = ""
+    pub removing: str = ""
+    pub error: str = ""
+}
+
+pub enum WebhooksMsg {
+    Add,
+    CloseAdd,
+    Name { text: str },
+    Create,
+    Toggle { id: str, enabled: bool },
+    AskRemove { id: str },
+    CloseRemove,
+    Remove,
+}
+
+pub fn webhooks_open(mut s: App) needs { Rust } {
+    net_call(mut s.net, "webhooks.list", "", "{}")
+}
+
+priv fn hook_row(s: App, mut v: ui.View<Msg>, hook: Hook, name_w: f32, url_w: f32) {
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(MUTED)) })
+    v.row("row", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed { pt: name_w } }) { mut v => line_fill(mut v, "t", hook.name, 13.0, MEDIUM, FOREGROUND, 20.0) }
+        v.row("url", ui.Box { w: .Fixed { pt: url_w } }) { mut v => line_fill(mut v, "t", hook.url, 12.0, MONO, MUTED_FOREGROUND, 18.0) }
+        v.row("expires", ui.Box { w: .Fixed { pt: 110.0 } }) { mut v => line(mut v, "t", if hook.expires == 0 { "Never" } else { short_date(stamp(hook.expires / 1000, s.zone)) }, 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+        v.row("on", ui.Box { w: .Fixed { pt: 48.0 } }) { mut v => toggle(mut v, "t", hook.enabled, .Webhooks { m: .Toggle { id: hook.id.clone(), enabled: !hook.enabled } }) }
+        v.row("actions", ui.Box { w: .Fixed { pt: 72.0 }, gap: 4.0, justify: .End }) { mut v =>
+            icon_button(mut v, "copy", I_COPY, 24.0, MUTED_FOREGROUND, .Copy { text: hook.url.clone() })
+            icon_button(mut v, "remove", I_TRASH, 24.0, MUTED_FOREGROUND, .Webhooks { m: .AskRemove { id: hook.id.clone() } })
+        }
+    }
+}
+
+priv fn column_head(mut v: ui.View<Msg>, key: str, label: str, w: f32) {
+    v.row(key, ui.Box { w: .Fixed { pt: w } }) { mut v => line(mut v, "t", label, 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+}
+
+priv fn add_form(s: App, mut v: ui.View<Msg>) {
+    v.col("form", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Webhooks { m: .Create })
+        v.row("field", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+            v.row("label", ui.Box { w: .Fixed { pt: 90.0 } }) { mut v => line(mut v, "t", "Name", 12.5, MEDIUM, FOREGROUND, 18.0) }
+            input(mut v, "name", "github-deploys", s.webhooks.name, .Fill, false, |move t| .Webhooks { m: .Name { text: t } })
+        }
+        if !s.webhooks.error.is_empty() { line_fill(mut v, "error", s.webhooks.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
+        v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            button(mut v, "cancel", "Cancel", 0, .Ghost, !s.webhooks.busy, .Webhooks { m: .CloseAdd })
+            button(mut v, "create", "Create", 0, .Primary, !s.webhooks.busy && !s.webhooks.name.trim().is_empty(), .Webhooks { m: .Create })
+        }
+    }
+}
+
+pub fn webhooks_draw(s: App, mut v: ui.View<Msg>) {
+    let width = content_width(s) - 48.0
+    let flexible = std.f32.max(width - 110.0 - 48.0 - 72.0 - 48.0, 160.0)
+    let name_w = flexible / 2.6
+    let url_w = flexible - name_w
+    v.stack("webhooks", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            settings_page(mut v, "Webhooks", 4000.0, { mut v => button(mut v, "add", "Add webhook", I_PLUS, .Primary, true, .Webhooks { m: .Add }) }) { mut v =>
+                if !s.webhooks.error.is_empty() && !s.webhooks.adding { line_fill(mut v, "error", s.webhooks.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
+                if !s.webhooks.loaded {
+                    empty(mut v, "loading", "Loading…")
+                } else if s.webhooks.items.is_empty() {
+                    empty(mut v, "none", "No webhooks yet.")
+                } else {
+                    v.col("table", ui.Box { w: .Fill }) { mut v =>
+                        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center }) { mut v =>
+                            column_head(mut v, "name", "Name", name_w)
+                            column_head(mut v, "url", "URL", url_w)
+                            column_head(mut v, "expires", "Expires", 110.0)
+                            column_head(mut v, "on", "On", 48.0)
+                        }
+                        divider(mut v, "head-line")
+                        for i in 0..s.webhooks.items.len() {
+                            v.col_ix(i, ui.Box { w: .Fill }) { mut v => hook_row(s, mut v, s.webhooks.items[i], name_w, url_w) }
+                        }
+                    }
+                }
+            }
+        }
+        if s.webhooks.adding {
+            v.key(.Escape, ui.Mods {}, .Webhooks { m: .CloseAdd })
+            modal(mut v, "Add webhook", 448.0, .Webhooks { m: .CloseAdd }) { mut v =>
+                add_form(s, mut v)
+            }
+        }
+        if !s.webhooks.removing.is_empty() {
+            let name = ""
+            for hook in s.webhooks.items { if hook.id == s.webhooks.removing { name = hook.name.clone() } }
+            v.key(.Escape, ui.Mods {}, .Webhooks { m: .CloseRemove })
+            modal(mut v, "Remove $name?", 420.0, .Webhooks { m: .CloseRemove }) { mut v =>
+                line_fill(mut v, "detail", "Its URL stops working.", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+                v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                    button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Webhooks { m: .CloseRemove })
+                    button(mut v, "confirm", "Remove", 0, .Danger, true, .Webhooks { m: .Remove })
+                }
+            }
+        }
+    }
+}
+
+pub fn webhooks_update(mut s: App, m: WebhooksMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
+    match m {
+        .Add => {
+            s.webhooks.adding = true
+            s.webhooks.name = ""
+            s.webhooks.error = ""
+        },
+        .CloseAdd => {
+            s.webhooks.adding = false
+            s.webhooks.error = ""
+        },
+        .Name { text } => {
+            // The web field takes 100 characters.
+            if text.len() <= 100 { s.webhooks.name = text.clone() }
+            s.webhooks.error = ""
+        },
+        .Create => {
+            if s.webhooks.busy || s.webhooks.name.trim().is_empty() { return }
+            s.webhooks.busy = true
+            s.webhooks.error = ""
+            net_call(mut s.net, "webhooks.create", "", "{\"name\":${std.json.encode(s.webhooks.name)}}")
+        },
+        .Toggle { id, enabled } => {
+            if s.webhooks.busy { return }
+            s.webhooks.busy = true
+            s.webhooks.error = ""
+            net_call(mut s.net, "webhooks.setEnabled", "", "{\"id\":${std.json.encode(id)},\"enabled\":$enabled}")
+        },
+        .AskRemove { id } => { if !s.webhooks.busy { s.webhooks.removing = id.clone() } },
+        .CloseRemove => s.webhooks.removing = "",
+        .Remove => {
+            s.webhooks.busy = true
+            s.webhooks.error = ""
+            net_call(mut s.net, "webhooks.remove", "", "{\"id\":${std.json.encode(s.webhooks.removing)}}")
+            s.webhooks.removing = ""
+        },
+    }
+}
+
+pub fn webhooks_reply(mut s: App, reply: Reply) needs { Rust } {
+    if reply.method != "webhooks.list" {
+        s.webhooks.busy = false
+        if !reply.ok {
+            s.webhooks.error = reply.body.clone()
+            return
+        }
+        s.webhooks.adding = false
+        return webhooks_open(mut s)
+    }
+    if !reply.ok {
+        s.webhooks.error = reply.body.clone()
+        return
+    }
+    let list = std.json.decode<WebhooksWireList>(reply.body) catch {
+        std.json.Bad { .. } => return notify(mut s, "Unexpected reply to webhooks.list"),
+    }
+    let items: Vec<Hook> = []
+    for w in list.webhooks { items.push(Hook { id: w.id.clone(), name: w.name.clone(), enabled: w.enabled, expires: w.expires ?? 0, url: w.url.clone() }) }
+    s.webhooks.items = items
+    s.webhooks.loaded = true
+}

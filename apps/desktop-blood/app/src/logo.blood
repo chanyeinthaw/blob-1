@@ -1,0 +1,65 @@
+/// The blob of the web app's `BlobMark`, drawn once into an image.
+namespace app
+
+/// Its outline in the web's `-80 80` box: a start point, then nine cubic curves of three points.
+priv const OUTLINE: [f32; 56] = [
+    43.6, -58.9,
+    55.7, -49.6, 64.0, -35.5, 68.6, -20.1,
+    73.3, -4.7, 74.2, 12.0, 67.9, 25.3,
+    61.6, 38.6, 48.0, 48.6, 33.2, 56.4,
+    18.4, 64.2, 2.3, 69.8, -14.4, 69.4,
+    -31.1, 68.9, -48.3, 62.3, -58.6, 49.8,
+    -68.9, 37.3, -72.2, 18.6, -70.8, 1.4,
+    -69.4, -15.8, -63.3, -31.6, -52.6, -41.4,
+    -41.9, -51.2, -26.6, -55.0, -11.9, -61.8,
+    2.8, -68.6, 31.5, -68.2, 43.6, -58.9,
+]
+
+priv const STEPS: u64 = 16
+/// Samples along each side of a pixel, for smooth edges.
+priv const SAMPLES: u64 = 8
+
+priv fn bezier(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    let u = 1.0 - t
+    u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+}
+
+/// White RGBA pixels, `side` by `side`, opaque inside the outline.
+pub fn blob_pixels(side: u64) -> Vec<u8> {
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    for curve in 0..9u64 {
+        let at = curve * 6
+        for step in 0..STEPS {
+            let t = step.to_f64().to_f32() / STEPS.to_f64().to_f32()
+            xs.push(bezier(OUTLINE[at], OUTLINE[at + 2], OUTLINE[at + 4], OUTLINE[at + 6], t))
+            ys.push(bezier(OUTLINE[at + 1], OUTLINE[at + 3], OUTLINE[at + 5], OUTLINE[at + 7], t))
+        }
+    }
+    let unit = 160.0 / (side * SAMPLES).to_f64().to_f32()
+    let out: Vec<u8> = []
+    for py in 0..side {
+        for px in 0..side {
+            let hits: u64 = 0
+            for sy in 0..SAMPLES {
+                let y = ((py * SAMPLES + sy).to_f64().to_f32() + 0.5) * unit - 80.0
+                for sx in 0..SAMPLES {
+                    let x = ((px * SAMPLES + sx).to_f64().to_f32() + 0.5) * unit - 80.0
+                    // Inside when a ray to the right crosses the outline an odd number of times.
+                    let inside = false
+                    let j = xs.len() - 1
+                    for i in 0..xs.len() {
+                        if (ys[i] > y) != (ys[j] > y) && x < (xs[j] - xs[i]) * (y - ys[i]) / (ys[j] - ys[i]) + xs[i] { inside = !inside }
+                        j = i
+                    }
+                    if inside { hits += 1 }
+                }
+            }
+            out.push(255)
+            out.push(255)
+            out.push(255)
+            out.push((hits * 255 / (SAMPLES * SAMPLES)).to_u8())
+        }
+    }
+    out
+}

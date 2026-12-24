@@ -1,0 +1,915 @@
+/// The app shell: sign-in, navigation, event routing and the window's loop. Each page lives in its
+/// own file and follows one shape, shown here for `x`:
+///
+///   pub struct X {}            its state, a field of `App`, all fields defaulted
+///   pub enum XMsg {}           its events, carried by `Msg.X`
+///   fn x_open(mut s)           the page was shown, or the server said something changed: ask again
+///   fn x_draw(s, mut v)        draws inside the content panel
+///   fn x_update(mut s, m)      handles its events
+///   fn x_reply(mut s, reply)   a call it made was answered
+///
+/// `x_open` runs again after changes, so it must keep what the user has typed.
+namespace app
+
+@derive(Eq, Copy)
+pub enum Page {
+    Chat,
+    Inbox,
+    Schedules,
+    General,
+    Models,
+    Skills,
+    Discord,
+    Webhooks,
+    Sharing,
+    Mcp,
+    Secrets,
+    Backups,
+}
+
+pub fn page_name(p: Page) -> str {
+    match p {
+        .Chat => "chat",
+        .Inbox => "inbox",
+        .Schedules => "schedules",
+        .General => "general",
+        .Models => "models",
+        .Skills => "skills",
+        .Discord => "discord",
+        .Webhooks => "webhooks",
+        .Sharing => "sharing",
+        .Mcp => "mcp",
+        .Secrets => "secrets",
+        .Backups => "backups",
+    }
+}
+
+fn page_named(name: str) -> Page {
+    match name {
+        "inbox" => .Inbox,
+        "schedules" => .Schedules,
+        "general" => .General,
+        "models" => .Models,
+        "skills" => .Skills,
+        "discord" => .Discord,
+        "webhooks" => .Webhooks,
+        "sharing" => .Sharing,
+        "mcp" => .Mcp,
+        "secrets" => .Secrets,
+        "backups" => .Backups,
+        _ => .Chat,
+    }
+}
+
+fn is_settings(p: Page) -> bool { !(p is .Chat | .Inbox | .Schedules) }
+
+pub enum Auth {
+    Checking,
+    Unreachable,
+    Setup,
+    Locked,
+    SignedOut,
+    SignedIn,
+}
+
+/// What a page needs done that only the window's loop can do.
+pub enum Ask {
+    /// Scroll the page's marked view to `offset` points from its top.
+    ScrollTo { offset: f32 },
+    /// Show the newest of what scrolls.
+    ScrollToEnd,
+    /// Remember where the conversations stand, then put one back after rows are added above.
+    HoldPlace,
+    RestorePlace { thread: bool },
+    Copy { text: str },
+    OpenUrl { url: str },
+    /// Type the clipboard into the focused box.
+    Paste,
+    /// Hand a decoded picture's pixels to the window.
+    Upload { path: str, rgba: Vec<u8>, w: u64, h: u64 },
+    /// Choose files; the answer goes to `picked` with `what`.
+    PickFiles { what: str },
+}
+
+pub struct App {
+    pub net: Net
+    pub auth: Auth = .Checking
+    pub page: Page = .Chat
+    pub password: str = ""
+    pub app_key: str = ""
+    pub server_draft: str = ""
+    pub auth_error: str = ""
+    pub busy: bool = false
+    pub connected: bool = false
+    /// A short message at the bottom of the window, usually an error.
+    pub notice: str = ""
+    pub notice_left: u64 = 0
+    /// Seconds since 1970, and the local zone's distance from UTC.
+    pub now: i64 = 0
+    pub zone: i64 = 0
+    pub width: f32 = 1280.0
+    pub height: f32 = 800.0
+    pub asks: Vec<Ask> = []
+    /// Where settings are kept between runs.
+    pub home: str = ""
+    pub caret: Caret = Caret {}
+    pub pictures: Vec<Picture> = []
+    /// The path of the picture shown enlarged, or "".
+    pub zoom: str = ""
+    pub picker: Picker = Picker {}
+    /// Starred models, as `provider/model`.
+    pub favorites: Vec<str> = []
+    /// The blob mark, once uploaded.
+    pub mark: ui.ImageId = ui.ImageId.none()
+    pub alerts: Alerts = Alerts {}
+    pub files: Files = Files {}
+    pub selection: Selection = Selection {}
+    /// Whether the chat, and the open thread, are scrolled away from their newest message.
+    pub away_main: bool = false
+    pub away_thread: bool = false
+    pub chat: Chat = Chat {}
+    pub inbox: Inbox = Inbox {}
+    pub schedules: Schedules = Schedules {}
+    pub general: General = General {}
+    pub models: Models = Models {}
+    pub skills: Skills = Skills {}
+    pub discord: Discord = Discord {}
+    pub webhooks: Webhooks = Webhooks {}
+    pub sharing: Sharing = Sharing {}
+    pub mcp: Mcp = Mcp {}
+    pub secrets: Secrets = Secrets {}
+    pub backups: Backups = Backups {}
+}
+
+pub enum Msg {
+    /// Jobs finished in Rust.
+    Bell,
+    Tick,
+    Go { page: Page },
+    Ignore,
+    OpenUrl { url: str },
+    Copy { text: str },
+    Resized { width: f32, height: f32 },
+    /// A text area moved its caret, and `then` holds what that changed.
+    Typed { caret: Caret, then: Vec<Msg> },
+    Paste,
+    Zoom { path: str },
+    CloseDialogs,
+    /// A press that no control took: whatever was being typed in loses the focus.
+    Blur,
+    Files { m: FilesMsg },
+    /// Copy without saying so.
+    Clip { text: str },
+    Select { m: SelectMsg },
+    Picker { m: PickerMsg },
+    Server { text: str },
+    Password { text: str },
+    AppKey { text: str },
+    Submit,
+    SignOut,
+    Retry,
+    Chat { m: ChatMsg },
+    Inbox { m: InboxMsg },
+    Schedules { m: SchedulesMsg },
+    General { m: GeneralMsg },
+    Models { m: ModelsMsg },
+    Skills { m: SkillsMsg },
+    Discord { m: DiscordMsg },
+    Webhooks { m: WebhooksMsg },
+    Sharing { m: SharingMsg },
+    Mcp { m: McpMsg },
+    Secrets { m: SecretsMsg },
+    Backups { m: BackupsMsg },
+}
+
+/// Shows `text` for a few seconds.
+pub fn notify(mut s: App, text: str) {
+    s.notice = text.clone()
+    s.notice_left = 5
+}
+
+pub fn open_page(mut s: App) needs { Rust } {
+    match s.page {
+        .Chat => chat_open(mut s),
+        .Inbox => inbox_open(mut s),
+        .Schedules => schedules_open(mut s),
+        .General => general_open(mut s),
+        .Models => models_open(mut s),
+        .Skills => skills_open(mut s),
+        .Discord => discord_open(mut s),
+        .Webhooks => webhooks_open(mut s),
+        .Sharing => sharing_open(mut s),
+        .Mcp => mcp_open(mut s),
+        .Secrets => secrets_open(mut s),
+        .Backups => backups_open(mut s),
+    }
+}
+
+/// Sends a reply to the feature whose method it answers.
+fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
+    let area = reply.method.split(".")[0].clone()
+    if !reply.ok { notify(mut s, reply.body) }
+    match area {
+        "chat" => {
+            if reply.method == "chat.send" && reply.ctx == "inbox" { inbox_reply(mut s, reply) } else { chat_reply(mut s, reply) }
+        },
+        "inbox" => {
+            inbox_reply(mut s, reply)
+            inbox_pictures(mut s)
+        },
+        "schedules" | "watches" | "checkin" => schedules_reply(mut s, reply),
+        "general" | "usage" | "push" => general_reply(mut s, reply),
+        "models" | "providers" => models_reply(mut s, reply),
+        "skills" => skills_reply(mut s, reply),
+        "discord" => discord_reply(mut s, reply),
+        "webhooks" => webhooks_reply(mut s, reply),
+        "share" => sharing_reply(mut s, reply),
+        "mcp" => mcp_reply(mut s, reply),
+        "secrets" => secrets_reply(mut s, reply),
+        "backups" | "security" => backups_reply(mut s, reply),
+        _ => (),
+    }
+}
+
+/// Files the user chose for `what`.
+pub fn picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys.Fs } {
+    if what.starts_with("chat") { chat_picked(mut s, what, paths) } else if what.starts_with("inbox") { inbox_picked(mut s, what, paths) }
+}
+
+/// The answer to an HTTP request a page made, routed by the start of `what`.
+fn route_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
+    if what == "picture" { return picture_http(mut s, ctx, result) }
+    if what.starts_with("chat") { chat_http(mut s, what, ctx, result) } else if what.starts_with("inbox") { inbox_http(mut s, what, ctx, result) } else if what.starts_with("backup") { backups_http(mut s, what, ctx, result) }
+}
+
+fn session_path(s: App) -> str { "${s.home}/session.json" }
+
+@derive(std.Json)
+priv struct Saved { priv server: str = "", priv token: str = "" }
+
+fn remember(s: App) needs { std.sys.Fs, std.sys.Stdio } {
+    let saved = std.json.encode(Saved { server: s.net.server.clone(), token: s.net.token.clone() })
+    try {
+        std.sys.Fs.make_dir_all(s.home)?
+        std.sys.write_text(session_path(s), saved)?
+    } catch { e => std.sys.Stdio.eprintln("Cannot save the session: $e") }
+}
+
+fn check_session(mut s: App) needs { Rust } {
+    s.auth = .Checking
+    if net_http(mut s.net, "GET", "/api/session", "", std.bytes.of_str(""), .Session { step: "state" }) is .Some(why) {
+        s.auth = .Unreachable
+        s.auth_error = why
+    }
+}
+
+@derive(std.Json)
+priv struct SessionReply { priv state: str = "", priv token: str = "", priv error: str = "" }
+
+fn signed_in(mut s: App) needs { Rust } {
+    s.auth = .SignedIn
+    s.password = ""
+    s.app_key = ""
+    s.auth_error = ""
+    net_connect(mut s.net)
+    check_unread(mut s)
+    open_page(mut s)
+}
+
+fn session_answer(mut s: App, step: str, result: HttpResult) needs { Rust, std.sys.Fs, std.sys.Stdio } {
+    s.busy = false
+    let body = std.json.decode<SessionReply>(std.text.from_utf8_lossy(result.body.view_of())) catch { std.json.Bad { .. } => SessionReply { state: "", token: "", error: "" } }
+    if result.status < 200 || result.status >= 300 {
+        s.auth_error = if body.error.is_empty() { "The server answered ${result.status}." } else { body.error.clone() }
+        if step == "state" { s.auth = .Unreachable }
+        return
+    }
+    if !body.token.is_empty() {
+        s.net.token = body.token.clone()
+        remember(s)
+        return signed_in(mut s)
+    }
+    if step == "logout" {
+        s.net.token = ""
+        net_disconnect(mut s.net)
+        remember(s)
+        s.auth = .SignedOut
+        forget_pages(mut s)
+        return
+    }
+    match body.state {
+        "authenticated" => signed_in(mut s),
+        "setup" => s.auth = .Setup,
+        "locked" => s.auth = .Locked,
+        _ => s.auth = .SignedOut,
+    }
+}
+
+/// Drops what was read from the server, so the next person to sign in sees none of it.
+fn forget_pages(mut s: App) {
+    s.page = .Chat
+    s.chat = Chat {}
+    s.inbox = Inbox {}
+    s.schedules = Schedules {}
+    s.general = General {}
+    s.models = Models {}
+    s.skills = Skills {}
+    s.discord = Discord {}
+    s.webhooks = Webhooks {}
+    s.sharing = Sharing {}
+    s.mcp = Mcp {}
+    s.secrets = Secrets {}
+    s.backups = Backups {}
+    s.pictures.clear()
+    s.zoom = ""
+    s.caret = Caret {}
+    s.selection = Selection {}
+    s.files = Files {}
+    s.alerts = Alerts { focused: s.alerts.focused }
+    s.picker = Picker {}
+}
+
+fn submit(mut s: App) needs { Rust } {
+    if s.busy { return }
+    if s.auth is .Unreachable {
+        let server = s.server_draft.trim()
+        if !server.is_empty() { s.net.server = if server.contains("://") { server } else { "https://$server" } }
+        s.auth_error = ""
+        return check_session(mut s)
+    }
+    let (path, step, body) = match s.auth {
+        .Setup => ("/api/setup", "setup", "{\"password\":${std.json.encode(s.password)},\"appKey\":${std.json.encode(s.app_key)}}"),
+        .Locked => ("/api/unlock", "unlock", "{\"appKey\":${std.json.encode(s.app_key)}}"),
+        .SignedOut => ("/api/login", "login", "{\"password\":${std.json.encode(s.password)}}"),
+        _ => return,
+    }
+    s.busy = true
+    s.auth_error = ""
+    let _ = net_http(mut s.net, "POST", path, "application/json", std.bytes.of_str(body), .Session { step })
+}
+
+fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.Stdio } {
+    for event in net_arrived(mut s.net) {
+        match event {
+            .Connected => {
+                s.connected = true
+                open_page(mut s)
+            },
+            .Disconnected { why } => {
+                s.connected = false
+                // A refused socket usually means the session ended.
+                if s.auth is .SignedIn { let _ = net_http(mut s.net, "GET", "/api/session", "", std.bytes.of_str(""), .Session { step: "state-quiet" }) }
+            },
+            .Replied { reply } => {
+                if reply.ctx == "badge" { unread_arrived(mut s, reply) } else { route_reply(mut s, reply) }
+            },
+            .Changed { topic } => {
+                open_page(mut s)
+                check_unread(mut s)
+            },
+            .Session { step, result } => {
+                if step != "state-quiet" {
+                    session_answer(mut s, step, result)
+                } else if result.status == 200 && !std.text.from_utf8_lossy(result.body.view_of()).contains("\"authenticated\":true") {
+                    s.auth = .SignedOut
+                    net_disconnect(mut s.net)
+                }
+            },
+            .Http { what, ctx, result } => route_http(mut s, what, ctx, result),
+            .Failed { job, why } => {
+                if job is .Session { .. } {
+                    s.busy = false
+                    s.auth_error = why.clone()
+                    s.auth = .Unreachable
+                } else {
+                    notify(mut s, why)
+                }
+            },
+        }
+    }
+}
+
+fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.DesktopSys, Rust, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    s.now = std.sys.Clock.wall().ns / 1_000_000_000
+    if !(msg is .Tick | .Bell | .Ignore | .Resized) { still_here(mut s) }
+    match move msg {
+        .Bell => events(mut s),
+        .Tick => {
+            if s.notice_left > 0 { s.notice_left -= 1 }
+            if s.notice_left == 0 { s.notice = "" }
+            if s.auth is .SignedIn && !s.connected { net_connect(mut s.net) }
+            chat_tick(mut s)
+        },
+        .Go { page } => {
+            if s.page != page {
+                close_menus(mut s)
+                s.schedules.placed = false
+                s.page = page
+                if s.auth is .SignedIn { open_page(mut s) }
+            }
+        },
+        .Ignore => (),
+        .OpenUrl { url } => s.asks.push(.OpenUrl { url: url.clone() }),
+        .Copy { text } => {
+            s.asks.push(.Copy { text: text.clone() })
+            notify(mut s, "Copied")
+        },
+        .Resized { width, height } => {
+            s.width = width
+            s.height = height
+        },
+        .Typed { caret, then } => {
+            if caret.field != s.caret.field { close_menus(mut s) }
+            s.caret = caret.clone()
+            for m in then { update(mut s, m.clone(), mut cmds) }
+        },
+        .Paste => s.asks.push(.Paste),
+        .Zoom { path } => s.zoom = path.clone(),
+        .CloseDialogs => close_dialogs(mut s),
+        .Blur => {
+            focus_moved(mut s, false)
+            s.caret = Caret {}
+            s.selection = Selection {}
+        },
+        .Files { m } => files_update(mut s, m),
+        .Clip { text } => s.asks.push(.Copy { text: text.clone() }),
+        .Select { m } => selection_update(mut s, m),
+        .Picker { m } => picker_update(mut s, m),
+        .Server { text } => s.server_draft = text.clone(),
+        .Password { text } => s.password = text.clone(),
+        .AppKey { text } => s.app_key = text.clone(),
+        .Submit => submit(mut s),
+        .SignOut => {
+            let _ = net_http(mut s.net, "POST", "/api/logout", "application/json", std.bytes.of_str("{}"), .Session { step: "logout" })
+        },
+        .Retry => check_session(mut s),
+        .Chat { m } => chat_update(mut s, m, mut cmds),
+        .Inbox { m } => inbox_update(mut s, m, mut cmds),
+        .Schedules { m } => schedules_update(mut s, m, mut cmds),
+        .General { m } => general_update(mut s, m, mut cmds),
+        .Models { m } => models_update(mut s, m, mut cmds),
+        .Skills { m } => skills_update(mut s, m, mut cmds),
+        .Discord { m } => discord_update(mut s, m, mut cmds),
+        .Webhooks { m } => webhooks_update(mut s, m, mut cmds),
+        .Sharing { m } => sharing_update(mut s, m, mut cmds),
+        .Mcp { m } => mcp_update(mut s, m, mut cmds),
+        .Secrets { m } => secrets_update(mut s, m, mut cmds),
+        .Backups { m } => backups_update(mut s, m, mut cmds),
+    }
+}
+
+/// Focus moved to another control. A text box outside a menu closes the open menus, and leaving
+/// the instructions saves them, as on the web.
+fn focus_moved(mut s: App, text_box: bool) needs { Rust } {
+    if text_box { close_menus(mut s) }
+    models_blur(mut s)
+    if s.page is .General && s.general.changed && !s.general.saving && s.caret.field == "instructions" {
+        net_call(mut s.net, "general.setInstructions", "", "{\"text\":${std.json.encode(s.general.draft)}}")
+        s.general.saving = true
+    }
+}
+
+/// The blob mark on its rounded accent square.
+fn logo(s: App, mut v: ui.View<Msg>, side: f32) {
+    let square = v.style(ui.Style { radius: side * 0.25, bg: .Some(rgb(PRIMARY)) })
+    v.row("logo", ui.Box { style: square, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v =>
+        v.image("blob", ui.Size { w: side * 0.5, h: side * 0.5 }, s.mark)
+    }
+}
+
+priv fn rail_label(page: Page) -> str {
+    match page { .Chat => "Chat", .Inbox => "Inbox", .Schedules => "Schedules", _ => "Settings" }
+}
+
+fn rail_item(mut v: ui.View<Msg>, key: str, code: u32, active: bool, badge: u64, page: Page) {
+    let st = v.style(ui.Style { radius: 8.0, bg: if active { .Some(rgb(NAV_ACTIVE)) } else { .None }, hover_bg: .Some(rgb(NAV_ACTIVE)) })
+    let id = v.scope_id().child(key)
+    v.stack(key, ui.Box { style: st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.Go { page })
+        v.row("tip-side", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v =>
+            space(mut v, "past", 1.0, 1.0)
+            tip(mut v, id, rail_label(page), 0.0, 40.0, 4.0)
+        }
+        v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", code, 14.0, if active { FOREGROUND } else { MUTED_FOREGROUND }) }
+        if badge > 0 {
+            v.row("corner", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                let dot = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(PRIMARY)) })
+                v.row("badge", ui.Box { style: dot, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v => line(mut v, "n", if badge > 9 { "9+" } else { "$badge" }, 9.0, SEMIBOLD, WHITE, 12.0) }
+            }
+        }
+    }
+}
+
+fn rail(s: App, mut v: ui.View<Msg>) {
+    v.col("rail", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fill, align: .Center, gap: 6.0, pad: pad(0.0, if title_bar() > 0.0 { title_bar() + 4.0 } else { 18.0 }, 0.0, 10.0) }) { mut v =>
+        // On macOS the mark sits in the title strip instead.
+        if !(title_bar() > 0.0) {
+            logo(s, mut v, 24.0)
+            space(mut v, "s", 1.0, 10.0)
+        }
+        rail_item(mut v, "chat", I_CHAT, s.page is .Chat, s.alerts.chat_unread, .Chat)
+        rail_item(mut v, "inbox", I_INBOX, s.page is .Inbox, s.inbox.unread, .Inbox)
+        rail_item(mut v, "schedules", I_SCHEDULES, s.page is .Schedules, 0, .Schedules)
+        v.rect("grow", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill })
+        rail_item(mut v, "settings", I_SETTINGS, is_settings(s.page), 0, .General)
+        icon_button(mut v, "out", I_LOGOUT, 32.0, MUTED_FOREGROUND, .SignOut)
+    }
+}
+
+fn settings_item(mut v: ui.View<Msg>, current: Page, page: Page, code: u32, label: str) {
+    let active = current == page || (page == .Models && current is .Models)
+    let st = v.style(ui.Style { radius: 6.0, bg: if active { .Some(rgb(NAV_ACTIVE)) } else { .None }, hover_bg: .Some(rgb(NAV_ACTIVE)) })
+    v.row(label, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 10.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        v.on_click(.Go { page })
+        icon(mut v, "i", code, 13.0, if active { FOREGROUND } else { MUTED_FOREGROUND })
+        line(mut v, "l", label, 12.5, MEDIUM, if active { FOREGROUND } else { MUTED_FOREGROUND }, 20.0)
+    }
+}
+
+fn settings_nav(s: App, mut v: ui.View<Msg>) {
+    // The line between the rail and this sidebar, inside its 236 pt as on the web.
+    let border = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+    // It stops below the title strip, so it doesn't run under the traffic lights.
+    v.col("edge-pad", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, pad: pad(0.0, title_bar(), 0.0, 0.0) }) { mut v => v.rect("settings-edge", ui.Box { style: border, w: .Fixed { pt: 1.0 }, h: .Fill }) }
+    v.col("settings-nav", ui.Box { w: .Fixed { pt: 235.0 }, h: .Fill, gap: 2.0, pad: pad(6.0, if title_bar() > 0.0 { 0.0 } else { 8.0 }, 8.0, 8.0) }) { mut v =>
+        // The macOS strip is left to the traffic lights: the page's own title says where you are.
+        if title_bar() > 0.0 {
+            space(mut v, "title-bar", 1.0, title_bar())
+        } else {
+            v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", "Settings", 13.0, SEMIBOLD, FOREGROUND, 20.0) }
+        }
+        space(mut v, "s", 1.0, 4.0)
+        settings_item(mut v, s.page, .General, I_SLIDERS, "General")
+        settings_item(mut v, s.page, .Models, I_CPU, "Models")
+        settings_item(mut v, s.page, .Skills, I_SPARKLES, "Skills")
+        v.row("group", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .End, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", "Integrations", 12.0, MEDIUM, MUTED_FOREGROUND, 24.0) }
+        settings_item(mut v, s.page, .Discord, I_CHAT, "Discord")
+        settings_item(mut v, s.page, .Webhooks, I_SEND, "Webhooks")
+        settings_item(mut v, s.page, .Sharing, I_LINK, "Sharing")
+        settings_item(mut v, s.page, .Mcp, I_PLUG, "MCP")
+        settings_item(mut v, s.page, .Secrets, I_KEY_ROUND, "Secrets")
+        settings_item(mut v, s.page, .Backups, I_DRIVE, "Backups & Security")
+    }
+}
+
+/// The width of the content panel's inside, for pages that lay text out themselves.
+pub fn content_width(s: App) -> f32 {
+    s.width - 48.0 - (if is_settings(s.page) { 236.0 } else { 0.0 }) - 10.0
+}
+
+fn auth_screen(s: App, mut v: ui.View<Msg>) {
+    let title = match s.auth {
+        .Setup => "Set up Blob-1",
+        .Locked => "Unlock Blob-1",
+        .Unreachable => "Connect to Blob-1",
+        .Checking => "Connecting…",
+        _ => "Sign in to Blob-1",
+    }
+    v.col("auth", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), shadow_blur: 36.0, shadow_dy: 8.0, shadow_alpha: 0.12 })
+        v.col("card", ui.Box { style: st, w: .Fixed { pt: 269.0 }, align: .Center, gap: 12.0, pad: pad_xy(18.0, 18.0) }) { mut v =>
+            logo(s, mut v, 24.0)
+            line(mut v, "title", title, 13.5, SEMIBOLD, FOREGROUND, 22.0)
+            v.col("fields", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.key(.Enter, ui.Mods {}, .Submit)
+                match s.auth {
+                    .Unreachable => input(mut v, "server", s.net.server, s.server_draft, .Fill, false, |move t| .Server { text: t.clone() }),
+                    .Setup => {
+                        secret_input(mut v, "password", "New password", s.password, |move t| .Password { text: t.clone() })
+                        secret_input(mut v, "key", "Encryption key", s.app_key, |move t| .AppKey { text: t.clone() })
+                    },
+                    .Locked => secret_input(mut v, "key", "Encryption key", s.app_key, |move t| .AppKey { text: t.clone() }),
+                    .SignedOut => secret_input(mut v, "password", "Password", s.password, |move t| .Password { text: t.clone() }),
+                    _ => (),
+                }
+            }
+            if !s.auth_error.is_empty() { line_fill(mut v, "error", s.auth_error, 12.0, SANS, DESTRUCTIVE, 18.0) }
+            if !(s.auth is .Checking) {
+                let label = match s.auth { .Setup => "Create", .Locked => "Unlock", .Unreachable => "Connect", _ => "Sign in" }
+                let filled = match s.auth {
+                    .Unreachable => true,
+                    .Locked => !s.app_key.is_empty(),
+                    .Setup => !s.password.is_empty() && !s.app_key.is_empty(),
+                    _ => !s.password.is_empty(),
+                }
+                let ready = !s.busy && filled
+                let ink = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(if ready { PRIMARY } else { PRIMARY_FAINT })) })
+                v.row("submit", ui.Box { style: ink, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                    if ready { v.on_click(.Submit) }
+                    line(mut v, "l", label, 12.0, MEDIUM, WHITE, 18.0)
+                }
+            }
+        }
+    }
+}
+
+fn draw(s: App, mut v: ui.View<Msg>) {
+    let window = v.style(ui.Style { bg: .Some(rgb(SHELF)) })
+    v.stack("window", ui.Box { style: window, w: .Fill, h: .Fill }) { mut v =>
+        if !(s.auth is .SignedIn) {
+            auth_screen(s, mut v)
+        } else {
+            v.col("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    rail(s, mut v)
+                    if is_settings(s.page) { settings_nav(s, mut v) }
+                    v.col("outer", ui.Box { w: .Fill, h: .Fill, pad: pad(0.0, if title_bar() > 0.0 { 0.0 } else { 8.0 }, 8.0, 8.0) }) { mut v =>
+                        // A chat with a thread open draws two cards of its own.
+                        let split = s.page is .Chat && s.chat.open.thread != 0
+                        // On macOS each page draws its own card, under its header in the title strip.
+                        let bare = split || title_bar() > 0.0
+                        let panel = v.style(if bare { ui.Style {} } else { ui.Style { radius: 10.0, bg: .Some(rgb(BACKGROUND)), border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true } })
+                        let inset: f32 = if bare { 0.0 } else { 1.0 }
+                        v.col(page_name(s.page), ui.Box { style: panel, w: .Fill, h: .Fill, pad: pad_xy(inset, inset) }) { mut v =>
+                            match s.page {
+                                .Chat => chat_draw(s, mut v),
+                                .Inbox => inbox_draw(s, mut v),
+                                .Schedules => schedules_draw(s, mut v),
+                                .General => general_draw(s, mut v),
+                                .Models => models_draw(s, mut v),
+                                .Skills => skills_draw(s, mut v),
+                                .Discord => discord_draw(s, mut v),
+                                .Webhooks => webhooks_draw(s, mut v),
+                                .Sharing => sharing_draw(s, mut v),
+                                .Mcp => mcp_draw(s, mut v),
+                                .Secrets => secrets_draw(s, mut v),
+                                .Backups => backups_draw(s, mut v),
+                            }
+                        }
+                        // Always attached: adding it only while a box has focus unsettles that focus.
+                        close_on_outside(mut v, true, .Blur)
+                    }
+                }
+            }
+        }
+        if s.auth is .SignedIn && title_bar() > 0.0 {
+            v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: pad(82.0, 8.0, 0.0, 0.0) }) { mut v => logo(s, mut v, 22.0) }
+        }
+        if s.auth is .SignedIn && dialog_open(s) {
+            // A page's own shade covers its panel; this covers what is left of the window.
+            let beside = 48.0 + (if is_settings(s.page) { 236.0 } else { 0.0 })
+            let st = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.25)), overlay: true })
+            v.col("beside", ui.Box { style: st, w: .Fixed { pt: beside }, h: .Fill }) { mut v => v.on_click(.CloseDialogs) }
+            v.col("below", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: pad(beside, 0.0, 0.0, 0.0) }) { mut v => v.rect("strip", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 8.0 } }) }
+            v.row("right", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 0.0, 0.0, 8.0) }) { mut v => v.rect("strip", ui.Box { style: st, w: .Fixed { pt: 8.0 }, h: .Fill }) }
+        }
+        if !s.files.what.is_empty() { files_draw(s, mut v) }
+        if !s.zoom.is_empty() { zoomed(s, mut v) }
+        if !s.notice.is_empty() {
+            v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: pad(0.0, 0.0, 0.0, 24.0) }) { mut v =>
+                let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(FOREGROUND)), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2 })
+                v.row("n", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, pad: pad_xy(14.0, 0.0) }) { mut v => line(mut v, "t", s.notice, 12.5, SANS, WHITE, 20.0) }
+            }
+        }
+    }
+}
+
+fn register_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>, assets: str) needs { ui.WindowHost } {
+    r.font(SANS, "$assets/Inter-Regular.ttf")
+    r.font(MEDIUM, "$assets/Inter-Medium.ttf")
+    r.font(SEMIBOLD, "$assets/Inter-SemiBold.ttf")
+    r.font(BOLD, "$assets/Inter-Bold.ttf")
+    r.font(MONO, "$assets/JetBrainsMono-Regular.ttf")
+    r.font(MONO_BOLD, "$assets/JetBrainsMono-Bold.ttf")
+    r.font(ICONS, "$assets/lucide.ttf")
+}
+
+fn env_var(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+/// The typefaces: in the app bundle's resources, else where the build script leaves them.
+fn bundled_assets() -> str needs { std.sys.Process } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "" }
+    let inside = "/Contents/MacOS/blob-1-app"
+    if exe.ends_with(inside) { "${exe[0..exe.len() - inside.len()]}/Contents/Resources/assets" } else { "apps/desktop-blood/bin/assets" }
+}
+
+/// A toast or a copied mark running out, a connection being retried, or the bot typing.
+fn counting(s: App) -> bool {
+    s.notice_left > 0 || s.chat.copied_left > 0 || (s.auth is .SignedIn && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
+}
+
+/// Runs the window until it closes.
+///
+/// For screenshots and checks: `BLOB_1_SERVER` and `BLOB_1_PASSWORD` sign in without typing,
+/// `BLOB_1_PAGE` opens a page, and `BLOB_1_SHOT=file.png` saves the window once the network has
+/// been quiet, then quits. `BLOB_1_SCRIPT` clicks and types first; see drive.blood.
+pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.DesktopSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let home = env_var("BLOB_1_APP_DIR")
+    if home.is_empty() {
+        let user = env_var("HOME")
+        home = if std.os.target() is .MacOs { "$user/Library/Application Support/Blob-1 Blood" } else { "$user/.config/blob-1-app" }
+    }
+    let assets = env_var("BLOB_1_ASSETS")
+    if assets.is_empty() { assets = bundled_assets() }
+    let shot = env_var("BLOB_1_SHOT")
+    let script = env_var("BLOB_1_SCRIPT")
+    let steps = if script.is_empty() { [] } else { script.split(";") }
+    if !shot.is_empty() { steps.push("shot $shot") }
+    let driven = !steps.is_empty()
+    let next_step: u64 = 0
+
+    let s = App { net: Net {}, home }
+    let saved = try {
+        std.json.decode<Saved>(std.sys.Fs.read_text(session_path(s))?)?
+    } catch { _ => Saved { server: "", token: "" } }
+    s.net.server = saved.server.clone()
+    s.net.token = saved.token.clone()
+    load_favorites(mut s)
+    let server = env_var("BLOB_1_SERVER")
+    if !server.is_empty() { s.net.server = server }
+    if s.net.server.is_empty() { s.net.server = "http://127.0.0.1:4321" }
+    s.password = env_var("BLOB_1_PASSWORD")
+    s.page = page_named(env_var("BLOB_1_PAGE"))
+    s.now = std.sys.Clock.wall().ns / 1_000_000_000
+    s.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => 0 }
+
+    net_start(mut s.net)
+    check_session(mut s)
+
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let registered = false
+    let quiet: u64 = 0
+    let to_end: u64 = 0
+    // Files the next panel returns, set by a script.
+    let picks: Vec<str> = []
+    // Where each conversation stood when earlier messages were asked for.
+    let places: Vec<f32> = []
+    let restore: u64 = 0
+    let restore_at: u64 = 0
+    let jump: f32 = 0.0
+    let jumping: u64 = 0
+    let focus: u64 = 0
+    // What is left of a paste, as key events.
+    let pasting: Vec<Posted> = []
+    let pasted: u64 = 0
+    let auto = !s.password.is_empty()
+    let resize_cursor = false
+    loop {
+        let open = r.next(
+            mut s,
+            |s, mut sh| {
+                // Light, not the shorthand's dark: the system draws the window's controls to match.
+                let spec = ui.app.WindowSpec.standard(1280.0, 800.0)
+                spec.theme = ui.tokens.Theme.Light
+                sh.window_with(ui.app.MAIN, "Blob-1 Blood", spec)
+                sh.fd(s.net.bell, .Bell)
+                // Each tick redraws the window, so it runs every second only while something on
+                // screen counts in seconds.
+                if counting(s) { sh.every("tick", std.time.seconds(1), .Tick) } else { sh.every("slow-tick", std.time.seconds(30), .Tick) }
+                if driven { sh.every("drive", std.time.millis(100), .Ignore) }
+            },
+            |_id, s, mut v| { draw(s, mut v) },
+            |mut s, move msg, mut cmds| { update(mut s, msg, mut cmds) },
+        )
+        if !open { break }
+        if !registered && r.is_open(ui.app.MAIN) {
+            register_fonts(mut r, assets)
+            // Twice the 12 pt it is drawn at, for Retina screens.
+            let mark = blob_pixels(24)
+            let _ = r.with_window(ui.app.MAIN) { mut sh => s.mark = sh.upload_image(mark.view_of(), 24, 24) }
+            r.invalidate_all()
+            registered = true
+        }
+        if r.window(ui.app.MAIN) is .Some(info) && (info.w != s.width || info.h != s.height) && info.w > 0.0 {
+            s.width = info.w
+            s.height = info.h
+            r.invalidate_all()
+        }
+        if auto && s.auth is .SignedOut {
+            auto = false
+            submit(mut s)
+        }
+        let uploads: Vec<(str, ui.ImageId, u64, u64)> = []
+        for ask in s.asks {
+            match ask {
+                .Upload { path, rgba, w, h } => {
+                    let id = ui.ImageId.none()
+                    let _ = r.with_window(ui.app.MAIN) { mut sh => id = sh.upload_image(rgba.view_of(), w, h) }
+                    uploads.push((path.clone(), id, w, h))
+                },
+                .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.clipboard_write(text) } },
+                .OpenUrl { url } => open_url(url),
+                .PickFiles { what } => {
+                    if !picks.is_empty() {
+                        let chosen = picks.clone()
+                        picks.clear()
+                        picked(mut s, what.clone(), chosen)
+                    } else if std.os.target() is .MacOs {
+                        picked(mut s, what.clone(), pick_files())
+                    } else {
+                        files_open(mut s, what.clone())
+                        r.invalidate_all()
+                    }
+                },
+                .HoldPlace => places = r.tail_gaps(),
+                .RestorePlace { thread } => {
+                    restore = 3
+                    restore_at = if thread { 1 } else { 0 }
+                },
+                .ScrollTo { offset } => {
+                    jump = offset
+                    jumping = 2
+                },
+                .ScrollToEnd => to_end = 3,
+                .Paste => {
+                    let text = ""
+                    let _ = r.with_window(ui.app.MAIN) { mut sh => text = sh.clipboard_read() ?? "" }
+                    for c in text.chars() {
+                        // A newline goes in as Shift+Enter, so it never sends.
+                        let newline = c == '\n'
+                        pasting.push(Posted { kind: 7, mods: if newline { 2 } else { 0 }, a: if newline { 13 } else { c.to_i32() } })
+                    }
+                },
+            }
+        }
+        s.asks.clear()
+        if pasted < pasting.len() {
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                let end = if pasting.len() - pasted > 64 { pasted + 64 } else { pasting.len() }
+                for i in pasted..end { let _ = sh.post_event(pasting[i].kind, pasting[i].mods, pasting[i].a, 0) }
+                pasted = end
+            }
+            r.wake_now()
+        } else if pasted > 0 {
+            pasting.clear()
+            pasted = 0
+        }
+        for u in uploads {
+            let (path, id, w, h) = u
+            picture_uploaded(mut s, path, id, w, h)
+        }
+        if !uploads.is_empty() { r.invalidate_all() }
+        // Rows must be laid out before there is an end to go to.
+        if to_end > 0 {
+            to_end -= 1
+            r.scroll_to_end()
+        }
+        if restore > 0 {
+            restore -= 1
+            if restore_at < places.len() { r.scroll_to_gap(restore_at, places[restore_at]) }
+        }
+        // Tried until the page it is for has been laid out, then once more as its data arrives.
+        if jumping > 0 && r.scroll_tail_to(0, jump) { jumping -= 1 }
+        if r.window(ui.app.MAIN) is .Some(info) && info.focused != s.alerts.focused { focus_changed(mut s, info.focused) }
+        if s.alerts.raised && clicked_alert() is .Some(identifier) {
+            alert_clicked(mut s, identifier)
+            r.invalidate_all()
+        }
+        // Set only as the pointer arrives or leaves, so other cursors are left alone.
+        let resizing = s.page is .Chat && s.chat.open.thread != 0 && (s.chat.over_split || s.chat.dragging)
+        if resizing != resize_cursor {
+            resize_cursor = resizing
+            let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.set_cursor(if resizing { .ResizeEW } else { .Default }) }
+        }
+        let (focused, text_box) = r.focused_control()
+        if focused != focus {
+            focus = focused
+            if focused != 0 {
+                focus_moved(mut s, text_box)
+                r.invalidate_all()
+            }
+        }
+        // Conversations show a way back to the newest message once scrolled well away from it.
+        let gaps = r.tail_gaps()
+        let inbox = s.page is .Inbox
+        let away_main = !inbox && !gaps.is_empty() && gaps[0] > 240.0
+        let at: u64 = if inbox { 0 } else { 1 }
+        let away_thread = gaps.len() > at && gaps[at] > 240.0
+        if (s.page is .Chat || inbox) && (away_main != s.away_main || away_thread != s.away_thread) && to_end == 0 {
+            s.away_main = away_main
+            s.away_thread = away_thread
+            r.invalidate_all()
+        }
+        if driven {
+            // With no screen there is no frame clock, so send the ticks a display would.
+            let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.post_event(1, 0, 0, 0) }
+            quiet = if s.net.calls.is_empty() && s.net.jobs.len() <= 1 && !(s.auth is .Checking) && !s.busy { quiet + 1 } else { 0 }
+            if quiet > 12 {
+                quiet = 0
+                if next_step == steps.len() { break }
+                let step = steps[next_step].trim()
+                next_step += 1
+                if step.starts_with("shot ") {
+                    let file = step[5..step.len()].clone()
+                    let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.screenshot(file) }
+                } else {
+                    if step.starts_with("pick ") { picks = [step[5..step.len()].clone()] }
+                    let events = step_events(step)
+                    let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                        for e in events { let _ = sh.post_event(e.kind, e.mods, e.a, e.b) }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { ui.WindowHost } {
+            provide { ui.desktop.DesktopSys } { provide { Rust } { run() } }
+        }
+    }
+}

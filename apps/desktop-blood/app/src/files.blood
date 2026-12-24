@@ -1,0 +1,95 @@
+/// Choosing files on Linux, which has no panel Blood can open. macOS uses its own.
+namespace app
+
+pub struct Entry {
+    pub name: str
+    pub folder: bool
+}
+
+pub struct Files {
+    /// What the chosen file is for, as `picked` takes it; "" while closed.
+    pub what: str = ""
+    pub folder: str = ""
+    pub entries: Vec<Entry> = []
+}
+
+pub enum FilesMsg {
+    Enter { name: str },
+    Up,
+    Choose { name: str },
+    Close,
+}
+
+priv fn list(mut s: App, folder: str) needs { std.sys.Fs } {
+    let found = try { std.sys.Fs.list(folder)? } catch {
+        std.sys.IoError { .. } => return notify(mut s, "Cannot open $folder"),
+    }
+    let folders: Vec<str> = []
+    let files: Vec<str> = []
+    for e in found {
+        if e.name.starts_with(".") { continue }
+        if e.kind is .Dir { folders.push(e.name.clone()) } else { files.push(e.name.clone()) }
+    }
+    folders.sort()
+    files.sort()
+    s.files.folder = folder.clone()
+    s.files.entries.clear()
+    for name in folders { s.files.entries.push(Entry { name: name.clone(), folder: true }) }
+    for name in files { s.files.entries.push(Entry { name: name.clone(), folder: false }) }
+}
+
+pub fn files_open(mut s: App, what: str) needs { std.sys.Env, std.sys.Fs } {
+    s.files.what = what.clone()
+    let start = if s.files.folder.is_empty() { std.sys.Env.var("HOME") ?? "/" } else { s.files.folder.clone() }
+    list(mut s, start)
+}
+
+priv fn inside(folder: str, name: str) -> str {
+    let out = folder.clone()
+    if !out.ends_with("/") { out.push("/") }
+    out.push(name)
+    out
+}
+
+pub fn files_update(mut s: App, m: FilesMsg) needs { Rust, std.sys.Fs } {
+    match m {
+        .Enter { name } => list(mut s, inside(s.files.folder, name)),
+        .Up => {
+            let parts = s.files.folder.split("/")
+            let up = ""
+            for i in 0..parts.len() {
+                if i + 1 == parts.len() || parts[i].is_empty() { continue }
+                up.push("/")
+                up.push(parts[i])
+            }
+            list(mut s, if up.is_empty() { "/" } else { up })
+        },
+        .Choose { name } => {
+            let what = s.files.what.clone()
+            s.files.what = ""
+            picked(mut s, what, [inside(s.files.folder, name)])
+        },
+        .Close => s.files.what = "",
+    }
+}
+
+pub fn files_draw(s: App, mut v: ui.View<Msg>) {
+    modal(mut v, "Choose a file", 440.0, .Files { m: .Close }) { mut v =>
+        v.row("where", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+            icon_button(mut v, "up", I_CHEVRON_LEFT, 26.0, MUTED_FOREGROUND, .Files { m: .Up })
+            line_fill(mut v, "folder", s.files.folder, 12.0, MONO, MUTED_FOREGROUND, 18.0)
+        }
+        v.scroll("entries", ui.Box { w: .Fill, h: .Fixed { pt: 320.0 } }) { mut v =>
+            for i in 0..s.files.entries.len() {
+                let folder = s.files.entries[i].folder
+                let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(ACCENT)) })
+                v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                    v.on_click(.Files { m: if folder { .Enter { name: s.files.entries[i].name.clone() } } else { .Choose { name: s.files.entries[i].name.clone() } } })
+                    icon(mut v, "i", if folder { I_CHEVRON_RIGHT } else { I_FILE }, 13.0, MUTED_FOREGROUND)
+                    line_fill(mut v, "n", s.files.entries[i].name, 12.5, SANS, FOREGROUND, 20.0)
+                }
+            }
+            if s.files.entries.is_empty() { empty(mut v, "none", "Nothing here.") }
+        }
+    }
+}

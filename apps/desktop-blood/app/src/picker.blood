@@ -1,0 +1,195 @@
+/// The model and effort picker in the chat header, one popover after T3 Code's: providers, the
+/// models to choose from, and how hard the chosen one should think. It sets the main model.
+namespace app
+
+pub struct Picker {
+    pub open: bool = false
+    pub query: str = ""
+    /// What the list is narrowed to: a provider, `FAVORITES`, or "" for everything.
+    pub provider: str = ""
+}
+
+priv const FAVORITES: str = "*"
+
+/// The starred models, as `provider/model`, kept on this computer.
+@derive(std.Json)
+priv struct Starred { priv models: Vec<str> = [] }
+
+priv fn starred_path(s: App) -> str { "${s.home}/favorites.json" }
+
+/// Reads the starred models at start; none while nothing has been starred.
+pub fn load_favorites(mut s: App) needs { std.sys.Fs, std.sys.Stdio } {
+    // There is no file until something is starred.
+    let text = try { std.sys.Fs.read_text(starred_path(s))? } catch { std.sys.IoError { .. } => return, std.Malformed { .. } => return }
+    let saved = std.json.decode<Starred>(text) catch { std.json.Bad { .. } => return std.sys.Stdio.eprintln("Cannot read the favourite models") }
+    s.favorites = saved.models.clone()
+}
+
+priv fn toggle_favorite(mut s: App, id: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let kept: Vec<str> = []
+    for f in s.favorites { if f != id { kept.push(f.clone()) } }
+    if kept.len() == s.favorites.len() { kept.push(id.clone()) }
+    s.favorites = kept
+    let text = std.json.encode(Starred { models: s.favorites.clone() })
+    try {
+        std.sys.Fs.make_dir_all(s.home)?
+        std.sys.Fs.write(starred_path(s), std.bytes.of_str(text))?
+    } catch { e => std.sys.Stdio.eprintln("Cannot save the favourite models: $e") }
+}
+
+pub enum PickerMsg {
+    Toggle,
+    Close,
+    Query { text: str },
+    Provider { id: str },
+    Favorite { id: str },
+    Model { provider: str, model: str },
+    Effort { level: str },
+}
+
+priv fn effort_of(slot: Option<ModelSlot>) -> str {
+    match slot { .Some(x) => if x.reasoning.is_empty() { "medium" } else { x.reasoning.clone() }, .None => "medium" }
+}
+
+priv fn effort_name(level: str) -> str {
+    for i in 0..REASONING.len() { if REASONING[i] == level { return REASONING_NAMES[i] } }
+    level.clone()
+}
+
+pub fn picker_update(mut s: App, m: PickerMsg) needs { Rust, std.sys.Fs, std.sys.Stdio } {
+    match m {
+        .Toggle => {
+            s.picker = Picker { open: !s.picker.open }
+            if s.picker.open { net_call(mut s.net, "models.get", "", "{}") }
+        },
+        .Close => s.picker.open = false,
+        .Query { text } => s.picker.query = text.clone(),
+        // A second click on the filter in use shows everything again.
+        .Provider { id } => s.picker.provider = if s.picker.provider == id { "" } else { id.clone() },
+        .Favorite { id } => toggle_favorite(mut s, id),
+        .Model { provider, model } => set_main(mut s, provider, model, effort_of(s.models.data.main)),
+        .Effort { level } => {
+            s.picker.open = false
+            if s.models.data.main is .Some(main) { set_main(mut s, main.provider, main.model, level) }
+        },
+    }
+}
+
+/// A starred star, the amber of the web app's warnings.
+priv const STAR: u32 = 0xd9822b
+
+priv fn badge(mut v: ui.View<Msg>, key: str, provider: str, side: f32) {
+    let st = v.style(ui.Style { radius: 5.0, bg: .Some(rgba(PRIMARY, 0.12)) })
+    let letter = if provider.is_empty() { "?" } else { std.text.upper(provider[0..1]) }
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v => line(mut v, "l", letter, side * 0.6, SEMIBOLD, PRIMARY, side) }
+}
+
+/// The header's button: the model in use and its effort.
+pub fn picker_button(s: App, mut v: ui.View<Msg>) {
+    if !(s.models.data.main is .Some(_)) { return }
+    let .Some(main) = s.models.data.main else { return }
+    let st = v.style(ui.Style { radius: 8.0, bg: if s.picker.open { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+    v.row("model", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        v.on_click(.Picker { m: .Toggle })
+        badge(mut v, "b", main.provider, 16.0)
+        line(mut v, "name", main.model, 12.5, MEDIUM, FOREGROUND, 20.0)
+        line(mut v, "effort", effort_name(effort_of(s.models.data.main)), 12.0, SANS, MUTED_FOREGROUND, 20.0)
+        icon(mut v, "chevron", I_CHEVRON_DOWN, 12.0, MUTED_FOREGROUND)
+    }
+}
+
+/// One filter in the rail, after T3 Code's: a square tint, and a short bar at its right edge while
+/// it is the one in use. An empty `label` is the favorites star.
+priv fn rail_choice(mut v: ui.View<Msg>, ix: u64, on: bool, id: str, label: str) {
+    let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(MUTED)) })
+    v.stack_at("choice", ix, ui.Box { style: st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
+        v.on_click(.Picker { m: .Provider { id: id.clone() } })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if label.is_empty() {
+                line(mut v, "star", "★", 17.0, SANS, if on { STAR } else { MUTED_FOREGROUND }, 22.0)
+            } else {
+                line(mut v, "letter", std.text.upper(label[0..1]), 15.0, SEMIBOLD, PRIMARY, 22.0)
+            }
+        }
+        if on {
+            v.row("mark", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: pad(0.0, 0.0, 3.0, 0.0) }) { mut v =>
+                let bar = v.style(ui.Style { radius: 1.5, bg: .Some(rgb(PRIMARY)) })
+                v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 18.0 } })
+            }
+        }
+    }
+}
+
+/// The open popover. Declare it over the page.
+pub fn picker_popover(s: App, mut v: ui.View<Msg>) {
+    let main = s.models.data.main.clone()
+    let current = match main { .Some(x) => "${x.provider}/${x.model}", .None => "" }
+    let needle = std.text.lower(s.picker.query.trim())
+    let menu = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.14, skip_text_measure: true })
+    v.row("picker", ui.Box { style: menu, w: .Fixed { pt: 440.0 }, h: .Fixed { pt: 300.0 }, pad: pad_xy(1.0, 1.0) }) { mut v =>
+        v.on_click(.Ignore)
+        v.key(.Escape, ui.Mods {}, .Picker { m: .Close })
+        let tint = v.style(ui.Style { bg: .Some(rgba(MUTED, 0.3)) })
+        v.col("providers", ui.Box { style: tint, w: .Fixed { pt: 44.0 }, h: .Fill, gap: 4.0, align: .Center, pad: pad_xy(0.0, 5.0) }) { mut v =>
+            rail_choice(mut v, 0, s.picker.provider == FAVORITES, FAVORITES, "")
+            let under = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+            v.rect("under-star", ui.Box { style: under, w: .Fill, h: .Fixed { pt: 1.0 } })
+            let n: u64 = 1
+            for group in s.models.data.providers {
+                if group.api == "decision" { continue }
+                rail_choice(mut v, n, s.picker.provider == group.id, group.id, group.id)
+                n += 1
+            }
+        }
+        let edge = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+        v.rect("edge", ui.Box { style: edge, w: .Fixed { pt: 1.0 }, h: .Fill })
+        v.col("list", ui.Box { w: .Fill, h: .Fill, gap: 4.0, pad: pad_xy(6.0, 6.0) }) { mut v =>
+            input(mut v, "search", "Search models…", s.picker.query, .Fill, false, |move t| .Picker { m: .Query { text: t.clone() } })
+            v.scroll("models", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let ix: u64 = 0
+                for group in s.models.data.providers {
+                    if group.api == "decision" { continue }
+                    if !s.picker.provider.is_empty() && s.picker.provider != FAVORITES && s.picker.provider != group.id { continue }
+                    for row in group.models {
+                        let id = "${group.id}/${row.id}"
+                        if !row.enabled && id != current { continue }
+                        if !needle.is_empty() && !std.text.lower(id).contains(needle) { continue }
+                        let starred = s.favorites.contains(id)
+                        if s.picker.provider == FAVORITES && !starred { continue }
+                        let on = id == current
+                        let st = v.style(ui.Style { radius: 7.0, bg: if on { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+                        v.row_ix(ix, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                            v.on_click(.Picker { m: .Model { provider: group.id.clone(), model: row.id.clone() } })
+                            v.col("text", ui.Box { w: .Fill }) { mut v =>
+                                line_fill(mut v, "name", row.id, 13.0, SANS, FOREGROUND, 18.0)
+                                line_fill(mut v, "provider", group.id, 11.0, SANS, MUTED_FOREGROUND, 15.0)
+                            }
+                            if on { icon(mut v, "on", I_CHECK, 13.0, FOREGROUND) }
+                            let star = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(SECONDARY)) })
+                            v.row("star", ui.Box { style: star, w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.on_click(.Picker { m: .Favorite { id: id.clone() } })
+                                if starred { line(mut v, "s", "★", 14.0, SANS, STAR, 18.0) } else { icon(mut v, "s", I_STAR, 13.0, SUBTLE) }
+                            }
+                        }
+                        ix += 1
+                    }
+                }
+                if ix == 0 { v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", if s.picker.provider == FAVORITES { "No favorites yet." } else { "No models switched on." }, 12.5, SANS, MUTED_FOREGROUND, 18.0) } }
+            }
+        }
+        v.rect("edge2", ui.Box { style: edge, w: .Fixed { pt: 1.0 }, h: .Fill })
+        v.col("efforts", ui.Box { w: .Fixed { pt: 140.0 }, h: .Fill, gap: 1.0, pad: pad_xy(6.0, 8.0) }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", "Effort", 11.0, MEDIUM, MUTED_FOREGROUND, 16.0) }
+            let chosen = effort_of(s.models.data.main)
+            for i in 0..REASONING.len() {
+                let on = REASONING[i] == chosen
+                let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(rgb(ACCENT)) })
+                v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                    v.on_click(.Picker { m: .Effort { level: REASONING[i].clone() } })
+                    line_fill(mut v, "l", REASONING_NAMES[i], 12.5, if on { MEDIUM } else { SANS }, FOREGROUND, 20.0)
+                    if on { icon(mut v, "on", I_CHECK, 13.0, FOREGROUND) }
+                }
+            }
+        }
+    }
+}

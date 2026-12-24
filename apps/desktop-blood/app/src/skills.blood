@@ -1,0 +1,460 @@
+/// The Skills page: the skills the agent has, where each is used, and importing more from GitHub,
+/// as `apps/web/src/features/bots` draws it.
+namespace app
+
+const I_PACKAGE: u32 = 0xe12c
+const I_PACKAGE_PLUS: u32 = 0xe267
+const I_FOLDER_SEARCH: u32 = 0xe33c
+const I_FILE_TEXT: u32 = 0xe0d0
+
+@derive(std.Json)
+pub struct SkillRow { pub name: str = "", pub description: str = "", pub folder: str = "", pub source: str = "", pub mode: str = "" }
+
+@derive(std.Json)
+pub struct SkillsData { pub skills: Vec<SkillRow> = [] }
+
+@derive(std.Json)
+pub struct SkillDetail { pub name: str = "", pub description: str = "", pub source: str = "", pub content: str = "", pub files: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct SkillFound { pub folder: str = "", pub name: str = "", pub description: str = "", pub files: u64 = 0, pub bytes: u64 = 0, pub conflict: Option<str> = .None }
+
+@derive(std.Json)
+pub struct SkillPreview { pub repo: str = "", pub commit: str = "", pub path: str = "", pub skills: Vec<SkillFound> = [] }
+
+pub struct Skills {
+    pub rows: Vec<SkillRow> = []
+    pub loaded: bool = false
+    pub search: str = ""
+    pub busy: bool = false
+    /// The skill whose sheet is open, or "".
+    pub open: str = ""
+    pub detail: Option<SkillDetail> = .None
+    pub blocks: Vec<MdBlock> = []
+    pub detail_error: str = ""
+    /// The skill awaiting a yes to be removed, or "".
+    pub removing: str = ""
+    pub importing: bool = false
+    pub url: str = ""
+    pub path: str = ""
+    pub finding: bool = false
+    pub preview: Option<SkillPreview> = .None
+    pub selected: Vec<str> = []
+    pub error: str = ""
+}
+
+pub enum SkillsMsg {
+    Search { text: str },
+    Mode { name: str, mode: str },
+    Adopt { name: str },
+    AskRemove { name: str },
+    Remove,
+    Open { name: str },
+    CloseSheet,
+    OpenImport,
+    CloseImport,
+    Cancel,
+    Url { text: str },
+    Path { text: str },
+    Find,
+    Toggle { folder: str },
+    ToggleAll,
+    Back,
+    Import,
+}
+
+pub fn skills_open(mut s: App) needs { Rust } {
+    net_call(mut s.net, "skills.list", "", "{}")
+    if !s.skills.open.is_empty() { skill_read(mut s) }
+}
+
+priv fn skill_read(mut s: App) needs { Rust } {
+    net_call(mut s.net, "skills.read", s.skills.open, "{\"name\":${std.json.encode(s.skills.open)}}")
+}
+
+priv fn skill_action(mut s: App, method: str, payload: str) needs { Rust } {
+    s.skills.busy = true
+    net_call(mut s.net, method, "action", payload)
+}
+
+/// Splits a pasted `…/tree/<ref>/<folder>` address into the address and the folder.
+priv fn split_github(raw: str) -> Option<(str, str)> {
+    let text = raw.trim()
+    if !text.contains("github.com/") { return .None }
+    let parts: Vec<str> = []
+    for p in text.split("/") { parts.push(p.clone()) }
+    // scheme, "", host, owner, repo, "tree" or "blob", ref, folder…
+    if parts.len() < 8 || !(parts[5] == "tree" || parts[5] == "blob") { return .None }
+    let url = "${parts[0]}//${parts[2]}/${parts[3]}/${parts[4]}/tree/${parts[6]}"
+    let path = ""
+    for i in 7..parts.len() {
+        if parts[i].is_empty() || (i + 1 == parts.len() && parts[i] == "SKILL.md") { continue }
+        if !path.is_empty() { path.push("/") }
+        path.push(parts[i])
+    }
+    if path.is_empty() { .None } else { .Some((url, path)) }
+}
+
+pub fn skills_update(mut s: App, m: SkillsMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
+    match m {
+        .Search { text } => s.skills.search = text.clone(),
+        .Mode { name, mode } => { if !s.skills.busy { skill_action(mut s, "skills.setMode", "{\"name\":${std.json.encode(name)},\"mode\":${std.json.encode(mode)}}") } },
+        .Adopt { name } => { if !s.skills.busy { skill_action(mut s, "skills.adopt", "{\"name\":${std.json.encode(name)}}") } },
+        .AskRemove { name } => s.skills.removing = name.clone(),
+        .Remove => {
+            let name = s.skills.removing.clone()
+            s.skills.removing = ""
+            skill_action(mut s, "skills.remove", "{\"name\":${std.json.encode(name)}}")
+        },
+        .Open { name } => {
+            s.skills.open = name.clone()
+            s.skills.detail = .None
+            s.skills.blocks = []
+            s.skills.detail_error = ""
+            skill_read(mut s)
+        },
+        .CloseSheet => s.skills.open = "",
+        .OpenImport => {
+            s.skills.importing = true
+            s.skills.url = ""
+            s.skills.path = ""
+            s.skills.finding = false
+            s.skills.preview = .None
+            s.skills.selected = []
+            s.skills.error = ""
+        },
+        .CloseImport => {
+            s.skills.importing = false
+            s.skills.error = ""
+        },
+        .Cancel => s.skills.removing = "",
+        .Url { text } => {
+            if split_github(text) is .Some(split) {
+                let (url, path) = split
+                s.skills.url = url.clone()
+                s.skills.path = path.clone()
+            } else {
+                s.skills.url = text.clone()
+            }
+            s.skills.error = ""
+        },
+        .Path { text } => {
+            s.skills.path = text.clone()
+            s.skills.error = ""
+        },
+        .Find => {
+            if s.skills.finding || s.skills.url.trim().is_empty() { return }
+            s.skills.finding = true
+            s.skills.error = ""
+            net_call(mut s.net, "skills.githubPreview", "", "{\"url\":${std.json.encode(s.skills.url.trim())},\"path\":${std.json.encode(s.skills.path.trim())}}")
+        },
+        .Toggle { folder } => {
+            s.skills.error = ""
+            if s.skills.selected.contains(folder) {
+                let kept: Vec<str> = []
+                for f in s.skills.selected { if f != folder { kept.push(f.clone()) } }
+                s.skills.selected = kept
+            } else {
+                s.skills.selected.push(folder.clone())
+            }
+        },
+        .ToggleAll => {
+            s.skills.error = ""
+            let .Some(preview) = s.skills.preview else { return }
+            let all: Vec<str> = []
+            if s.skills.selected.len() < preview.skills.len() { for f in preview.skills { all.push(f.folder.clone()) } }
+            s.skills.selected = all
+        },
+        .Back => {
+            s.skills.preview = .None
+            s.skills.error = ""
+        },
+        .Import => {
+            if s.skills.finding || s.skills.selected.is_empty() { return }
+            let .Some(preview) = s.skills.preview else { return }
+            let folders: Vec<str> = []
+            for f in preview.skills { if s.skills.selected.contains(f.folder) { folders.push(f.folder.clone()) } }
+            s.skills.finding = true
+            s.skills.error = ""
+            net_call(mut s.net, "skills.githubImport", "", "{\"repo\":${std.json.encode(preview.repo)},\"commit\":${std.json.encode(preview.commit)},\"folders\":${std.json.encode(folders)}}")
+        },
+    }
+}
+
+pub fn skills_reply(mut s: App, reply: Reply) needs { Rust } {
+    match reply.method {
+        "skills.list" => {
+            if !reply.ok { return }
+            let data = std.json.decode<SkillsData>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to skills.list") }
+            s.skills.rows = data.skills.clone()
+            s.skills.loaded = true
+        },
+        "skills.read" => {
+            if reply.ctx != s.skills.open { return }
+            if !reply.ok {
+                s.skills.detail_error = reply.body.clone()
+                return
+            }
+            let data = std.json.decode<SkillDetail>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to skills.read") }
+            s.skills.blocks = parse_markdown(data.content)
+            s.skills.detail = .Some(data.clone())
+        },
+        "skills.githubPreview" => {
+            s.skills.finding = false
+            if !reply.ok {
+                s.skills.error = reply.body.clone()
+                return
+            }
+            let data = std.json.decode<SkillPreview>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to skills.githubPreview") }
+            let all: Vec<str> = []
+            for f in data.skills { all.push(f.folder.clone()) }
+            s.skills.selected = all
+            s.skills.preview = .Some(data.clone())
+        },
+        "skills.githubImport" => {
+            s.skills.finding = false
+            if !reply.ok {
+                s.skills.error = reply.body.clone()
+                return
+            }
+            s.skills.importing = false
+            s.skills.preview = .None
+            skills_open(mut s)
+        },
+        _ => {
+            s.skills.busy = false
+            skills_open(mut s)
+        },
+    }
+}
+
+// ---- Drawing ----
+
+priv fn mode_of(chat: bool, task: bool) -> str {
+    if chat && task { "both" } else if chat { "chat" } else if task { "task" } else { "off" }
+}
+
+priv fn skill_row(s: App, mut v: ui.View<Msg>, skill: SkillRow, i: u64) {
+    let chat = skill.mode == "both" || skill.mode == "chat"
+    let task = skill.mode == "both" || skill.mode == "task"
+    let managed = skill.source == "managed"
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgba(MUTED, 0.7)) })
+    v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 48.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        v.row("name", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 10.0, align: .Center }) { mut v =>
+            v.on_click(.Skills { m: .Open { name: skill.name.clone() } })
+            icon(mut v, "source", if managed { I_PACKAGE } else { I_FOLDER_SEARCH }, 13.0, if managed { FOREGROUND } else { MUTED_FOREGROUND })
+            v.col("text", ui.Box { w: .Fill }) { mut v =>
+                line_fill(mut v, "n", skill.name, 13.5, MONO_BOLD, FOREGROUND, 20.0)
+                line_fill(mut v, "d", skill.description, 12.0, SANS, MUTED_FOREGROUND, 17.0)
+            }
+        }
+        v.row("chat", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .End }) { mut v =>
+            toggle(mut v, "t", chat, .Skills { m: .Mode { name: skill.name.clone(), mode: mode_of(!chat, task) } })
+        }
+        v.row("task", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .End }) { mut v =>
+            toggle(mut v, "t", task, .Skills { m: .Mode { name: skill.name.clone(), mode: mode_of(chat, !task) } })
+        }
+        v.row("action", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .End }) { mut v =>
+            if managed {
+                icon_button(mut v, "remove", I_TRASH, 28.0, MUTED_FOREGROUND, .Skills { m: .AskRemove { name: skill.name.clone() } })
+            } else {
+                icon_button(mut v, "adopt", I_PACKAGE_PLUS, 28.0, MUTED_FOREGROUND, .Skills { m: .Adopt { name: skill.name.clone() } })
+            }
+        }
+    }
+}
+
+priv fn skill_list(s: App, mut v: ui.View<Msg>) {
+    if s.skills.rows.is_empty() { return empty(mut v, "none", "No skills found.") }
+    let needle = std.text.lower(s.skills.search.trim())
+    let shown: Vec<SkillRow> = []
+    for skill in s.skills.rows {
+        if needle.is_empty() || std.text.lower(skill.name).contains(needle) || std.text.lower(skill.description).contains(needle) { shown.push(skill.clone()) }
+    }
+    if shown.is_empty() { return empty(mut v, "none", "No skills match.") }
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        v.row("name", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => line(mut v, "h", "Skill", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+        v.row("chat", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .End }) { mut v => line(mut v, "h", "Chat", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+        v.row("task", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .End }) { mut v => line(mut v, "h", "Task", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+        v.rect("action", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 1.0 } })
+    }
+    divider(mut v, "head-line")
+    for i in 0..shown.len() { skill_row(s, mut v, shown[i], i) }
+}
+
+priv fn skill_sheet(s: App, mut v: ui.View<Msg>) {
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.25)), overlay: true })
+    let outer = v.open_row("sheet-shade", ui.Box { style: shade, w: .Fill, h: .Fill, justify: .End })
+    v.on_click(.Skills { m: .CloseSheet })
+    let st = v.style(ui.Style { bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 48.0, shadow_alpha: 0.2 })
+    let width = std.f32.min(content_width(s), 560.0)
+    let sheet = v.open_col("sheet", ui.Box { style: st, w: .Fixed { pt: width }, h: .Fill })
+    v.on_click(.Ignore)
+    let managed = match s.skills.detail { .Some(d) => d.source == "managed", .None => false }
+    let described = match s.skills.detail { .Some(d) => d.description.clone(), .None => "" }
+    v.col("head", ui.Box { w: .Fill, gap: 4.0, pad: pad(20.0, 16.0, 12.0, 14.0) }) { mut v =>
+        v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center }) { mut v =>
+            icon(mut v, "i", if managed { I_PACKAGE } else { I_FOLDER_SEARCH }, 14.0, if managed { FOREGROUND } else { MUTED_FOREGROUND })
+            line_fill(mut v, "n", s.skills.open, 14.0, MONO_BOLD, FOREGROUND, 22.0)
+            icon_button(mut v, "close", I_X, 28.0, MUTED_FOREGROUND, .Skills { m: .CloseSheet })
+        }
+        if !described.is_empty() {
+            let blocks: Vec<MdBlock> = [MdBlock { kind: .Para, spans: [Span { text: described.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }]
+            markdown(mut v, "d", blocks, width - 40.0, 12.0, MUTED_FOREGROUND)
+        }
+    }
+    divider(mut v, "line")
+    v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("content", ui.Box { w: .Fill, gap: 12.0, pad: pad(20.0, 14.0, 20.0, 32.0) }) { mut v =>
+            if !s.skills.detail_error.is_empty() {
+                line_fill(mut v, "error", s.skills.detail_error, 12.5, SANS, DESTRUCTIVE, 20.0)
+                button(mut v, "retry", "Try again", I_REFRESH, .Outline, true, .Skills { m: .Open { name: s.skills.open.clone() } })
+            }
+            if s.skills.detail is .Some(d) {
+                if !d.files.is_empty() {
+                    v.col("files", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        line(mut v, "t", "Bundled files", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0)
+                        for i in 0..d.files.len() {
+                            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
+                                icon(mut v, "i", I_FILE_TEXT, 12.0, MUTED_FOREGROUND)
+                                line_fill(mut v, "f", d.files[i], 12.0, MONO, FOREGROUND, 18.0)
+                            }
+                        }
+                    }
+                }
+                markdown(mut v, "md", s.skills.blocks, width - 40.0, 13.0, FOREGROUND)
+            }
+        }
+    }
+    v.end(move sheet)
+    v.end(move outer)
+}
+
+priv fn skill_found(s: App, mut v: ui.View<Msg>, found: SkillFound, i: u64) {
+    let checked = s.skills.selected.contains(found.folder)
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgba(ACCENT, 0.6)) })
+    v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 50.0 }, gap: 12.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        if !s.skills.finding { v.on_click(.Skills { m: .Toggle { folder: found.folder.clone() } }) }
+        v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            let conflict = match found.conflict { .Some(c) => if c == "detected" { "Hides detected · " } else { "Replaces managed · " }, .None => "" }
+            v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
+                line(mut v, "n", found.name, 13.0, MONO_BOLD, FOREGROUND, 20.0)
+                line(mut v, "f", "$conflict${found.files} ${if found.files == 1 { "file" } else { "files" }}", 11.5, SANS, MUTED_FOREGROUND, 18.0)
+            }
+            if !found.description.is_empty() { line_fill(mut v, "d", found.description, 12.0, SANS, MUTED_FOREGROUND, 17.0) }
+        }
+        let mark = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(if checked { FOREGROUND } else { CARD })), border: .Some(rgb(if checked { FOREGROUND } else { BORDER })), border_w: 1.0 })
+        v.row("check", ui.Box { style: mark, w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
+            if checked { icon(mut v, "i", I_CHECK, 11.0, CARD) }
+        }
+    }
+}
+
+priv fn skill_dialog_head(mut v: ui.View<Msg>, title: str, move close: Msg) {
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+        line(mut v, "title", title, 14.0, SEMIBOLD, FOREGROUND, 22.0)
+        grow(mut v, "grow")
+        icon_button(mut v, "close", I_X, 24.0, MUTED_FOREGROUND, close.clone())
+    }
+}
+
+/// The import dialog, or with `removing`, the question before a skill is deleted.
+priv fn skill_dialog(s: App, mut v: ui.View<Msg>) {
+    let removing = !s.skills.removing.is_empty()
+    let close: Msg = if removing { .Skills { m: .Cancel } } else { .Skills { m: .CloseImport } }
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.25)), overlay: true })
+    let outer = v.open_stack("modal", ui.Box { style: shade, w: .Fill, h: .Fill })
+    v.on_click(close.clone())
+    let down = v.open_col("down", ui.Box { w: .Fill, h: .Fill, justify: .Center })
+    let across = v.open_row("across", ui.Box { w: .Fill, justify: .Center })
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 48.0, shadow_dy: 10.0, shadow_alpha: 0.2 })
+    let inner = v.open_col("dialog", ui.Box { style: st, w: .Fixed { pt: if removing { 384.0 } else { 576.0 } }, gap: 12.0, pad: pad_xy(16.0, 14.0) })
+    // Swallows clicks, so only the shade around the dialog closes it.
+    v.on_click(.Ignore)
+    if removing {
+        skill_dialog_head(mut v, "Remove ${s.skills.removing}?", close.clone())
+        line_fill(mut v, "detail", "Deletes this managed skill from the database.", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+        v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            button(mut v, "cancel", "Cancel", 0, .Ghost, true, close.clone())
+            button(mut v, "remove", "Remove", 0, .Danger, true, .Skills { m: .Remove })
+        }
+    } else {
+        skill_dialog_head(mut v, "Import skills", close.clone())
+        if s.skills.preview is .Some(preview) {
+            v.row("source", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center }) { mut v =>
+                line(mut v, "repo", preview.repo, 13.0, MEDIUM, FOREGROUND, 20.0)
+                line(mut v, "commit", if preview.commit.len() > 7 { preview.commit[0..7].clone() } else { preview.commit.clone() }, 12.0, MONO, MUTED_FOREGROUND, 18.0)
+                grow(mut v, "grow")
+                button(mut v, "all", if s.skills.selected.len() == preview.skills.len() { "Select none" } else { "Select all" }, 0, .Ghost, !s.skills.finding && !preview.skills.is_empty(), .Skills { m: .ToggleAll })
+            }
+            divider(mut v, "line")
+            v.scroll("found", ui.Box { w: .Fill, max_h: 360.0 }) { mut v =>
+                for i in 0..preview.skills.len() { skill_found(s, mut v, preview.skills[i], i) }
+            }
+        } else {
+            v.col("form", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                v.key(.Enter, ui.Mods {}, .Skills { m: .Find })
+                v.row("url", ui.Box { w: .Fill, gap: 16.0, align: .Center }) { mut v =>
+                    v.row("label", ui.Box { w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v => line(mut v, "l", "GitHub URL", 13.0, MEDIUM, FOREGROUND, 20.0) }
+                    models_input(mut v, "i", "https://github.com/owner/repo", s.skills.url, true, |move t| .Skills { m: .Url { text: t } })
+                }
+                v.row("path", ui.Box { w: .Fill, gap: 16.0, align: .Center }) { mut v =>
+                    v.row("label", ui.Box { w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v => line(mut v, "l", "Path", 13.0, MEDIUM, FOREGROUND, 20.0) }
+                    models_input(mut v, "i", "skills", s.skills.path, true, |move t| .Skills { m: .Path { text: t } })
+                }
+            }
+        }
+        if !s.skills.error.is_empty() { line_fill(mut v, "error", s.skills.error, 12.0, SANS, DESTRUCTIVE, 18.0) }
+        v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            if s.skills.preview is .Some(_) {
+                button(mut v, "back", "Back", 0, .Ghost, !s.skills.finding, .Skills { m: .Back })
+                button(mut v, "run", if s.skills.finding { "Importing…" } else { "Import ${s.skills.selected.len()}" }, 0, .Primary, !s.skills.finding && !s.skills.selected.is_empty(), .Skills { m: .Import })
+            } else {
+                button(mut v, "cancel", "Cancel", 0, .Ghost, !s.skills.finding, close.clone())
+                button(mut v, "find", if s.skills.finding { "Finding…" } else { "Find skills" }, 0, .Primary, !s.skills.finding && !s.skills.url.trim().is_empty(), .Skills { m: .Find })
+            }
+        }
+    }
+    v.end(move inner)
+    v.end(move across)
+    v.end(move down)
+    v.end(move outer)
+}
+
+pub fn skills_draw(s: App, mut v: ui.View<Msg>) {
+    v.stack("skills", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let row = head_begin(mut v, 8.0, 23.0, 12.0)
+            line(mut v, "title", "Skills", 13.0, SEMIBOLD, FOREGROUND, 20.0)
+            grow(mut v, "grow")
+            if s.skills.loaded {
+                let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+                v.row("search", ui.Box { style: frame, w: .Fixed { pt: 192.0 }, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                    icon(mut v, "i", I_SEARCH, 13.0, MUTED_FOREGROUND)
+                    v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+                        if s.skills.search.is_empty() { v.row("behind", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => line_fill(mut v, "hint", "Search skills", 13.0, SANS, SUBTLE, 20.0) } }
+                        let st = v.style(ui.Style { font: font(13.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+                        v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => v.field("field", "", s.skills.search, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, |move t| .Skills { m: .Search { text: t } }) }
+                    }
+                }
+                button(mut v, "import", "Import", I_DOWNLOAD, .Ghost, true, .Skills { m: .OpenImport })
+            }
+            let card = head_end(mut v, move row)
+            v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("list", ui.Box { w: .Fill, pad: pad(23.0, 25.0, 23.0, 32.0) }) { mut v =>
+                    if s.skills.loaded { skill_list(s, mut v) }
+                }
+            }
+            v.end(move card)
+        }
+        if !s.skills.removing.is_empty() {
+            v.key(.Escape, ui.Mods {}, .Skills { m: .Cancel })
+        } else if s.skills.importing {
+            v.key(.Escape, ui.Mods {}, .Skills { m: .CloseImport })
+        } else if !s.skills.open.is_empty() {
+            v.key(.Escape, ui.Mods {}, .Skills { m: .CloseSheet })
+        }
+        if !s.skills.open.is_empty() { skill_sheet(s, mut v) }
+        if s.skills.importing || !s.skills.removing.is_empty() { skill_dialog(s, mut v) }
+    }
+}

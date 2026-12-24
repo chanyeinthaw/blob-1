@@ -1,0 +1,58 @@
+/// The labels icon buttons show on hover, as the web's tooltips. A button's label follows from what
+/// it does, so call sites don't repeat it.
+namespace app
+
+pub fn tooltip_for(msg: Msg) -> str {
+    match msg {
+        .SignOut => "Sign out",
+        .Chat { m: .Reply { .. } } => "Reply",
+        .Chat { m: .OpenThread { .. } } => "Reply in thread",
+        .Chat { m: .CloseThread } => "Close thread",
+        .Chat { m: .Copy { .. } } => "Copy",
+        .Mcp { m: .Refresh } => "Refresh servers",
+        .Mcp { m: .Login { .. } } => "OAuth login",
+        .Mcp { m: .Logout { .. } } => "Sign out",
+        .Mcp { m: .Reconnect { .. } } => "Reconnect",
+        .Mcp { m: .AskRemove { .. } } => "Remove server",
+        .Models { m: .Refresh { .. } } => "Refresh models",
+        .Models { m: .OpenKey { .. } } => "API key",
+        .Models { m: .AskRemove { .. } } => "Remove provider",
+        .Secrets { m: .Refresh } => "Refresh secrets",
+        .Secrets { m: .AskRemove { .. } } => "Delete secret",
+        .Skills { m: .AskRemove { .. } } => "Remove skill",
+        .Skills { m: .Adopt { .. } } => "Adopt into managed DB",
+        .Sharing { m: .AskRemove { .. } } => "Stop sharing",
+        .Webhooks { m: .AskRemove { .. } } => "Remove webhook",
+        .Discord { m: .AskRemoveToken } => "Remove token",
+        .Discord { m: .Refresh } => "Refresh",
+        .Schedules { m: .AskDrop { .. } } => "Delete job",
+        .Schedules { m: .AskDropWatch { .. } } => "Remove watch",
+        .General { m: .AskReset } => "Reset to default",
+        _ => "",
+    }
+}
+
+/// How wide the label's box is for `label`.
+priv fn tip_width(mut v: ui.View<Msg>, label: str) -> f32 { v.measure_text(label, font(12.0, SANS)) + 22.0 }
+
+/// Declares, inside the control `id`, the label shown once the pointer has rested on it. The layer
+/// takes no room; `dx` and `dy` move it from where it was declared.
+pub fn tip(mut v: ui.View<Msg>, id: ui.Id, label: str, under: f32, dx: f32, dy: f32) {
+    if label.is_empty() { return }
+    // The spring is the short wait before a tooltip appears.
+    let rest = v.spring("tip", if v.hover_within(id) { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+    if !v.hover_within(id) || rest < 0.9 { return }
+    let w = tip_width(mut v, label)
+    // As wide as the control with no height: a label wider than that is centred under it, and one
+    // placed with `dx` starts where the control does.
+    let beside = dx > 0.0
+    // Removing sits at the right end of its row, where a centred label would be cut off.
+    let at_edge = label.starts_with("Delete") || label.starts_with("Remove") || label.starts_with("Stop")
+    v.row("tip-at", ui.Box { w: .Fixed { pt: if beside { 0.0 } else { under } }, h: .Fixed { pt: 0.0 }, justify: if beside { .Start } else if at_edge { .End } else { .Center } }) { mut v =>
+        let top = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.col("tip", ui.Box { style: top, w: .Fixed { pt: w + std.f32.max(dx, 0.0) }, min_w: w + std.f32.max(dx, 0.0), pad: pad(std.f32.max(dx, 0.0), std.f32.max(dy, 0.0), 0.0, 0.0) }) { mut v =>
+            let bubble = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(FOREGROUND)), shadow_blur: 9.0, shadow_dy: 3.0, shadow_alpha: 0.12 })
+            v.row("bubble", ui.Box { style: bubble, w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v => line(mut v, "t", label, 12.0, SANS, BACKGROUND, 18.0) }
+        }
+    }
+}

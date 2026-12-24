@@ -1,0 +1,440 @@
+/// The General settings page: instructions, preferences and usage. Also the searchable picker that
+/// the Discord page shares.
+namespace app
+
+@derive(std.Json)
+priv struct GeneralWireInstructions { priv text: str = "", priv isDefault: bool = true }
+
+@derive(std.Json)
+priv struct GeneralWirePage {
+    priv instructions: GeneralWireInstructions
+    priv timezone: str = "UTC"
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GeneralWirePush { priv subscription_count: u64 = 0, priv inactive_timeout_seconds: u64 = 60 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GeneralWireBucket {
+    priv kind: str = ""
+    priv provider: str = ""
+    priv model: str = ""
+    priv calls: u64 = 0
+    priv input_tokens: u64 = 0
+    priv cached_tokens: u64 = 0
+    priv output_tokens: u64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GeneralWireTotals { priv calls: u64 = 0, priv input_tokens: u64 = 0, priv cached_tokens: u64 = 0, priv output_tokens: u64 = 0 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GeneralWireUsage {
+    priv totals: GeneralWireTotals
+    priv by_kind: Vec<GeneralWireBucket> = []
+    priv by_model: Vec<GeneralWireBucket> = []
+}
+
+/// One line of the usage breakdown.
+pub struct UsageRow {
+    pub label: str
+    pub sublabel: str
+    pub calls: u64
+    pub input: u64
+    pub cached: u64
+    pub output: u64
+}
+
+pub struct General {
+    pub loaded: bool = false
+    pub text: str = ""
+    pub is_default: bool = true
+    pub draft: str = ""
+    pub changed: bool = false
+    pub saving: bool = false
+    pub confirm_reset: bool = false
+    pub zone: str = "UTC"
+    pub zone_open: bool = false
+    pub zone_query: str = ""
+    pub timeout: u64 = 60
+    pub timeout_open: bool = false
+    pub days: u64 = 7
+    pub usage_loaded: bool = false
+    pub calls: u64 = 0
+    pub input: u64 = 0
+    pub cached: u64 = 0
+    pub output: u64 = 0
+    pub by_kind: Vec<UsageRow> = []
+    pub by_model: Vec<UsageRow> = []
+}
+
+pub enum GeneralMsg {
+    Draft { text: str },
+    Save,
+    AskReset,
+    CloseReset,
+    Reset,
+    ZoneToggle,
+    ZoneQuery { text: str },
+    ZonePick { zone: str },
+    TimeoutToggle,
+    TimeoutPick { index: u64 },
+    Range { index: u64 },
+    CloseMenus,
+}
+
+/// One thing a `picker` offers. `group` heads the choices that follow while it stays the same.
+pub struct Choice {
+    pub value: str
+    pub label: str
+    pub hint: str = ""
+    pub group: str = ""
+}
+
+/// A dropdown with a search box: a button saying `shown`, and while `open`, an input and the
+/// choices matching `query`, `limit` of them at most. `pick` sends the chosen value.
+pub fn picker(mut v: ui.View<Msg>, key: str, shown: str, dim: bool, mono: bool, choices: Vec<Choice>, current: str, width: ui.Sizing, open: bool, query: str, limit: u64, move toggle: Msg, search: |move str| -> Msg, pick: |str| -> Msg) {
+    v.col(key, ui.Box { w: width }) { mut v =>
+        let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(MUTED)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+        v.row("button", ui.Box { style: frame, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 6.0, pad: pad_xy(12.0, 0.0) }) { mut v =>
+            v.on_click(toggle.clone())
+            line_fill(mut v, "value", shown, if mono { 12.0 } else { 12.5 }, if mono { MONO } else { SANS }, if dim { SUBTLE } else { FOREGROUND }, 20.0)
+            icon(mut v, "chevron", I_CHEVRON_DOWN, 12.0, MUTED_FOREGROUND)
+        }
+        if open {
+            let menu = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.1, skip_text_measure: true })
+            let floated = float_below(mut v)
+            v.col("menu", ui.Box { style: menu, w: .Fill, gap: 4.0, pad: pad_xy(4.0, 4.0) }) { mut v =>
+                v.on_click(.Ignore)
+                input(mut v, "search", "Search", query, .Fill, false, search)
+                let needle = std.text.lower(query.trim())
+                v.scroll("list", ui.Box { w: .Fill, max_h: 224.0 }) { mut v =>
+                    let shown_count: u64 = 0
+                    let group = ""
+                    for i in 0..choices.len() {
+                        if shown_count >= limit { break }
+                        if !needle.is_empty() && !std.text.lower(choices[i].label).contains(needle) && !std.text.lower(choices[i].hint).contains(needle) && !std.text.lower(choices[i].group).contains(needle) && !choices[i].value.contains(needle) { continue }
+                        shown_count += 1
+                        if choices[i].group != group {
+                            group = choices[i].group.clone()
+                            v.row_at("group", i, ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "g", group, 11.0, MEDIUM, MUTED_FOREGROUND, 16.0) }
+                        }
+                        let on = choices[i].value == current
+                        let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+                        v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                            v.on_click(pick(choices[i].value))
+                            line(mut v, "l", choices[i].label, 12.5, if mono { MONO } else { SANS }, FOREGROUND, 20.0)
+                            line_fill(mut v, "h", choices[i].hint, 11.5, SANS, SUBTLE, 18.0)
+                            if on { icon(mut v, "on", I_CHECK, 12.0, FOREGROUND) }
+                        }
+                    }
+                    if shown_count == 0 { v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "n", "No match.", 12.5, SANS, MUTED_FOREGROUND, 20.0) } }
+                }
+            }
+            float_end(mut v, move floated)
+        }
+    }
+}
+
+/// The IANA zones, as the browser's list the web app shows.
+pub const GENERAL_ZONES: str = "Africa/Abidjan Africa/Algiers Africa/Bissau Africa/Cairo Africa/Casablanca Africa/Ceuta Africa/El_Aaiun Africa/Johannesburg Africa/Juba Africa/Khartoum Africa/Lagos Africa/Maputo Africa/Monrovia Africa/Nairobi Africa/Ndjamena Africa/Sao_Tome Africa/Tripoli Africa/Tunis Africa/Windhoek America/Adak America/Anchorage America/Araguaina America/Argentina/Buenos_Aires America/Argentina/Catamarca America/Argentina/Cordoba America/Argentina/Jujuy America/Argentina/La_Rioja America/Argentina/Mendoza America/Argentina/Rio_Gallegos America/Argentina/Salta America/Argentina/San_Juan America/Argentina/San_Luis America/Argentina/Tucuman America/Argentina/Ushuaia America/Asuncion America/Bahia America/Bahia_Banderas America/Barbados America/Belem America/Belize America/Boa_Vista America/Bogota America/Boise America/Cambridge_Bay America/Campo_Grande America/Cancun America/Caracas America/Cayenne America/Chicago America/Chihuahua America/Ciudad_Juarez America/Costa_Rica America/Coyhaique America/Cuiaba America/Danmarkshavn America/Dawson America/Dawson_Creek America/Denver America/Detroit America/Edmonton America/Eirunepe America/El_Salvador America/Fort_Nelson America/Fortaleza America/Glace_Bay America/Goose_Bay America/Grand_Turk America/Guatemala America/Guayaquil America/Guyana America/Halifax America/Havana America/Hermosillo America/Indiana/Indianapolis America/Indiana/Knox America/Indiana/Marengo America/Indiana/Petersburg America/Indiana/Tell_City America/Indiana/Vevay America/Indiana/Vincennes America/Indiana/Winamac America/Inuvik America/Iqaluit America/Jamaica America/Juneau America/Kentucky/Louisville America/Kentucky/Monticello America/La_Paz America/Lima America/Los_Angeles America/Maceio America/Managua America/Manaus America/Martinique America/Matamoros America/Mazatlan America/Menominee America/Merida America/Metlakatla America/Mexico_City America/Miquelon America/Moncton America/Monterrey America/Montevideo America/New_York America/Nome America/Noronha America/North_Dakota/Beulah America/North_Dakota/Center America/North_Dakota/New_Salem America/Nuuk America/Ojinaga America/Panama America/Paramaribo America/Phoenix America/Port-au-Prince America/Porto_Velho America/Puerto_Rico America/Punta_Arenas America/Rankin_Inlet America/Recife America/Regina America/Resolute America/Rio_Branco America/Santarem America/Santiago America/Santo_Domingo America/Sao_Paulo America/Scoresbysund America/Sitka America/St_Johns America/Swift_Current America/Tegucigalpa America/Thule America/Tijuana America/Toronto America/Vancouver America/Whitehorse America/Winnipeg America/Yakutat Antarctica/Casey Antarctica/Davis Antarctica/Macquarie Antarctica/Mawson Antarctica/Palmer Antarctica/Rothera Antarctica/Troll Antarctica/Vostok Asia/Almaty Asia/Amman Asia/Anadyr Asia/Aqtau Asia/Aqtobe Asia/Ashgabat Asia/Atyrau Asia/Baghdad Asia/Baku Asia/Bangkok Asia/Barnaul Asia/Beirut Asia/Bishkek Asia/Chita Asia/Colombo Asia/Damascus Asia/Dhaka Asia/Dili Asia/Dubai Asia/Dushanbe Asia/Famagusta Asia/Gaza Asia/Hebron Asia/Ho_Chi_Minh Asia/Hong_Kong Asia/Hovd Asia/Irkutsk Asia/Jakarta Asia/Jayapura Asia/Jerusalem Asia/Kabul Asia/Kamchatka Asia/Karachi Asia/Kathmandu Asia/Khandyga Asia/Kolkata Asia/Krasnoyarsk Asia/Kuching Asia/Macau Asia/Magadan Asia/Makassar Asia/Manila Asia/Nicosia Asia/Novokuznetsk Asia/Novosibirsk Asia/Omsk Asia/Oral Asia/Pontianak Asia/Pyongyang Asia/Qatar Asia/Qostanay Asia/Qyzylorda Asia/Riyadh Asia/Sakhalin Asia/Samarkand Asia/Seoul Asia/Shanghai Asia/Singapore Asia/Srednekolymsk Asia/Taipei Asia/Tashkent Asia/Tbilisi Asia/Tehran Asia/Thimphu Asia/Tokyo Asia/Tomsk Asia/Ulaanbaatar Asia/Urumqi Asia/Ust-Nera Asia/Vladivostok Asia/Yakutsk Asia/Yangon Asia/Yekaterinburg Asia/Yerevan Atlantic/Azores Atlantic/Bermuda Atlantic/Canary Atlantic/Cape_Verde Atlantic/Faroe Atlantic/Madeira Atlantic/South_Georgia Atlantic/Stanley Australia/Adelaide Australia/Brisbane Australia/Broken_Hill Australia/Darwin Australia/Eucla Australia/Hobart Australia/Lindeman Australia/Lord_Howe Australia/Melbourne Australia/Perth Australia/Sydney Europe/Andorra Europe/Astrakhan Europe/Athens Europe/Belgrade Europe/Berlin Europe/Brussels Europe/Bucharest Europe/Budapest Europe/Chisinau Europe/Dublin Europe/Gibraltar Europe/Helsinki Europe/Istanbul Europe/Kaliningrad Europe/Kirov Europe/Kyiv Europe/Lisbon Europe/London Europe/Madrid Europe/Malta Europe/Minsk Europe/Moscow Europe/Paris Europe/Prague Europe/Riga Europe/Rome Europe/Samara Europe/Saratov Europe/Simferopol Europe/Sofia Europe/Tallinn Europe/Tirane Europe/Ulyanovsk Europe/Vienna Europe/Vilnius Europe/Volgograd Europe/Warsaw Europe/Zurich Indian/Chagos Indian/Maldives Indian/Mauritius Pacific/Apia Pacific/Auckland Pacific/Bougainville Pacific/Chatham Pacific/Easter Pacific/Efate Pacific/Fakaofo Pacific/Fiji Pacific/Galapagos Pacific/Gambier Pacific/Guadalcanal Pacific/Guam Pacific/Honolulu Pacific/Kanton Pacific/Kiritimati Pacific/Kosrae Pacific/Kwajalein Pacific/Marquesas Pacific/Nauru Pacific/Niue Pacific/Norfolk Pacific/Noumea Pacific/Pago_Pago Pacific/Palau Pacific/Pitcairn Pacific/Port_Moresby Pacific/Rarotonga Pacific/Tahiti Pacific/Tarawa Pacific/Tongatapu UTC"
+
+priv fn zone_choices() -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for z in GENERAL_ZONES.split(" ") { out.push(Choice { value: z.clone(), label: z.clone() }) }
+    out
+}
+
+priv fn timeout_labels() -> [str; 4] { ["1 minute", "2 minutes", "5 minutes", "10 minutes"] }
+
+priv const TIMEOUTS: [u64; 4] = [60, 120, 300, 600]
+
+priv const RANGE_DAYS: [u64; 3] = [1, 7, 30]
+
+priv fn fetch_usage(mut s: App) needs { Rust } {
+    net_call(mut s.net, "usage.get", "", "{\"days\":${s.general.days}}")
+}
+
+pub fn general_open(mut s: App) needs { Rust } {
+    net_call(mut s.net, "general.get", "", "{}")
+    net_call(mut s.net, "push.status", "", "{}")
+    fetch_usage(mut s)
+}
+
+priv fn usage_row(b: GeneralWireBucket, by_kind: bool) -> UsageRow {
+    let label = if !by_kind { b.model.clone() } else if b.kind == "chat" { "Chat" } else if b.kind == "task" { "Task" } else if b.kind == "utility" { "Utility" } else { "Compaction" }
+    UsageRow { label, sublabel: if by_kind { "" } else { b.provider.clone() }, calls: b.calls, input: b.input_tokens, cached: b.cached_tokens, output: b.output_tokens }
+}
+
+pub fn general_reply(mut s: App, reply: Reply) needs { Rust } {
+    match reply.method {
+        "general.get" => {
+            if !reply.ok { return }
+            let page = std.json.decode<GeneralWirePage>(reply.body) catch {
+                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to general.get"),
+            }
+            s.general.loaded = true
+            s.general.text = page.instructions.text.clone()
+            s.general.is_default = page.instructions.isDefault
+            s.general.zone = page.timezone.clone()
+            if !s.general.changed { s.general.draft = s.general.text.clone() }
+            s.general.changed = s.general.draft != s.general.text
+        },
+        "general.setInstructions" | "general.resetInstructions" => {
+            s.general.saving = false
+            if reply.ok {
+                s.general.changed = false
+                net_call(mut s.net, "general.get", "", "{}")
+            }
+        },
+        "general.setTimezone" => {
+            s.general.saving = false
+            net_call(mut s.net, "general.get", "", "{}")
+        },
+        "push.status" => {
+            if !reply.ok { return }
+            let push = std.json.decode<GeneralWirePush>(reply.body) catch { std.json.Bad { .. } => return }
+            s.general.timeout = push.inactive_timeout_seconds
+        },
+        "push.setInactiveTimeout" => net_call(mut s.net, "push.status", "", "{}"),
+        "usage.get" => {
+            if !reply.ok { return }
+            let usage = std.json.decode<GeneralWireUsage>(reply.body) catch {
+                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to usage.get"),
+            }
+            s.general.usage_loaded = true
+            s.general.calls = usage.totals.calls
+            s.general.input = usage.totals.input_tokens
+            s.general.cached = usage.totals.cached_tokens
+            s.general.output = usage.totals.output_tokens
+            let kinds: Vec<UsageRow> = []
+            for b in usage.by_kind { kinds.push(usage_row(b, true)) }
+            let models: Vec<UsageRow> = []
+            for b in usage.by_model { models.push(usage_row(b, false)) }
+            s.general.by_kind = kinds
+            s.general.by_model = models
+        },
+        _ => (),
+    }
+}
+
+pub fn general_update(mut s: App, m: GeneralMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
+    // Doing anything else on the page puts its menus away.
+    if !(m is .ZoneToggle | .ZoneQuery { .. } | .TimeoutToggle) {
+        s.general.zone_open = false
+        s.general.timeout_open = false
+    }
+    match m {
+        .CloseMenus => (),
+        .Draft { text } => {
+            s.general.draft = text.clone()
+            s.general.changed = s.general.draft != s.general.text
+        },
+        .Save => {
+            if s.general.saving || !s.general.changed { return }
+            s.general.saving = true
+            net_call(mut s.net, "general.setInstructions", "", "{\"text\":${std.json.encode(s.general.draft)}}")
+        },
+        .AskReset => s.general.confirm_reset = true,
+        .CloseReset => s.general.confirm_reset = false,
+        .Reset => {
+            s.general.confirm_reset = false
+            s.general.saving = true
+            net_call(mut s.net, "general.resetInstructions", "", "{}")
+        },
+        .ZoneToggle => {
+            s.general.zone_open = !s.general.zone_open
+            s.general.zone_query = ""
+            s.general.timeout_open = false
+        },
+        .ZoneQuery { text } => s.general.zone_query = text.clone(),
+        .ZonePick { zone } => {
+            if zone == s.general.zone { return }
+            s.general.zone = zone.clone()
+            s.general.saving = true
+            net_call(mut s.net, "general.setTimezone", "", "{\"timezone\":${std.json.encode(zone)}}")
+        },
+        .TimeoutToggle => {
+            s.general.timeout_open = !s.general.timeout_open
+            s.general.zone_open = false
+        },
+        .TimeoutPick { index } => {
+            if index >= 4 { return }
+            s.general.timeout = TIMEOUTS[index]
+            net_call(mut s.net, "push.setInactiveTimeout", "", "{\"seconds\":${s.general.timeout}}")
+        },
+        .Range { index } => {
+            if index >= 3 || RANGE_DAYS[index] == s.general.days { return }
+            s.general.days = RANGE_DAYS[index]
+            fetch_usage(mut s)
+        },
+    }
+}
+
+/// `page` and `card` as the shared ones draw them, calling `body` from a block of their own, which a
+/// body that reads the app's state needs.
+@inline
+pub fn settings_page(mut v: ui.View<Msg>, title: str, width: f32, actions: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+    let card = header(mut v, title) { mut v => actions(mut v) }
+    v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+            v.col("column", ui.Box { w: .Fill, max_w: width, gap: 12.0, pad: pad_xy(24.0, 18.0) }) { mut v => body(mut v) }
+        }
+    }
+    v.end(move card)
+}
+
+@inline
+pub fn general_panel(mut v: ui.View<Msg>, key: str, gap: f32, inner: ui.Insets, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.03 })
+    v.col(key, ui.Box { style: st, w: .Fill, gap, pad: inner }) { mut v => body(mut v) }
+}
+
+/// A heading over a card, with `action` at its right.
+@inline
+pub fn section(mut v: ui.View<Msg>, key: str, title: str, action: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, gap: 8.0, pad: pad(0.0, 0.0, 0.0, 16.0) }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+            line(mut v, "title", title, 13.0, MEDIUM, FOREGROUND, 20.0)
+            grow(mut v, "grow")
+            action(mut v)
+        }
+        body(mut v)
+    }
+}
+
+/// The square tile that leads a settings row.
+priv fn tile(mut v: ui.View<Msg>, code: u32, color: u32) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(SECONDARY)) })
+    v.row("tile", ui.Box { style: st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", code, 15.0, color) }
+}
+
+priv fn preferences(s: App, mut v: ui.View<Msg>) {
+    general_panel(mut v, "preferences", 0.0, pad_xy(1.0, 1.0)) { mut v =>
+        v.row("zone", ui.Box { w: .Fill, gap: 12.0, align: .Start, pad: pad_xy(16.0, 12.0) }) { mut v =>
+            tile(mut v, I_GLOBE, MUTED_FOREGROUND)
+            v.col("words", ui.Box { w: .Fill }) { mut v =>
+                line(mut v, "title", "Timezone", 13.0, MEDIUM, FOREGROUND, 18.0)
+                line(mut v, "detail", "IANA timezone", 12.0, SANS, MUTED_FOREGROUND, 17.0)
+            }
+            picker(mut v, "picker", s.general.zone, false, true, if s.general.zone_open { zone_choices() } else { [] }, s.general.zone, .Fixed { pt: 224.0 }, s.general.zone_open, s.general.zone_query, 100, .General { m: .ZoneToggle }, |move t| .General { m: .ZoneQuery { text: t } }, |z| .General { m: .ZonePick { zone: z.clone() } })
+        }
+        divider(mut v, "line")
+        v.row("timeout", ui.Box { w: .Fill, gap: 12.0, align: .Start, pad: pad_xy(16.0, 12.0) }) { mut v =>
+            tile(mut v, I_CLOCK, MUTED_FOREGROUND)
+            v.row("words", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v => line(mut v, "title", "Push inactive timeout", 13.0, MEDIUM, FOREGROUND, 20.0) }
+            let current: u64 = 0
+            for i in 0..4u64 { if TIMEOUTS[i] == s.general.timeout { current = i } }
+            let labels = timeout_labels()
+            select(mut v, "select", labels, current, 160.0, s.general.timeout_open, .General { m: .TimeoutToggle }, |i| .General { m: .TimeoutPick { index: i } })
+        }
+    }
+}
+
+/// `n` as "1.2k" or "3.4M".
+priv fn compact(n: u64) -> str {
+    let (unit, suffix) = if n >= 1_000_000 { (1_000_000u64, "M") } else if n >= 1_000 { (1_000u64, "k") } else { return "$n" }
+    if n >= 10_000 && n < 1_000_000 { return "${(n + 500) / 1000}k" }
+    let tenths = (n * 10 + unit / 2) / unit
+    if tenths % 10 == 0 { "${tenths / 10}$suffix" } else { "${tenths / 10}.${tenths % 10}$suffix" }
+}
+
+priv fn cache_rate(input: u64, cached: u64) -> str { if input == 0 { "—" } else { "${(cached * 100 + input / 2) / input}%" } }
+
+priv fn stat(mut v: ui.View<Msg>, key: str, label: str, value: str) {
+    v.col(key, ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        line(mut v, "l", label, 12.0, SANS, MUTED_FOREGROUND, 16.0)
+        line(mut v, "v", value, 18.0, MEDIUM, FOREGROUND, 24.0)
+    }
+}
+
+priv fn breakdown(mut v: ui.View<Msg>, key: str, title: str, rows: Vec<UsageRow>, width: f32) {
+    let most: u64 = 0
+    for r in rows { if r.input + r.output > most { most = r.input + r.output } }
+    v.col(key, ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+        divider(mut v, "line")
+        line(mut v, "title", title, 12.0, MEDIUM, MUTED_FOREGROUND, 18.0)
+        for i in 0..rows.len() {
+            v.col_ix(i, ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 6.0 }) { mut v =>
+                    line(mut v, "l", rows[i].label, 13.0, MEDIUM, FOREGROUND, 20.0)
+                    line(mut v, "s", rows[i].sublabel, 11.5, SANS, MUTED_FOREGROUND, 18.0)
+                    grow(mut v, "grow")
+                    line(mut v, "n", "${compact(rows[i].input)} in · ${compact(rows[i].output)} out · ${cache_rate(rows[i].input, rows[i].cached)} cached · ${rows[i].calls}", 11.5, MONO, MUTED_FOREGROUND, 18.0)
+                }
+                let share: f32 = if most == 0 { 0.0 } else { std.f32.max(0.02, (rows[i].input + rows[i].output).to_f64().to_f32() / most.to_f64().to_f32()) }
+                let track = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(MUTED)) })
+                v.row("track", ui.Box { style: track, w: .Fill, h: .Fixed { pt: 6.0 } }) { mut v =>
+                    let bar = v.style(ui.Style { radius: 3.0, bg: .Some(rgba(FOREGROUND, 0.75)) })
+                    v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: width * share }, h: .Fixed { pt: 6.0 } })
+                }
+            }
+        }
+    }
+}
+
+priv fn usage(s: App, mut v: ui.View<Msg>) {
+    general_panel(mut v, "usage", 20.0, pad_xy(20.0, 20.0)) { mut v =>
+        if !s.general.usage_loaded {
+            empty(mut v, "loading", "Loading…")
+        } else if s.general.calls == 0 {
+            empty(mut v, "none", "No model calls in this window.")
+        } else {
+            v.row("totals", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+                stat(mut v, "calls", "Calls", compact(s.general.calls))
+                stat(mut v, "input", "Input", compact(s.general.input))
+                stat(mut v, "output", "Output", compact(s.general.output))
+                stat(mut v, "cached", "Cached", cache_rate(s.general.input, s.general.cached))
+            }
+            let width = std.f32.min(content_width(s) - 48.0, 628.0) - 42.0
+            if !s.general.by_kind.is_empty() { breakdown(mut v, "kinds", "By role", s.general.by_kind, width) }
+            if !s.general.by_model.is_empty() { breakdown(mut v, "models", "By model", s.general.by_model, width) }
+        }
+    }
+}
+
+pub fn general_draw(s: App, mut v: ui.View<Msg>) {
+    v.stack("general", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            settings_page(mut v, "General", 688.0, { mut _v => () }) { mut v =>
+                if !s.general.loaded {
+                    empty(mut v, "loading", "Loading…")
+                } else {
+                    section(mut v, "instructions", "Instructions", { mut v =>
+                        if s.general.saving {
+                            line(mut v, "saving", "Saving…", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                        } else if s.general.changed {
+                            button(mut v, "save", "Save", 0, .Primary, true, .General { m: .Save })
+                        }
+                        if !s.general.is_default { icon_button(mut v, "reset", I_ROTATE, 24.0, MUTED_FOREGROUND, .General { m: .AskReset }) }
+                    }) { mut v =>
+                        area(s, mut v, Area { key: "instructions", value: s.general.draft.clone(), width: 640.0, height: 226.0 }, .None, |move t| .General { m: .Draft { text: t } })
+                    }
+                    section(mut v, "preferences", "Preferences", { mut _v => () }) { mut v => preferences(s, mut v) }
+                    section(mut v, "usage", "Usage", { mut v =>
+                        let labels: [str; 3] = ["24h", "7d", "30d"]
+                        let current: u64 = if s.general.days == 1 { 0 } else if s.general.days == 30 { 2 } else { 1 }
+                        tabs(mut v, "range", labels, current, |i| .General { m: .Range { index: i } })
+                    }) { mut v => usage(s, mut v) }
+                }
+            }
+        }
+        close_on_outside(mut v, s.general.zone_open || s.general.timeout_open, .General { m: .CloseMenus })
+        let menu = s.general.zone_open || s.general.timeout_open
+        if menu { v.key(.Escape, ui.Mods {}, .General { m: .CloseMenus }) }
+        if s.general.confirm_reset {
+            v.key(.Escape, ui.Mods {}, .General { m: .CloseReset })
+            modal(mut v, "Reset instructions?", 420.0, .General { m: .CloseReset }) { mut v =>
+                line_fill(mut v, "detail", "Replaces your custom instructions with the built-in default.", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+                v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                    button(mut v, "cancel", "Cancel", 0, .Ghost, true, .General { m: .CloseReset })
+                    button(mut v, "confirm", "Reset", 0, .Primary, true, .General { m: .Reset })
+                }
+            }
+        }
+    }
+}

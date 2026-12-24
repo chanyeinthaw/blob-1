@@ -1,0 +1,79 @@
+/// Pictures from the server: fetched once, decoded here, and uploaded to the window.
+namespace app
+
+/// A picture by its server path. `id` is none until it is uploaded.
+pub struct Picture {
+    pub path: str
+    pub id: ui.ImageId = ui.ImageId.none()
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub failed: bool = false
+}
+
+const PICTURE_LIMITS: image.Caps = image.Caps { max_pixels: 67108864, max_chunks: 1048576 }
+/// The longest side a picture is kept at: enough for the enlarged view on a dense screen.
+const PICTURE_SIDE: u32 = 1600
+
+/// Starts fetching `path` unless it is here or on its way.
+pub fn want_picture(mut s: App, path: str) needs { Rust } {
+    for p in s.pictures { if p.path == path { return } }
+    s.pictures.push(Picture { path: path.clone() })
+    let _ = net_http(mut s.net, "GET", path, "", std.bytes.of_str(""), .Http { what: "picture", ctx: path.clone() })
+}
+
+priv fn failed(mut s: App, path: str) {
+    for i in 0..s.pictures.len() { if s.pictures[i].path == path { s.pictures[i].failed = true } }
+}
+
+/// Decodes a fetched picture and asks the window to upload it.
+pub fn picture_http(mut s: App, path: str, result: HttpResult) {
+    if result.status != 200 { return failed(mut s, path) }
+    let decoded = try { image.decode(result.body.view_of(), PICTURE_LIMITS)? } catch { _ => return failed(mut s, path) }
+    let longest = if decoded.w > decoded.h { decoded.w } else { decoded.h }
+    let small = if longest <= PICTURE_SIDE { move decoded } else {
+        let w = (decoded.w.to_u64() * PICTURE_SIDE.to_u64() / longest.to_u64()).to_u32()
+        let h = (decoded.h.to_u64() * PICTURE_SIDE.to_u64() / longest.to_u64()).to_u32()
+        try { image.resample(decoded, if w == 0 { 1 } else { w }, if h == 0 { 1 } else { h }, .Lanczos)? } catch { _ => return failed(mut s, path) }
+    }
+    s.asks.push(.Upload { path: path.clone(), rgba: small.pixels.clone(), w: small.w.to_u64(), h: small.h.to_u64() })
+}
+
+/// The window took a picture's pixels.
+pub fn picture_uploaded(mut s: App, path: str, id: ui.ImageId, w: u64, h: u64) {
+    for i in 0..s.pictures.len() {
+        if s.pictures[i].path != path { continue }
+        s.pictures[i].id = id
+        s.pictures[i].w = w.to_f64().to_f32()
+        s.pictures[i].h = h.to_f64().to_f32()
+    }
+}
+
+/// Draws the picture at `path` within `max_w` by `max_h`, or a plain box while it loads.
+/// Clicking it sends `click`.
+pub fn picture(s: App, mut v: ui.View<Msg>, key: str, path: str, max_w: f32, max_h: f32, move click: Msg) {
+    for p in s.pictures {
+        if p.path != path || p.id.is_none() { continue }
+        let scale = std.f32.min(std.f32.min(max_w / p.w, max_h / p.h), 1.0)
+        let round = v.style(ui.Style { radius: 10.0, clip_children: true })
+        v.col(key, ui.Box { style: round, w: .Hug }) { mut v =>
+            v.on_click(click.clone())
+            v.image("i", ui.Size { w: p.w * scale, h: p.h * scale }, p.id)
+        }
+        return
+    }
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(MUTED)) })
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: std.f32.min(max_w, 160.0) }, h: .Fixed { pt: std.f32.min(max_h, 110.0) }, align: .Center, justify: .Center }) { mut v =>
+        icon(mut v, "i", I_IMAGE_PLUS, 18.0, SUBTLE)
+    }
+}
+
+/// The enlarged picture over the whole window.
+pub fn zoomed(s: App, mut v: ui.View<Msg>) {
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.8)), overlay: true })
+    v.stack("zoom", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(.Zoom { path: "" })
+            picture(s, mut v, "full", s.zoom, s.width - 80.0, s.height - 80.0, .Zoom { path: "" })
+        }
+    }
+}

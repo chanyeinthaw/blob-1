@@ -1,0 +1,642 @@
+/// A many-line text box that behaves as a web textarea, drawn and edited here: Blood's simple field
+/// holds one line, and its document editor needs more wiring than a form wants. The app keeps one
+/// `Caret`, for whichever box was last used.
+namespace app
+
+/// The state of the box last typed in. Every change to it is sent whole, in `Msg.Typed`.
+pub struct Caret {
+    /// The key of that box.
+    pub field: str = ""
+    /// Byte offsets: where the caret is, and the other end of the selection (equal when none).
+    pub at: u64 = 0
+    pub anchor: u64 = 0
+    /// The text these offsets and the history belong to. A box whose text differs, as after a
+    /// send, starts over.
+    pub value: str = ""
+    pub blurred: bool = false
+    pub dragging: bool = false
+    /// Text the input method is still composing, shown in place of the selection.
+    pub composing: str = ""
+    pub composing_at: u64 = 0
+    /// Lines scrolled out of view at the top, in points; `wheeled` lets it leave the caret.
+    pub scroll: f32 = 0.0
+    pub wheeled: bool = false
+    /// The column up and down aim for, or a negative number.
+    pub goal: f32 = -1.0
+    pub undo: Vec<TextSnapshot> = []
+    pub redo: Vec<TextSnapshot> = []
+    /// When text was last typed, and 0 once the caret has moved since.
+    pub typed_ns: u64 = 0
+}
+
+pub struct TextSnapshot {
+    pub text: str
+    pub at: u64
+    pub anchor: u64
+}
+
+/// Undo steps kept.
+const HISTORY: u64 = 100
+
+/// A box as it is drawn: `[start, end)` byte ranges of the text, one per visual line.
+priv struct Row {
+    priv start: u64
+    priv end: u64
+}
+
+priv fn utf8_len(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+/// Code points drawn as part of the one before them: Burmese vowel signs, medials and tones,
+/// other combining marks, and what modifies an emoji.
+priv fn extends(c: u32) -> bool {
+    (c >= 0x102b && c <= 0x103e) || (c >= 0x1056 && c <= 0x1059) || (c >= 0x105e && c <= 0x1060) || (c >= 0x1062 && c <= 0x1064) || (c >= 0x1067 && c <= 0x106d) || (c >= 0x1071 && c <= 0x1074) || (c >= 0x1082 && c <= 0x108d) || c == 0x108f || (c >= 0x109a && c <= 0x109d) || (c >= 0x0300 && c <= 0x036f) || (c >= 0xfe00 && c <= 0xfe0f) || c == 0x200c || c == 0x200d || c == 0x20e3 || (c >= 0x1f3fb && c <= 0x1f3ff) || (c >= 0xe0020 && c <= 0xe007f)
+}
+
+/// Every byte offset where the caret may stand: 0, the end, and between clusters.
+priv fn bounds(text: str) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let at: u64 = 0
+    let last: u32 = 0
+    let flags: u64 = 0
+    for c in text.chars() {
+        let code: u32 = c
+        let regional = code >= 0x1f1e6 && code <= 0x1f1ff
+        // A stacked consonant follows U+1039, a joined emoji follows U+200D, and flags pair up.
+        let joins = extends(code) || last == 0x1039 || last == 0x200d || (regional && flags % 2 == 1)
+        if at > 0 && !joins { out.push(at) }
+        flags = if regional { flags + 1 } else { 0 }
+        last = code
+        at += utf8_len(code)
+    }
+    if at > 0 { out.push(at) }
+    out
+}
+
+priv fn before(text: str, at: u64) -> u64 {
+    let found: u64 = 0
+    for b in bounds(text) { if b < at { found = b } }
+    found
+}
+
+priv fn after(text: str, at: u64) -> u64 {
+    for b in bounds(text) { if b > at { return b } }
+    text.len()
+}
+
+/// Where Backspace at `at` starts deleting. A Burmese mark comes off on its own, as in a browser,
+/// taking a stacking sign with it; anything else goes as a whole cluster.
+priv fn erase_from(text: str, at: u64) -> u64 {
+    let here: u64 = 0
+    let start: u64 = 0
+    let last: u32 = 0
+    let previous: u64 = 0
+    let before_last: u32 = 0
+    for c in text.chars() {
+        if here >= at { break }
+        let code: u32 = c
+        previous = start
+        before_last = last
+        start = here
+        last = code
+        here += utf8_len(code)
+    }
+    if last >= 0x102b && last <= 0x109d && extends(last) { return start }
+    if before_last == 0x1039 && previous < start { return previous }
+    before(text, at)
+}
+
+priv fn is_break(c: u32) -> bool {
+    c == ' ' || c == '\n' || c == '\t' || c == 0x104a || c == 0x104b || (c < 128 && !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 39))
+}
+
+/// The word around `at`: the run of word characters, or of breaks, that holds it.
+priv fn word_at(text: str, at: u64) -> (u64, u64) {
+    let here: u64 = 0
+    let start: u64 = 0
+    let kind = false
+    for c in text.chars() {
+        let code: u32 = c
+        let broken = is_break(code)
+        if here == 0 || broken != kind || code == '\n' {
+            if here > at { return (start, here) }
+            start = here
+            kind = broken
+        }
+        here += utf8_len(code)
+    }
+    (start, here)
+}
+
+/// Where Option and an arrow land: past any breaks, then past the word.
+priv fn word_left(text: str, at: u64) -> u64 {
+    let here: u64 = 0
+    let found: u64 = 0
+    let inside = false
+    for c in text.chars() {
+        if here >= at { break }
+        let code: u32 = c
+        let word = !is_break(code)
+        if word && !inside { found = here }
+        inside = word
+        here += utf8_len(code)
+    }
+    found
+}
+
+priv fn word_right(text: str, at: u64) -> u64 {
+    let here: u64 = 0
+    let inside = false
+    for c in text.chars() {
+        let code: u32 = c
+        if here >= at {
+            let word = !is_break(code)
+            if inside && !word { return here }
+            inside = word
+        }
+        here += utf8_len(code)
+    }
+    here
+}
+
+priv fn joined(a: str, b: str) -> str {
+    let out = a.clone()
+    out.push(b)
+    out
+}
+
+/// `text` with `[lo, hi)` replaced by `piece`.
+priv fn spliced(text: str, lo: u64, hi: u64, piece: str) -> str {
+    joined(joined(text[0..lo].clone(), piece), text[hi..text.len()])
+}
+
+/// Breaks `text` at newlines, and at spaces where a line is wider than `width`; a word wider than
+/// a line is cut between clusters.
+priv fn rows(mut v: ui.View<Msg>, text: str, f: ui.Font, width: f32) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    let space: u64 = 0
+    for next in bounds(text) {
+        if next == 0 { continue }
+        let cluster = text[at..next].clone()
+        if cluster == "\n" {
+            out.push(Row { start, end: at })
+            start = next
+            space = 0
+        } else if cluster == " " {
+            space = next
+        } else if at > start && v.measure_text(text[start..next].clone(), f) > width {
+            let cut = if space > start { space } else { at }
+            out.push(Row { start, end: cut })
+            start = cut
+            space = 0
+        }
+        at = next
+    }
+    out.push(Row { start, end: text.len() })
+    out
+}
+
+/// A place the caret can stand: byte `at` of visual line `line`, `x` points from its left.
+priv struct Stop {
+    priv line: u64
+    priv at: u64
+    priv x: f32
+}
+
+/// Every stop of the lines on screen and the one above and below, measured while drawing because
+/// the input handler has no view to measure with.
+priv fn stops(mut v: ui.View<Msg>, text: str, lines: Vec<Row>, from: u64, to: u64, f: ui.Font) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    for i in from..to {
+        let row = lines[i]
+        out.push(Stop { line: i, at: row.start, x: 0.0 })
+        let part = text[row.start..row.end].clone()
+        for b in bounds(part) {
+            if b > 0 { out.push(Stop { line: i, at: row.start + b, x: v.measure_text(part[0..b].clone(), f) }) }
+        }
+    }
+    out
+}
+
+/// The offset on `line` whose stop is closest to `x`.
+priv fn nearest(places: Vec<Stop>, line: u64, x: f32, or: u64) -> u64 {
+    let found = or
+    let best: f32 = 1000000.0
+    for p in places {
+        if p.line != line { continue }
+        let d = std.f32.abs(p.x - x)
+        if d < best {
+            best = d
+            found = p.at
+        }
+    }
+    found
+}
+
+priv fn stop_x(places: Vec<Stop>, line: u64, at: u64) -> f32 {
+    for p in places { if p.line == line && p.at == at { return p.x } }
+    0.0
+}
+
+/// What an `area` shows and how it behaves.
+pub struct Area {
+    pub key: str
+    pub hint: str = ""
+    pub value: str
+    pub width: f32
+    /// Fixed height; 0 grows with the text up to `max_lines`.
+    pub height: f32 = 0.0
+    pub max_lines: u64 = 8
+    pub size: f32 = 12.5
+    pub face: u8 = 20u8
+    pub framed: bool = true
+}
+
+priv fn low(c: Caret) -> u64 { if c.at < c.anchor { c.at } else { c.anchor } }
+priv fn high(c: Caret) -> u64 { if c.at < c.anchor { c.anchor } else { c.at } }
+
+/// The caret as it stands for the box `key` holding `value`: the app's when it is this box's,
+/// else a fresh one at the end.
+priv fn caret_for(c: Caret, key: str, value: str) -> Caret {
+    if c.field == key && c.value == value { return c.clone() }
+    let fresh = Caret { field: key.clone(), value: value.clone(), at: value.len(), anchor: value.len(), blurred: c.field != key }
+    // Its text changed under it, as when a message is sent: the focus stays.
+    if c.field == key { fresh.blurred = c.blurred }
+    fresh
+}
+
+priv fn undo_push(list: Vec<TextSnapshot>, move add: TextSnapshot) -> Vec<TextSnapshot> {
+    let out: Vec<TextSnapshot> = []
+    let skip: u64 = if list.len() >= HISTORY { list.len() - HISTORY + 1 } else { 0 }
+    for i in skip..list.len() { out.push(TextSnapshot { text: list[i].text.clone(), at: list[i].at, anchor: list[i].anchor }) }
+    out.push(add)
+    out
+}
+
+/// The caret moved to `to`; `extend` keeps the other end of the selection where it is.
+priv fn moved(c: Caret, to: u64, extend: bool) -> Caret {
+    let out = c.clone()
+    out.at = to
+    if !extend { out.anchor = to }
+    out.blurred = false
+    out.wheeled = false
+    out.typed_ns = 0
+    out.goal = -1.0
+    out
+}
+
+/// `[lo, hi)` replaced by `piece`, as one undo step. Text that follows other text at once, as a
+/// paste does, or a letter soon after another, joins the step before.
+priv fn replaced(c: Caret, lo: u64, hi: u64, piece: str, now_ns: u64, typing: bool) -> Caret {
+    let out = c.clone()
+    let gap = if now_ns > c.typed_ns { now_ns - c.typed_ns } else { 0 }
+    let same = typing && c.typed_ns > 0 && c.at == c.anchor && (gap < 30_000_000 || (gap < 1_000_000_000 && piece != " " && piece != "\n"))
+    if !same { out.undo = undo_push(c.undo, TextSnapshot { text: c.value.clone(), at: c.at, anchor: c.anchor }) }
+    out.redo = []
+    out.value = spliced(c.value, lo, hi, piece)
+    out.at = lo + piece.len()
+    out.anchor = out.at
+    out.composing = ""
+    out.blurred = false
+    out.wheeled = false
+    out.goal = -1.0
+    out.typed_ns = if typing { now_ns } else { 0 }
+    out
+}
+
+/// One step back, or forward again with `again`.
+priv fn stepped(c: Caret, again: bool) -> Option<Caret> {
+    let from = if again { c.redo.clone() } else { c.undo.clone() }
+    if from.is_empty() { return .None }
+    let out = c.clone()
+    let last = from.len() - 1
+    let rest: Vec<TextSnapshot> = []
+    for i in 0..last { rest.push(TextSnapshot { text: from[i].text.clone(), at: from[i].at, anchor: from[i].anchor }) }
+    let now = TextSnapshot { text: c.value.clone(), at: c.at, anchor: c.anchor }
+    if again {
+        out.redo = rest
+        out.undo = undo_push(c.undo, now)
+    } else {
+        out.undo = rest
+        out.redo = undo_push(c.redo, now)
+    }
+    out.value = from[last].text.clone()
+    out.at = from[last].at
+    out.anchor = from[last].anchor
+    out.typed_ns = 0
+    out.wheeled = false
+    out.blurred = false
+    .Some(out)
+}
+
+/// What the input handler needs to know about the box as drawn.
+priv struct Drawn {
+    priv lines: Vec<Row>
+    priv places: Vec<Stop>
+    priv first: u64
+    priv current: u64
+    priv shown: u64
+    priv line_h: f32
+    priv pad_x: f32
+    priv pad_y: f32
+    priv enters: bool
+}
+
+/// What one event does to a box.
+priv enum Edit {
+    Pass,
+    Take,
+    /// Only the caret changed.
+    Keep { caret: Caret },
+    Change { caret: Caret },
+    Cut { caret: Caret, text: str },
+    Copy { text: str },
+    Paste { caret: Caret },
+    Submit,
+}
+
+priv fn point(box: Drawn, x: f32, y: f32) -> u64 {
+    let index = box.first
+    while index + 1 < box.lines.len() && (index - box.first + 1).to_f64().to_f32() * box.line_h <= y - box.pad_y { index += 1 }
+    nearest(box.places, index, x - box.pad_x, box.lines[index].end)
+}
+
+priv fn typed(c: Caret, piece: str, now_ns: u64) -> Edit { .Change { caret: replaced(c, low(c), high(c), piece, now_ns, true) } }
+
+priv fn removed(c: Caret, lo: u64, hi: u64, now_ns: u64) -> Edit {
+    if lo == hi { .Take } else { .Change { caret: replaced(c, lo, hi, "", now_ns, false) } }
+}
+
+/// Up or down a line, keeping to the column the run of presses began in.
+priv fn vertical(c: Caret, box: Drawn, up: bool, extend: bool) -> Edit {
+    let x = if c.goal >= 0.0 { c.goal } else { stop_x(box.places, box.current, c.at) }
+    // Past the first or last line the caret goes to that end of the text.
+    let to = if up && box.current == 0 { 0 } else if !up && box.current + 1 >= box.lines.len() { c.value.len() } else {
+        let other = if up { box.current - 1 } else { box.current + 1 }
+        nearest(box.places, other, x, box.lines[other].end)
+    }
+    let out = moved(c, to, extend)
+    out.goal = x
+    .Keep { caret: out }
+}
+
+priv fn pointer(c: Caret, box: Drawn, event: ui.InputEvent, clicks: u32) -> Edit {
+    let to = point(box, event.x, event.y)
+    let out = moved(c, to, event.mods.shift && !c.blurred)
+    if clicks == 2 {
+        let (lo, hi) = word_at(c.value, to)
+        out.anchor = lo
+        out.at = hi
+    } else if clicks >= 3 {
+        let lo: u64 = 0
+        let hi = c.value.len()
+        let here: u64 = 0
+        for ch in c.value.chars() {
+            if ch == '\n' {
+                if here < to { lo = here + 1 } else { hi = here; break }
+            }
+            here += utf8_len(ch)
+        }
+        out.anchor = lo
+        out.at = hi
+    } else {
+        out.dragging = true
+    }
+    out.composing = ""
+    .Keep { caret: out }
+}
+
+priv fn command(c: Caret, ch: u32, shift: bool) -> Edit {
+    // Upper and lower case alike.
+    let letter = if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+    let lo = low(c)
+    let hi = high(c)
+    if letter == 97 {
+        let out = moved(c, c.value.len(), true)
+        out.anchor = 0
+        .Keep { caret: out }
+    } else if letter == 99 {
+        if lo == hi { .Take } else { .Copy { text: c.value[lo..hi].clone() } }
+    } else if letter == 120 {
+        if lo == hi { .Take } else { .Cut { caret: replaced(c, lo, hi, "", 0, false), text: c.value[lo..hi].clone() } }
+    } else if letter == 118 {
+        .Paste { caret: moved(c, c.at, true) }
+    } else if letter == 122 {
+        match stepped(c, shift) { .Some(next) => .Change { caret: next.clone() }, .None => .Take }
+    } else {
+        .Pass
+    }
+}
+
+priv fn key_edit(event: ui.InputEvent, c: Caret, box: Drawn) -> Edit {
+    let now = event.time_ns
+    let lo = low(c)
+    let hi = high(c)
+    let shift = event.mods.shift
+    let cmd = event.mods.cmd || event.mods.ctrl
+    let word = event.mods.opt
+    match event.kind {
+        .Down { clicks, .. } => pointer(c, box, event, clicks),
+        .Move => {
+            if !c.dragging { .Pass } else {
+                let to = point(box, event.x, event.y)
+                if to == c.at { .Take } else {
+                    let out = moved(c, to, true)
+                    out.dragging = true
+                    .Keep { caret: out }
+                }
+            }
+        },
+        .Up { .. } | .Cancel => {
+            if !c.dragging { .Pass } else {
+                let out = c.clone()
+                out.dragging = false
+                .Keep { caret: out }
+            }
+        },
+        .Blur => {
+            if c.blurred { .Pass } else {
+                let out = c.clone()
+                out.blurred = true
+                out.dragging = false
+                out.composing = ""
+                .Keep { caret: out }
+            }
+        },
+        .Wheel { dy, .. } => {
+            let most = if box.lines.len() > box.shown { (box.lines.len() - box.shown).to_f64().to_f32() * box.line_h } else { 0.0 }
+            let from = if c.wheeled { c.scroll } else { box.first.to_f64().to_f32() * box.line_h }
+            let to = std.f32.max(std.f32.min(from + dy, most), 0.0)
+            // At either end the page around it scrolls instead.
+            if to == from { .Pass } else {
+                let out = c.clone()
+                out.scroll = to
+                out.wheeled = true
+                .Keep { caret: out }
+            }
+        },
+        .Composing { text, caret } => {
+            let out = moved(c, c.at, true)
+            out.composing = text.clone()
+            out.composing_at = caret
+            .Keep { caret: out }
+        },
+        .Text { text } => typed(c, text.clone(), now),
+        .Key { key, .. } => {
+            match key {
+                .Char { ch } => {
+                    // An Option chord names the key without Option, so it types nothing here.
+                    if cmd { command(c, ch, shift) } else if word { .Pass } else {
+                        let piece = ""
+                        piece.push_char(std.text.Char(ch))
+                        typed(c, piece, now)
+                    }
+                },
+                .Space => typed(c, " ", now),
+                .Enter => if box.enters && !shift { .Submit } else { typed(c, "\n", now) },
+                .Backspace => {
+                    if lo != hi { removed(c, lo, hi, now) } else {
+                        let from = if cmd { box.lines[box.current].start } else if word { word_left(c.value, c.at) } else { erase_from(c.value, c.at) }
+                        removed(c, from, c.at, now)
+                    }
+                },
+                .Delete => {
+                    if lo != hi { removed(c, lo, hi, now) } else {
+                        let to = if word { word_right(c.value, c.at) } else { after(c.value, c.at) }
+                        removed(c, c.at, to, now)
+                    }
+                },
+                .Left => {
+                    let to = if cmd { box.lines[box.current].start } else if word { word_left(c.value, c.at) } else if lo != hi && !shift { lo } else { before(c.value, c.at) }
+                    .Keep { caret: moved(c, to, shift) }
+                },
+                .Right => {
+                    let to = if cmd { box.lines[box.current].end } else if word { word_right(c.value, c.at) } else if lo != hi && !shift { hi } else { after(c.value, c.at) }
+                    .Keep { caret: moved(c, to, shift) }
+                },
+                .Home => .Keep { caret: moved(c, box.lines[box.current].start, shift) },
+                .End => .Keep { caret: moved(c, box.lines[box.current].end, shift) },
+                .Up => if cmd { .Keep { caret: moved(c, 0, shift) } } else { vertical(c, box, true, shift) },
+                .Down => if cmd { .Keep { caret: moved(c, c.value.len(), shift) } } else { vertical(c, box, false, shift) },
+                _ => .Pass,
+            }
+        },
+        _ => .Pass,
+    }
+}
+
+/// A many-line input. `change` sends the new text. With `submit`, Enter sends it and Shift+Enter
+/// breaks the line.
+pub fn area(s: App, mut v: ui.View<Msg>, spec: Area, submit: Option<Msg>, change: |move str| -> Msg) {
+    let f = font(spec.size, spec.face)
+    let line_h = if spec.face == MONO { 20.0 } else { 22.0 }
+    let pad_x: f32 = if spec.framed { 10.0 } else { 0.0 }
+    let pad_y: f32 = if spec.framed { 8.0 } else { 0.0 }
+    let inner = spec.width - pad_x * 2.0 - 2.0
+    let mine = s.caret.field == spec.key && s.caret.value == spec.value
+    let c = caret_for(s.caret, spec.key, spec.value)
+    let focused = !c.blurred
+    let composing = focused && !c.composing.is_empty()
+    // What is on screen: the text, with what is being composed standing in for the selection.
+    let text = if composing { spliced(c.value, low(c), high(c), c.composing) } else { c.value.clone() }
+    let at = if composing { low(c) + (if c.composing_at < c.composing.len() { c.composing_at } else { c.composing.len() }) } else { c.at }
+    let lo = if composing { at } else { low(c) }
+    let hi = if composing { at } else { high(c) }
+    let lines = rows(mut v, text, f, inner)
+    let current: u64 = 0
+    for i in 0..lines.len() { if at >= lines[i].start { current = i } }
+    let count = lines.len()
+    let most = if spec.height > 0.0 { std.f32.max((spec.height - pad_y * 2.0) / line_h, 1.0) } else { spec.max_lines.to_f64().to_f32() }
+    let shown: u64 = 1
+    while (shown + 1).to_f64().to_f32() <= most { shown += 1 }
+    // Lines above the box: where it was left, moved as little as keeps the caret in view. A box
+    // not yet used shows its start.
+    let first: u64 = 0
+    while (first + 1).to_f64().to_f32() * line_h <= c.scroll + 0.5 { first += 1 }
+    if focused && !c.wheeled {
+        if current < first { first = current }
+        if current >= first + shown { first = current - shown + 1 }
+    }
+    let end = if count > shown { count - shown } else { 0 }
+    if first > end { first = end }
+    let visible = if count - first < shown { count - first } else { shown }
+    let height = if spec.height > 0.0 { spec.height } else { visible.to_f64().to_f32() * line_h + pad_y * 2.0 }
+
+    // Rounded only with a frame: the clip rounds too, and would take the corner off the first
+    // letter of a box whose text starts at its edge.
+    let frame = v.style(ui.Style { radius: if spec.framed { 8.0 } else { 0.0 }, bg: if spec.framed { .Some(rgb(CARD)) } else { .None }, border: if spec.framed { .Some(rgb(if focused { RING } else { INPUT })) } else { .None }, border_w: if spec.framed { 1.0 } else { 0.0 }, clip_children: true })
+    v.col(spec.key, ui.Box { style: frame, w: .Fixed { pt: spec.width }, h: .Fixed { pt: height }, pad: pad_xy(pad_x, pad_y) }) { mut v =>
+        if text.is_empty() {
+            v.row("hint", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
+                if focused { caret_mark(mut v, line_h) }
+                line(mut v, "t", spec.hint, spec.size, spec.face, SUBTLE, line_h)
+            }
+        } else {
+            for i in 0..visible {
+                let row = lines[first + i]
+                v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: line_h } }) { mut v =>
+                    if focused && lo < hi && lo <= row.end && hi > row.start {
+                        let from = if lo > row.start { lo } else { row.start }
+                        let to = if hi < row.end { hi } else { row.end }
+                        let x0 = v.measure_text(text[row.start..from].clone(), f)
+                        // A selection running on past the line shows its line break too.
+                        let x1 = v.measure_text(text[row.start..to].clone(), f) + (if hi > row.end { 5.0 } else { 0.0 })
+                        v.row("selected", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
+                            space(mut v, "to", x0, 1.0)
+                            let st = v.style(ui.Style { bg: .Some(rgba(RING, 0.28)) })
+                            v.rect("mark", ui.Box { style: st, w: .Fixed { pt: x1 - x0 }, h: .Fixed { pt: line_h - 2.0 } })
+                        }
+                    }
+                    line_fill(mut v, "t", text[row.start..row.end], spec.size, spec.face, FOREGROUND, line_h)
+                    if composing {
+                        let start = low(c)
+                        let stop = start + c.composing.len()
+                        if start < row.end && stop > row.start {
+                            let x0 = v.measure_text(text[row.start..(if start > row.start { start } else { row.start })].clone(), f)
+                            let x1 = v.measure_text(text[row.start..(if stop < row.end { stop } else { row.end })].clone(), f)
+                            v.row("composing", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .End }) { mut v =>
+                                space(mut v, "to", x0, 1.0)
+                                let st = v.style(ui.Style { bg: .Some(rgb(FOREGROUND)) })
+                                v.rect("under", ui.Box { style: st, w: .Fixed { pt: x1 - x0 }, h: .Fixed { pt: 1.0 } })
+                            }
+                        }
+                    }
+                    if focused && first + i == current {
+                        let x = v.measure_text(text[row.start..at].clone(), f)
+                        v.row("caret", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
+                            space(mut v, "to", x, 1.0)
+                            caret_mark(mut v, line_h)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // A box used for the first time takes its caret from the first event, with focus.
+    let start = c.clone()
+    start.scroll = first.to_f64().to_f32() * line_h
+    if !mine { start.blurred = s.caret.field != spec.key }
+    let from = if first > 0 { first - 1 } else { 0 }
+    let through = if first + visible + 1 < count { first + visible + 1 } else { count }
+    let places = stops(mut v, text, lines, from, through, f)
+    let box = Drawn { lines, places, first, current, shown, line_h, pad_x, pad_y, enters: submit.is_some() }
+    v.on_input() { move event =>
+        match key_edit(event, start, box) {
+            .Pass => .Pass,
+            .Take => .Take,
+            .Keep { caret } => .Send(.Typed { caret: caret.clone(), then: [] }),
+            .Change { caret } => .Send(.Typed { caret: caret.clone(), then: [change(caret.value.clone())] }),
+            .Cut { caret, text } => .Send(.Typed { caret: caret.clone(), then: [change(caret.value.clone()), .Clip { text: text.clone() }] }),
+            .Copy { text } => .Send(.Clip { text: text.clone() }),
+            .Paste { caret } => .Send(.Typed { caret: caret.clone(), then: [.Paste] }),
+            .Submit => match submit.clone() { .Some(send) => .Send(send), .None => .Take },
+        }
+    }
+}
+
+priv fn caret_mark(mut v: ui.View<Msg>, line_h: f32) {
+    // `snap_children` on a box tells the patched UI that the input method's cursor is here.
+    let st = v.style(ui.Style { bg: .Some(rgb(FOREGROUND)), snap_children: true })
+    v.rect("caret", ui.Box { style: st, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: line_h - 6.0 } })
+}

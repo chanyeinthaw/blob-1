@@ -1,0 +1,92 @@
+/// Local alerts, the unread badges, and telling the server whether someone is here. The app holds a
+/// live connection, so it raises its own alerts: no web push and no APNs.
+namespace app
+
+priv const PRESENCE_EVERY: i64 = 15
+
+@derive(std.Json)
+priv struct AlertPreview {
+    priv id: i64
+    priv title: str
+    priv body: str
+    priv url: str
+}
+
+@derive(std.Json)
+priv struct AlertUnread {
+    priv mainUnread: u64
+    priv inboxUnread: u64
+    priv latest: Option<AlertPreview> = .None
+}
+
+pub struct Alerts {
+    /// The newest message already accounted for; -1 until the first answer, which alerts nothing.
+    pub seen: i64 = -1
+    pub chat_unread: u64 = 0
+    /// Whether an alert has gone out, so there can be a click to read.
+    pub raised: bool = false
+    /// Whether the window has the focus.
+    pub focused: bool = false
+    /// When the server was last told someone is here.
+    pub active_at: i64 = 0
+}
+
+/// Asks for the unread counts; `unread_arrived` takes the answer.
+pub fn check_unread(mut s: App) needs { Rust } {
+    net_call(mut s.net, "chat.unread", "badge", "{}")
+}
+
+/// Updates the badges, and alerts about a new message while the window is not in front.
+pub fn unread_arrived(mut s: App, reply: Reply) needs { ui.desktop.DesktopSys, std.sys.Stdio } {
+    if !reply.ok { return }
+    let unread = std.json.decode<AlertUnread>(reply.body) catch { std.json.Bad { .. } => return }
+    s.inbox.unread = unread.inboxUnread
+    s.alerts.chat_unread = unread.mainUnread
+    badge_dock(unread.mainUnread + unread.inboxUnread)
+    let latest_id = match unread.latest { .Some(l) => l.id, .None => 0 }
+    if s.alerts.seen >= 0 && latest_id > s.alerts.seen && !s.alerts.focused {
+        if unread.latest is .Some(l) && raise_alert(l.title, l.body, "${l.id}:${l.url}") { s.alerts.raised = true }
+    }
+    if latest_id > s.alerts.seen { s.alerts.seen = latest_id }
+}
+
+/// The message id that ends an alert's `url`.
+priv fn alert_target(url: str, from: u64) -> i64 {
+    try { url[from..url.len()].parse_i64()? } catch { std.Overflow { .. } | std.Malformed { .. } => 0 }
+}
+
+/// Opens what a clicked alert was about. `identifier` is the one `unread_arrived` gave it.
+pub fn alert_clicked(mut s: App, identifier: str) needs { Rust } {
+    let cut = identifier.find(":") catch { std.NotFound { .. } => return }
+    let url = identifier[cut + 1..identifier.len()]
+    let page: Page = if url.starts_with("/inbox/") { .Inbox } else { .Chat }
+    if s.page != page {
+        close_menus(mut s)
+        s.page = page
+    }
+    open_page(mut s)
+    if url.starts_with("/inbox/") {
+        inbox_show(mut s, alert_target(url, 7))
+    } else if url.starts_with("/t/") {
+        chat_show_thread(mut s, alert_target(url, 3))
+    }
+}
+
+/// The window gained or lost the focus, which the server hears at once.
+pub fn focus_changed(mut s: App, focused: bool) needs { Rust } {
+    s.alerts.focused = focused
+    s.alerts.active_at = if focused { s.now } else { 0 }
+    net_presence(mut s.net, if focused { "active" } else { "idle" })
+    if focused {
+        chat_seen(mut s)
+        // What arrived meanwhile in an inbox thread is now seen too.
+        if s.page is .Inbox && s.inbox.selected != 0 { inbox_open(mut s) }
+    }
+}
+
+/// Call when the person does something, so the server holds back push to their other devices.
+pub fn still_here(mut s: App) needs { Rust } {
+    if !s.alerts.focused || s.now - s.alerts.active_at < PRESENCE_EVERY { return }
+    s.alerts.active_at = s.now
+    net_presence(mut s.net, "active")
+}

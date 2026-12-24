@@ -1,0 +1,167 @@
+/// The date and time field of the schedule dialogs, standing in for the browser's
+/// `datetime-local`: a button showing the value, and while open a month to pick from.
+/// Values are `YYYY-MM-DDTHH:MM`.
+namespace app
+
+const PICK_MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+pub struct DatePick {
+    /// Which field is open: 0 none, 1 a job's time, 2 a watch's end.
+    pub open: u64 = 0
+    /// The month on show, as `year * 12 + month - 1`.
+    pub month: i64 = 0
+}
+
+pub struct Picked {
+    pub days: i64
+    pub hour: u64
+    pub minute: u64
+}
+
+
+priv fn pick_number(text: str, from: u64, to: u64) -> Option<u64> {
+    if text.len() < to { return .None }
+    let out: u64 = 0
+    for i in from..to {
+        let b = text.byte(i)
+        if b < '0' || b > '9' { return .None }
+        out = out * 10 + (b - '0').to_u64()
+    }
+    .Some(out)
+}
+
+priv fn days_from(year: i64, month: u64, day: u64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let m = month.to_i64()
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + day.to_i64() - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+/// What `value` says, or .None while it says nothing.
+pub fn parse_picked(value: str) -> Option<Picked> {
+    let .Some(year) = pick_number(value, 0, 4) else { return .None }
+    let .Some(month) = pick_number(value, 5, 7) else { return .None }
+    let .Some(day) = pick_number(value, 8, 10) else { return .None }
+    let .Some(hour) = pick_number(value, 11, 13) else { return .None }
+    let .Some(minute) = pick_number(value, 14, 16) else { return .None }
+    if month < 1 || month > 12 { return .None }
+    .Some(Picked { days: days_from(year.to_i64(), month, day), hour, minute })
+}
+
+pub fn picked_text(p: Picked) -> str {
+    let at = stamp(p.days * 86400, 0)
+    "${at.year}-${two(at.month)}-${two(at.day)}T${two(p.hour)}:${two(p.minute)}"
+}
+
+/// The month of `days`, numbered as `DatePick.month`.
+pub fn month_of(days: i64) -> i64 {
+    let at = stamp(days * 86400, 0)
+    at.year * 12 + at.month.to_i64() - 1
+}
+
+priv fn step_button(mut v: ui.View<Msg>, key: str, code: u32, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(ACCENT)) })
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        icon(mut v, "i", code, 14.0, MUTED_FOREGROUND)
+    }
+}
+
+/// The field for `value`. `which` names it among the fields; `today` is the day marked and the
+/// month first shown.
+pub fn date_field(s: App, mut v: ui.View<Msg>, key: str, which: u64, value: str, today: i64) {
+    let open = s.schedules.date.open == which
+    let chosen = parse_picked(value)
+    let shown = match chosen {
+        .Some(p) => { let at = stamp(p.days * 86400, 0)
+            "${PICK_MONTHS[at.month - 1]} ${at.day}, ${at.year}  ${two(p.hour)}:${two(p.minute)}" },
+        .None => "Pick a date and time",
+    }
+    let now = match chosen { .Some(p) => Picked { days: p.days, hour: p.hour, minute: p.minute }, .None => Picked { days: today, hour: 9, minute: 0 } }
+    v.col(key, ui.Box { w: .Fill }) { mut v =>
+        let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(MUTED)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+        v.row("button", ui.Box { style: frame, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: pad_xy(10.0, 0.0) }) { mut v =>
+            v.on_click(.Schedules { m: .DateOpen { which: if open { 0 } else { which }, month: month_of(now.days) } })
+            line_fill(mut v, "value", shown, 12.5, SANS, if chosen.is_some() { FOREGROUND } else { SUBTLE }, 20.0)
+            icon(mut v, "i", I_SCHEDULES, 14.0, MUTED_FOREGROUND)
+        }
+        if open { date_menu(s, mut v, which, now, today) }
+    }
+}
+
+/// The hours or minutes, one to a row.
+priv fn time_column(mut v: ui.View<Msg>, key: str, count: u64, current: u64, pick: |u64| -> Msg) {
+    v.scroll(key, ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 220.0 } }) { mut v =>
+        for i in 0..count {
+            let on = i == current
+            let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(PRIMARY)) } else { .None }, hover_bg: .Some(rgb(if on { PRIMARY } else { ACCENT })) })
+            v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(pick(i))
+                line(mut v, "n", two(i), 12.0, MONO, if on { PRIMARY_FOREGROUND } else { FOREGROUND }, 18.0)
+            }
+        }
+    }
+}
+
+priv fn date_menu(s: App, mut v: ui.View<Msg>, which: u64, now: Picked, today: i64) {
+    let month = s.schedules.date.month
+    let year = month / 12
+    let m = (month % 12).to_u64()
+    let first = days_from(year, m + 1, 1)
+    // Sunday first; day 0 of 1970 was a Thursday.
+    let lead = ((first % 7) + 11) % 7
+    let floated = float_below(mut v)
+    let menu = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.12 })
+    v.row("calendar", ui.Box { style: menu, w: .Fixed { pt: 400.0 }, gap: 8.0, pad: pad_xy(8.0, 8.0) }) { mut v =>
+        v.on_click(.Ignore)
+        v.key(.Escape, ui.Mods {}, .Schedules { m: .DateOpen { which: 0, month } })
+        v.col("days", ui.Box { w: .Fixed { pt: 224.0 }, gap: 4.0 }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+                line_fill(mut v, "month", "${PICK_MONTHS[m]} $year", 12.5, SEMIBOLD, FOREGROUND, 20.0)
+                step_button(mut v, "prev", I_CHEVRON_LEFT, .Schedules { m: .DateOpen { which, month: month - 1 } })
+                step_button(mut v, "next", I_CHEVRON_RIGHT, .Schedules { m: .DateOpen { which, month: month + 1 } })
+            }
+            v.row("week", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 } }) { mut v =>
+                let names: [str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+                for i in 0..7u64 { v.row_ix(i, ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v => line(mut v, "n", names[i], 11.0, MEDIUM, MUTED_FOREGROUND, 16.0) } }
+            }
+            for week in 0..6u64 {
+                v.row_at("days", week, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 } }) { mut v =>
+                    for i in 0..7u64 {
+                        let day = first - lead + (week * 7 + i).to_i64()
+                        let at = stamp(day * 86400, 0)
+                        let on = day == now.days
+                        let inside = at.month == m + 1
+                        let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(PRIMARY)) } else if day == today { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(if on { PRIMARY } else { ACCENT })) })
+                        v.row_ix(i, ui.Box { style: st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                            v.on_click(.Schedules { m: .DateSet { which, value: picked_text(Picked { days: day, hour: now.hour, minute: now.minute }) } })
+                            line(mut v, "n", "${at.day}", 12.0, SANS, if on { PRIMARY_FOREGROUND } else if inside { FOREGROUND } else { SUBTLE }, 18.0)
+                        }
+                    }
+                }
+            }
+        }
+        // Every hour at once, so the chosen one is in sight.
+        v.col("hours", ui.Box { w: .Fixed { pt: 90.0 } }) { mut v =>
+            for row in 0..8u64 {
+                v.row_at("row", row, ui.Box { w: .Fill, h: .Fixed { pt: 27.5 } }) { mut v =>
+                    for i in 0..3u64 {
+                        let n = row * 3 + i
+                        let on = n == now.hour
+                        let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(PRIMARY)) } else { .None }, hover_bg: .Some(rgb(if on { PRIMARY } else { ACCENT })) })
+                        v.row_ix(i, ui.Box { style: st, w: .Fixed { pt: 30.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.on_click(.Schedules { m: .DateSet { which, value: picked_text(Picked { days: now.days, hour: n, minute: now.minute }) } })
+                            line(mut v, "n", two(n), 12.0, MONO, if on { PRIMARY_FOREGROUND } else { FOREGROUND }, 18.0)
+                        }
+                    }
+                }
+            }
+        }
+        v.rect("edge", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }), w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 220.0 } })
+        time_column(mut v, "minutes", 60, now.minute, |n| .Schedules { m: .DateSet { which, value: picked_text(Picked { days: now.days, hour: now.hour, minute: n }) } })
+    }
+    float_end(mut v, move floated)
+}

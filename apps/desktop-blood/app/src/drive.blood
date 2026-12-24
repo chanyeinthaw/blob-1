@@ -1,0 +1,97 @@
+/// Drives a window with no screen, for checks. `BLOB_1_SCRIPT` is a list of steps split by `;`,
+/// each run once the network has been quiet for a moment:
+///
+///   click X Y          press and release at a point
+///   hover X Y          move the pointer there
+///   focus, blur        give or take the window's focus
+///   double X Y         two clicks
+///   drag X Y X2 Y2     press, move and release
+///   type TEXT          type into the focused field
+///   key NAME           enter, tab, escape, backspace, delete, left, right, up, down, home, end
+///                      or one letter; prefix `shift-` and `cmd-` to hold those keys
+///   scroll X Y DY      turn the wheel; a positive DY moves down
+///   pick FILE          the next file panel returns this file
+///   shot FILE          save the window as a PNG
+namespace app
+
+/// One event in the host's wire form.
+pub struct Posted {
+    pub kind: u32
+    pub mods: u32 = 0
+    pub a: i32 = 0
+    pub b: i32 = 0
+}
+
+/// Word `i` as a coordinate, in the host's sixteenths of a point.
+priv fn coordinate(words: Vec<str>, i: u64) -> i32 {
+    if i >= words.len() { return 0 }
+    (std.num.parse_i64(words[i]) catch { _ => 0 }).to_i32() * 16
+}
+
+/// The events of one step. None for `pick` and `shot`, which the window's loop does itself.
+pub fn step_events(step: str) -> Vec<Posted> {
+    let words = step.trim().split(" ")
+    let out: Vec<Posted> = []
+    if words.is_empty() { return out }
+    match words[0] {
+        "blur" => out.push(Posted { kind: 12, a: 0, b: 0 }),
+        "focus" => out.push(Posted { kind: 13, a: 0, b: 0 }),
+        "hover" => out.push(Posted { kind: 3, a: coordinate(words, 1), b: coordinate(words, 2) }),
+        "click" | "double" => {
+            let x = coordinate(words, 1)
+            let y = coordinate(words, 2)
+            for _ in 0..(if words[0] == "double" { 2u64 } else { 1u64 }) {
+                out.push(Posted { kind: 3, a: x, b: y })
+                out.push(Posted { kind: 4, a: x, b: y })
+                out.push(Posted { kind: 5, a: x, b: y })
+            }
+        },
+        "drag" => {
+            let x = coordinate(words, 1)
+            let y = coordinate(words, 2)
+            let to_x = coordinate(words, 3)
+            let to_y = coordinate(words, 4)
+            out.push(Posted { kind: 3, a: x, b: y })
+            out.push(Posted { kind: 4, a: x, b: y })
+            out.push(Posted { kind: 3, a: to_x, b: to_y })
+            out.push(Posted { kind: 5, a: to_x, b: to_y })
+        },
+        "scroll" => {
+            out.push(Posted { kind: 3, a: coordinate(words, 1), b: coordinate(words, 2) })
+            out.push(Posted { kind: 6, b: -coordinate(words, 3) })
+        },
+        "type" => {
+            let text = step.trim()
+            if text.len() > 5 { for c in text[5..text.len()].chars() { out.push(Posted { kind: 7, a: c.to_i32() }) } }
+        },
+        "key" => {
+            let name = if words.len() > 1 { words[1].clone() } else { "" }
+            let mods: u32 = 0
+            if name.starts_with("shift-") {
+                mods |= 2
+                name = name[6..name.len()].clone()
+            }
+            if name.starts_with("cmd-") {
+                mods |= 1
+                name = name[4..name.len()].clone()
+            }
+            let code: i32 = match name {
+                "enter" => 13,
+                "tab" => 9,
+                "escape" => 27,
+                "backspace" => 127,
+                "delete" => 63272,
+                "up" => 63232,
+                "down" => 63233,
+                "left" => 63234,
+                "right" => 63235,
+                "home" => 63273,
+                "end" => 63275,
+                _ => if name.len() == 1 { name.byte(0).to_i32() } else { 0 },
+            }
+            if code != 0 { out.push(Posted { kind: 7, mods, a: code }) }
+        },
+        _ => (),
+    }
+    out
+}

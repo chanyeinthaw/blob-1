@@ -1,0 +1,58 @@
+/// What the app asks of the machine: opening links and choosing files.
+namespace app
+
+pub fn open_url(url: str) needs { ui.desktop.DesktopSys, std.sys.Stdio } {
+    provide { ui.desktop.Host.Live } {
+        try { ui.desktop.open_url(url)? } catch { e => std.sys.Stdio.eprintln("Cannot open $url: $e") }
+    }
+}
+
+/// The files chosen in the system's open panel; none when it was dismissed, or on Linux.
+pub fn pick_files() -> Vec<str> needs { ui.desktop.DesktopSys, std.sys.Stdio } {
+    provide { ui.desktop.Host.Live } {
+        try { ui.desktop.open_files(ui.desktop.OpenFileOptions { allows_multiple: true })? ?? [] } catch {
+            e => {
+                std.sys.Stdio.eprintln("Cannot choose files: $e")
+                []
+            },
+        }
+    }
+}
+
+/// Raises a local alert. A click on it comes back from `clicked_alert` as `identifier`.
+/// False when the system refused it, as macOS does for a program outside an app bundle.
+pub fn raise_alert(title: str, body: str, identifier: str) -> bool needs { ui.desktop.DesktopSys, std.sys.Stdio } {
+    provide { ui.desktop.Host.Live } {
+        try {
+            ui.desktop.notify(ui.desktop.Notification { title: title.clone(), body: body.clone(), identifier: .Some(identifier.clone()) })?
+            true
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("Cannot alert \"$title\": $e")
+                false
+            },
+        }
+    }
+}
+
+pub fn clicked_alert() -> Option<str> needs { ui.desktop.DesktopSys, std.sys.Stdio } {
+    if !(std.os.target() is .MacOs) { return .None }
+    provide { ui.desktop.Host.Live } {
+        try { ui.desktop.poll_notification_click()? } catch {
+            e => {
+                std.sys.Stdio.eprintln("Cannot read alert clicks: $e")
+                .None
+            },
+        }
+    }
+}
+
+/// The count on the dock icon. Only macOS has one.
+pub fn badge_dock(count: u64) needs { ui.desktop.DesktopSys, std.sys.Stdio } {
+    if !(std.os.target() is .MacOs) { return }
+    provide { ui.desktop.Host.Live } {
+        try { ui.desktop.set_dock_badge(if count == 0 { .None } else { .Some("$count") })? } catch {
+            e => std.sys.Stdio.eprintln("Cannot badge the dock: $e"),
+        }
+    }
+}

@@ -12,6 +12,14 @@ curl -fsSL https://raw.githubusercontent.com/chanyeinthaw/blob-1/main/scripts/in
 
 The installer puts the release in `~/.blob-1` and links `blob-1` into `~/.local/bin`. Set `BLOB_1_CHANNEL=stable` for the stable channel. See [scripts/install.sh](scripts/install.sh) for all options.
 
+## Mac apps
+
+Releases carry two, for Apple silicon: the Electron app (`Blob-1-<version>-arm64.dmg`) and Blob-1 Blood (`Blob-1-Blood-<version>-arm64.zip`), a native app written in Blood. Neither is signed by Apple. After unzipping Blob-1 Blood into `/Applications`, allow it once:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Blob-1 Blood.app"
+```
+
 ## Run
 
 ```sh
@@ -53,6 +61,7 @@ pnpm dev                   # web dashboard with hot reload
 | --- | --- |
 | `apps/server` | Command line, HTTP and dashboard calls, service wiring |
 | `apps/web`, `apps/desktop` | Dashboard and desktop app |
+| `apps/desktop-blood` | Blob-1 Blood, built by `scripts/native-app.sh` |
 | `packages/*` | One Blood package per domain, plus `contracts` and `client` for the dashboard |
 | `native` | The Rust library that links into the binary |
 

@@ -33,17 +33,65 @@ fn jobs() -> std::sync::MutexGuard<'static, HashMap<u64, Job>> {
 }
 
 /// Starts `work` and answers `[id: u64, descriptor: i32]`, little endian.
+/// One descriptor that turns readable when any job finishes, for a caller with its own event loop,
+/// as the native app's window has. Unused until `blob_bell` is first called.
+struct Bell {
+    heard: UnixStream,
+    signal: UnixStream,
+    done: Vec<u64>,
+}
+
+static BELL: Mutex<Option<Bell>> = Mutex::new(None);
+
+fn bell() -> std::sync::MutexGuard<'static, Option<Bell>> {
+    BELL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn ring(id: u64) {
+    if let Some(bell) = bell().as_mut() {
+        bell.done.push(id);
+        let _ = bell.signal.write(&[1]);
+    }
+}
+
+/// The descriptor to wait on. Call before starting any job it should announce.
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_bell() -> i32 {
+    let mut held = bell();
+    if held.is_none() {
+        let Ok((heard, signal)) = UnixStream::pair() else { return -1 };
+        if heard.set_nonblocking(true).is_err() || signal.set_nonblocking(true).is_err() {
+            return -1;
+        }
+        *held = Some(Bell { heard, signal, done: Vec::new() });
+    }
+    held.as_ref().map_or(-1, |bell| bell.heard.as_raw_fd())
+}
+
+/// The jobs finished since the last call, as little-endian ids.
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_bell_take() -> u64 {
+    reply(|| {
+        let mut held = bell();
+        let Some(bell) = held.as_mut() else { return Ok(Vec::new()) };
+        let mut sink = [0; 256];
+        while matches!(bell.heard.read(&mut sink), Ok(n) if n > 0) {}
+        Ok(std::mem::take(&mut bell.done).into_iter().flat_map(u64::to_le_bytes).collect())
+    })
+}
+
 pub fn start(work: impl Future<Output = Reply> + Send + 'static) -> Reply {
     let failed = |e: std::io::Error| Failure::new(ERR_INTERNAL, e.to_string());
     let (ready, mut signal) = UnixStream::pair().map_err(failed)?;
     let result = Arc::new(Mutex::new(None));
     let slot = result.clone();
+    let id = next_handle();
     let task = RUNTIME.spawn(async move {
         let value = work.await;
         *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
         let _ = signal.write_all(&[1]);
+        ring(id);
     });
-    let id = next_handle();
     let mut out = id.to_le_bytes().to_vec();
     out.extend_from_slice(&ready.as_raw_fd().to_le_bytes());
     jobs().insert(id, Job { ready, result, task: task.abort_handle() });

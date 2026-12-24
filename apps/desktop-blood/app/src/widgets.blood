@@ -1,0 +1,183 @@
+/// Dates, dialogs, choice controls and the small things pages share.
+namespace app
+
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// A moment in the local zone.
+pub struct Stamp {
+    pub year: i64
+    pub month: u64
+    pub day: u64
+    pub hour: u64
+    pub minute: u64
+    /// 0 is Sunday.
+    pub weekday: u64
+    /// Days since 1970.
+    pub days: i64
+}
+
+/// Breaks seconds since 1970 into the local date and time, `zone` seconds from UTC.
+pub fn stamp(secs: i64, zone: i64) -> Stamp {
+    let local = secs + zone
+    let days = if local >= 0 { local / 86400 } else { (local - 86399) / 86400 }
+    let rest = (local - days * 86400).to_u64()
+    // Howard Hinnant's civil-from-days.
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = (doy - (153 * mp + 2) / 5 + 1).to_u64()
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }).to_u64()
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    let weekday = (((days % 7) + 11) % 7).to_u64()
+    Stamp { year, month, day, hour: rest / 3600, minute: rest % 3600 / 60, weekday, days }
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn clock_time(t: Stamp) -> str {
+    let h = if t.hour % 12 == 0 { 12 } else { t.hour % 12 }
+    "$h:${two(t.minute)} ${if t.hour < 12 { "AM" } else { "PM" }}"
+}
+
+/// "Dec 24".
+pub fn short_date(t: Stamp) -> str { "${MONTHS[t.month - 1]} ${t.day}" }
+
+/// "Dec 24, 2026".
+pub fn full_date(t: Stamp) -> str { "${MONTHS[t.month - 1]} ${t.day}, ${t.year}" }
+
+/// As a message is dated: the time today, else the date and time.
+pub fn message_time(s: App, secs: i64) -> str {
+    let t = stamp(secs, s.zone)
+    if t.days == stamp(s.now, s.zone).days { clock_time(t) } else { "${short_date(t)}, ${clock_time(t)}" }
+}
+
+/// "now", "5m", "3h", else the date.
+pub fn ago(s: App, secs: i64) -> str {
+    let d = if s.now > secs { s.now - secs } else { 0 }
+    if d < 60 { "now" } else if d < 3600 { "${d / 60}m" } else if d < 86400 { "${d / 3600}h" } else { short_date(stamp(secs, s.zone)) }
+}
+
+/// The first line of `text` with runs of space closed up, cut to `max` characters.
+pub fn preview(text: str, max: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    let spaced = false
+    for c in text.trim().chars() {
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' {
+            spaced = !out.is_empty()
+            continue
+        }
+        if n >= max {
+            out.push("…")
+            break
+        }
+        if spaced { out.push(" ") }
+        spaced = false
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+/// A dialog over its container: `body` in a card `width` wide under `title`. Clicking the shade or
+/// the cross sends `close`. Declare it last inside a stack.
+@inline
+pub fn modal(mut v: ui.View<Msg>, title: str, width: f32, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.25)), overlay: true })
+    v.stack("modal", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        v.on_click(close.clone())
+        // An overlay ignores its own alignment, so a column inside does the centring.
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(close.clone())
+            let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 48.0, shadow_dy: 10.0, shadow_alpha: 0.2 })
+            v.col("dialog", ui.Box { style: st, w: .Fixed { pt: width }, gap: 12.0, pad: pad_xy(16.0, 14.0) }) { mut v =>
+                // Swallows clicks, so only the shade around the dialog closes it.
+                v.on_click(.Ignore)
+                v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+                    line(mut v, "title", title, 14.0, SEMIBOLD, FOREGROUND, 22.0)
+                    grow(mut v, "grow")
+                    icon_button(mut v, "close", I_X, 24.0, MUTED_FOREGROUND, close.clone())
+                }
+                body(mut v)
+            }
+        }
+    }
+}
+
+/// A row of choices where one is on, as the web app's segmented tabs.
+pub fn tabs(mut v: ui.View<Msg>, key: str, labels: [str], current: u64, pick: |u64| -> Msg) {
+    let track = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(MUTED)) })
+    v.row(key, ui.Box { style: track, w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(2.0, 2.0) }) { mut v =>
+        for i in 0..labels.len() {
+            let on = i == current
+            let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(CARD)) } else { .None }, shadow_blur: if on { 3.0 } else { 0.0 }, shadow_alpha: 0.08 })
+            v.row_ix(i, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+                v.on_click(pick(i))
+                line(mut v, "l", labels[i], 12.0, MEDIUM, if on { FOREGROUND } else { MUTED_FOREGROUND }, 18.0)
+            }
+        }
+    }
+}
+
+/// A dropdown: a bordered button showing `options[current]`, and below it, while `open`, the list
+/// to choose from. `toggle` opens and closes it; `pick` sends the chosen index.
+pub fn select(mut v: ui.View<Msg>, key: str, options: [str], current: u64, width: f32, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
+    select_in(mut v, key, options, current, width, SANS, open, toggle.clone(), pick)
+}
+
+/// `select` in the monospace face.
+pub fn select_mono(mut v: ui.View<Msg>, key: str, options: [str], current: u64, width: f32, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
+    select_in(mut v, key, options, current, width, MONO, open, toggle.clone(), pick)
+}
+
+priv fn select_in(mut v: ui.View<Msg>, key: str, options: [str], current: u64, width: f32, face: u8, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
+    // No gap: the floating list's anchor would take one and push down what follows.
+    v.col(key, ui.Box { w: .Fixed { pt: width } }) { mut v =>
+        let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(MUTED)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+        v.row("button", ui.Box { style: frame, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 6.0, pad: pad_xy(10.0, 0.0) }) { mut v =>
+            v.on_click(toggle.clone())
+            line_fill(mut v, "value", if current < options.len() { options[current] } else { "" }, 12.5, face, FOREGROUND, 20.0)
+            icon(mut v, "chevron", I_CHEVRON_DOWN, 12.0, MUTED_FOREGROUND)
+        }
+        if open {
+            let menu = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.1, clip_children: true })
+            let floated = float_below(mut v)
+            v.scroll("menu", ui.Box { style: menu, w: .Fill, max_h: 220.0, pad: pad_xy(4.0, 4.0) }) { mut v =>
+                for i in 0..options.len() {
+                    let st = v.style(ui.Style { radius: 6.0, bg: if i == current { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+                    v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                        v.on_click(pick(i))
+                        line_fill(mut v, "l", options[i], 12.5, face, FOREGROUND, 20.0)
+                    }
+                }
+            }
+            float_end(mut v, move floated)
+        }
+    }
+}
+
+/// Opens a floating layer under what was declared last: an anchor with no height, so nothing below
+/// moves, holding an overlay that draws over it. Pair with `float_end`.
+pub fn float_begin(mut v: ui.View<Msg>) -> (ui.Group, ui.Group) {
+    let anchor = v.open_col("anchor", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 } })
+    let top = v.style(ui.Style { overlay: true })
+    let layer = v.open_col("float", ui.Box { style: top, w: .Fill })
+    (anchor, layer)
+}
+
+/// `float_begin` with a little air above the layer.
+pub fn float_below(mut v: ui.View<Msg>) -> (ui.Group, ui.Group) {
+    let anchor = v.open_col("anchor", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 } })
+    let top = v.style(ui.Style { overlay: true })
+    let layer = v.open_col("float", ui.Box { style: top, w: .Fill, pad: pad(0.0, 4.0, 0.0, 0.0) })
+    (anchor, layer)
+}
+
+pub fn float_end(mut v: ui.View<Msg>, move groups: (ui.Group, ui.Group)) {
+    let (anchor, layer) = groups
+    v.end(move layer)
+    v.end(move anchor)
+}

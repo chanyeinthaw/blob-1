@@ -1,0 +1,728 @@
+/// Web chat and its threads, as `apps/web/src/features/webchat` draws them.
+namespace app
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireQuote { priv id: i64 = 0, priv bot: bool = false, priv home: bool = false, priv title: Option<str> = .None, priv text: str = "" }
+
+@derive(std.Json)
+priv struct WireSurface { priv component: str = "", priv request: str = "", priv name: str = "", priv label: str = "" }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireMessage {
+    priv id: i64 = 0
+    priv bot: bool = false
+    priv images: Vec<str> = []
+    priv ui: Option<WireSurface> = .None
+    priv text: str = ""
+    priv thread_id: Option<i64> = .None
+    priv reply_count: Option<u64> = .None
+    priv unread_count: Option<u64> = .None
+    priv last_reply_at: Option<i64> = .None
+    priv quote: Option<WireQuote> = .None
+    priv created_at: i64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WirePage {
+    priv starter: Option<WireMessage> = .None
+    priv messages: Vec<WireMessage> = []
+    priv has_more: bool = false
+    priv last_read_id: Option<i64> = .None
+    priv working: bool = false
+    priv working_tasks: Option<u64> = .None
+    priv typing_until: Option<i64> = .None
+    priv typing_thread_id: Option<i64> = .None
+}
+
+/// A message ready to draw. A `request` asks the user for the secret `secret_name`.
+pub struct Message {
+    pub id: i64
+    pub bot: bool
+    pub text: str
+    pub blocks: Vec<MdBlock>
+    pub images: Vec<str>
+    pub at: i64
+    pub replies: u64 = 0
+    pub unread: u64 = 0
+    pub last_reply: i64 = 0
+    pub quote_who: str = ""
+    pub quote: str = ""
+    pub request: str = ""
+    pub secret_name: str = ""
+    pub secret_label: str = ""
+}
+
+/// One conversation: the main chat, or a thread.
+pub struct Pane {
+    /// 0 for the main chat.
+    pub thread: i64 = 0
+    pub starter: Vec<Message> = []
+    pub messages: Vec<Message> = []
+    pub has_more: bool = false
+    pub loaded: bool = false
+    /// The newest message already read when the pane was opened: newer ones sit under "New".
+    pub boundary: i64 = -1
+    pub read_to: i64 = 0
+    pub typing_until: i64 = 0
+    pub tasks: u64 = 0
+    pub draft: str = ""
+    pub images: Vec<str> = []
+    pub uploading: u64 = 0
+    pub reply_to: i64 = 0
+    pub sending: bool = false
+    pub sent_text: str = ""
+}
+
+pub struct Chat {
+    /// The chat's share of the width while a thread is open.
+    pub split: f32 = 0.3
+    pub dragging: bool = false
+    /// Whether the pointer is over the split handle.
+    pub over_split: bool = false
+    pub main: Pane = Pane {}
+    pub open: Pane = Pane {}
+    pub secret: str = ""
+    /// Secret requests answered in this run.
+    pub saved: Vec<str> = []
+    /// The message under the pointer, or 0.
+    pub hover: i64 = 0
+    /// The message just copied, and the seconds its tick has left.
+    pub copied: i64 = 0
+    pub copied_left: u64 = 0
+}
+
+pub enum ChatMsg {
+    Draft { thread: bool, text: str },
+    Send { thread: bool },
+    OpenThread { id: i64 },
+    CloseThread,
+    Reply { thread: bool, id: i64 },
+    CancelReply { thread: bool },
+    Older { thread: bool },
+    Attach { thread: bool },
+    Unattach { thread: bool, index: u64 },
+    Secret { text: str },
+    SaveSecret { request: str },
+    Hover { id: i64 },
+    Copy { id: i64, text: str },
+    /// Go to a conversation's newest message.
+    Jump { thread: bool },
+    SplitDrag { on: bool },
+    SplitHover { on: bool },
+    Split { ratio: f32 },
+}
+
+priv fn ready(w: WireMessage) -> Message {
+    let m = Message { id: w.id, bot: w.bot, text: w.text.clone(), blocks: if w.bot { parse_markdown(w.text) } else { [] }, images: w.images.clone(), at: w.created_at }
+    m.replies = w.reply_count ?? 0
+    m.unread = w.unread_count ?? 0
+    m.last_reply = w.last_reply_at ?? 0
+    if w.quote is .Some(q) {
+        m.quote_who = if q.home { "Inbox" } else if q.bot { "Blob-1" } else { "You" }
+        let title = (q.title ?? "").trim()
+        m.quote = preview(if title.is_empty() { q.text } else { title }, 80)
+    }
+    if w.ui is .Some(surface) && surface.component == "SecretRequest" {
+        m.request = surface.request.clone()
+        m.secret_name = surface.name.clone()
+        m.secret_label = surface.label.clone()
+    }
+    m
+}
+
+priv fn history(mut s: App) needs { Rust } {
+    net_call(mut s.net, "chat.history", "latest", "{\"limit\":60}")
+}
+
+priv fn thread_page(mut s: App) needs { Rust } {
+    net_call(mut s.net, "chat.thread", "latest", "{\"threadId\":${s.chat.open.thread},\"limit\":60}")
+}
+
+pub fn chat_open(mut s: App) needs { Rust } {
+    history(mut s)
+    // For the header's model picker.
+    net_call(mut s.net, "models.get", "", "{}")
+    if s.chat.open.thread != 0 { thread_page(mut s) }
+}
+
+pub fn chat_tick(mut s: App) needs { Rust } {
+    if s.chat.copied_left > 0 { s.chat.copied_left -= 1 }
+    if s.chat.copied_left == 0 { s.chat.copied = 0 }
+}
+
+/// Marks what is on screen read, once the window is back in front.
+pub fn chat_seen(mut s: App) needs { Rust } {
+    mark_read(mut s, false)
+    mark_read(mut s, true)
+}
+
+priv fn mark_read(mut s: App, thread: bool) needs { Rust } {
+    let n = if thread { s.chat.open.messages.len() } else { s.chat.main.messages.len() }
+    // Nothing is read while the window is in the background.
+    if n == 0 || !(s.page is .Chat) || !s.alerts.focused { return }
+    let last = if thread { s.chat.open.messages[n - 1].id } else { s.chat.main.messages[n - 1].id }
+    if last == 0 { return }
+    let read = if thread { s.chat.open.read_to } else { s.chat.main.read_to }
+    if last <= read { return }
+    let id = if thread { "${s.chat.open.thread}" } else { "null" }
+    if thread { s.chat.open.read_to = last } else { s.chat.main.read_to = last }
+    net_call(mut s.net, "chat.markRead", "", "{\"threadId\":$id,\"upToId\":$last}")
+}
+
+/// Puts a fetched page into `pane`; true when something new arrived at the end.
+priv fn take_page(mut pane: Pane, page: WirePage, older: bool) -> bool {
+    let fresh: Vec<Message> = []
+    for w in page.messages { fresh.push(ready(w.clone())) }
+    let before = if pane.messages.len() > 0 { pane.messages[pane.messages.len() - 1].id } else { 0 }
+    if older {
+        for m in pane.messages { fresh.push(m.clone()) }
+        pane.messages = fresh
+        pane.has_more = page.has_more
+        return false
+    }
+    // Keep what was loaded from further back than this page reaches.
+    let first = if fresh.len() > 0 { fresh[0].id } else { 0 }
+    let kept: Vec<Message> = []
+    // A message still on its way (id 0) is dropped: the page holds its saved copy.
+    for m in pane.messages { if m.id > 0 && m.id < first { kept.push(m.clone()) } }
+    if kept.is_empty() { pane.has_more = page.has_more }
+    for m in fresh { kept.push(m.clone()) }
+    pane.messages = kept
+    pane.loaded = true
+    if pane.boundary < 0 { pane.boundary = page.last_read_id ?? 0 }
+    pane.read_to = page.last_read_id ?? 0
+    pane.tasks = page.working_tasks ?? (if page.working { 1 } else { 0 })
+    let typing_here = (page.typing_thread_id ?? 0) == pane.thread
+    pane.typing_until = if typing_here { page.typing_until ?? 0 } else { 0 }
+    let last = if pane.messages.len() > 0 { pane.messages[pane.messages.len() - 1].id } else { 0 }
+    last > before
+}
+
+pub fn chat_reply(mut s: App, reply: Reply) needs { Rust } {
+    if reply.method == "chat.send" {
+        let thread = reply.ctx == "thread"
+        if thread { s.chat.open.sending = false } else { s.chat.main.sending = false }
+        if !reply.ok {
+            // Give the words back.
+            if thread { s.chat.open.messages = sent(s.chat.open.messages) } else { s.chat.main.messages = sent(s.chat.main.messages) }
+            if thread { s.chat.open.draft = s.chat.open.sent_text.clone() } else { s.chat.main.draft = s.chat.main.sent_text.clone() }
+            return
+        }
+        scroll_newest(mut s, thread)
+        return chat_open(mut s)
+    }
+    if !reply.ok || !(reply.method == "chat.history" || reply.method == "chat.thread") { return }
+    let page = std.json.decode<WirePage>(reply.body) catch {
+        std.json.Bad { .. } => return notify(mut s, "Unexpected reply to ${reply.method}"),
+    }
+    let older = reply.ctx == "older"
+    let thread = reply.method == "chat.thread"
+    if thread {
+        let .Some(starter) = page.starter else { return }
+        if starter.id != s.chat.open.thread { return }
+        s.chat.open.starter = [ready(starter.clone())]
+        if take_page(mut s.chat.open, page, older) && !away(s, true) { scroll_newest(mut s, true) }
+    } else {
+        if take_page(mut s.chat.main, page, older) && !away(s, false) { scroll_newest(mut s, false) }
+    }
+    // Rows added above: stand where the reader stood. The inbox's thread is the only conversation there.
+    if older { s.asks.push(.RestorePlace { thread: thread && s.page is .Chat }) }
+    if !older { mark_read(mut s, thread) }
+    let paths: Vec<str> = []
+    for m in s.chat.main.messages { for i in m.images { paths.push("/api/images/$i") } }
+    for m in s.chat.open.messages { for i in m.images { paths.push("/api/images/$i") } }
+    for m in s.chat.open.starter { for i in m.images { paths.push("/api/images/$i") } }
+    for p in paths { want_picture(mut s, p) }
+}
+
+/// Whether the reader has scrolled up in a conversation. Only the chat page tracks it.
+priv fn away(s: App, thread: bool) -> bool {
+    s.page is .Chat && (if thread { s.away_thread } else { s.away_main })
+}
+
+/// Shows a conversation's newest message, leaving the other one where it is being read.
+priv fn scroll_newest(mut s: App, thread: bool) {
+    let keep = s.chat.open.thread != 0 && away(s, !thread)
+    if keep { s.asks.push(.HoldPlace) }
+    s.asks.push(.ScrollToEnd)
+    if keep { s.asks.push(.RestorePlace { thread: !thread }) }
+}
+
+/// `messages` without those that never reached the server.
+priv fn sent(messages: Vec<Message>) -> Vec<Message> {
+    let out: Vec<Message> = []
+    for m in messages { if m.id > 0 { out.push(m.clone()) } }
+    out
+}
+
+priv fn send(mut s: App, thread: bool) needs { Rust } {
+    let text = if thread { s.chat.open.draft.trim() } else { s.chat.main.draft.trim() }
+    let images = if thread { s.chat.open.images.clone() } else { s.chat.main.images.clone() }
+    let busy = if thread { s.chat.open.sending || s.chat.open.uploading > 0 } else { s.chat.main.sending || s.chat.main.uploading > 0 }
+    if busy || (text.is_empty() && images.is_empty()) { return }
+    let payload = "{\"text\":${std.json.encode(text)}"
+    if !images.is_empty() { payload.push(",\"images\":${std.json.encode(images)}") }
+    let pending = Message { id: 0, bot: false, text: text.clone(), blocks: [], images: images.clone(), at: s.now }
+    let quote = if thread { s.chat.open.reply_to } else { s.chat.main.reply_to }
+    if quote != 0 { payload.push(",\"quoteId\":$quote") }
+    if thread { payload.push(",\"threadId\":${s.chat.open.thread}") }
+    payload.push("}")
+    if thread {
+        s.chat.open.sent_text = s.chat.open.draft.clone()
+        s.chat.open.draft = ""
+        s.chat.open.images.clear()
+        s.chat.open.reply_to = 0
+        s.chat.open.sending = true
+    } else {
+        s.chat.main.sent_text = s.chat.main.draft.clone()
+        s.chat.main.draft = ""
+        s.chat.main.images.clear()
+        s.chat.main.reply_to = 0
+        s.chat.main.sending = true
+    }
+    if thread { s.chat.open.messages.push(pending) } else { s.chat.main.messages.push(pending) }
+    scroll_newest(mut s, thread)
+    net_call(mut s.net, "chat.send", if thread { "thread" } else { "main" }, payload)
+}
+
+/// `application/x-www-form-urlencoded` for one value.
+priv fn form_value(value: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    for b in std.bytes.of_str(value) {
+        // Letters and digits go as they are.
+        if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) {
+            out.push_char(std.text.Char(b.to_u32()))
+        } else {
+            out.push("%")
+            out.push_char(std.text.Char(hex.byte((b >> 4).to_u64()).to_u32()))
+            out.push_char(std.text.Char(hex.byte((b & 15).to_u64()).to_u32()))
+        }
+    }
+    out
+}
+
+/// Opens the thread under the message `id` beside the conversation.
+pub fn chat_show_thread(mut s: App, id: i64) needs { Rust } {
+    s.chat.open = Pane { thread: id }
+    thread_page(mut s)
+    s.asks.push(.ScrollToEnd)
+}
+
+pub fn chat_update(mut s: App, m: ChatMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
+    match m {
+        .Draft { thread, text } => { if thread { s.chat.open.draft = text.clone() } else { s.chat.main.draft = text.clone() } },
+        .Send { thread } => send(mut s, thread),
+        .OpenThread { id } => chat_show_thread(mut s, id),
+        .CloseThread => s.chat.open = Pane {},
+        .Reply { thread, id } => { if thread { s.chat.open.reply_to = id } else { s.chat.main.reply_to = id } },
+        .CancelReply { thread } => { if thread { s.chat.open.reply_to = 0 } else { s.chat.main.reply_to = 0 } },
+        .Older { thread } => {
+            s.asks.push(.HoldPlace)
+            if thread && !s.chat.open.messages.is_empty() {
+                net_call(mut s.net, "chat.thread", "older", "{\"threadId\":${s.chat.open.thread},\"before\":${s.chat.open.messages[0].id},\"limit\":60}")
+            } else if !thread && !s.chat.main.messages.is_empty() {
+                net_call(mut s.net, "chat.history", "older", "{\"before\":${s.chat.main.messages[0].id},\"limit\":60}")
+            }
+        },
+        .Attach { thread } => s.asks.push(.PickFiles { what: if thread { "chat-thread" } else { "chat-main" } }),
+        .Unattach { thread, index } => {
+            let kept: Vec<str> = []
+            let images = if thread { s.chat.open.images.clone() } else { s.chat.main.images.clone() }
+            for i in 0..images.len() { if i != index { kept.push(images[i].clone()) } }
+            if thread { s.chat.open.images = kept } else { s.chat.main.images = kept }
+        },
+        .Hover { id } => s.chat.hover = id,
+        .SplitDrag { on } => {
+            s.chat.dragging = on
+            if !on { s.chat.over_split = false }
+        },
+        .SplitHover { on } => s.chat.over_split = on,
+        .Split { ratio } => {
+            s.chat.split = std.f32.min(std.f32.max(ratio, 0.2), 0.75)
+            // Text rewraps to fewer lines, which would leave the view past its end.
+            s.asks.push(.ScrollToEnd)
+        },
+        .Jump { thread } => {
+            if thread { s.away_thread = false } else { s.away_main = false }
+            scroll_newest(mut s, thread)
+        },
+        .Copy { id, text } => {
+            s.chat.copied = id
+            s.chat.copied_left = 2
+            s.asks.push(.Copy { text: text.clone() })
+        },
+        .Secret { text } => s.chat.secret = text.clone(),
+        .SaveSecret { request } => {
+            if s.chat.secret.is_empty() { return }
+            let body = "value=${form_value(s.chat.secret)}"
+            let _ = net_http(mut s.net, "POST", "/secret/$request", "application/x-www-form-urlencoded", std.bytes.of_str(body), .Http { what: "chat-secret", ctx: request.clone() })
+            s.chat.secret = ""
+        },
+    }
+}
+
+/// Uploads chosen images.
+pub fn chat_picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys.Fs } {
+    let thread = what == "chat-thread"
+    for path in paths {
+        let have = if thread { s.chat.open.images.len() + s.chat.open.uploading } else { s.chat.main.images.len() + s.chat.main.uploading }
+        if have >= 20 { return notify(mut s, "At most 20 images") }
+        let lower = std.text.lower(path)
+        let kind = if lower.ends_with(".png") { "image/png" } else if lower.ends_with(".gif") { "image/gif" } else if lower.ends_with(".webp") { "image/webp" } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg" } else { "" }
+        if kind.is_empty() {
+            notify(mut s, "Only PNG, JPEG, GIF and WebP images can be attached")
+            continue
+        }
+        let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+            std.sys.IoError { .. } => {
+                notify(mut s, "Cannot read $path")
+                continue
+            },
+        }
+        if net_http(mut s.net, "POST", "/api/images", kind, bytes.view_of(), .Http { what: "chat-image", ctx: what.clone() }).is_none() {
+            if thread { s.chat.open.uploading += 1 } else { s.chat.main.uploading += 1 }
+        }
+    }
+}
+
+pub fn chat_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
+    let ok = result.status >= 200 && result.status < 300
+    if what == "chat-secret" {
+        if ok { s.chat.saved.push(ctx.clone()) } else { notify(mut s, "Could not save the secret") }
+        return
+    }
+    let thread = ctx == "chat-thread"
+    let waiting = if thread { s.chat.open.uploading } else { s.chat.main.uploading }
+    if waiting > 0 { if thread { s.chat.open.uploading = waiting - 1 } else { s.chat.main.uploading = waiting - 1 } }
+    if !ok { return notify(mut s, "The image could not be uploaded") }
+    let id = std.text.from_utf8_lossy(result.body.view_of()).trim()
+    want_picture(mut s, "/api/images/$id")
+    if thread { s.chat.open.images.push(id) } else { s.chat.main.images.push(id) }
+}
+
+// ---- Drawing ----
+
+/// The row number of a thread's first message.
+const STARTER: u64 = 1000000
+
+const THINKING: [str; 16] = ["Architecting", "Baking", "Brewing", "Calculating", "Cascading", "Cerebrating", "Channeling", "Churning", "Cogitating", "Combobulating", "Composing", "Concocting", "Boogieing", "Booping", "Bootstrapping", "Burrowing"]
+
+/// A word for the wait, another every few seconds.
+priv fn thinking(now: i64) -> str { THINKING[(now.to_u64() / 3 * 7) % 16] }
+
+priv fn action(mut v: ui.View<Msg>, key: str, code: u32, move msg: Msg) { icon_button(mut v, key, code, 24.0, SUBTLE, msg) }
+
+priv fn bubble(s: App, mut v: ui.View<Msg>, m: Message, limit: f32, thread: bool) {
+    let inner = limit - 30.0
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(if m.bot { CARD } else { PRIMARY })), border: if m.bot { .Some(rgb(BORDER)) } else { .None }, border_w: if m.bot { 1.0 } else { 0.0 }, shadow_blur: if m.bot { 6.0 } else { 0.0 }, shadow_dy: 2.0, shadow_alpha: 0.03 })
+    let ink = if m.bot { FOREGROUND } else { PRIMARY_FOREGROUND }
+    let blocks: Vec<MdBlock> = if m.bot { m.blocks.clone() } else { [MdBlock { kind: .Para, spans: [Span { text: m.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }] }
+    let width = markdown_width(mut v, blocks, 14.0, inner)
+    v.col("bubble", ui.Box { style: st, w: .Hug, pad: pad_xy(14.0, 10.0), gap: 8.0 }) { mut v =>
+        if !m.text.trim().is_empty() {
+            // A message still on its way has no id to hang a selection on.
+            if m.id > 0 {
+                selectable(s, mut v, m.id * 2 + (if thread { 1 } else { 0 }), m.id, blocks, width, 14.0, ink)
+            } else {
+                markdown(mut v, "text", blocks, width, 14.0, ink)
+            }
+        }
+        if !m.request.is_empty() { secret_form(s, mut v, m, std.f32.min(limit - 30.0, 300.0)) }
+    }
+}
+
+priv fn secret_form(s: App, mut v: ui.View<Msg>, m: Message, width: f32) {
+    let done = s.chat.saved.contains(m.request)
+    v.col("secret", ui.Box { w: .Fixed { pt: width }, gap: 8.0 }) { mut v =>
+        v.row("title", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            icon(mut v, "i", I_KEY_ROUND, 13.0, FOREGROUND)
+            line(mut v, "t", if m.secret_label.is_empty() { m.secret_name } else { m.secret_label }, 13.0, SEMIBOLD, FOREGROUND, 20.0)
+        }
+        if done {
+            line(mut v, "done", "Saved", 12.5, SANS, MUTED_FOREGROUND, 20.0)
+        } else {
+            v.row("entry", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                secret_input(mut v, "value", "Value", s.chat.secret, |move t| .Chat { m: .Secret { text: t.clone() } })
+                button(mut v, "save", "Save", 0, .Primary, !s.chat.secret.is_empty(), .Chat { m: .SaveSecret { request: m.request.clone() } })
+            }
+        }
+    }
+}
+
+priv fn message_row(s: App, mut v: ui.View<Msg>, m: Message, column: f32, thread: bool, ix: u64) {
+    let limit = column * 0.85
+    let hovered = m.id > 0 && s.chat.hover == m.id
+    // A thread's first message stands under its author's name, at the left.
+    let align: ui.Align = if m.bot || ix == STARTER { .Start } else { .End }
+    v.col_at("m", ix, ui.Box { w: .Fill, gap: 4.0, align }) { mut v =>
+        if !m.quote.is_empty() {
+            v.row("quote", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 6.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                icon(mut v, "i", I_REPLY, 11.0, MUTED_FOREGROUND)
+                line(mut v, "who", m.quote_who, 12.0, MEDIUM, FOREGROUND, 18.0)
+                line(mut v, "text", preview(m.quote, 60), 12.0, SANS, MUTED_FOREGROUND, 18.0)
+            }
+        }
+        if !m.images.is_empty() {
+            v.row("images", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                for i in 0..m.images.len() {
+                    v.row_ix(i, ui.Box { w: .Hug }) { mut v => picture(s, mut v, "p", "/api/images/${m.images[i]}", if m.images.len() > 1 { 160.0 } else { 280.0 }, 240.0, .Zoom { path: "/api/images/${m.images[i]}" }) }
+                }
+            }
+        }
+        if !m.text.trim().is_empty() || !m.request.is_empty() { bubble(s, mut v, m, limit, thread) }
+        v.row("meta", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 2.0, align: .Center, pad: pad_xy(4.0, 0.0) }) { mut v =>
+            if m.bot { line(mut v, "time", message_time(s, m.at), 11.0, SANS, SUBTLE, 16.0) }
+            if hovered && m.id > 0 {
+                space(mut v, "gap", 4.0, 1.0)
+                action(mut v, "reply", I_REPLY, .Chat { m: .Reply { thread, id: m.id } })
+                if !thread { action(mut v, "thread", I_CHAT, .Chat { m: .OpenThread { id: m.id } }) }
+                if !m.text.is_empty() { action(mut v, "copy", if s.chat.copied == m.id { I_CHECK } else { I_COPY }, .Chat { m: .Copy { id: m.id, text: m.text.clone() } }) }
+                space(mut v, "gap2", 4.0, 1.0)
+            }
+            if !m.bot { line(mut v, "time2", message_time(s, m.at), 11.0, SANS, SUBTLE, 16.0) }
+        }
+        if !thread && m.replies > 0 { reply_pill(s, mut v, m) }
+    }
+    let id = m.id
+    v.on_input() { move event =>
+        match event.kind {
+            .Move => if hovered { .Pass } else { .Send(.Chat { m: .Hover { id } }) },
+            // Moving onto one of the row's own buttons also "leaves" it.
+            .Leave => if hovered && !(event.x >= 0.0 && event.y >= 0.0 && event.x < event.rect.w && event.y < event.rect.h) { .Send(.Chat { m: .Hover { id: 0 } }) } else { .Pass },
+            _ => .Pass,
+        }
+    }
+}
+
+priv fn reply_pill(s: App, mut v: ui.View<Msg>, m: Message) {
+    let fresh = m.unread > 0
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(if fresh { rgba(DESTRUCTIVE, 0.06) } else { rgb(CARD) }), border: .Some(if fresh { rgba(DESTRUCTIVE, 0.4) } else { rgb(BORDER) }), border_w: 1.0, hover_bg: .Some(rgb(MUTED)) })
+    v.row("replies", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: pad_xy(9.0, 0.0) }) { mut v =>
+        v.on_click(.Chat { m: .OpenThread { id: m.id } })
+        if fresh {
+            let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(DESTRUCTIVE)) })
+            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+            line(mut v, "new", "${m.unread} new", 12.0, SEMIBOLD, DESTRUCTIVE, 18.0)
+        } else {
+            icon(mut v, "i", I_CHAT, 12.0, MUTED_FOREGROUND)
+        }
+        line(mut v, "count", if m.replies == 1 { "1 reply" } else { "${m.replies} replies" }, 12.0, MEDIUM, FOREGROUND, 18.0)
+        if m.last_reply > 0 { line(mut v, "at", "· ${ago(s, m.last_reply)}", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+        icon(mut v, "go", I_CHEVRON_RIGHT, 12.0, MUTED_FOREGROUND)
+    }
+}
+
+priv fn ruled(mut v: ui.View<Msg>, key: str, label: str, color: u32) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 10.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if color == DESTRUCTIVE { rgba(DESTRUCTIVE, 0.4) } else { rgb(BORDER) }) })
+        v.rect("a", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+        line(mut v, "l", label, 11.0, SEMIBOLD, color, 16.0)
+        v.rect("b", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+    }
+}
+
+priv fn composer(s: App, mut v: ui.View<Msg>, pane: Pane, hint: str, column: f32, thread: bool) {
+    v.col("composer", ui.Box { w: .Fixed { pt: column }, gap: 6.0 }) { mut v =>
+        let chip = v.style(ui.Style { radius: 14.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+        if (thread || !(title_bar() > 0.0)) && (pane.typing_until > s.now || pane.tasks > 0) {
+            v.row("status", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
+                if pane.typing_until > s.now {
+                    v.row("typing", ui.Box { style: chip, w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v => line(mut v, "t", "${thinking(s.now)}…", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+                }
+                grow(mut v, "grow")
+                if pane.tasks > 0 {
+                    v.row("tasks", ui.Box { style: chip, w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v => line(mut v, "t", if pane.tasks == 1 { "Working on 1 task" } else { "Working on ${pane.tasks} tasks" }, 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+                }
+            }
+        }
+        if !pane.images.is_empty() || pane.uploading > 0 {
+            v.row("files", ui.Box { style: chip, w: .Fill, h: .Fixed { pt: 64.0 }, gap: 10.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+                for i in 0..pane.images.len() {
+                    v.row_ix(i, ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                        picture(s, mut v, "p", "/api/images/${pane.images[i]}", 72.0, 48.0, .Zoom { path: "/api/images/${pane.images[i]}" })
+                        icon_button(mut v, "x", I_X, 20.0, MUTED_FOREGROUND, .Chat { m: .Unattach { thread, index: i } })
+                    }
+                }
+                if pane.uploading > 0 { line(mut v, "up", "Uploading…", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+            }
+        }
+        if pane.reply_to != 0 {
+            v.row("reply", ui.Box { style: chip, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v =>
+                icon(mut v, "i", I_REPLY, 13.0, PRIMARY)
+                let who = "You"
+                let text = ""
+                for m in pane.messages { if m.id == pane.reply_to { who = if m.bot { "Blob-1" } else { "You" }; text = preview(m.text, 60) } }
+                line(mut v, "who", "Replying to $who", 12.0, MEDIUM, FOREGROUND, 18.0)
+                line_fill(mut v, "text", text, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                icon_button(mut v, "x", I_X, 20.0, MUTED_FOREGROUND, .Chat { m: .CancelReply { thread } })
+            }
+        }
+        let frame = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.05 })
+        v.row("box", ui.Box { style: frame, w: .Fill, h: .Hug, min_h: 42.0, gap: 8.0, align: .End, pad: pad(7.0, 7.0, 7.0, 7.0) }) { mut v =>
+            icon_button(mut v, "attach", I_IMAGE_PLUS, 28.0, MUTED_FOREGROUND, .Chat { m: .Attach { thread } })
+            v.col("entry", ui.Box { w: .Fill, pad: pad(0.0, 3.0, 0.0, 3.0) }) { mut v =>
+                area(s, mut v, Area { key: if thread { "reply" } else { "message" }, hint: hint.clone(), value: pane.draft.clone(), width: column - 92.0, size: 14.0, face: SANS, framed: false }, .Some(.Chat { m: .Send { thread } }), |move t| .Chat { m: .Draft { thread, text: t.clone() } })
+            }
+            let can = (!pane.draft.trim().is_empty() || !pane.images.is_empty()) && !pane.sending && pane.uploading == 0
+            let send_st = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(if can { PRIMARY } else { PRIMARY_FAINT })) })
+            v.row("send", ui.Box { style: send_st, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                if can { v.on_click(.Chat { m: .Send { thread } }) }
+                icon(mut v, "i", I_ARROW_UP, 15.0, WHITE)
+            }
+        }
+    }
+}
+
+/// A round arrow over the foot of a conversation that leads back to its newest message.
+priv fn jump_button(mut v: ui.View<Msg>, thread: bool) {
+    v.col("jump", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: pad(0.0, 0.0, 0.0, 4.0) }) { mut v =>
+        let st = v.style(ui.Style { radius: 16.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(ACCENT)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.1 })
+        v.row("b", ui.Box { style: st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(.Chat { m: .Jump { thread } })
+            icon(mut v, "i", 0xe046, 16.0, FOREGROUND)
+        }
+    }
+}
+
+/// The messages of a pane above its composer, in `width` points.
+pub fn conversation(s: App, mut v: ui.View<Msg>, pane: Pane, width: f32, thread: bool) {
+    let column = std.f32.min(width - 32.0, if thread { 672.0 } else { 640.0 })
+    v.stack("view", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let tail = v.style(ui.Style { snap_children: true })
+        v.scroll("messages", ui.Box { style: tail, w: .Fill, h: .Fill }) { mut v =>
+            v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v => v.col("list", ui.Box { w: .Fixed { pt: column }, gap: 12.0, pad: pad(0.0, 16.0, 0.0, 16.0) }) { mut v =>
+                if pane.has_more {
+                    v.row("older", ui.Box { w: .Fill, justify: .Center }) { mut v => button(mut v, "b", "Load earlier messages", 0, .Ghost, true, .Chat { m: .Older { thread } }) }
+                }
+                if thread && !pane.starter.is_empty() {
+                    let first = pane.starter[0]
+                    v.row("by", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center, pad: pad_xy(4.0, 0.0) }) { mut v =>
+                        line(mut v, "who", if first.bot { "Blob-1" } else { "You" }, 12.0, SEMIBOLD, FOREGROUND, 18.0)
+                        line(mut v, "when", ago(s, first.at), 11.0, SANS, SUBTLE, 16.0)
+                    }
+                    message_row(s, mut v, first, column, true, STARTER)
+                    let n = pane.starter[0].replies
+                    ruled(mut v, "count", if n == 0 { "Start a thread" } else if n == 1 { "1 reply" } else { "$n replies" }, MUTED_FOREGROUND)
+                }
+                if pane.loaded && pane.messages.is_empty() && !thread { empty(mut v, "none", "Say hello to Blob-1.") }
+                let divided = false
+                for i in 0..pane.messages.len() {
+                    if !divided && (pane.boundary > 0 || (thread && pane.boundary == 0)) && pane.messages[i].id > pane.boundary && pane.messages[i].bot {
+                        ruled(mut v, "new", "NEW", DESTRUCTIVE)
+                        divided = true
+                    }
+                    message_row(s, mut v, pane.messages[i], column, thread, i)
+                }
+            } }
+        }
+        if away(s, thread) { jump_button(mut v, thread) }
+    }
+    v.col("bottom", ui.Box { w: .Fill, pad: pad(0.0, 4.0, 0.0, 12.0) }) { mut v =>
+        v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v => composer(s, mut v, pane, if thread { "Reply in thread…" } else { "Message Blob-1…" }, std.f32.min(width - 32.0, 672.0), thread) }
+    }
+}
+
+/// The web's limits for the split between the chat and a thread.
+priv fn split_width(ratio: f32, area: f32) -> f32 {
+    let least = std.f32.min(std.f32.max(0.2, 280.0 / area), 0.5)
+    let most = std.f32.max(std.f32.min(0.75, 1.0 - 320.0 / area), least)
+    (area - 8.0) * std.f32.min(std.f32.max(ratio, least), most)
+}
+
+/// The title strip's name, what Blob-1 is doing while it does it, and the model picker.
+priv fn chat_head(s: App, mut v: ui.View<Msg>) {
+    let row = head_begin(mut v, 8.0, 0.0, 68.0)
+    line(mut v, "title", "Blob-1", 14.0, SEMIBOLD, FOREGROUND, 22.0)
+    let typing = s.chat.main.typing_until > s.now
+    let tasks = s.chat.main.tasks
+    if typing || tasks > 0 {
+        let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(0xd9822b)) })
+        v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
+        let count = if tasks == 0 { "" } else if tasks == 1 { "1 task running" } else { "$tasks tasks running" }
+        let doing = if !typing { count } else if tasks == 0 { "${thinking(s.now)}…" } else { "${thinking(s.now)}… · $count" }
+        line(mut v, "doing", doing, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+    }
+    grow(mut v, "grow")
+    picker_button(s, mut v)
+    v.end(move row)
+}
+
+pub fn chat_draw(s: App, mut v: ui.View<Msg>) {
+    v.stack("chat-page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("chat-body", ui.Box { w: .Fill, h: .Fill }) { mut v => chat_body(s, mut v) }
+        if s.picker.open {
+            let over = v.style(ui.Style { overlay: true, blocks_input: false })
+            v.row("picker-over", ui.Box { style: over, w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 36.0, 4.0, 0.0) }) { mut v => picker_popover(s, mut v) }
+        }
+        close_on_outside(mut v, s.picker.open, .Picker { m: .Close })
+    }
+}
+
+priv fn chat_body(s: App, mut v: ui.View<Msg>) {
+    if title_bar() > 0.0 { chat_head(s, mut v) }
+    if s.chat.open.thread == 0 {
+        // From the viewport itself, so a resized window lays out again: less the rail and margins.
+        let width = v.width() - 58.0
+        let under = card_begin(mut v)
+        conversation(s, mut v, s.chat.main, width, false)
+        v.end(move under)
+        return
+    }
+    // Two cards with a handle between, from the rail to the window's right margin.
+    let area = v.width() - 56.0
+    let main_w = split_width(s.chat.split, area)
+    let thread_w = area - 8.0 - main_w
+    let card = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(BACKGROUND)), border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true })
+    v.row("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("main", ui.Box { style: card, w: .Fixed { pt: main_w }, h: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v => conversation(s, mut v, s.chat.main, main_w - 2.0, false) }
+        split_handle(s, mut v)
+        v.col("thread", ui.Box { style: card, w: .Fill, h: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, pad: pad_xy(14.0, 0.0) }) { mut v =>
+                icon(mut v, "i", I_CHAT, 14.0, MUTED_FOREGROUND)
+                line(mut v, "t", "Thread", 13.0, SEMIBOLD, FOREGROUND, 20.0)
+                if !s.chat.open.starter.is_empty() && s.chat.open.starter[0].replies > 0 {
+                    let n = s.chat.open.starter[0].replies
+                    line(mut v, "n", if n == 1 { "1 reply" } else { "$n replies" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                }
+                grow(mut v, "grow")
+                icon_button(mut v, "close", I_X, 26.0, MUTED_FOREGROUND, .Chat { m: .CloseThread })
+            }
+            divider(mut v, "line")
+            conversation(s, mut v, s.chat.open, thread_w - 2.0, true)
+        }
+    }
+}
+
+/// The gap between the cards, dragged to share the width between them.
+priv fn split_handle(s: App, mut v: ui.View<Msg>) {
+    let dragging = s.chat.dragging
+    let over = s.chat.over_split
+    let area = v.width() - 56.0
+    v.col("split-hover", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fill }) { mut v =>
+        v.col("split", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.on_drag() { event =>
+                match event.kind {
+                    .Start => .Some(.Chat { m: .SplitDrag { on: true } }),
+                    // The chat area starts after the 48 pt rail; the handle is centred on the pointer.
+                    .Move => .Some(.Chat { m: .Split { ratio: (event.x - 52.0) / (area - 8.0) } }),
+                    .End | .Cancel => .Some(.Chat { m: .SplitDrag { on: false } }),
+                }
+            }
+            // Out of sight until it is wanted: the message bubble's colour, a little lighter.
+            let grip = v.style(ui.Style { radius: 1.5, bg: if dragging { .Some(rgba(PRIMARY, 0.8)) } else if over { .Some(rgba(PRIMARY, 0.55)) } else { .None } })
+            v.rect("grip", ui.Box { style: grip, w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 40.0 } })
+        }
+        // After the handle: an input handler attaches to what was declared last.
+        v.on_input() { move event =>
+            match event.kind {
+                .Move => if over { .Pass } else { .Send(.Chat { m: .SplitHover { on: true } }) },
+                .Leave => .Send(.Chat { m: .SplitHover { on: false } }),
+                _ => .Pass,
+            }
+        }
+    }
+}

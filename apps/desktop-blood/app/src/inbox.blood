@@ -1,0 +1,740 @@
+/// The Inbox: notifications and threads with replies, as `apps/web/src/features/inbox` draws it.
+///
+/// A thread is read and answered through `s.chat.open`, which chat's replies fill.
+namespace app
+
+@derive(std.Json)
+priv struct IbWireFile { priv id: str = "", priv name: str = "", priv size: u64 = 0, priv mime: str = "" }
+
+@derive(std.Json)
+priv struct IbWireUi { priv component: str = "", priv request: str = "", priv name: str = "", priv label: str = "" }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct IbWireItem {
+    priv id: i64 = 0
+    priv kind: str = ""
+    priv bot: bool = false
+    priv title: Option<str> = .None
+    priv images: Vec<str> = []
+    priv files: Vec<IbWireFile> = []
+    priv ui: Option<IbWireUi> = .None
+    priv text: str = ""
+    priv created_at: i64 = 0
+    priv read_at: Option<i64> = .None
+    priv reply_count: u64 = 0
+    priv unread_count: Option<u64> = .None
+    priv archived: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct IbWireList { priv items: Vec<IbWireItem> = [], priv has_more: bool = false, priv unread_count: u64 = 0 }
+
+@derive(std.Json)
+priv struct IbWireOne { priv item: Option<IbWireItem> = .None }
+
+pub struct InboxFile {
+    pub id: str
+    pub name: str
+    pub size: u64
+}
+
+/// One entry, ready to draw.
+pub struct InboxEntry {
+    pub id: i64
+    pub thread: bool
+    pub title: str
+    pub headline: str
+    pub subtitle: str
+    pub text: str
+    pub blocks: Vec<MdBlock>
+    pub images: Vec<str>
+    pub files: Vec<InboxFile>
+    pub at: i64
+    pub read: bool
+    pub archived: bool
+    pub replies: u64
+    pub unread: u64
+    pub request: str = ""
+    pub secret_label: str = ""
+}
+
+pub struct Inbox {
+    pub unread: u64 = 0
+    pub open: Vec<InboxEntry> = []
+    pub loaded: bool = false
+    pub failed: str = ""
+    pub has_more: bool = false
+    pub loading_older: bool = false
+    pub done: Vec<InboxEntry> = []
+    pub found: Vec<InboxEntry> = []
+    /// A selected entry that no list holds.
+    pub remote: Vec<InboxEntry> = []
+    pub remote_missing: bool = false
+    pub query: str = ""
+    /// 0 all, 1 notifications, 2 threads.
+    pub filter: u64 = 0
+    pub archive: bool = false
+    pub selected: i64 = 0
+    pub follow_up: str = ""
+    pub follow_sent: str = ""
+    pub follow_error: str = ""
+    pub replied: bool = false
+    pub secret: str = ""
+}
+
+pub enum InboxMsg {
+    Select { id: i64 },
+    Close,
+    Filter { index: u64 },
+    ToggleArchive,
+    Query { text: str },
+    Older,
+    Done { id: i64 },
+    Reopen { id: i64 },
+    DoneAll,
+    FollowUp { text: str },
+    SendFollowUp,
+    OpenThread { id: i64 },
+    Download { file: str, name: str },
+    Secret { text: str },
+    SaveSecret { request: str },
+}
+
+priv fn ib_plain(text: str) -> str {
+    let bare = ""
+    for c in text.chars() { if c != '*' && c != '_' && c != '`' && c != '~' && c != '#' { bare.push_char(c) } }
+    preview(bare, 200)
+}
+
+priv fn ib_entry(w: IbWireItem) -> InboxEntry {
+    let title = (w.title ?? "").trim()
+    let body = ib_plain(w.text)
+    let label = ""
+    let request = ""
+    if w.ui is .Some(u) {
+        label = u.label.clone()
+        if u.component == "SecretRequest" { request = u.request.clone() }
+    }
+    let fallback = if !body.is_empty() { body.clone() } else if !label.is_empty() { label.clone() } else if w.files.len() > 0 { w.files[0].name.clone() } else { "Notification" }
+    let files: Vec<InboxFile> = []
+    for f in w.files { files.push(InboxFile { id: f.id.clone(), name: f.name.clone(), size: f.size }) }
+    InboxEntry {
+        id: w.id,
+        thread: w.kind == "thread",
+        title: title.clone(),
+        headline: if title.is_empty() { fallback } else { title.clone() },
+        subtitle: if !title.is_empty() && !body.is_empty() { body.clone() } else { "" },
+        text: w.text.clone(),
+        blocks: parse_markdown(w.text),
+        images: w.images.clone(),
+        files,
+        at: w.created_at,
+        read: w.read_at.is_some(),
+        archived: w.archived ?? false,
+        replies: w.reply_count,
+        unread: if w.kind == "thread" { w.unread_count ?? 0 } else { 0 },
+        request,
+        secret_label: label,
+    }
+}
+
+priv fn ib_entries(list: Vec<IbWireItem>) -> Vec<InboxEntry> {
+    let out: Vec<InboxEntry> = []
+    for w in list { out.push(ib_entry(w.clone())) }
+    out
+}
+
+priv fn ib_find(list: Vec<InboxEntry>, id: i64) -> Option<InboxEntry> {
+    for e in list { if e.id == id { return .Some(e.clone()) } }
+    .None
+}
+
+priv fn ib_selected_entry(s: App) -> Option<InboxEntry> {
+    let id = s.inbox.selected
+    if ib_find(s.inbox.open, id) is .Some(e) { return .Some(e.clone()) }
+    if ib_find(s.inbox.done, id) is .Some(e) { return .Some(e.clone()) }
+    if ib_find(s.inbox.found, id) is .Some(e) { return .Some(e.clone()) }
+    ib_find(s.inbox.remote, id)
+}
+
+priv fn ib_search(mut s: App) needs { Rust } {
+    let q = s.inbox.query.trim()
+    if q.is_empty() { return }
+    net_call(mut s.net, "inbox.list", "search", "{\"limit\":100,\"status\":\"all\",\"query\":${std.json.encode(q)}}")
+}
+
+priv fn ib_load_thread(mut s: App, id: i64) needs { Rust } {
+    if s.chat.open.thread != id { s.chat.open = Pane { thread: id } }
+    net_call(mut s.net, "chat.thread", "latest", "{\"threadId\":$id,\"limit\":60}")
+}
+
+pub fn inbox_picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys.Fs } {}
+
+pub fn inbox_open(mut s: App) needs { Rust } {
+    net_call(mut s.net, "inbox.list", "open", "{\"limit\":50}")
+    if s.inbox.archive { net_call(mut s.net, "inbox.list", "done", "{\"limit\":100,\"status\":\"done\"}") }
+    ib_search(mut s)
+    if s.inbox.selected != 0 {
+        if ib_selected_entry(s) is .Some(e) && e.thread { ib_load_thread(mut s, e.id) }
+    }
+}
+
+pub fn inbox_reply(mut s: App, reply: Reply) needs { Rust } {
+    if reply.method == "chat.send" {
+        if reply.ok {
+            s.inbox.replied = true
+        } else {
+            s.inbox.replied = false
+            s.inbox.follow_up = s.inbox.follow_sent.clone()
+            s.inbox.follow_error = reply.body.clone()
+        }
+        return
+    }
+    if reply.method == "inbox.get" {
+        if !reply.ok { return }
+        let one = std.json.decode<IbWireOne>(reply.body) catch { std.json.Bad { .. } => return }
+        match one.item {
+            .Some(w) => {
+                s.inbox.remote = [ib_entry(w.clone())]
+                if w.kind == "thread" { ib_load_thread(mut s, w.id) }
+            },
+            .None => s.inbox.remote_missing = true,
+        }
+        return
+    }
+    if reply.method != "inbox.list" {
+        // A mark was accepted or refused: the lists say which.
+        return inbox_open(mut s)
+    }
+    if reply.ctx == "older" { s.inbox.loading_older = false }
+    if !reply.ok {
+        if reply.ctx == "open" && !s.inbox.loaded { s.inbox.failed = reply.body.clone() }
+        return
+    }
+    let list = std.json.decode<IbWireList>(reply.body) catch {
+        std.json.Bad { .. } => return notify(mut s, "Unexpected reply to inbox.list"),
+    }
+    let fresh = ib_entries(list.items)
+    match reply.ctx {
+        "open" => {
+            // Keep the notifications loaded from further back than this page reaches.
+            let oldest: i64 = 0
+            for e in fresh { if !e.thread { oldest = e.id } }
+            let tail: u64 = 0
+            if oldest != 0 {
+                for e in s.inbox.open {
+                    if !e.thread && e.id < oldest && ib_find(fresh, e.id).is_none() {
+                        fresh.push(e.clone())
+                        tail += 1
+                    }
+                }
+            }
+            s.inbox.open = fresh
+            s.inbox.has_more = if tail > 0 { s.inbox.has_more } else { list.has_more }
+            s.inbox.loaded = true
+            s.inbox.failed = ""
+            s.inbox.unread = list.unread_count
+            let id = s.inbox.selected
+            if id != 0 {
+                if ib_selected_entry(s) is .Some(e) {
+                    if e.thread && s.chat.open.thread != id { ib_load_thread(mut s, id) }
+                    // Replies that arrive while the thread is on screen are read, not new.
+                    if e.thread && e.unread > 0 && s.page is .Inbox && s.alerts.focused {
+                        for i in 0..s.inbox.open.len() { if s.inbox.open[i].id == id { s.inbox.open[i].unread = 0; s.inbox.open[i].read = true } }
+                        if s.inbox.unread > 0 { s.inbox.unread -= 1 }
+                        net_call(mut s.net, "inbox.seen", "", "{\"id\":$id}")
+                    }
+                } else {
+                    net_call(mut s.net, "inbox.get", "item", "{\"id\":$id}")
+                }
+            }
+        },
+        "older" => {
+            for e in fresh { if ib_find(s.inbox.open, e.id).is_none() { s.inbox.open.push(e.clone()) } }
+            s.inbox.has_more = list.has_more
+        },
+        "done" => s.inbox.done = fresh,
+        "search" => s.inbox.found = fresh,
+        _ => (),
+    }
+}
+
+/// Selects the entry `id`, as a click on it does.
+pub fn inbox_show(mut s: App, id: i64) needs { Rust } { ib_select_entry(mut s, id) }
+
+priv fn ib_select_entry(mut s: App, id: i64) needs { Rust } {
+    s.inbox.selected = id
+    s.inbox.follow_up = ""
+    s.inbox.follow_error = ""
+    s.inbox.replied = false
+    s.inbox.secret = ""
+    s.inbox.remote_missing = false
+    if id == 0 { return }
+    let was_unread = false
+    for i in 0..s.inbox.open.len() {
+        if s.inbox.open[i].id != id { continue }
+        was_unread = !s.inbox.open[i].read
+        s.inbox.open[i].read = true
+        s.inbox.open[i].unread = 0
+    }
+    if was_unread && s.inbox.unread > 0 { s.inbox.unread -= 1 }
+    if ib_selected_entry(s) is .Some(e) {
+        if e.thread { ib_load_thread(mut s, id) }
+    } else {
+        net_call(mut s.net, "inbox.get", "item", "{\"id\":$id}")
+    }
+    net_call(mut s.net, "inbox.seen", "", "{\"id\":$id}")
+}
+
+/// Marks an entry done and moves the selection to its neighbour.
+priv fn ib_finish(mut s: App, id: i64) needs { Rust } {
+    let next: i64 = 0
+    let kept: Vec<InboxEntry> = []
+    let n = s.inbox.open.len()
+    for i in 0..n {
+        if s.inbox.open[i].id == id {
+            next = if i + 1 < n { s.inbox.open[i + 1].id } else if i > 0 { s.inbox.open[i - 1].id } else { 0 }
+        } else {
+            kept.push(s.inbox.open[i].clone())
+        }
+    }
+    s.inbox.open = kept
+    for i in 0..s.inbox.found.len() { if s.inbox.found[i].id == id { s.inbox.found[i].archived = true } }
+    for i in 0..s.inbox.remote.len() { if s.inbox.remote[i].id == id { s.inbox.remote[i].archived = true } }
+    net_call(mut s.net, "inbox.read", "", "{\"id\":$id}")
+    if s.inbox.selected == id && !s.inbox.archive && s.inbox.query.trim().is_empty() { ib_select_entry(mut s, next) }
+}
+
+priv fn ib_reopen(mut s: App, id: i64) needs { Rust } {
+    let kept: Vec<InboxEntry> = []
+    for e in s.inbox.done { if e.id != id { kept.push(e.clone()) } }
+    s.inbox.done = kept
+    for i in 0..s.inbox.found.len() { if s.inbox.found[i].id == id { s.inbox.found[i].archived = false } }
+    for i in 0..s.inbox.remote.len() { if s.inbox.remote[i].id == id { s.inbox.remote[i].archived = false } }
+    net_call(mut s.net, "inbox.reopen", "", "{\"id\":$id}")
+}
+
+/// `application/x-www-form-urlencoded` for one value.
+priv fn ib_encode_form(value: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    for b in std.bytes.of_str(value) {
+        // Letters and digits go as they are.
+        if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) {
+            out.push_char(std.text.Char(b.to_u32()))
+        } else {
+            out.push("%")
+            out.push_char(std.text.Char(hex.byte((b >> 4).to_u64()).to_u32()))
+            out.push_char(std.text.Char(hex.byte((b & 15).to_u64()).to_u32()))
+        }
+    }
+    out
+}
+
+pub fn inbox_update(mut s: App, m: InboxMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
+    match m {
+        .Select { id } => ib_select_entry(mut s, id),
+        .Close => ib_select_entry(mut s, 0),
+        .Filter { index } => s.inbox.filter = index,
+        .ToggleArchive => {
+            s.inbox.archive = !s.inbox.archive
+            if s.inbox.archive { net_call(mut s.net, "inbox.list", "done", "{\"limit\":100,\"status\":\"done\"}") }
+        },
+        .Query { text } => {
+            s.inbox.query = text.clone()
+            if text.trim().is_empty() { s.inbox.found = [] } else { ib_search(mut s) }
+        },
+        .Older => {
+            let n = s.inbox.open.len()
+            if s.inbox.loading_older || n == 0 { return }
+            s.inbox.loading_older = true
+            net_call(mut s.net, "inbox.list", "older", "{\"before\":${s.inbox.open[n - 1].id},\"limit\":50}")
+        },
+        .Done { id } => ib_finish(mut s, id),
+        .Reopen { id } => ib_reopen(mut s, id),
+        .DoneAll => {
+            s.inbox.open = []
+            s.inbox.has_more = false
+            s.inbox.unread = 0
+            ib_select_entry(mut s, 0)
+            net_call(mut s.net, "inbox.readAll", "", "{}")
+        },
+        .FollowUp { text } => {
+            s.inbox.follow_up = text.clone()
+            s.inbox.follow_error = ""
+        },
+        .SendFollowUp => {
+            let text = s.inbox.follow_up.trim()
+            if text.is_empty() || s.inbox.selected == 0 { return }
+            s.inbox.follow_sent = s.inbox.follow_up.clone()
+            s.inbox.follow_up = ""
+            s.inbox.replied = true
+            // Chat restores its own draft from here if a send fails; hand it back unchanged.
+            s.chat.main.sent_text = s.chat.main.draft.clone()
+            net_call(mut s.net, "chat.send", "inbox", "{\"text\":${std.json.encode(text)},\"quoteId\":${s.inbox.selected}}")
+        },
+        .OpenThread { id } => {
+            s.page = .Chat
+            chat_update(mut s, .OpenThread { id }, mut cmds)
+            chat_open(mut s)
+        },
+        .Download { file, name } => {
+            let _ = net_http(mut s.net, "GET", "/api/files/$file?download=1", "", std.bytes.of_str(""), .Http { what: "inbox-file", ctx: name.clone() })
+        },
+        .Secret { text } => s.inbox.secret = text.clone(),
+        .SaveSecret { request } => {
+            if s.inbox.secret.is_empty() { return }
+            let body = "value=${ib_encode_form(s.inbox.secret)}"
+            let _ = net_http(mut s.net, "POST", "/secret/$request", "application/x-www-form-urlencoded", std.bytes.of_str(body), .Http { what: "chat-secret", ctx: request.clone() })
+            s.inbox.secret = ""
+        },
+    }
+}
+
+/// Saves a downloaded attachment under the app's folder.
+pub fn inbox_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
+    if result.status < 200 || result.status >= 300 { return notify(mut s, "The file could not be downloaded") }
+    let name = ""
+    for c in ctx.chars() { if c != '/' && c != '\\' { name.push_char(c) } }
+    if name.is_empty() || name == "." || name == ".." { name = "attachment" }
+    let folder = "${s.home}/downloads"
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write("$folder/$name", result.body.clone())?
+        notify(mut s, "Saved to $folder/$name")
+    } catch { std.sys.IoError { .. } => notify(mut s, "Cannot save $name") }
+}
+
+// ---- Drawing ----
+
+priv fn ib_full_time(s: App, secs: i64) -> str {
+    let t = stamp(secs, s.zone)
+    "${full_date(t)}, ${clock_time(t)}"
+}
+
+priv fn ib_bytes_text(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    if n < 10240 { return "${n / 1024}.${(n % 1024) * 10 / 1024} KB" }
+    if n < 1048576 { return "${(n + 512) / 1024} KB" }
+    "${n / 1048576}.${(n % 1048576) * 10 / 1048576} MB"
+}
+
+priv fn ib_head_button(mut v: ui.View<Msg>, key: str, code: u32, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(SECONDARY)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+    let id = v.scope_id().child(key)
+    let label = match msg { .Inbox { m: .ToggleArchive } => if on { "Back to Inbox" } else { "Archived" }, _ => "Mark all done" }
+    v.col(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+        v.row("button", ui.Box { style: st, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(msg.clone())
+            icon(mut v, "i", code, 15.0, MUTED_FOREGROUND)
+        }
+        tip(mut v, id, label, 28.0, 0.0, 4.0)
+    }
+}
+
+priv fn ib_search_bar(s: App, mut v: ui.View<Msg>) {
+    v.row("search-pad", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Start, pad: pad_xy(10.0, 0.0) }) { mut v =>
+        let frame = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BACKGROUND)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+        v.row("search", ui.Box { style: frame, w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: pad_xy(9.0, 0.0) }) { mut v =>
+            icon(mut v, "i", I_SEARCH, 12.0, MUTED_FOREGROUND)
+            v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
+                if s.inbox.query.is_empty() { v.row("behind", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => line_fill(mut v, "hint", "Search inbox & archive…", 12.0, SANS, SUBTLE, 18.0) } }
+                let st = v.style(ui.Style { font: font(12.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+                v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => v.field("field", "", s.inbox.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 18.0 }, style: st }, |move t| .Inbox { m: .Query { text: t.clone() } }) }
+            }
+            if !s.inbox.query.is_empty() { icon_button(mut v, "clear", I_X, 20.0, MUTED_FOREGROUND, .Inbox { m: .Query { text: "" } }) }
+        }
+    }
+}
+
+priv fn ib_filter_tabs(s: App, mut v: ui.View<Msg>, notify_count: u64, thread_count: u64) {
+    let labels: [str; 3] = ["All", "Notifications", "Threads"]
+    let counts: [u64; 3] = [notify_count + thread_count, notify_count, thread_count]
+    v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 4.0, pad: pad_xy(10.0, 0.0) }) { mut v =>
+        for i in 0..3u64 {
+            let on = s.inbox.filter == i
+            let st = v.style(ui.Style { radius: 7.0, bg: if on { .Some(rgb(NAV_ACTIVE)) } else { .None }, hover_bg: .Some(rgb(if on { NAV_ACTIVE } else { ACCENT })) })
+            v.row_ix(i, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                v.on_click(.Inbox { m: .Filter { index: i } })
+                line(mut v, "l", labels[i], 12.0, MEDIUM, if on { FOREGROUND } else { MUTED_FOREGROUND }, 18.0)
+                if counts[i] > 0 { line(mut v, "n", "${counts[i]}", 11.0, MEDIUM, if on { MUTED_FOREGROUND } else { SUBTLE }, 18.0) }
+            }
+        }
+    }
+}
+
+priv fn ib_entry_row(s: App, mut v: ui.View<Msg>, e: InboxEntry, ix: u64, done_tag: bool) {
+    let active = e.id == s.inbox.selected
+    let row = v.id_at("e", ix)
+    let hovered = v.hover_within(row)
+    let meta = done_tag || e.unread > 0 || e.replies > 0
+    let muted = e.read || e.archived
+    let st = v.style(ui.Style { radius: 8.0, bg: if active { .Some(rgb(NAV_ACTIVE)) } else { .None }, hover_bg: .Some(rgb(if active { NAV_ACTIVE } else { ACCENT })) })
+    v.row_at("e", ix, ui.Box { style: st, w: .Fill, gap: 8.0, pad: pad(10.0, 7.0, 10.0, 7.0) }) { mut v =>
+        v.on_click(.Inbox { m: .Select { id: e.id } })
+        v.col("mark-column", ui.Box { w: .Fixed { pt: 24.0 }, pad: pad(0.0, 2.0, 0.0, 0.0) }) { mut v =>
+            let mark = v.style(ui.Style { radius: 6.0, bg: .Some(if e.read { rgb(SECONDARY) } else { rgba(PRIMARY, 0.1) }) })
+            v.row("mark", ui.Box { style: mark, w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
+                icon(mut v, "i", if e.thread { I_CHAT } else { I_BELL }, 12.0, if e.read { MUTED_FOREGROUND } else { PRIMARY })
+            }
+        }
+        v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, gap: 8.0, align: .Center }) { mut v =>
+                line_fill(mut v, "title", e.headline, 13.0, if muted { SANS } else { MEDIUM }, FOREGROUND, 18.0)
+                if hovered {
+                    let act = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(CARD)), border: .Some(rgb(INPUT)), border_w: 1.0, hover_bg: .Some(rgb(MUTED)) })
+                    v.row("act", ui.Box { style: act, w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.on_click(if e.archived { .Inbox { m: .Reopen { id: e.id } } } else { .Inbox { m: .Done { id: e.id } } })
+                        icon(mut v, "i", if e.archived { I_ROTATE } else { I_CHECK }, 12.0, MUTED_FOREGROUND)
+                    }
+                } else {
+                    line(mut v, "time", ago(s, e.at), 11.0, SANS, SUBTLE, 18.0)
+                }
+            }
+            if !e.subtitle.is_empty() {
+                v.row("sub", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 } }) { mut v => line_fill(mut v, "t", e.subtitle, 12.0, SANS, MUTED_FOREGROUND, 16.0) }
+            }
+            if meta {
+                v.row("meta", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 8.0, align: .End }) { mut v =>
+                    if done_tag {
+                        let tag = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(SECONDARY)) })
+                        v.row("done", ui.Box { style: tag, w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, pad: pad_xy(5.0, 0.0) }) { mut v => line(mut v, "t", "Done", 10.0, MEDIUM, MUTED_FOREGROUND, 14.0) }
+                    }
+                    if e.unread > 0 {
+                        v.row("new", ui.Box { w: .Hug, h: .Fixed { pt: 16.0 }, gap: 4.0, align: .Center }) { mut v =>
+                            let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(DESTRUCTIVE)) })
+                            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                            line(mut v, "t", "${e.unread} new", 11.0, MEDIUM, DESTRUCTIVE, 16.0)
+                        }
+                    }
+                    if e.replies > 0 {
+                        v.row("replies", ui.Box { w: .Hug, h: .Fixed { pt: 16.0 }, gap: 4.0, align: .Center }) { mut v =>
+                            icon(mut v, "i", I_REPLY, 11.0, MUTED_FOREGROUND)
+                            line(mut v, "t", if e.replies == 1 { "1 reply" } else { "${e.replies} replies" }, 11.0, SANS, MUTED_FOREGROUND, 16.0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn ib_centered_note(mut v: ui.View<Msg>, key: str, glyph: u32, text: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        if glyph != 0 { icon(mut v, "i", glyph, 20.0, SUBTLE) }
+        line(mut v, "t", text, 13.0, SANS, MUTED_FOREGROUND, 20.0)
+    }
+}
+
+priv fn ib_sidebar(s: App, mut v: ui.View<Msg>) {
+    let searching = !s.inbox.query.trim().is_empty()
+    let raw = if searching { s.inbox.found.clone() } else if s.inbox.archive { s.inbox.done.clone() } else { s.inbox.open.clone() }
+    let notify_count: u64 = 0
+    let thread_count: u64 = 0
+    for e in raw { if e.thread { thread_count += 1 } else { notify_count += 1 } }
+    let shown: Vec<InboxEntry> = []
+    for e in raw { if s.inbox.filter == 0 || (s.inbox.filter == 2) == e.thread { shown.push(e.clone()) } }
+
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 309.0 }, h: .Fill }) { mut v =>
+        if !(title_bar() > 0.0) {
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 43.0 }, gap: 2.0, align: .Center, pad: pad(13.0, 0.0, 7.0, 0.0) }) { mut v =>
+                ib_list_head(s, mut v)
+            }
+        }
+        // With the list's title up in the strip, the search box needs room of its own.
+        if title_bar() > 0.0 { space(mut v, "top", 1.0, 10.0) }
+        ib_search_bar(s, mut v)
+        ib_filter_tabs(s, mut v, notify_count, thread_count)
+        if shown.is_empty() {
+            let label = if searching { "No matching items" } else if s.inbox.archive { "No archived items" } else if s.inbox.filter == 2 { "No thread updates" } else if s.inbox.filter == 1 { "No notifications" } else { "All caught up" }
+            if s.inbox.loaded { ib_centered_note(mut v, "empty", I_INBOX, label) }
+        } else {
+            v.scroll("feed", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("list", ui.Box { w: .Fill, gap: 2.0, pad: pad(8.0, 8.0, 8.0, 8.0) }) { mut v =>
+                    for i in 0..shown.len() { ib_entry_row(s, mut v, shown[i], i, searching && shown[i].archived) }
+                    if s.inbox.has_more && !s.inbox.archive && !searching && s.inbox.filter != 2 {
+                        v.row("older", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+                            button(mut v, "b", if s.inbox.loading_older { "Loading…" } else { "Load earlier" }, 0, .Ghost, !s.inbox.loading_older, .Inbox { m: .Older })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn ib_attachments(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) {
+    if e.images.is_empty() && e.files.is_empty() { return }
+    v.col("attachments", ui.Box { w: .Fixed { pt: width }, gap: 6.0 }) { mut v =>
+        for i in 0..e.images.len() {
+            v.row_at("image", i, ui.Box { w: .Hug }) { mut v => picture(s, mut v, "p", "/api/images/${e.images[i]}", width, 360.0, .Zoom { path: "/api/images/${e.images[i]}" }) }
+        }
+        for i in 0..e.files.len() {
+            let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, hover_bg: .Some(rgb(MUTED)) })
+            v.row_at("file", i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v =>
+                v.on_click(.Inbox { m: .Download { file: e.files[i].id.clone(), name: e.files[i].name.clone() } })
+                icon(mut v, "i", I_PAPERCLIP, 14.0, MUTED_FOREGROUND)
+                line_fill(mut v, "n", e.files[i].name, 13.0, MEDIUM, FOREGROUND, 20.0)
+                line(mut v, "s", ib_bytes_text(e.files[i].size), 11.0, SANS, MUTED_FOREGROUND, 16.0)
+                icon(mut v, "d", I_DOWNLOAD, 13.0, MUTED_FOREGROUND)
+            }
+        }
+    }
+}
+
+priv fn ib_secret_form(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) {
+    let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+    v.col("secret", ui.Box { style: frame, w: .Fixed { pt: width }, gap: 8.0, pad: pad_xy(14.0, 12.0) }) { mut v =>
+        line(mut v, "title", if e.secret_label.is_empty() { "Secret requested" } else { e.secret_label }, 13.0, SEMIBOLD, FOREGROUND, 20.0)
+        if s.chat.saved.contains(e.request) {
+            line(mut v, "done", "Saved", 12.5, SANS, MUTED_FOREGROUND, 20.0)
+        } else {
+            v.row("entry", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                input(mut v, "value", "Value", s.inbox.secret, .Fill, true, |move t| .Inbox { m: .Secret { text: t.clone() } })
+                button(mut v, "save", "Save", 0, .Primary, !s.inbox.secret.is_empty(), .Inbox { m: .SaveSecret { request: e.request.clone() } })
+            }
+        }
+    }
+}
+
+/// The bordered one-line composer under a detail pane.
+priv fn ib_composer(mut v: ui.View<Msg>, hint: str, value: str, width: f32, can: bool, move send: Msg, change: |move str| -> Msg) {
+    let frame = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.05 })
+    v.row("box", ui.Box { style: frame, w: .Fixed { pt: width }, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad(14.0, 0.0, 7.0, 0.0) }) { mut v =>
+        v.key(.Enter, ui.Mods {}, send.clone())
+        v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+            if value.is_empty() { line_fill(mut v, "hint", hint, 13.0, SANS, SUBTLE, 22.0) }
+            let st = v.style(ui.Style { font: font(13.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+            v.field("field", "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, change)
+        }
+        let ink = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(if can { PRIMARY } else { PRIMARY_FAINT })) })
+        v.row("send", ui.Box { style: ink, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
+            if can { v.on_click(send.clone()) }
+            icon(mut v, "i", I_ARROW_UP, 14.0, WHITE)
+        }
+    }
+}
+
+priv fn ib_state_button(mut v: ui.View<Msg>, e: InboxEntry) {
+    if e.archived {
+        button(mut v, "reopen", "Reopen", I_ROTATE, .Outline, true, .Inbox { m: .Reopen { id: e.id } })
+    } else {
+        button(mut v, "done", "Done", I_CHECK, .Outline, true, .Inbox { m: .Done { id: e.id } })
+    }
+}
+
+/// The list's title and its buttons.
+priv fn ib_list_head(s: App, mut v: ui.View<Msg>) {
+    line(mut v, "title", if s.inbox.archive { "Archived" } else { "Inbox" }, 14.0, MEDIUM, FOREGROUND, 22.0)
+    if !(title_bar() > 0.0) { grow(mut v, "grow") } else { space(mut v, "after-title", 8.0, 1.0) }
+    ib_head_button(mut v, "archive", I_ARCHIVE, s.inbox.archive, .Inbox { m: .ToggleArchive })
+    if !s.inbox.archive && !s.inbox.open.is_empty() { ib_head_button(mut v, "all", I_CHECK_CHECK, false, .Inbox { m: .DoneAll }) }
+}
+
+priv fn ib_note_actions(mut v: ui.View<Msg>, e: InboxEntry) {
+    if e.replies > 0 { button(mut v, "chat", "View in chat", I_CHAT, .Ghost, true, .Go { page: .Chat }) }
+    ib_state_button(mut v, e)
+}
+
+priv fn ib_thread_actions(mut v: ui.View<Msg>, e: InboxEntry) {
+    button(mut v, "chat", "Open in chat", I_CHAT, .Ghost, true, .Inbox { m: .OpenThread { id: e.id } })
+    ib_state_button(mut v, e)
+    icon_button(mut v, "close", I_X, 26.0, MUTED_FOREGROUND, .Inbox { m: .Close })
+}
+
+priv fn ib_notification(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) {
+    let column = std.f32.min(width - 48.0, 576.0)
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 43.0 }, gap: 8.0, align: .Center, pad: pad_xy(24.0, 0.0) }) { mut v =>
+        line(mut v, "time", ib_full_time(s, e.at), 12.0, MEDIUM, MUTED_FOREGROUND, 18.0)
+        grow(mut v, "grow")
+        if !(title_bar() > 0.0) { ib_note_actions(mut v, e) }
+    }
+    divider(mut v, "line")
+    v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+            v.col("column", ui.Box { w: .Fixed { pt: column }, gap: 14.0, pad: pad(0.0, 24.0, 0.0, 24.0) }) { mut v =>
+                if !e.title.is_empty() { line_fill(mut v, "title", e.title, 17.0, SEMIBOLD, FOREGROUND, 26.0) }
+                if !e.text.trim().is_empty() { selectable(s, mut v, e.id * 2, 0, e.blocks, column, 14.0, FOREGROUND) }
+                if !e.request.is_empty() { ib_secret_form(s, mut v, e, std.f32.min(column, 360.0)) }
+                ib_attachments(s, mut v, e, column)
+            }
+        }
+    }
+    let wide = std.f32.min(width - 48.0, 640.0)
+    v.row("foot", ui.Box { w: .Fill, justify: .Center, pad: pad(0.0, 4.0, 0.0, 10.0) }) { mut v =>
+        v.col("column", ui.Box { w: .Fixed { pt: wide }, gap: 6.0 }) { mut v =>
+            if !s.inbox.follow_error.is_empty() || s.inbox.replied {
+                let chip = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+                v.row("status", ui.Box { style: chip, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                    if !s.inbox.follow_error.is_empty() {
+                        line_fill(mut v, "error", s.inbox.follow_error, 12.0, SANS, DESTRUCTIVE, 18.0)
+                    } else {
+                        line(mut v, "sent", "Follow-up sent to chat.", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                        grow(mut v, "grow")
+                        v.row("open", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 } }) { mut v =>
+                            v.on_click(.Go { page: .Chat })
+                            line(mut v, "t", "Open chat", 12.0, MEDIUM, PRIMARY, 18.0)
+                        }
+                    }
+                }
+            }
+            ib_composer(mut v, "Follow up in chat…", s.inbox.follow_up, wide, !s.inbox.follow_up.trim().is_empty(), .Inbox { m: .SendFollowUp }, |move t| .Inbox { m: .FollowUp { text: t.clone() } })
+        }
+    }
+}
+
+priv fn ib_thread_detail(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) {
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 43.0 }, gap: 8.0, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v =>
+        icon(mut v, "i", I_CHAT, 13.0, MUTED_FOREGROUND)
+        line(mut v, "t", "Thread", 12.5, SEMIBOLD, FOREGROUND, 20.0)
+        line(mut v, "n", if e.replies == 1 { "1 reply" } else { "${e.replies} replies" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        grow(mut v, "grow")
+        if !(title_bar() > 0.0) { ib_thread_actions(mut v, e) }
+    }
+    divider(mut v, "line")
+    // The same pane the chat page shows beside its messages.
+    if s.chat.open.thread == e.id { conversation(s, mut v, s.chat.open, width, true) }
+}
+
+pub fn inbox_draw(s: App, mut v: ui.View<Msg>) {
+    if !s.inbox.loaded && !s.inbox.failed.is_empty() {
+        ib_centered_note(mut v, "failed", I_ALERT, s.inbox.failed)
+        return
+    }
+    let width = content_width(s) - 310.0
+    if title_bar() > 0.0 {
+        let row = head_begin(mut v, 4.0, 0.0, 68.0)
+        ib_list_head(s, mut v)
+        grow(mut v, "grow")
+        if ib_selected_entry(s) is .Some(e) { if e.thread { ib_thread_actions(mut v, e) } else { ib_note_actions(mut v, e) } }
+        v.end(move row)
+    }
+    let card = card_begin(mut v)
+    v.row("inbox", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        ib_sidebar(s, mut v)
+        let edge = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+        v.rect("edge", ui.Box { style: edge, w: .Fixed { pt: 1.0 }, h: .Fill })
+        v.col("detail", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.inbox.selected == 0 {
+                if s.inbox.loaded { ib_centered_note(mut v, "none", I_INBOX, "Select an item to read") }
+            } else if ib_selected_entry(s) is .Some(e) {
+                if e.thread { ib_thread_detail(s, mut v, e, width) } else { ib_notification(s, mut v, e, width) }
+            } else if s.inbox.remote_missing {
+                ib_centered_note(mut v, "missing", 0, "Notification not found.")
+            }
+        }
+    }
+    v.end(move card)
+}
+
+/// Fetches the pictures of every entry in hand.
+pub fn inbox_pictures(mut s: App) needs { Rust } {
+    let paths: Vec<str> = []
+    for e in s.inbox.open { for i in e.images { paths.push("/api/images/$i") } }
+    for e in s.inbox.done { for i in e.images { paths.push("/api/images/$i") } }
+    for e in s.inbox.found { for i in e.images { paths.push("/api/images/$i") } }
+    for e in s.inbox.remote { for i in e.images { paths.push("/api/images/$i") } }
+    for p in paths { want_picture(mut s, p) }
+}

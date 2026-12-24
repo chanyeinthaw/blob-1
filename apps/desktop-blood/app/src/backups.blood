@@ -1,0 +1,621 @@
+/// The Backups & Security page: scheduled S3 uploads, snapshot download, key rotation and the
+/// dashboard password, as `apps/web/src/features/backups` draws them.
+namespace app
+
+const INTERVALS: [u64; 4] = [21600, 43200, 86400, 604800]
+const I_LIST: u32 = 0xe10b
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireConfig {
+    priv enabled: bool = false
+    priv endpoint: str = ""
+    priv r#region: str = ""
+    priv bucket: str = ""
+    priv prefix: str = ""
+    priv access_key_id: str = ""
+    priv has_secret_access_key: bool = false
+    priv path_style: bool = false
+    priv every: u64 = 86400
+    priv keep: u64 = 14
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireStatus {
+    priv last_backup_at: Option<i64> = .None
+    priv last_backup_key: Option<str> = .None
+    priv last_backup_size: Option<u64> = .None
+    priv last_error: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct WireBackups { priv config: Option<WireConfig> = .None, priv status: Option<WireStatus> = .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireObject { priv key: str = "", priv size: u64 = 0, priv last_modified: Option<str> = .None }
+
+@derive(std.Json)
+priv struct WireObjects { priv objects: Vec<WireObject> = [] }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireChange {
+    priv enabled: bool
+    priv endpoint: str
+    priv r#region: str
+    priv bucket: str
+    priv prefix: str
+    priv access_key_id: str
+    priv path_style: bool
+    priv every: u64
+    priv keep: u64
+}
+
+pub struct Snapshot {
+    pub key: str
+    pub size: u64
+    /// Seconds since 1970, or 0 when the bucket didn't say.
+    pub at: i64
+}
+
+pub struct Backups {
+    pub loaded: bool = false
+    pub load_error: str = ""
+    pub configured: bool = false
+    pub has_secret: bool = false
+    pub last_at: i64 = 0
+    pub last_key: str = ""
+    pub last_size: Option<u64> = .None
+    pub last_error: str = ""
+    /// The form holds edits that a reload must not overwrite.
+    pub edited: bool = false
+    pub enabled: bool = true
+    pub endpoint: str = ""
+    pub r#region: str = "auto"
+    pub bucket: str = ""
+    pub prefix: str = "blob-1"
+    pub access_key: str = ""
+    pub secret_key: str = ""
+    pub path_style: bool = false
+    pub every: u64 = 86400
+    pub keep: str = "14"
+    pub choosing: bool = false
+    pub saving: bool = false
+    pub running: bool = false
+    pub disabling: bool = false
+    pub clearing: bool = false
+    pub listing: bool = false
+    pub listed: bool = false
+    pub list_error: str = ""
+    pub snapshots: Vec<Snapshot> = []
+    pub downloading: bool = false
+    pub rekey_current: str = ""
+    pub rekey_new: str = ""
+    pub rekeying: bool = false
+    pub password_current: str = ""
+    pub password_new: str = ""
+    pub changing: bool = false
+}
+
+@derive(Copy)
+pub enum BackupField {
+    Endpoint,
+    Region,
+    Bucket,
+    Prefix,
+    AccessKey,
+    SecretKey,
+    Keep,
+}
+
+@derive(Copy)
+pub enum SecurityField {
+    KeyCurrent,
+    KeyNew,
+    PasswordCurrent,
+    PasswordNew,
+}
+
+pub enum BackupsMsg {
+    Refresh,
+    Field { field: BackupField, text: str },
+    Enabled,
+    PathStyle,
+    ChooseInterval,
+    Interval { index: u64 },
+    Save,
+    Run,
+    AskClear,
+    CancelClear,
+    Clear,
+    List,
+    Download,
+    Secure { field: SecurityField, text: str },
+    Generate,
+    Rekey,
+    SetPassword,
+    CloseMenus,
+}
+
+priv fn backups_get(mut s: App) needs { Rust } { net_call(mut s.net, "backups.get", "", "{}") }
+
+pub fn backups_open(mut s: App) needs { Rust } {
+    backups_get(mut s)
+    if s.backups.listed { backups_list(mut s) }
+}
+
+priv fn backups_list(mut s: App) needs { Rust } {
+    s.backups.listing = true
+    net_call(mut s.net, "backups.list", "", "{}")
+}
+
+/// 32 random bytes as hex, or empty when the system has none to give.
+priv fn generated_key() -> str needs { std.sys.Fs } {
+    let bytes: Vec<u8> = try {
+        let fd = std.sys.Fs.open("/dev/urandom", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.read_exact_at(fd, 0, 32)?
+    } catch { std.sys.IoError { .. } => [] }
+    let hex = "0123456789abcdef"
+    let out = ""
+    for b in bytes {
+        out.push_char(std.text.Char(hex.byte((b >> 4).to_u64()).to_u32()))
+        out.push_char(std.text.Char(hex.byte((b & 15).to_u64()).to_u32()))
+    }
+    out
+}
+
+priv fn number(text: str, fallback: u64) -> u64 { std.num.parse_u64(text.trim()) ?? fallback }
+
+priv fn backups_save(mut s: App) needs { Rust } {
+    if s.backups.saving || s.backups.disabling { return }
+    let area_name = s.backups.r#region.trim()
+    let change = WireChange {
+        enabled: s.backups.enabled
+        endpoint: s.backups.endpoint.trim()
+        r#region: if area_name.is_empty() { "auto" } else { area_name }
+        bucket: s.backups.bucket.trim()
+        prefix: s.backups.prefix.trim()
+        access_key_id: s.backups.access_key.trim()
+        path_style: s.backups.path_style
+        every: std.num.max(3600, s.backups.every)
+        keep: number(s.backups.keep, 14)
+    }
+    let payload = std.json.encode(change)
+    let secret = s.backups.secret_key.trim()
+    if !secret.is_empty() { payload = "${payload[0..payload.len() - 1]},\"secretAccessKey\":${std.json.encode(secret)}}" }
+    s.backups.saving = true
+    net_call(mut s.net, "backups.set", "", payload)
+}
+
+pub fn backups_update(mut s: App, m: BackupsMsg, mut cmds: ui.Cmds<Msg>) needs { Rust, std.sys.Fs } {
+    // Doing anything else on the page puts the schedule menu away.
+    if !(m is .ChooseInterval) { s.backups.choosing = false }
+    match m {
+        .CloseMenus => (),
+        .Refresh => backups_get(mut s),
+        .Field { field, text } => {
+            s.backups.edited = true
+            match field {
+                .Endpoint => s.backups.endpoint = text.clone(),
+                .Region => s.backups.r#region = text.clone(),
+                .Bucket => s.backups.bucket = text.clone(),
+                .Prefix => s.backups.prefix = text.clone(),
+                .AccessKey => s.backups.access_key = text.clone(),
+                .SecretKey => s.backups.secret_key = text.clone(),
+                .Keep => s.backups.keep = text.clone(),
+            }
+        },
+        .Enabled => {
+            s.backups.edited = true
+            s.backups.enabled = !s.backups.enabled
+        },
+        .PathStyle => {
+            s.backups.edited = true
+            s.backups.path_style = !s.backups.path_style
+        },
+        .ChooseInterval => s.backups.choosing = !s.backups.choosing,
+        .Interval { index } => {
+            if index < 4 {
+                s.backups.edited = true
+                s.backups.every = INTERVALS[index]
+            }
+        },
+        .Save => backups_save(mut s),
+        .Run => {
+            if s.backups.running || s.backups.disabling { return }
+            s.backups.running = true
+            net_call(mut s.net, "backups.run", "", "{}")
+        },
+        .AskClear => s.backups.clearing = true,
+        .CancelClear => s.backups.clearing = false,
+        .Clear => {
+            s.backups.clearing = false
+            s.backups.disabling = true
+            net_call(mut s.net, "backups.disable", "", "{}")
+        },
+        .List => backups_list(mut s),
+        .Download => {
+            if s.backups.downloading { return }
+            match net_download(mut s.net, "/api/backup/download", .Http { what: "backup-download", ctx: "" }) {
+                .Some(why) => notify(mut s, why),
+                .None => {
+                    s.backups.downloading = true
+                    notify(mut s, "Downloading snapshot…")
+                },
+            }
+        },
+        .Secure { field, text } => match field {
+            .KeyCurrent => s.backups.rekey_current = text.clone(),
+            .KeyNew => s.backups.rekey_new = text.clone(),
+            .PasswordCurrent => s.backups.password_current = text.clone(),
+            .PasswordNew => s.backups.password_new = text.clone(),
+        },
+        .Generate => {
+            let key = generated_key()
+            if key.is_empty() { notify(mut s, "No random source") } else { s.backups.rekey_new = key }
+        },
+        .Rekey => {
+            if s.backups.rekeying || s.backups.rekey_current.is_empty() || s.backups.rekey_new.is_empty() { return }
+            s.backups.rekeying = true
+            net_call(mut s.net, "security.rekey", "", "{\"currentKey\":${std.json.encode(s.backups.rekey_current)},\"newKey\":${std.json.encode(s.backups.rekey_new)}}")
+        },
+        .SetPassword => {
+            if s.backups.changing || s.backups.password_current.is_empty() || s.backups.password_new.is_empty() { return }
+            s.backups.changing = true
+            net_call(mut s.net, "security.setPassword", "", "{\"currentPassword\":${std.json.encode(s.backups.password_current)},\"newPassword\":${std.json.encode(s.backups.password_new)}}")
+        },
+    }
+}
+
+/// Puts the saved configuration in the form.
+priv fn reset_form(mut s: App, c: WireConfig) {
+    s.backups.enabled = c.enabled
+    s.backups.endpoint = c.endpoint.clone()
+    s.backups.r#region = c.r#region.clone()
+    s.backups.bucket = c.bucket.clone()
+    s.backups.prefix = c.prefix.clone()
+    s.backups.access_key = c.access_key_id.clone()
+    s.backups.secret_key = ""
+    s.backups.path_style = c.path_style
+    s.backups.every = c.every
+    s.backups.keep = "${c.keep}"
+}
+
+priv fn loaded(mut s: App, page: WireBackups) {
+    match page.config {
+        .Some(c) => {
+            s.backups.configured = true
+            s.backups.has_secret = c.has_secret_access_key
+            if !s.backups.edited { reset_form(mut s, c) }
+        },
+        .None => {
+            s.backups.configured = false
+            s.backups.has_secret = false
+        },
+    }
+    if page.status is .Some(status) {
+        s.backups.last_at = status.last_backup_at ?? 0
+        s.backups.last_key = status.last_backup_key.clone() ?? ""
+        s.backups.last_size = status.last_backup_size
+        s.backups.last_error = status.last_error.clone() ?? ""
+    }
+    s.backups.load_error = ""
+    s.backups.loaded = true
+}
+
+pub fn backups_reply(mut s: App, reply: Reply) needs { Rust } {
+    match reply.method {
+        "backups.get" => {
+            if !reply.ok {
+                s.backups.load_error = reply.body.clone()
+                return
+            }
+            let page = std.json.decode<WireBackups>(reply.body) catch {
+                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to backups.get"),
+            }
+            loaded(mut s, page)
+        },
+        "backups.set" => {
+            s.backups.saving = false
+            if !reply.ok { return }
+            s.backups.edited = false
+            s.backups.secret_key = ""
+            backups_open(mut s)
+        },
+        "backups.run" => {
+            s.backups.running = false
+            if reply.ok { notify(mut s, "Backup uploaded") }
+            backups_open(mut s)
+        },
+        "backups.disable" => {
+            s.backups.disabling = false
+            if !reply.ok { return }
+            s.backups.edited = false
+            s.backups.listed = false
+            s.backups.snapshots.clear()
+            reset_form(mut s, WireConfig { enabled: true, r#region: "auto", prefix: "blob-1" })
+            backups_get(mut s)
+        },
+        "backups.list" => {
+            s.backups.listing = false
+            s.backups.listed = true
+            if !reply.ok {
+                s.backups.list_error = reply.body.clone()
+                return
+            }
+            let page = std.json.decode<WireObjects>(reply.body) catch {
+                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to backups.list"),
+            }
+            let found: Vec<Snapshot> = []
+            for o in page.objects {
+                let at: i64 = match o.last_modified {
+                    .Some(when) => try { std.time.parse_rfc3339(when)?.ns / 1_000_000_000 } catch { std.Malformed { .. } => 0 },
+                    .None => 0,
+                }
+                found.push(Snapshot { key: o.key.clone(), size: o.size, at })
+            }
+            s.backups.snapshots = found
+            s.backups.list_error = ""
+        },
+        "security.rekey" => {
+            s.backups.rekeying = false
+            if !reply.ok { return }
+            s.backups.rekey_current = ""
+            s.backups.rekey_new = ""
+            notify(mut s, "Encryption key rotated")
+        },
+        "security.setPassword" => {
+            s.backups.changing = false
+            if !reply.ok { return }
+            s.backups.password_current = ""
+            s.backups.password_new = ""
+            notify(mut s, "Password updated")
+        },
+        _ => (),
+    }
+}
+
+/// The user's home folder, worked out from where the app keeps its settings.
+priv fn user_home(home: str) -> str {
+    for tail in ["/.config/blob-1-app", "/Library/Application Support/Blob-1 Blood"] {
+        if home.ends_with(tail) { return home[0..home.len() - tail.len()].clone() }
+    }
+    home.clone()
+}
+
+priv fn padded(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn backups_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
+    s.backups.downloading = false
+    if result.status != 200 { return notify(mut s, "Could not download the snapshot") }
+    let t = stamp(s.now, s.zone)
+    let folder = "${user_home(s.home)}/Downloads"
+    let path = "$folder/blob-1-${t.year}-${padded(t.month)}-${padded(t.day)}-${padded(t.hour)}${padded(t.minute)}.blob1bak"
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(path, result.body.view_of())?
+        notify(mut s, "Saved $path")
+    } catch {
+        std.sys.IoError { .. } => notify(mut s, "Could not save to $folder"),
+    }
+}
+
+// ---- Drawing ----
+
+priv fn interval_label(every: u64) -> str {
+    match every {
+        21600 => "Every 6 hours",
+        43200 => "Every 12 hours",
+        86400 => "Daily",
+        604800 => "Weekly",
+        _ => "Every ${(every + 1800) / 3600}h",
+    }
+}
+
+/// "512 B", "83.2 MiB".
+priv fn size_text(size: u64) -> str {
+    if size < 1024 { return "$size B" }
+    let units = ["KiB", "MiB", "GiB", "TiB"]
+    let unit: u64 = 0
+    let scale: u64 = 1024
+    while unit < 3 && size / scale >= 1024 {
+        scale *= 1024
+        unit += 1
+    }
+    if size / scale >= 100 { return "${(size + scale / 2) / scale} ${units[unit]}" }
+    let tenths = (size * 10 + scale / 2) / scale
+    "${tenths / 10}.${tenths % 10} ${units[unit]}"
+}
+
+priv fn date_time(s: App, secs: i64) -> str {
+    let t = stamp(secs, s.zone)
+    "${full_date(t)}, ${clock_time(t)}"
+}
+
+priv fn section_title(mut v: ui.View<Msg>, title: str) {
+    v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 } }) { mut v => line(mut v, "t", title, 13.0, MEDIUM, FOREGROUND, 18.0) }
+}
+
+/// Opens a section's card; close it with `v.end`.
+priv fn panel(mut v: ui.View<Msg>) -> ui.Group {
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.03 })
+    v.open_col("card", ui.Box { style: st, w: .Fill, gap: 4.0, pad: pad(16.0, 12.0, 16.0, 12.0) })
+}
+
+priv fn backup_input(mut v: ui.View<Msg>, key: str, label: str, hint: str, value: str, mono: bool, field: BackupField) {
+    v.row(key, ui.Box { w: .Fill, gap: 16.0, pad: pad_xy(0.0, 6.0) }) { mut v =>
+        form_label(mut v, label)
+        input(mut v, "in", hint, value, .Fill, mono, |move t| .Backups { m: .Field { field, text: t } })
+    }
+}
+
+priv fn switch_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: BackupsMsg) {
+    v.row(key, ui.Box { w: .Fill, gap: 16.0, pad: pad_xy(0.0, 6.0), min_h: 44.0 }) { mut v =>
+        form_label(mut v, label)
+        toggle(mut v, "switch", on, .Backups { m: msg.clone() })
+    }
+}
+
+priv fn s3_form(s: App, mut v: ui.View<Msg>) {
+    v.key(.Enter, ui.Mods {}, .Backups { m: .Save })
+    switch_row(mut v, "enabled", "Enabled", s.backups.enabled, .Enabled)
+    backup_input(mut v, "endpoint", "Endpoint", "https://s3.amazonaws.com", s.backups.endpoint, true, .Endpoint)
+    backup_input(mut v, "region", "Region", "auto", s.backups.r#region, true, .Region)
+    backup_input(mut v, "bucket", "Bucket", "my-backups", s.backups.bucket, true, .Bucket)
+    backup_input(mut v, "prefix", "Prefix", "blob-1", s.backups.prefix, true, .Prefix)
+    backup_input(mut v, "access", "Access key ID", "AKIA...", s.backups.access_key, true, .AccessKey)
+    v.row("secret", ui.Box { w: .Fill, gap: 16.0, pad: pad_xy(0.0, 6.0) }) { mut v =>
+        form_label(mut v, "Secret access\nkey")
+        secret_input(mut v, "in", if s.backups.has_secret { "Leave blank to keep existing key" } else { "Secret key" }, s.backups.secret_key, |move t| .Backups { m: .Field { field: .SecretKey, text: t } })
+    }
+    v.row("schedule", ui.Box { w: .Fill, gap: 16.0, pad: pad_xy(0.0, 6.0) }) { mut v =>
+        form_label(mut v, "Schedule")
+        let options: Vec<str> = ["Every 6 hours", "Every 12 hours", "Daily", "Weekly"]
+        let current: u64 = 4
+        for i in 0..4 { if INTERVALS[i] == s.backups.every { current = i } }
+        if current == 4 { options.push(interval_label(s.backups.every)) }
+        select(mut v, "pick", options.view_of(), current, 192.0, s.backups.choosing, .Backups { m: .ChooseInterval }, |i| .Backups { m: .Interval { index: i } })
+    }
+    v.row("keep", ui.Box { w: .Fill, gap: 16.0, pad: pad_xy(0.0, 6.0) }) { mut v =>
+        form_label(mut v, "Keep snapshots")
+        input(mut v, "in", "14", s.backups.keep, .Fixed { pt: 112.0 }, true, |move t| .Backups { m: .Field { field: .Keep, text: t } })
+    }
+    switch_row(mut v, "path-style", "Path-style URLs", s.backups.path_style, .PathStyle)
+    if !s.backups.last_error.is_empty() { line_fill(mut v, "last-error", "Last error: ${s.backups.last_error}", 12.0, SANS, DESTRUCTIVE, 24.0) }
+    if !s.backups.last_key.is_empty() {
+        v.row("last", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center }) { mut v =>
+            line(mut v, "a", "Last backup:", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+            let rest = ""
+            if s.backups.last_size is .Some(size) { rest.push(" · ${size_text(size)}") }
+            if s.backups.last_at > 0 { rest.push(" · ${date_time(s, s.backups.last_at)}") }
+            line(mut v, "key", s.backups.last_key, 12.0, MONO, MUTED_FOREGROUND, 18.0)
+            line(mut v, "rest", rest, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        }
+    }
+    v.row("actions", ui.Box { w: .Fill, gap: 8.0, pad: pad(0.0, 10.0, 0.0, 0.0) }) { mut v =>
+        button(mut v, "save", if s.backups.saving { "Saving…" } else { "Save" }, 0, .Primary, !s.backups.saving && !s.backups.disabling, .Backups { m: .Save })
+        if s.backups.configured {
+            button(mut v, "run", if s.backups.running { "Running…" } else { "Run backup now" }, I_PLAY, .Outline, !s.backups.running && !s.backups.disabling, .Backups { m: .Run })
+            button(mut v, "clear", "Clear config", I_TRASH, .Ghost, !s.backups.disabling, .Backups { m: .AskClear })
+        }
+    }
+}
+
+priv fn snapshots(s: App, mut v: ui.View<Msg>) {
+    space(mut v, "before", 1.0, 12.0)
+    divider(mut v, "rule")
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center }) { mut v =>
+        line(mut v, "t", "Remote snapshots", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0)
+        grow(mut v, "grow")
+        small_button(mut v, "list", if s.backups.listing { "Loading…" } else if s.backups.listed { "Refresh list" } else { "List snapshots" }, I_LIST, false, !s.backups.listing, .Backups { m: .List })
+    }
+    if !s.backups.list_error.is_empty() {
+        line_fill(mut v, "error", s.backups.list_error, 12.0, SANS, DESTRUCTIVE, 20.0)
+    } else if s.backups.listed {
+        if s.backups.snapshots.is_empty() {
+            empty(mut v, "none", "No snapshots in bucket yet.")
+        } else {
+            let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(BACKGROUND)), border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true })
+            v.scroll("objects", ui.Box { style: st, w: .Fill, max_h: 133.0, pad: pad_xy(1.0, 1.0) }) { mut v =>
+                for i in 0..s.backups.snapshots.len() {
+                    v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
+                        v.row("o", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v =>
+                            line_fill(mut v, "key", s.backups.snapshots[i].key, 12.0, MONO, FOREGROUND, 18.0)
+                            let detail = size_text(s.backups.snapshots[i].size)
+                            if s.backups.snapshots[i].at > 0 { detail.push(" · ${date_time(s, s.backups.snapshots[i].at)}") }
+                            line(mut v, "detail", detail, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                        }
+                        divider(mut v, "line")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn security_row(mut v: ui.View<Msg>, key: str, label: str, hint: str, value: str, field: SecurityField) {
+    v.row(key, ui.Box { w: .Fill, gap: 16.0, pad: pad_xy(0.0, 6.0) }) { mut v =>
+        form_label(mut v, label)
+        secret_input(mut v, "in", hint, value, |move t| .Backups { m: .Secure { field, text: t } })
+    }
+}
+
+priv fn rekey_form(s: App, mut v: ui.View<Msg>) {
+    v.key(.Enter, ui.Mods {}, .Backups { m: .Rekey })
+    security_row(mut v, "current", "Current key", "Current encryption key", s.backups.rekey_current, .KeyCurrent)
+    v.row("new", ui.Box { w: .Fill, gap: 16.0, pad: pad_xy(0.0, 6.0) }) { mut v =>
+        form_label(mut v, "New key")
+        v.row("entry", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            input(mut v, "in", "New encryption key", s.backups.rekey_new, .Fill, true, |move t| .Backups { m: .Secure { field: .KeyNew, text: t } })
+            button(mut v, "generate", "Generate", I_REFRESH, .Outline, true, .Backups { m: .Generate })
+        }
+    }
+    v.row("actions", ui.Box { w: .Fill, pad: pad(0.0, 10.0, 0.0, 0.0) }) { mut v =>
+        button(mut v, "rekey", if s.backups.rekeying { "Rekeying…" } else { "Rekey Database" }, I_KEY_ROUND, .Primary, !s.backups.rekeying && !s.backups.rekey_current.is_empty() && !s.backups.rekey_new.is_empty(), .Backups { m: .Rekey })
+    }
+}
+
+priv fn password_form(s: App, mut v: ui.View<Msg>) {
+    v.key(.Enter, ui.Mods {}, .Backups { m: .SetPassword })
+    security_row(mut v, "current", "Current password", "Current password", s.backups.password_current, .PasswordCurrent)
+    security_row(mut v, "new", "New password", "New password", s.backups.password_new, .PasswordNew)
+    v.row("actions", ui.Box { w: .Fill, pad: pad(0.0, 10.0, 0.0, 0.0) }) { mut v =>
+        button(mut v, "update", if s.backups.changing { "Updating…" } else { "Update Password" }, 0, .Outline, !s.backups.changing && !s.backups.password_current.is_empty() && !s.backups.password_new.is_empty(), .Backups { m: .SetPassword })
+    }
+}
+
+priv fn sections(s: App, mut v: ui.View<Msg>) {
+    v.col("s3", ui.Box { w: .Fill }) { mut v =>
+        section_title(mut v, "S3 Scheduled Backups")
+        let g = panel(mut v)
+        s3_form(s, mut v)
+        if s.backups.configured { snapshots(s, mut v) }
+        v.end(move g)
+    }
+    v.col("rekey", ui.Box { w: .Fill }) { mut v =>
+        section_title(mut v, "Rotate Encryption Key")
+        let g = panel(mut v)
+        rekey_form(s, mut v)
+        v.end(move g)
+    }
+    v.col("password", ui.Box { w: .Fill }) { mut v =>
+        section_title(mut v, "Dashboard Password")
+        let g = panel(mut v)
+        password_form(s, mut v)
+        v.end(move g)
+    }
+}
+
+pub fn backups_draw(s: App, mut v: ui.View<Msg>) {
+    v.stack("backups", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("content", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let card = settings_header(mut v, "Backups & Security") { mut v =>
+                if s.backups.loaded {
+                    small_button(mut v, "download", if s.backups.downloading { "Downloading…" } else { "Download snapshot" }, I_DOWNLOAD, false, !s.backups.downloading, .Backups { m: .Download })
+                }
+            }
+            v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+                    let width = std.f32.min(content_width(s) - 64.0, 640.0)
+                    v.col("column", ui.Box { w: .Fixed { pt: width }, gap: 60.0, pad: pad(0.0, 19.0, 0.0, 40.0) }) { mut v =>
+                        if !s.backups.load_error.is_empty() {
+                            line_fill(mut v, "error", s.backups.load_error, 13.0, SANS, DESTRUCTIVE, 22.0)
+                            button(mut v, "retry", "Try again", 0, .Outline, true, .Backups { m: .Refresh })
+                        } else if s.backups.loaded {
+                            sections(s, mut v)
+                        }
+                    }
+                }
+            }
+            v.end(move card)
+        }
+        close_on_outside(mut v, s.backups.choosing, .Backups { m: .CloseMenus })
+        if s.backups.choosing { v.key(.Escape, ui.Mods {}, .Backups { m: .CloseMenus }) }
+        if s.backups.clearing {
+            confirm_dialog(mut v, "Clear S3 backup config?", "Removes stored S3 credentials and stops scheduled uploads. Existing files in S3 are not deleted.", "Clear", .Backups { m: .Clear }, .Backups { m: .CancelClear })
+        }
+    }
+}

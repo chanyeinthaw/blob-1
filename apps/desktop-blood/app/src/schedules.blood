@@ -1,0 +1,1015 @@
+/// The Schedules page: the week or month calendar beside check-ins, jobs and watches, as
+/// `apps/web/src/features/schedules` draws it.
+///
+/// Times are shown in the server's time zone, whatever this machine's is, looked up in the
+/// system's zone files so that daylight saving follows the date shown.
+namespace app
+
+const SIDE: f32 = 320.0
+const HOUR_H: f32 = 56.0
+const CARD_H: f32 = 54.0
+const GUTTER: f32 = 52.0
+const DAY_SHORT: [str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
+const DAY_IDS: [str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+const DAY_LETTERS: [str; 7] = ["S", "M", "T", "W", "T", "F", "S"]
+const LONG_MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+/// Every IANA zone, in the order the menus offer them.
+priv fn zones() -> Vec<str> {
+    let out: Vec<str> = []
+    for z in GENERAL_ZONES.split(" ") { out.push(z.clone()) }
+    out
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SchedJob {
+    priv id: str = ""
+    priv text: str = ""
+    priv kind: str = ""
+    @std.Json(rename: "when")
+    priv spec: str = ""
+}
+
+@derive(std.Json)
+priv struct SchedWatch { priv id: str = "", priv text: str = "", priv until: Option<i64> = .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SchedCheckin {
+    priv every: u64 = 1800
+    priv days: Vec<str> = []
+    priv start_hour: u64 = 9
+    priv end_hour: u64 = 22
+    priv discord_inbox: bool = true
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SchedState {
+    priv timezone: str = "UTC"
+    priv schedules: Vec<SchedJob> = []
+    priv watches: Vec<SchedWatch> = []
+    priv checkin: Option<SchedCheckin> = .None
+    priv next_checkin: Option<i64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SchedOccurrence { priv schedule_id: str = "", priv at: i64 = 0 }
+
+@derive(std.Json)
+priv struct SchedPage { priv occurrences: Vec<SchedOccurrence> = [] }
+
+pub enum SchedDialog {
+    None,
+    AddJob,
+    AddWatch,
+    Detail { id: str },
+    DropJob { id: str },
+    DropWatch { id: str },
+}
+
+pub enum SchedMenu {
+    None,
+    Zone,
+    NewZone,
+    Start,
+    End,
+}
+
+pub struct Schedules {
+    pub zone_query: str = ""
+    /// Whether the week grid has been scrolled to its opening hour since the page was shown.
+    pub placed: bool = false
+    pub loaded: bool = false
+    pub timezone: str = "UTC"
+    /// The rules of `timezone`, once looked up; a `Vec` of one so reads borrow it.
+    pub rules: Vec<time.TimeZone> = []
+    pub jobs: Vec<SchedJob> = []
+    pub watches: Vec<SchedWatch> = []
+    pub checkin: Option<SchedCheckin> = .None
+    pub next_checkin: i64 = 0
+    pub events: Vec<SchedOccurrence> = []
+    pub month: bool = false
+    /// The day the calendar is turned to, in days since 1970; 0 follows today.
+    pub anchor: i64 = 0
+    pub busy: bool = false
+    pub dialog: SchedDialog = SchedDialog.None
+    pub menu: SchedMenu = SchedMenu.None
+    pub text: str = ""
+    pub when: str = ""
+    pub cron: bool = false
+    pub zone: str = ""
+    pub until: str = ""
+    pub date: DatePick = DatePick {}
+}
+
+pub enum SchedulesMsg {
+    Today,
+    Turn { by: i64 },
+    View { month: bool },
+    Open { menu: SchedMenu },
+    ZoneQuery { text: str },
+    PickZone { index: u64 },
+    PickNewZone { index: u64 },
+    PickStart { hour: u64 },
+    PickEnd { hour: u64 },
+    Checkins,
+    Every { secs: u64 },
+    Day { index: u64 },
+    Discord,
+    Add { when: str },
+    AddWatch,
+    Show { id: str },
+    AskDrop { id: str },
+    AskDropWatch { id: str },
+    Close,
+    Kind { cron: bool },
+    Text { text: str },
+    When { text: str },
+    Until { text: str },
+    DateOpen { which: u64, month: i64 },
+    DateSet { which: u64, value: str },
+    Create,
+    CreateWatch,
+    Remove { id: str },
+    RemoveWatch { id: str },
+}
+
+// ---- Dates ----
+
+priv fn floor_div(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { (a - b + 1) / b } }
+
+priv fn days_of(year: i64, month: u64, day: u64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = floor_div(y, 400)
+    let yoe = y - era * 400
+    let m = month.to_i64()
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + day.to_i64() - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// How far the server's zone is from UTC at `secs`, in seconds.
+priv fn offset_at(s: App, secs: i64) -> i64 {
+    if s.schedules.rules.is_empty() { return 0 }
+    s.schedules.rules[0].offset_at(secs).offset_secs.to_i64()
+}
+
+priv fn today_of(s: App) -> i64 { floor_div(s.now + offset_at(s, s.now), 86400) }
+
+/// Reads the rules of zone `name`. Aliases are links in some zone trees, so they are followed.
+priv fn zone_rules(name: str) -> Option<time.TimeZone> needs { std.sys.Fs } {
+    // The name comes from the server and becomes part of a path.
+    if !time.is_valid_zone_name(name) { return .None }
+    try {
+        let path = std.sys.Fs.resolve("/usr/share/zoneinfo/$name")?
+        .Some(time.TimeZone.parse(std.sys.Fs.read(path)?.view_of())?)
+    } catch { _ => .None }
+}
+
+priv fn anchor_of(s: App) -> i64 { if s.schedules.anchor == 0 { today_of(s) } else { s.schedules.anchor } }
+
+priv fn date_of(days: i64) -> Stamp { stamp(days * 86400, 0) }
+
+/// The first day shown and how many: a week from Sunday, or the whole weeks around a month.
+priv fn grid(s: App) -> (i64, u64) {
+    let anchor = anchor_of(s)
+    let at = date_of(anchor)
+    if !s.schedules.month { return (anchor - at.weekday.to_i64(), 7) }
+    let first = days_of(at.year, at.month, 1)
+    let next = if at.month == 12 { days_of(at.year + 1, 1, 1) } else { days_of(at.year, at.month + 1, 1) }
+    let lead = date_of(first).weekday.to_i64()
+    let slots = ((next - first + lead + 6) / 7 * 7).to_u64()
+    (first - lead, slots)
+}
+
+priv fn title_of(s: App) -> str {
+    let (first, n) = grid(s)
+    if s.schedules.month {
+        let at = date_of(anchor_of(s))
+        return "${LONG_MONTHS[at.month - 1]} ${at.year}"
+    }
+    let a = date_of(first)
+    let b = date_of(first + 6)
+    if a.month == b.month {
+        "${short_date(a)} – ${b.day}, ${b.year}"
+    } else if a.year == b.year {
+        "${short_date(a)} – ${short_date(b)}, ${b.year}"
+    } else {
+        "${full_date(a)} – ${full_date(b)}"
+    }
+}
+
+priv fn pad2(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn moment(secs: i64, zone: i64) -> str {
+    let t = stamp(secs, zone)
+    "${short_date(t)}, ${pad2(t.hour)}:${pad2(t.minute)}"
+}
+
+priv fn interval(secs: u64) -> str {
+    if secs % 86400 == 0 { "${secs / 86400}d" } else if secs % 3600 == 0 { "${secs / 3600}h" } else { "${(secs + 30) / 60}m" }
+}
+
+// ---- Calls ----
+
+pub fn schedules_open(mut s: App) needs { Rust } {
+    if !s.schedules.placed {
+        s.schedules.placed = true
+        s.asks.push(.ScrollTo { offset: 7.0 * HOUR_H })
+    }
+    net_call(mut s.net, "schedules.get", "", "{}")
+}
+
+priv fn occurrences(mut s: App) needs { Rust } {
+    let (first, n) = grid(s)
+    s.schedules.events = []
+    net_call(mut s.net, "schedules.occurrences", "$first", "{\"from\":${(first - 1) * 86400},\"to\":${(first + n.to_i64() + 1) * 86400}}")
+}
+
+priv fn act(mut s: App, method: str, payload: str) needs { Rust } {
+    s.schedules.busy = true
+    net_call(mut s.net, method, "", payload)
+}
+
+pub fn schedules_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
+    match reply.method {
+        "schedules.get" => {
+            if !reply.ok { return }
+            let state = std.json.decode<SchedState>(reply.body) catch {
+                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to schedules.get"),
+            }
+            s.schedules.loaded = true
+            s.schedules.timezone = state.timezone.clone()
+            s.schedules.rules.clear()
+            if state.timezone != "UTC" {
+                match zone_rules(state.timezone) {
+                    .Some(rules) => s.schedules.rules.push(rules.clone()),
+                    .None => notify(mut s, "Unknown timezone ${state.timezone}; times are shown in UTC"),
+                }
+            }
+            s.schedules.jobs = state.schedules.clone()
+            s.schedules.watches = state.watches.clone()
+            s.schedules.checkin = state.checkin.clone()
+            s.schedules.next_checkin = state.next_checkin ?? 0
+            occurrences(mut s)
+        },
+        "schedules.occurrences" => {
+            let (first, _) = grid(s)
+            if !reply.ok || reply.ctx != "$first" { return }
+            let page = std.json.decode<SchedPage>(reply.body) catch {
+                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to schedules.occurrences"),
+            }
+            s.schedules.events = page.occurrences.clone()
+        },
+        _ => {
+            s.schedules.busy = false
+            if reply.ok { schedules_open(mut s) }
+        },
+    }
+}
+
+@derive(std.Json)
+priv struct SchedNewJob {
+    priv text: str
+    priv kind: str
+    @std.Json(rename: "when")
+    priv spec: str
+    priv timezone: Option<str>
+}
+
+@derive(std.Json)
+priv struct SchedNewWatch { priv text: str, priv until: Option<str> }
+
+priv fn set_checkin(mut s: App, c: SchedCheckin) needs { Rust } {
+    s.schedules.menu = .None
+    act(mut s, "checkin.set", std.json.encode(c))
+}
+
+pub fn schedules_update(mut s: App, m: SchedulesMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
+    match m {
+        .Today => {
+            s.schedules.anchor = 0
+            occurrences(mut s)
+        },
+        .Turn { by } => {
+            let anchor = anchor_of(s)
+            if s.schedules.month {
+                let at = date_of(anchor)
+                let month = at.month.to_i64() + by
+                let year = at.year + (if month < 1 { -1 } else if month > 12 { 1 } else { 0 })
+                s.schedules.anchor = days_of(year, (if month < 1 { 12 } else if month > 12 { 1 } else { month }).to_u64(), 1)
+            } else {
+                s.schedules.anchor = anchor + by * 7
+            }
+            occurrences(mut s)
+        },
+        .View { month } => {
+            s.schedules.month = month
+            occurrences(mut s)
+        },
+        .Open { menu } => {
+            s.schedules.menu = menu.clone()
+            s.schedules.zone_query = ""
+        },
+        .ZoneQuery { text } => s.schedules.zone_query = text.clone(),
+        .PickZone { index } => {
+            s.schedules.menu = .None
+            let all = zones()
+            if index < all.len() && all[index] != s.schedules.timezone {
+                act(mut s, "general.setTimezone", "{\"timezone\":${std.json.encode(all[index])}}")
+                // That reply goes to General, which leaves this page free to act again.
+                s.schedules.busy = false
+            }
+        },
+        .PickNewZone { index } => {
+            s.schedules.menu = .None
+            let all = zones()
+            if index < all.len() { s.schedules.zone = all[index].clone() }
+        },
+        .PickStart { hour } => {
+            if s.schedules.checkin is .Some(c) {
+                let next = c.clone()
+                next.start_hour = hour
+                if next.end_hour <= hour { next.end_hour = hour + 1 }
+                set_checkin(mut s, next)
+            }
+        },
+        .PickEnd { hour } => {
+            if s.schedules.checkin is .Some(c) {
+                let next = c.clone()
+                next.end_hour = hour
+                if next.start_hour >= hour { next.start_hour = hour - 1 }
+                set_checkin(mut s, next)
+            }
+        },
+        .Checkins => {
+            if s.schedules.busy { return }
+            if s.schedules.checkin.is_some() {
+                act(mut s, "checkin.clear", "{}")
+            } else {
+                set_checkin(mut s, SchedCheckin { days: ["mon", "tue", "wed", "thu", "fri"] })
+            }
+        },
+        .Every { secs } => {
+            if s.schedules.checkin is .Some(c) && !s.schedules.busy {
+                let next = c.clone()
+                next.every = secs
+                set_checkin(mut s, next)
+            }
+        },
+        .Day { index } => {
+            if s.schedules.checkin is .Some(c) && !s.schedules.busy {
+                let next = c.clone()
+                let days: Vec<str> = []
+                for d in c.days { if d != DAY_IDS[index] { days.push(d.clone()) } }
+                if days.len() == c.days.len() { days.push(DAY_IDS[index].clone()) }
+                if days.is_empty() { return }
+                next.days = days
+                set_checkin(mut s, next)
+            }
+        },
+        .Discord => {
+            if s.schedules.checkin is .Some(c) && !s.schedules.busy {
+                let next = c.clone()
+                next.discord_inbox = !c.discord_inbox
+                set_checkin(mut s, next)
+            }
+        },
+        .Add { when } => {
+            s.schedules.dialog = .AddJob
+            s.schedules.menu = .None
+            s.schedules.cron = false
+            s.schedules.text = ""
+            s.schedules.when = when.clone()
+            s.schedules.zone = s.schedules.timezone.clone()
+        },
+        .AddWatch => {
+            s.schedules.dialog = .AddWatch
+            s.schedules.menu = .None
+            s.schedules.text = ""
+            s.schedules.until = ""
+        },
+        .Show { id } => s.schedules.dialog = .Detail { id: id.clone() },
+        .AskDrop { id } => s.schedules.dialog = .DropJob { id: id.clone() },
+        .AskDropWatch { id } => s.schedules.dialog = .DropWatch { id: id.clone() },
+        .Close => {
+            s.schedules.dialog = .None
+            s.schedules.menu = .None
+        },
+        .Kind { cron } => {
+            s.schedules.cron = cron
+            if cron { s.schedules.when = "0 9 * * *" }
+        },
+        .Text { text } => s.schedules.text = text.clone(),
+        .When { text } => s.schedules.when = text.clone(),
+        .Until { text } => s.schedules.until = text.clone(),
+        .DateOpen { which, month } => {
+            s.schedules.date = DatePick { open: which, month }
+            s.schedules.menu = .None
+        },
+        .DateSet { which, value } => { if which == 1 { s.schedules.when = value.clone() } else { s.schedules.until = value.clone() } },
+        .Create => {
+            let text = s.schedules.text.trim()
+            let when = s.schedules.when.trim()
+            if text.is_empty() || when.is_empty() || s.schedules.busy { return }
+            s.schedules.dialog = .None
+            let job = SchedNewJob { text, kind: if s.schedules.cron { "cron" } else { "at" }, spec: when, timezone: .Some(s.schedules.zone.clone()) }
+            act(mut s, "schedules.add", std.json.encode(job))
+        },
+        .CreateWatch => {
+            let text = s.schedules.text.trim()
+            if text.is_empty() || s.schedules.busy { return }
+            s.schedules.dialog = .None
+            let until = s.schedules.until.trim()
+            act(mut s, "watches.add", std.json.encode(SchedNewWatch { text, until: if until.is_empty() { .None } else { .Some(until) } }))
+        },
+        .Remove { id } => {
+            s.schedules.dialog = .None
+            act(mut s, "schedules.remove", "{\"id\":${std.json.encode(id)}}")
+        },
+        .RemoveWatch { id } => {
+            s.schedules.dialog = .None
+            act(mut s, "watches.remove", "{\"id\":${std.json.encode(id)}}")
+        },
+    }
+}
+
+// ---- Drawing ----
+
+/// One occurrence in the calendar's zone, joined to its job.
+priv struct SchedShown {
+    priv id: str
+    priv text: str
+    priv cron: bool
+    priv day: i64
+    priv minutes: u64
+    priv at: i64
+}
+
+// The server answers occurrences oldest first, so each day's are already in order.
+priv fn shown(s: App) -> Vec<SchedShown> {
+    let out: Vec<SchedShown> = []
+    for o in s.schedules.events {
+        for job in s.schedules.jobs {
+            if job.id != o.schedule_id { continue }
+            let t = stamp(o.at, offset_at(s, o.at))
+            out.push(SchedShown { id: job.id.clone(), text: job.text.clone(), cron: job.kind == "cron", day: t.days, minutes: t.hour * 60 + t.minute, at: o.at })
+        }
+    }
+    out
+}
+
+priv fn on_day(s: App, days: i64) -> bool {
+    if s.schedules.checkin is .Some(c) { c.days.contains(DAY_IDS[date_of(days).weekday]) } else { false }
+}
+
+/// `text` over at most two lines of `width`, the second cut off with an ellipsis.
+priv fn two_lines(mut v: ui.View<Msg>, text: str, size: f32, width: f32) -> (str, str) {
+    let f = font(size, MEDIUM)
+    let first = ""
+    let rest = ""
+    for word in text.split(" ") {
+        let next = if first.is_empty() { word.clone() } else { "$first $word" }
+        if rest.is_empty() && v.measure_text(next, f) <= width {
+            first = next
+        } else {
+            if !rest.is_empty() { rest.push(" ") }
+            rest.push(word)
+        }
+    }
+    if first.is_empty() { return (rest, "") }
+    if v.measure_text(rest, f) <= width { return (first, rest) }
+    let cut = ""
+    for c in rest.chars() {
+        let next = cut.clone()
+        next.push_char(c)
+        if v.measure_text("$next...", f) > width { break }
+        cut = next
+    }
+    (first, "$cut...")
+}
+
+priv fn vline(mut v: ui.View<Msg>, key: str, h: ui.Sizing) {
+    let st = v.style(ui.Style { bg: .Some(rgba(BORDER, 0.65)) })
+    v.rect(key, ui.Box { style: st, w: .Fixed { pt: 1.0 }, h })
+}
+
+/// The grey button of the web app, `h` tall.
+priv fn soft_button(mut v: ui.View<Msg>, key: str, label: str, code: u32, h: f32, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(if on { PRIMARY } else { SECONDARY })), hover_bg: .Some(rgb(if on { PRIMARY_HOVER } else { NAV_ACTIVE })) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: h }, gap: 5.0, align: .Center, pad: pad_xy(9.0, 0.0) }) { mut v =>
+        v.on_click(msg.clone())
+        if code != 0 { icon(mut v, "i", code, 12.0, FOREGROUND) }
+        line(mut v, "l", label, 12.0, MEDIUM, if on { PRIMARY_FOREGROUND } else { FOREGROUND }, 16.0)
+    }
+}
+
+priv fn day_circle(mut v: ui.View<Msg>, day: u64, side: f32, size: f32, today: bool, ink: u32) {
+    let st = v.style(ui.Style { radius: side / 2.0, bg: if today { .Some(rgb(PRIMARY)) } else { .None } })
+    v.row("circle", ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v =>
+        line(mut v, "n", "$day", size, SEMIBOLD, if today { PRIMARY_FOREGROUND } else { ink }, 18.0)
+    }
+}
+
+priv fn ok_dot(mut v: ui.View<Msg>, side: f32) {
+    let st = v.style(ui.Style { radius: side / 2.0, bg: .Some(rgb(OK)) })
+    v.rect("dot", ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side } })
+}
+
+priv fn toolbar(s: App, mut v: ui.View<Msg>, width: f32) {
+    v.row("toolbar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: if title_bar() > 0.0 { title_bar() } else { 43.0 } }, gap: 8.0, align: .Center, pad: pad(if title_bar() > 0.0 { 68.0 } else { 24.0 }, 0.0, if title_bar() > 0.0 { 4.0 } else { 24.0 }, 0.0) }) { mut v =>
+        soft_button(mut v, "today", "Today", 0, 24.0, false, .Schedules { m: .Today })
+        v.row("turn", ui.Box { w: .Hug, align: .Center, pad: pad(6.0, 0.0, 6.0, 0.0) }) { mut v =>
+            icon_button(mut v, "prev", I_CHEVRON_LEFT, 28.0, FOREGROUND, .Schedules { m: .Turn { by: -1 } })
+            icon_button(mut v, "next", I_CHEVRON_RIGHT, 28.0, FOREGROUND, .Schedules { m: .Turn { by: 1 } })
+        }
+        line(mut v, "title", title_of(s), 13.0, MEDIUM, FOREGROUND, 20.0)
+        grow(mut v, "grow")
+        let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(MUTED)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+        v.row("zone", ui.Box { style: frame, w: .Fixed { pt: 144.0 }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 6.0, pad: pad(12.0, 0.0, 10.0, 0.0) }) { mut v =>
+            v.on_click(.Schedules { m: .Open { menu: if s.schedules.menu is .Zone { .None } else { .Zone } } })
+            line_fill(mut v, "value", s.schedules.timezone, 12.0, SANS, MUTED_FOREGROUND, 20.0)
+            icon(mut v, "chevron", I_CHEVRON_DOWN, 12.0, MUTED_FOREGROUND)
+        }
+        space(mut v, "s", 4.0, 1.0)
+        tabs(mut v, "view", ["Week", "Month"], if s.schedules.month { 1 } else { 0 }, |i| .Schedules { m: .View { month: i == 1 } })
+        space(mut v, "s2", 4.0, 1.0)
+        button(mut v, "new", "New", I_PLUS, .Primary, !s.schedules.busy, .Schedules { m: .Add { when: "" } })
+    }
+    if !(title_bar() > 0.0) { divider(mut v, "toolbar-line") }
+}
+
+priv fn event_card(mut v: ui.View<Msg>, e: SchedShown, extra: u64, width: f32) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(if e.cron { 0xedeef7 } else { BACKGROUND })), hover_bg: .Some(rgb(if e.cron { 0xe6e8f6 } else { MUTED })), border: .Some(if e.cron { rgba(PRIMARY, 0.25) } else { rgb(BORDER) }), border_w: 1.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.05, clip_children: true })
+    v.col("card", ui.Box { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: CARD_H }, pad: pad(9.0, 4.0, 6.0, 0.0) }) { mut v =>
+        v.on_click(.Schedules { m: .Show { id: e.id.clone() } })
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, gap: 4.0, align: .Center }) { mut v =>
+            icon(mut v, "i", if e.cron { I_REPEAT } else { I_CLOCK }, 10.0, MUTED_FOREGROUND)
+            line(mut v, "t", "${pad2(e.minutes / 60)}:${pad2(e.minutes % 60)}", 10.0, MONO, MUTED_FOREGROUND, 14.0)
+            if extra > 0 {
+                grow(mut v, "g")
+                line(mut v, "more", "+$extra", 9.0, SEMIBOLD, FOREGROUND, 14.0)
+            }
+        }
+        let (a, b) = two_lines(mut v, e.text, 12.0, width - 16.0)
+        line(mut v, "a", a, 12.0, MEDIUM, FOREGROUND, 15.0)
+        if !b.is_empty() { line(mut v, "b", b, 12.0, MEDIUM, FOREGROUND, 15.0) }
+    }
+}
+
+priv fn week(s: App, mut v: ui.View<Msg>, width: f32) {
+    let (first, _) = grid(s)
+    let today = today_of(s)
+    let col = (width - GUTTER) / 7.0
+    let events = shown(s)
+    v.row("days", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 63.0 } }) { mut v =>
+        space(mut v, "g", GUTTER - 1.0, 1.0)
+        vline(mut v, "gl", .Fill)
+        for i in 0..7u64 {
+            let day = first + i.to_i64()
+            v.col_ix(i, ui.Box { w: .Fixed { pt: col - 1.0 }, h: .Fill, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
+                v.row("name", ui.Box { w: .Hug, h: .Fixed { pt: 16.0 }, gap: 4.0, align: .Center }) { mut v =>
+                    line(mut v, "n", DAY_SHORT[i], 11.0, MEDIUM, MUTED_FOREGROUND, 16.0)
+                    if on_day(s, day) { ok_dot(mut v, 6.0) }
+                }
+                day_circle(mut v, date_of(day).day, 28.0, 14.0, day == today, FOREGROUND)
+            }
+            if i < 6 { vline(mut v, "l${i}", .Fill) }
+        }
+    }
+    divider(mut v, "days-line")
+    let from: u64 = 0
+    let height = (24 - from).to_f64().to_f32() * HOUR_H
+    let top_of = from.to_f64().to_f32() * HOUR_H
+    // Marked so the window can open it at 7:00.
+    let marked = v.style(ui.Style { snap_children: true })
+    v.scroll("hours", ui.Box { style: marked, w: .Fixed { pt: width }, h: .Fill }) { mut v =>
+        v.row("grid", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v =>
+            v.col("gutter", ui.Box { w: .Fixed { pt: GUTTER - 1.0 }, h: .Fill, align: .End, pad: pad(0.0, HOUR_H - 8.0, 8.0, 0.0) }) { mut v =>
+                for h in (from + 1)..24 {
+                    v.col_ix(h, ui.Box { w: .Hug, h: .Fixed { pt: HOUR_H } }) { mut v => line(mut v, "t", "${pad2(h)}:00", 10.0, MONO, MUTED_FOREGROUND, 16.0) }
+                }
+            }
+            vline(mut v, "gl", .Fixed { pt: height })
+            for i in 0..7u64 {
+                let day = first + i.to_i64()
+                let inner = col - 1.0
+                v.stack_at("day", i, ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: height } }) { mut v =>
+                    v.col("cells", ui.Box { w: .Fill }) { mut v =>
+                        for h in from..24 {
+                            let cell = v.style(ui.Style { hover_bg: .Some(rgba(MUTED, 0.6)) })
+                            v.col_ix(h, ui.Box { style: cell, w: .Fill, h: .Fixed { pt: HOUR_H }, justify: .End }) { mut v =>
+                                let d = date_of(day)
+                                v.on_click(.Schedules { m: .Add { when: "${d.year}-${pad2(d.month)}-${pad2(d.day)}T${pad2(h)}:00" } })
+                                let rule = v.style(ui.Style { bg: .Some(rgba(BORDER, 0.45)) })
+                                v.rect("rule", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+                            }
+                        }
+                    }
+                    if s.schedules.checkin is .Some(c) && on_day(s, day) && c.end_hour > from {
+                        let start = if c.start_hour > from { c.start_hour } else { from }
+                        v.col("checkin", ui.Box { w: .Fill, pad: pad(0.0, (start - from).to_f64().to_f32() * HOUR_H, 0.0, 0.0) }) { mut v =>
+                            let tint = v.style(ui.Style { bg: .Some(rgba(OK, 0.08)) })
+                            v.rect("band", ui.Box { style: tint, w: .Fill, h: .Fixed { pt: (c.end_hour - start).to_f64().to_f32() * HOUR_H } })
+                        }
+                    }
+                    // Jobs closer together than a card is tall share one, counted as "+n".
+                    let mine: Vec<u64> = []
+                    for k in 0..events.len() { if events[k].day == day { mine.push(k) } }
+                    let tops: Vec<f32> = []
+                    let heads: Vec<u64> = []
+                    let extras: Vec<u64> = []
+                    for k in mine {
+                        let y = std.f32.min(events[k].minutes.to_f64().to_f32() / 60.0 * HOUR_H, 24.0 * HOUR_H - CARD_H)
+                        let n = tops.len()
+                        if n > 0 && y - tops[n - 1] < CARD_H {
+                            extras[n - 1] += 1
+                        } else {
+                            tops.push(y)
+                            heads.push(k)
+                            extras.push(0)
+                        }
+                    }
+                    v.col("events", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                        let used: f32 = top_of
+                        for n in 0..tops.len() {
+                            v.col_ix(n, ui.Box { w: .Hug, pad: pad(0.0, std.f32.max(tops[n] - used, 0.0), 0.0, 0.0) }) { mut v =>
+                                event_card(mut v, events[heads[n]], extras[n], inner - 8.0)
+                            }
+                            used = tops[n] + CARD_H
+                        }
+                    }
+                    if day == today {
+                        let minutes = stamp(s.now, offset_at(s, s.now))
+                        let y = (minutes.hour * 60 + minutes.minute).to_f64().to_f32() / 60.0 * HOUR_H - top_of
+                        if y >= 4.0 {
+                            v.col("now", ui.Box { w: .Fill, pad: pad(0.0, y - 4.0, 0.0, 0.0) }) { mut v =>
+                                v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, align: .Center }) { mut v =>
+                                    let red = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(DESTRUCTIVE)) })
+                                    v.rect("dot", ui.Box { style: red, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+                                    let bar = v.style(ui.Style { bg: .Some(rgb(DESTRUCTIVE)) })
+                                    v.rect("bar", ui.Box { style: bar, w: .Fill, h: .Fixed { pt: 1.5 } })
+                                }
+                            }
+                        }
+                    }
+                }
+                if i < 6 { vline(mut v, "l${i}", .Fixed { pt: height }) }
+            }
+        }
+    }
+}
+
+priv fn month(s: App, mut v: ui.View<Msg>, width: f32) {
+    let (first, slots) = grid(s)
+    let today = today_of(s)
+    let at = date_of(anchor_of(s))
+    let col = width / 7.0
+    let weeks = slots / 7
+    let events = shown(s)
+    v.row("names", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 32.0 } }) { mut v =>
+        for i in 0..7u64 {
+            v.row_ix(i, ui.Box { w: .Fixed { pt: col - 1.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v => line(mut v, "n", DAY_SHORT[i], 11.0, MEDIUM, MUTED_FOREGROUND, 16.0) }
+            vline(mut v, "l${i}", .Fill)
+        }
+    }
+    divider(mut v, "names-line")
+    let room = s.height - 10.0 - 34.0 - if title_bar() > 0.0 { title_bar() } else { 44.0 }
+    let cell_h = std.f32.max(room / weeks.to_f64().to_f32(), 96.0)
+    v.scroll("weeks", ui.Box { w: .Fixed { pt: width }, h: .Fill }) { mut v =>
+        for w in 0..weeks {
+            v.row_ix(w, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: cell_h - 1.0 } }) { mut v =>
+                for i in 0..7u64 {
+                    let day = first + (w * 7 + i).to_i64()
+                    let d = date_of(day)
+                    let inside = d.month == at.month
+                    let st = v.style(ui.Style { bg: if inside { .None } else { .Some(rgba(MUTED, 0.4)) }, clip_children: true })
+                    v.col_ix(i, ui.Box { style: st, w: .Fixed { pt: col - 1.0 }, h: .Fill, gap: 4.0, pad: pad(6.0, 6.0, 6.0, 0.0) }) { mut v =>
+                        v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+                            v.row("number", ui.Box { w: .Hug }) { mut v =>
+                                v.on_click(.Schedules { m: .Add { when: "${d.year}-${pad2(d.month)}-${pad2(d.day)}T09:00" } })
+                                day_circle(mut v, d.day, 24.0, 12.0, day == today, if inside { FOREGROUND } else { MUTED_FOREGROUND })
+                            }
+                            grow(mut v, "g")
+                            if on_day(s, day) { ok_dot(mut v, 6.0) }
+                        }
+                        let count: u64 = 0
+                        for k in 0..events.len() {
+                            if events[k].day != day { continue }
+                            count += 1
+                            if count > 3 { continue }
+                            let chip = v.style(ui.Style { radius: 6.0, bg: .Some(if events[k].cron { rgba(PRIMARY, 0.1) } else { rgb(MUTED) }), hover_bg: .Some(if events[k].cron { rgba(PRIMARY, 0.16) } else { rgb(ACCENT) }) })
+                            v.row_ix(k, ui.Box { style: chip, w: .Fill, h: .Fixed { pt: 19.0 }, gap: 4.0, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v =>
+                                v.on_click(.Schedules { m: .Show { id: events[k].id.clone() } })
+                                line(mut v, "t", "${pad2(events[k].minutes / 60)}:${pad2(events[k].minutes % 60)}", 10.0, MONO, MUTED_FOREGROUND, 15.0)
+                                line_fill(mut v, "n", events[k].text, 11.0, MEDIUM, FOREGROUND, 15.0)
+                            }
+                        }
+                        if count > 3 { line(mut v, "more", "+${count - 3} more", 10.0, MEDIUM, MUTED_FOREGROUND, 14.0) }
+                    }
+                    vline(mut v, "l${i}", .Fill)
+                }
+            }
+            divider(mut v, "week-line${w}")
+        }
+    }
+}
+
+priv fn section_head(mut v: ui.View<Msg>, title: str, move add: Msg) {
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+        line(mut v, "t", title, 14.0, SEMIBOLD, FOREGROUND, 20.0)
+        grow(mut v, "g")
+        soft_button(mut v, "add", "Add", I_PLUS, 24.0, false, add.clone())
+    }
+}
+
+priv fn hours_select(mut v: ui.View<Msg>, key: str, from: u64, value: u64, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
+    let options: Vec<str> = []
+    for h in from..(from + 24) { options.push("${pad2(h)}:00") }
+    select_mono(mut v, key, options, value - from, 80.0, open, toggle.clone(), pick)
+}
+
+priv fn checkins(s: App, mut v: ui.View<Msg>) {
+    let config = s.schedules.checkin.clone()
+    v.col("checkins", ui.Box { w: .Fill, gap: 8.0, pad: pad(16.0, 14.0, 16.0, 16.0) }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "t", "Check-ins", 14.0, SEMIBOLD, FOREGROUND, 20.0)
+            if config.is_some() { ok_dot(mut v, 8.0) }
+            grow(mut v, "g")
+            toggle(mut v, "on", config.is_some(), .Schedules { m: .Checkins })
+        }
+        if config is .Some(c) {
+            if s.schedules.next_checkin > 0 { line(mut v, "next", "Next: ${moment(s.schedules.next_checkin, offset_at(s, s.schedules.next_checkin))}", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+            v.row("every", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center }) { mut v =>
+                line(mut v, "l", "Every", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                grow(mut v, "g")
+                line(mut v, "v", interval(c.every), 12.0, MONO, FOREGROUND, 18.0)
+            }
+            v.row("presets", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                let presets: [u64; 5] = [900, 1800, 3600, 7200, 14400]
+                for i in 0..presets.len() {
+                    soft_button(mut v, interval(presets[i]), interval(presets[i]), 0, 24.0, c.every == presets[i], .Schedules { m: .Every { secs: presets[i] } })
+                }
+            }
+            line(mut v, "days-label", "Days", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+            v.row("days", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                for i in 0..7u64 {
+                    let on = c.days.contains(DAY_IDS[i])
+                    let st = v.style(ui.Style { radius: 14.0, bg: .Some(rgb(if on { PRIMARY } else { SECONDARY })) })
+                    v.row_ix(i, ui.Box { style: st, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.on_click(.Schedules { m: .Day { index: i } })
+                        line(mut v, "l", DAY_LETTERS[i], 12.0, MEDIUM, if on { PRIMARY_FOREGROUND } else { MUTED_FOREGROUND }, 16.0)
+                    }
+                }
+            }
+            line(mut v, "hours-label", "Active hours", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+            v.row("hours", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                hours_select(mut v, "start", 0, c.start_hour, s.schedules.menu is .Start, .Schedules { m: .Open { menu: if s.schedules.menu is .Start { .None } else { .Start } } }, |i| .Schedules { m: .PickStart { hour: i } })
+                line(mut v, "dash", "–", 12.0, SANS, MUTED_FOREGROUND, 30.0)
+                hours_select(mut v, "end", 1, c.end_hour, s.schedules.menu is .End, .Schedules { m: .Open { menu: if s.schedules.menu is .End { .None } else { .End } } }, |i| .Schedules { m: .PickEnd { hour: i + 1 } })
+            }
+            v.row("discord", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
+                line(mut v, "l", "Check Discord inbox", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                grow(mut v, "g")
+                toggle(mut v, "on", c.discord_inbox, .Schedules { m: .Discord })
+            }
+        } else {
+            line(mut v, "off", "Check-ins are off.", 12.0, SANS, MUTED_FOREGROUND, 20.0)
+        }
+    }
+    divider(mut v, "checkins-line")
+}
+
+priv fn sidebar(s: App, mut v: ui.View<Msg>) {
+    v.scroll("side", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill }) { mut v =>
+        checkins(s, mut v)
+        v.col("jobs", ui.Box { w: .Fill, gap: 0.0, pad: pad(16.0, 13.0, 16.0, 8.0) }) { mut v =>
+            section_head(mut v, "Scheduled jobs", .Schedules { m: .Add { when: "" } })
+            if s.schedules.jobs.is_empty() { line(mut v, "none", "No scheduled jobs.", 12.0, SANS, MUTED_FOREGROUND, 28.0) }
+            space(mut v, "s", 1.0, 2.0)
+            for i in 0..s.schedules.jobs.len() {
+                let job = s.schedules.jobs[i].clone()
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 51.0 }, gap: 8.0 }) { mut v =>
+                    v.col("main", ui.Box { w: .Fill, gap: 2.0, pad: pad(0.0, 8.0, 0.0, 0.0) }) { mut v =>
+                        v.on_click(.Schedules { m: .Show { id: job.id.clone() } })
+                        line_fill(mut v, "text", job.text, 12.0, MEDIUM, FOREGROUND, 17.0)
+                        v.row("when", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                            icon(mut v, "i", if job.kind == "cron" { I_REPEAT } else { I_CLOCK }, 11.0, MUTED_FOREGROUND)
+                            line_fill(mut v, "t", job.spec, 11.0, MONO, MUTED_FOREGROUND, 17.0)
+                        }
+                    }
+                    v.row("drop", ui.Box { w: .Hug, pad: pad(0.0, 8.0, 0.0, 0.0) }) { mut v => icon_button(mut v, "b", I_TRASH, 24.0, MUTED_FOREGROUND, .Schedules { m: .AskDrop { id: job.id.clone() } }) }
+                }
+                if i + 1 < s.schedules.jobs.len() { divider(mut v, "job-line${i}") }
+            }
+        }
+        divider(mut v, "jobs-line")
+        v.col("watches", ui.Box { w: .Fill, pad: pad(16.0, 13.0, 16.0, 16.0) }) { mut v =>
+            section_head(mut v, "Watches", .Schedules { m: .AddWatch })
+            if s.schedules.watches.is_empty() { line(mut v, "none", "Nothing being watched.", 12.0, SANS, MUTED_FOREGROUND, 28.0) }
+            space(mut v, "s", 1.0, 2.0)
+            for i in 0..s.schedules.watches.len() {
+                let watch = s.schedules.watches[i].clone()
+                v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.col("main", ui.Box { w: .Fill, gap: 2.0, pad: pad(0.0, 8.0, 0.0, 8.0) }) { mut v =>
+                        v.row("text", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                            icon(mut v, "i", I_EYE, 11.0, MUTED_FOREGROUND)
+                            line_fill(mut v, "t", watch.text, 12.0, MEDIUM, FOREGROUND, 17.0)
+                        }
+                        if watch.until is .Some(until) { line(mut v, "until", "Until ${moment(until, offset_at(s, until))}", 11.0, MONO, MUTED_FOREGROUND, 17.0) }
+                    }
+                    v.row("drop", ui.Box { w: .Hug, pad: pad(0.0, 8.0, 0.0, 0.0) }) { mut v => icon_button(mut v, "b", I_TRASH, 24.0, MUTED_FOREGROUND, .Schedules { m: .AskDropWatch { id: watch.id.clone() } }) }
+                }
+                if i + 1 < s.schedules.watches.len() { divider(mut v, "watch-line${i}") }
+            }
+        }
+    }
+}
+
+priv fn zone_list(mut v: ui.View<Msg>, current: str, query: str, width: f32, pick: |u64| -> Msg) {
+    let menu = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.12, clip_children: true, skip_text_measure: true })
+    let floated = float_begin(mut v)
+    v.col("zones", ui.Box { style: menu, w: .Fixed { pt: width }, gap: 4.0, pad: pad_xy(4.0, 4.0) }) { mut v =>
+        v.on_click(.Ignore)
+        v.key(.Escape, ui.Mods {}, .Schedules { m: .Open { menu: .None } })
+        input(mut v, "search", "Search", query, .Fill, false, |move t| .Schedules { m: .ZoneQuery { text: t } })
+        v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: 220.0 } }) { mut v =>
+            let needle = std.text.lower(query.trim())
+            let all = zones()
+            let shown: u64 = 0
+            for i in 0..all.len() {
+                if shown >= 100 { break }
+                if !needle.is_empty() && !std.text.lower(all[i]).contains(needle) { continue }
+                shown += 1
+                let st = v.style(ui.Style { radius: 6.0, bg: if all[i] == current { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+                v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                    v.on_click(pick(i))
+                    line_fill(mut v, "l", all[i], 12.0, SANS, FOREGROUND, 20.0)
+                }
+            }
+        }
+    }
+    float_end(mut v, move floated)
+}
+
+/// Opens a labelled form row; end the second group, then the first.
+priv fn open_field(mut v: ui.View<Msg>, key: str, label: str) -> (ui.Group, ui.Group) {
+    let row = v.open_row(key, ui.Box { w: .Fill, gap: 12.0 })
+    v.row("label", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => line(mut v, "l", label, 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+    let value = v.open_col("value", ui.Box { w: .Fill, gap: 6.0 })
+    (row, value)
+}
+
+priv fn footer(mut v: ui.View<Msg>, label: str, kind: ButtonKind, enabled: bool, move confirm: Msg) {
+    v.row("footer", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Schedules { m: .Close })
+        button(mut v, "ok", label, 0, kind, enabled, confirm.clone())
+    }
+}
+
+priv fn job_form(s: App, mut v: ui.View<Msg>) {
+    v.key(.Enter, ui.Mods {}, .Schedules { m: .Create })
+    let (row1, value1) = open_field(mut v, "kind", "Type")
+    tabs(mut v, "kinds", ["One-time", "Recurring (cron)"], if s.schedules.cron { 1 } else { 0 }, |i| .Schedules { m: .Kind { cron: i == 1 } })
+    v.end(move value1)
+    v.end(move row1)
+    let (row2, value2) = open_field(mut v, "task", "Task")
+    area(s, mut v, Area { key: "job-task", hint: "What should Blob-1 do?", value: s.schedules.text.clone(), width: 332.0, height: 72.0, face: 16u8, size: 13.0 }, .None, |move t| .Schedules { m: .Text { text: t.clone() } })
+    v.end(move value2)
+    v.end(move row2)
+    let (row3, value3) = open_field(mut v, "when", if s.schedules.cron { "Cron" } else { "When" })
+    if s.schedules.cron {
+        input(mut v, "when", "0 9 * * *", s.schedules.when, .Fill, true, |move t| .Schedules { m: .When { text: t.clone() } })
+    } else {
+        date_field(s, mut v, "when", 1, s.schedules.when, today_of(s))
+    }
+    if s.schedules.cron {
+        v.row("presets", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            soft_button(mut v, "daily", "Daily 9am", 0, 24.0, false, .Schedules { m: .When { text: "0 9 * * *" } })
+            soft_button(mut v, "weekdays", "Weekdays 9am", 0, 24.0, false, .Schedules { m: .When { text: "0 9 * * 1-5" } })
+            soft_button(mut v, "hourly", "Hourly", 0, 24.0, false, .Schedules { m: .When { text: "0 * * * *" } })
+        }
+    }
+    v.end(move value3)
+    v.end(move row3)
+    if s.schedules.date.open == 1 { space(mut v, "under-calendar", 1.0, 70.0) } else {
+        let (row4, value4) = open_field(mut v, "tz", "Timezone")
+        let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(MUTED)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+        let tight = v.open_col("zone-pick", ui.Box { w: .Fill })
+        v.row("zone", ui.Box { style: frame, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+            v.on_click(.Schedules { m: .Open { menu: if s.schedules.menu is .NewZone { .None } else { .NewZone } } })
+            line_fill(mut v, "value", s.schedules.zone, 12.5, SANS, FOREGROUND, 20.0)
+            icon(mut v, "chevron", I_CHEVRON_DOWN, 12.0, MUTED_FOREGROUND)
+        }
+        if s.schedules.menu is .NewZone { zone_list(mut v, s.schedules.zone, s.schedules.zone_query, 332.0, |i| .Schedules { m: .PickNewZone { index: i } }) }
+        v.end(move tight)
+        v.end(move value4)
+        v.end(move row4)
+        // The open zone menu covers the buttons. They would draw over it, so they are left out.
+        if s.schedules.menu is .NewZone { space(mut v, "covered", 1.0, 28.0) } else { footer(mut v, "Create", .Primary, !s.schedules.busy && !s.schedules.text.trim().is_empty() && !s.schedules.when.trim().is_empty(), .Schedules { m: .Create }) }
+    }
+}
+
+priv fn job_named(s: App, id: str) -> SchedJob {
+    for j in s.schedules.jobs { if j.id == id { return j.clone() } }
+    SchedJob { id: "", text: "", kind: "", spec: "" }
+}
+
+/// The open dialog over a shade. Its containers are opened and closed by hand: `modal` cannot
+/// be called, as Blood refuses the closure it takes.
+priv fn dialogs(s: App, mut v: ui.View<Msg>) {
+    if s.schedules.dialog is .None { return }
+    let (title, width): (str, f32) = match s.schedules.dialog {
+        .AddJob => ("New scheduled job", 448.0),
+        .AddWatch => ("New watch", 448.0),
+        .Detail { id } => (if job_named(s, id).kind == "cron" { "Recurring job" } else { "Scheduled job" }, 448.0),
+        .DropJob { .. } => ("Delete scheduled job?", 384.0),
+        .DropWatch { .. } => ("Remove watch?", 384.0),
+        .None => ("", 0.0),
+    }
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.25)), overlay: true })
+    let back = v.open_stack("modal", ui.Box { style: shade, w: .Fill, h: .Fill })
+    v.on_click(.Schedules { m: .Close })
+    // An overlay ignores its own alignment, so a column inside it centres the dialog.
+    let middle = v.open_col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center })
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 48.0, shadow_dy: 10.0, shadow_alpha: 0.2 })
+    let panel = v.open_col("dialog", ui.Box { style: st, w: .Fixed { pt: width }, gap: 12.0, pad: pad_xy(16.0, 14.0) })
+    // Swallows clicks, so only the shade around the dialog closes it.
+    v.on_click(.Ignore)
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+        line(mut v, "title", title, 14.0, SEMIBOLD, FOREGROUND, 22.0)
+        grow(mut v, "grow")
+        icon_button(mut v, "close", I_X, 24.0, MUTED_FOREGROUND, .Schedules { m: .Close })
+    }
+    match s.schedules.dialog {
+        .None => (),
+        .AddJob => job_form(s, mut v),
+        .AddWatch => watch_form(s, mut v),
+        .Detail { id } => {
+            let job = job_named(s, id)
+            markdown(mut v, "text", [MdBlock { kind: .Para, spans: [Span { text: job.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - 32.0, 14.0, FOREGROUND)
+            line(mut v, "when", job.spec, 12.0, MONO, MUTED_FOREGROUND, 18.0)
+            v.row("footer", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                button(mut v, "close", "Close", 0, .Ghost, true, .Schedules { m: .Close })
+                button(mut v, "delete", "Delete", 0, .Danger, !s.schedules.busy, .Schedules { m: .Remove { id: job.id.clone() } })
+            }
+        },
+        .DropJob { id } => {
+            line_fill(mut v, "detail", job_named(s, id).text, 13.0, SANS, MUTED_FOREGROUND, 20.0)
+            footer(mut v, "Delete", .Danger, !s.schedules.busy, .Schedules { m: .Remove { id: id.clone() } })
+        },
+        .DropWatch { id } => {
+            let detail = ""
+            for w in s.schedules.watches { if w.id == id { detail = w.text.clone() } }
+            line_fill(mut v, "detail", detail, 13.0, SANS, MUTED_FOREGROUND, 20.0)
+            footer(mut v, "Remove", .Danger, !s.schedules.busy, .Schedules { m: .RemoveWatch { id: id.clone() } })
+        },
+    }
+    v.end(move panel)
+    v.end(move middle)
+    v.end(move back)
+}
+
+priv fn watch_form(s: App, mut v: ui.View<Msg>) {
+    v.key(.Enter, ui.Mods {}, .Schedules { m: .CreateWatch })
+    let (row5, value5) = open_field(mut v, "condition", "Condition")
+    area(s, mut v, Area { key: "watch-condition", hint: "What should Blob-1 keep an eye on?", value: s.schedules.text.clone(), width: 332.0, height: 72.0, face: 16u8, size: 13.0 }, .None, |move t| .Schedules { m: .Text { text: t.clone() } })
+    v.end(move value5)
+    v.end(move row5)
+    let (row6, value6) = open_field(mut v, "until", "Until")
+    date_field(s, mut v, "until", 2, s.schedules.until, today_of(s))
+    v.end(move value6)
+    v.end(move row6)
+    footer(mut v, "Add watch", .Primary, !s.schedules.busy && !s.schedules.text.trim().is_empty(), .Schedules { m: .CreateWatch })
+}
+
+pub fn schedules_draw(s: App, mut v: ui.View<Msg>) {
+    let width = content_width(s) - SIDE - 1.0
+    v.stack("schedules", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if s.schedules.loaded {
+            v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if title_bar() > 0.0 { toolbar(s, mut v, content_width(s)) }
+            let card = card_begin(mut v)
+            v.row("split", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("calendar", ui.Box { w: .Fixed { pt: width }, h: .Fill }) { mut v =>
+                    if !(title_bar() > 0.0) { toolbar(s, mut v, width) }
+                    if s.schedules.month { month(s, mut v, width) } else { week(s, mut v, width) }
+                }
+                vline(mut v, "edge", .Fill)
+                sidebar(s, mut v)
+            }
+            v.end(move card)
+            }
+        }
+        if s.schedules.menu is .Zone {
+            let over = v.style(ui.Style { overlay: true, blocks_input: false })
+            v.row("zone-menu", ui.Box { style: over, w: .Fill, h: .Fill, pad: pad(std.f32.max(width - 227.0 - 220.0, 0.0), 40.0, 0.0, 0.0) }) { mut v =>
+                zone_list(mut v, s.schedules.timezone, s.schedules.zone_query, 240.0, |i| .Schedules { m: .PickZone { index: i } })
+            }
+        }
+        dialogs(s, mut v)
+    }
+}

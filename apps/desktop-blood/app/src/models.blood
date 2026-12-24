@@ -1,0 +1,689 @@
+/// The Models page: providers, the models they offer and which model plays which role, as
+/// `apps/web/src/features/models` draws it.
+namespace app
+
+@derive(std.Json)
+pub struct ModelSlot { pub provider: str = "", pub model: str = "", pub reasoning: str = "" }
+
+@derive(std.Json)
+pub struct ModelRow { pub id: str = "", pub context: Option<u64> = .None, pub limit: Option<u64> = .None, pub images: bool = false, pub enabled: bool = false }
+
+@derive(std.Json)
+pub struct ModelGroup { pub id: str = "", pub api: str = "", pub models: Vec<ModelRow> = [] }
+
+@derive(std.Json)
+pub struct ModelsData {
+    pub main: Option<ModelSlot> = .None
+    pub compaction: Option<ModelSlot> = .None
+    pub utility: Option<ModelSlot> = .None
+    pub decision: Option<ModelSlot> = .None
+    pub providers: Vec<ModelGroup> = []
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ProviderRow { pub id: str = "", pub api: str = "", pub base_url: str = "", pub api_key: str = "", pub model_count: u64 = 0 }
+
+@derive(std.Json)
+pub struct ProvidersData { pub providers: Vec<ProviderRow> = [] }
+
+const MODEL_APIS: [str; 4] = ["responses", "completions", "opencode-go", "decision"]
+const MODEL_API_NAMES: [str; 4] = ["Responses", "Chat Completions", "OpenCode Go", "Decision"]
+const REASONING: [str; 6] = ["off", "low", "medium", "high", "xhigh", "max"]
+const REASONING_NAMES: [str; 6] = ["Off", "Low", "Medium", "High", "Extra high", "Max"]
+const MODELS_PER_PAGE: u64 = 25
+
+pub struct Models {
+    /// 0 providers, 1 models, 2 roles.
+    pub tab: u64 = 1
+    pub data: ModelsData = ModelsData {}
+    pub providers: Vec<ProviderRow> = []
+    pub loaded: bool = false
+    pub listed: bool = false
+    pub search: str = ""
+    /// The provider the catalogue is narrowed to, or "".
+    pub filter: str = ""
+    pub page: u64 = 0
+    pub busy: bool = false
+    pub refreshing: str = ""
+    /// The key of the open dropdown, or "".
+    pub menu: str = ""
+    /// Context limits typed but not yet saved with Enter, by `provider/model`.
+    pub limits: Map<str, str> = Map.new()
+    pub adding: bool = false
+    pub saving: bool = false
+    pub add_error: str = ""
+    pub new_id: str = ""
+    pub new_api: str = "responses"
+    pub new_url: str = "https://api.openai.com/v1"
+    pub new_key: str = ""
+    pub new_models: str = ""
+    /// The provider whose API key is being edited, or "".
+    pub key_for: str = ""
+    pub key_draft: str = ""
+    pub key_saving: bool = false
+    pub key_error: str = ""
+    /// The provider awaiting a yes to be removed, or "".
+    pub removing: str = ""
+}
+
+pub enum ModelsMsg {
+    Tab { index: u64 },
+    Search { text: str },
+    Filter { provider: str },
+    Page { page: u64 },
+    Menu { key: str },
+    SetApi { id: str, api: str },
+    Refresh { id: str },
+    AskRemove { id: str },
+    Remove,
+    Cancel,
+    Limit { key: str, text: str },
+    SaveLimit { provider: str, model: str },
+    SetImages { provider: str, model: str, on: bool },
+    SetEnabled { provider: str, model: str, on: bool },
+    Role { role: str, value: str, reasoning: str },
+    OpenAdd,
+    NewId { text: str },
+    NewApi { api: str },
+    NewUrl { text: str },
+    NewKey { text: str },
+    NewModels { text: str },
+    Add,
+    OpenKey { id: str },
+    KeyDraft { text: str },
+    SaveKey,
+    CloseMenus,
+}
+
+pub fn models_open(mut s: App) needs { Rust } {
+    net_call(mut s.net, "models.get", "", "{}")
+    net_call(mut s.net, "providers.list", "", "{}")
+}
+
+priv fn mutate(mut s: App, method: str, payload: str) needs { Rust } {
+    s.models.busy = true
+    s.models.menu = ""
+    net_call(mut s.net, method, "mutate", payload)
+}
+
+priv fn model_ref(provider: str, model: str) -> str {
+    "\"provider\":${std.json.encode(provider)},\"model\":${std.json.encode(model)}"
+}
+
+/// A context limit as typed: empty clears it, `200k` and `1m` are accepted. `.None` when unreadable.
+priv fn parse_limit(input: str) -> Option<str> {
+    let text = std.text.lower(input.trim().replace(",", ""))
+    if text.is_empty() { return .Some("null") }
+    let unit: u64 = if text.ends_with("k") { 1000 } else if text.ends_with("m") { 1000000 } else { 1 }
+    let digits = if unit == 1 { text.clone() } else { text[0..text.len() - 1].clone() }
+    let base = std.num.parse_u64(digits) ?? 0
+    if base == 0 || base > 1000000000000 { return .None }
+    .Some("${base * unit}")
+}
+
+pub fn models_update(mut s: App, m: ModelsMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
+    // Doing anything else on the page puts its menu away.
+    if !(m is .Menu { .. }) { s.models.menu = "" }
+    match m {
+        .CloseMenus => (),
+        .Tab { index } => {
+            s.models.tab = index
+        },
+        .Search { text } => {
+            s.models.search = text.clone()
+            s.models.page = 0
+        },
+        .Filter { provider } => {
+            s.models.filter = provider.clone()
+            s.models.page = 0
+        },
+        .Page { page } => s.models.page = page,
+        .Menu { key } => s.models.menu = if s.models.menu == key { "" } else { key.clone() },
+        .SetApi { id, api } => {
+            for p in s.models.providers { if p.id == id && p.api == api { return } }
+            mutate(mut s, "providers.setApi", "{\"id\":${std.json.encode(id)},\"api\":${std.json.encode(api)}}")
+        },
+        .Refresh { id } => {
+            if s.models.busy { return }
+            s.models.refreshing = id.clone()
+            mutate(mut s, "providers.refresh", "{\"id\":${std.json.encode(id)}}")
+        },
+        .AskRemove { id } => s.models.removing = id.clone(),
+        .Remove => {
+            let id = s.models.removing.clone()
+            s.models.removing = ""
+            mutate(mut s, "providers.remove", "{\"id\":${std.json.encode(id)}}")
+        },
+        .Cancel => {
+            s.models.adding = false
+            s.models.key_for = ""
+            s.models.removing = ""
+        },
+        .Limit { key, text } => s.models.limits.insert(key.clone(), text.clone()),
+        .SaveLimit { provider, model } => {
+            let key = "$provider/$model"
+            let .Some(typed) = s.models.limits.lookup(key) else { return }
+            let .Some(limit) = parse_limit(typed) else { return notify(mut s, "Type a number of tokens, such as 200k") }
+            let _ = s.models.limits.remove(key)
+            mutate(mut s, "models.setLimit", "{${model_ref(provider, model)},\"limit\":$limit}")
+        },
+        .SetImages { provider, model, on } => { if !s.models.busy { mutate(mut s, "models.setImages", "{${model_ref(provider, model)},\"images\":$on}") } },
+        .SetEnabled { provider, model, on } => { if !s.models.busy { mutate(mut s, "models.setEnabled", "{${model_ref(provider, model)},\"enabled\":$on}") } },
+        .Role { role, value, reasoning } => {
+            let method = match role { "main" => "models.setMain", "compaction" => "models.setCompaction", "utility" => "models.setUtility", _ => "models.setDecision" }
+            if value.is_empty() {
+                if role != "main" { mutate(mut s, method, "{}") }
+                return
+            }
+            let cut = value.find("/") catch { std.NotFound { .. } => return }
+            let tail = if role == "decision" { "" } else { ",\"reasoning\":${std.json.encode(reasoning)}" }
+            mutate(mut s, method, "{${model_ref(value[0..cut], value[cut + 1..value.len()])}$tail}")
+        },
+        .OpenAdd => {
+            s.models.adding = true
+            s.models.saving = false
+            s.models.add_error = ""
+            s.models.new_id = ""
+            s.models.new_api = "responses"
+            s.models.new_url = "https://api.openai.com/v1"
+            s.models.new_key = ""
+            s.models.new_models = ""
+        },
+        .NewId { text } => { s.models.new_id = text.clone(); s.models.add_error = "" },
+        .NewApi { api } => s.models.new_api = api.clone(),
+        .NewUrl { text } => { s.models.new_url = text.clone(); s.models.add_error = "" },
+        .NewKey { text } => { s.models.new_key = text.clone(); s.models.add_error = "" },
+        .NewModels { text } => { s.models.new_models = text.clone(); s.models.add_error = "" },
+        .Add => {
+            let id = s.models.new_id.trim()
+            let url = s.models.new_url.trim()
+            if s.models.saving || id.is_empty() || url.is_empty() { return }
+            let payload = "{\"id\":${std.json.encode(id)},\"api\":${std.json.encode(s.models.new_api)},\"baseUrl\":${std.json.encode(url)}"
+            let key = s.models.new_key.trim()
+            if !key.is_empty() { payload.push(",\"apiKey\":${std.json.encode(key)}") }
+            let listed: Vec<str> = []
+            for part in s.models.new_models.split(",") { if !part.trim().is_empty() { listed.push(part.trim()) } }
+            if !listed.is_empty() { payload.push(",\"models\":${std.json.encode(listed)}") }
+            payload.push("}")
+            s.models.saving = true
+            s.models.add_error = ""
+            // With no models named, ask the new provider what it has once it is saved.
+            net_call(mut s.net, "providers.add", if listed.is_empty() && s.models.new_api != "decision" { id.clone() } else { "" }, payload)
+        },
+        .OpenKey { id } => {
+            s.models.key_for = id.clone()
+            s.models.key_draft = ""
+            s.models.key_saving = false
+            s.models.key_error = ""
+        },
+        .KeyDraft { text } => { s.models.key_draft = text.clone(); s.models.key_error = "" },
+        .SaveKey => {
+            if s.models.key_saving { return }
+            s.models.key_saving = true
+            let id = std.json.encode(s.models.key_for)
+            let key = s.models.key_draft.trim()
+            if key.is_empty() {
+                net_call(mut s.net, "providers.clearKey", "key", "{\"id\":$id}")
+            } else {
+                net_call(mut s.net, "providers.setKey", "key", "{\"id\":$id,\"apiKey\":${std.json.encode(key)}}")
+            }
+        },
+    }
+}
+
+pub fn models_reply(mut s: App, reply: Reply) needs { Rust } {
+    match reply.method {
+        "models.get" => {
+            if !reply.ok { return }
+            s.models.data = std.json.decode<ModelsData>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to models.get") }
+            s.models.loaded = true
+            return
+        },
+        "providers.list" => {
+            if !reply.ok { return }
+            let data = std.json.decode<ProvidersData>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to providers.list") }
+            s.models.providers = data.providers.clone()
+            s.models.listed = true
+            return
+        },
+        "providers.add" => {
+            s.models.saving = false
+            if !reply.ok {
+                s.models.add_error = reply.body.clone()
+                return
+            }
+            s.models.adding = false
+            if !reply.ctx.is_empty() { net_call(mut s.net, "providers.refresh", "added", "{\"id\":${std.json.encode(reply.ctx)}}") }
+        },
+        "providers.setKey" | "providers.clearKey" => {
+            s.models.key_saving = false
+            if !reply.ok {
+                s.models.key_error = reply.body.clone()
+                return
+            }
+            s.models.key_for = ""
+        },
+        _ => {
+            s.models.busy = false
+            s.models.refreshing = ""
+        },
+    }
+    models_open(mut s)
+}
+
+// ---- Drawing ----
+
+/// A dropdown whose list floats over what follows. `current` is what the closed control says.
+priv fn models_select(mut v: ui.View<Msg>, key: str, current: str, options: [str], chosen: u64, width: f32, open: bool, mono: bool, floating: bool, move toggle: Msg, pick: |u64| -> Msg) {
+    // In a dialog the list takes its own room: a floating one is painted under later fields.
+    let tall = std.f32.min(options.len().to_f64().to_f32() * 28.0 + 10.0, 234.0)
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: if open && !floating { tall + 36.0 } else { 32.0 } } }) { mut v =>
+        let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(MUTED)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+        v.row("button", ui.Box { style: frame, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 6.0, pad: pad_xy(10.0, 0.0) }) { mut v =>
+            v.on_click(toggle.clone())
+            line_fill(mut v, "value", current, 13.0, if mono { MONO } else { SANS }, FOREGROUND, 20.0)
+            icon(mut v, "chevron", I_CHEVRON_DOWN, 12.0, MUTED_FOREGROUND)
+        }
+        if open {
+            let menu = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.1, clip_children: true, overlay: floating })
+            v.col("drop", ui.Box { w: .Fill, h: .Fixed { pt: tall + 36.0 }, pad: pad(0.0, 36.0, 0.0, 0.0) }) { mut v =>
+                let floated = float_begin(mut v)
+                v.scroll("menu", ui.Box { style: menu, w: .Fill, h: .Fixed { pt: tall }, pad: pad_xy(4.0, 4.0) }) { mut v =>
+                    for i in 0..options.len() {
+                        let st = v.style(ui.Style { radius: 6.0, bg: if i == chosen { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+                        v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                            v.on_click(pick(i))
+                            line_fill(mut v, "l", options[i], 12.5, SANS, FOREGROUND, 20.0)
+                        }
+                    }
+                }
+                float_end(mut v, move floated)
+            }
+        }
+    }
+}
+
+/// A one-line input that shows bullets in place of what is typed.
+priv fn models_secret(mut v: ui.View<Msg>, key: str, hint: str, value: str, change: |move str| -> Msg) {
+    let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+    v.row(key, ui.Box { style: frame, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v => v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 } }) { mut v =>
+        if value.is_empty() {
+            line_fill(mut v, "hint", hint, 13.0, MONO, SUBTLE, 20.0)
+        } else {
+            let dots = ""
+            for c in value.chars() { dots.push("•") }
+            line_fill(mut v, "dots", dots, 13.0, MONO, FOREGROUND, 20.0)
+        }
+        let st = v.style(ui.Style { font: font(13.0, MONO), color: .Some(rgba(FOREGROUND, 0.0)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+        v.field("field", "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, change)
+    } }
+}
+
+/// The shared `input`, with its placeholder and text centred in the box.
+pub fn models_input(mut v: ui.View<Msg>, key: str, hint: str, value: str, mono: bool, change: |move str| -> Msg) {
+    let face = if mono { MONO } else { SANS }
+    let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+    v.row(key, ui.Box { style: frame, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v =>
+        v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 } }) { mut v =>
+            if value.is_empty() { line_fill(mut v, "hint", hint, 13.0, face, SUBTLE, 22.0) }
+            let st = v.style(ui.Style { font: font(13.0, face), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+            v.field("field", "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, change)
+        }
+    }
+}
+
+priv fn cell(mut v: ui.View<Msg>, key: str, width: f32, end: bool, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 32.0 }, align: .Center, justify: if end { .End } else { .Start } }, body)
+}
+
+priv fn heading(mut v: ui.View<Msg>, key: str, label: str, width: f32, end: bool) {
+    cell(mut v, key, width, end) { mut v => line(mut v, "h", label, 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+}
+
+priv fn models_toolbar(s: App, mut v: ui.View<Msg>) -> ui.Group {
+    let row = head_begin(mut v, 12.0, 23.0, 12.0)
+    line(mut v, "title", "Models", 13.0, SEMIBOLD, FOREGROUND, 20.0)
+    tabs(mut v, "tabs", ["Providers", "Models", "Roles"], s.models.tab, |i| .Models { m: .Tab { index: i } })
+    grow(mut v, "grow")
+    if s.models.tab == 0 {
+        button(mut v, "add", "Add provider", I_PLUS, .Primary, true, .Models { m: .OpenAdd })
+    }
+    if s.models.tab == 1 {
+        if s.models.data.providers.len() > 1 {
+            let ids: Vec<str> = ["All providers"]
+            let chosen: u64 = 0
+            for i in 0..s.models.data.providers.len() {
+                ids.push(s.models.data.providers[i].id.clone())
+                if s.models.data.providers[i].id == s.models.filter { chosen = i + 1 }
+            }
+            models_select(mut v, "filter", ids[chosen], ids.view_of(), chosen, 144.0, s.models.menu == "filter", false, true, .Models { m: .Menu { key: "filter" } }, |i| .Models { m: .Filter { provider: if i == 0 { "" } else { ids[i].clone() } } })
+        }
+        let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+        v.row("search", ui.Box { style: frame, w: .Fixed { pt: 192.0 }, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+            icon(mut v, "i", I_SEARCH, 13.0, MUTED_FOREGROUND)
+            v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+                if s.models.search.is_empty() { v.row("behind", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => line_fill(mut v, "hint", "Filter models", 13.0, SANS, SUBTLE, 20.0) } }
+                let st = v.style(ui.Style { font: font(13.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+                v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => v.field("field", "", s.models.search, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, |move t| .Models { m: .Search { text: t } }) }
+            }
+        }
+    }
+    head_end(mut v, move row)
+}
+
+priv fn providers_table(s: App, mut v: ui.View<Msg>, width: f32) {
+    if s.models.providers.is_empty() { return empty(mut v, "none", "No providers yet.") }
+    // The two text columns share what the fixed ones leave, 0.8 to 1.1.
+    let spare = std.f32.max(width - 382.0 - 60.0, 120.0)
+    let name_w = spare * 0.42
+    let url_w = spare - name_w
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 12.0, pad: pad_xy(6.0, 0.0) }) { mut v =>
+        heading(mut v, "provider", "Provider", name_w, false)
+        heading(mut v, "api", "API", 160.0, false)
+        heading(mut v, "url", "Base URL", url_w, false)
+        heading(mut v, "key", "Key", 72.0, false)
+        heading(mut v, "count", "Models", 58.0, true)
+        heading(mut v, "actions", "", 92.0, false)
+    }
+    divider(mut v, "head-line")
+    for i in 0..s.models.providers.len() {
+        let p = s.models.providers[i].clone()
+        v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 43.0 }, gap: 12.0, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v =>
+            cell(mut v, "name", name_w, false) { mut v => line_fill(mut v, "n", p.id, 14.0, MONO_BOLD, FOREGROUND, 20.0) }
+            let menu = "api:${p.id}"
+            let chosen: u64 = 0
+            for k in 0..MODEL_APIS.len() { if MODEL_APIS[k] == p.api { chosen = k } }
+            models_select(mut v, "api", MODEL_API_NAMES[chosen], MODEL_API_NAMES, chosen, 160.0, s.models.menu == menu, false, true, .Models { m: .Menu { key: menu.clone() } }, |k| .Models { m: .SetApi { id: p.id.clone(), api: MODEL_APIS[k].clone() } })
+            cell(mut v, "url", url_w, false) { mut v => line_fill(mut v, "u", p.base_url, 12.0, MONO, MUTED_FOREGROUND, 18.0) }
+            cell(mut v, "key", 72.0, false) { mut v =>
+                let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(if p.api_key == "set" { OK } else { RING })) })
+                v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                space(mut v, "gap", 6.0, 1.0)
+                line(mut v, "k", if p.api_key == "set" { "Set" } else { "Missing" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+            }
+            cell(mut v, "count", 58.0, true) { mut v => line(mut v, "c", "${p.model_count}", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+            cell(mut v, "actions", 92.0, true) { mut v =>
+                if p.api != "decision" { icon_button(mut v, "refresh", I_REFRESH, 28.0, if s.models.refreshing == p.id { SUBTLE } else { MUTED_FOREGROUND }, .Models { m: .Refresh { id: p.id.clone() } }) }
+                icon_button(mut v, "key", I_KEY_ROUND, 28.0, MUTED_FOREGROUND, .Models { m: .OpenKey { id: p.id.clone() } })
+                icon_button(mut v, "remove", I_TRASH, 28.0, MUTED_FOREGROUND, .Models { m: .AskRemove { id: p.id.clone() } })
+            }
+        }
+    }
+}
+
+priv fn catalogue(s: App, mut v: ui.View<Msg>) {
+    let needle = std.text.lower(s.models.search.trim())
+    let total: u64 = 0
+    let providers: Vec<str> = []
+    let rows: Vec<ModelRow> = []
+    for group in s.models.data.providers {
+        if group.api == "decision" { continue }
+        for row in group.models {
+            total += 1
+            if !s.models.filter.is_empty() && group.id != s.models.filter { continue }
+            if !needle.is_empty() && !std.text.lower(row.id).contains(needle) && !std.text.lower(group.id).contains(needle) { continue }
+            providers.push(group.id.clone())
+            rows.push(row.clone())
+        }
+    }
+    if total == 0 { return empty(mut v, "none", "No models discovered yet. Add or refresh a provider.") }
+    if rows.is_empty() { return empty(mut v, "none", "No models match.") }
+    let pages = (rows.len() + MODELS_PER_PAGE - 1) / MODELS_PER_PAGE
+    let page = if s.models.page < pages { s.models.page } else { pages - 1 }
+    let first = page * MODELS_PER_PAGE
+    let end = if first + MODELS_PER_PAGE < rows.len() { first + MODELS_PER_PAGE } else { rows.len() }
+    let show = s.models.filter.is_empty()
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 12.0, pad: pad_xy(6.0, 0.0) }) { mut v =>
+        v.row("model", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v => line(mut v, "h", "Model", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+        if show { heading(mut v, "provider", "Provider", 104.0, false) }
+        heading(mut v, "context", "Context", 132.0, false)
+        heading(mut v, "images", "Images", 56.0, true)
+        heading(mut v, "on", "On", 52.0, true)
+    }
+    divider(mut v, "head-line")
+    space(mut v, "under-head", 1.0, 11.0)
+    for i in first..end {
+        let row = rows[i].clone()
+        let provider = providers[i].clone()
+        let key = "$provider/${row.id}"
+        let typed = s.models.limits.lookup(key)
+        let shown = match typed { .Some(t) => t.clone(), .None => match row.limit { .Some(n) => "$n", .None => "" } }
+        let hint = match row.context { .Some(n) => "${(n + 500) / 1000}k", .None => "auto" }
+        v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
+            v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v =>
+                v.row("model", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v => line_fill(mut v, "n", row.id, 14.0, MONO_BOLD, FOREGROUND, 20.0) }
+                if show { cell(mut v, "provider", 104.0, false) { mut v => line_fill(mut v, "p", provider, 12.0, MONO, MUTED_FOREGROUND, 18.0) } }
+                v.row("context", ui.Box { w: .Fixed { pt: 132.0 }, h: .Fixed { pt: 32.0 } }) { mut v =>
+                    if typed.is_some() { v.key(.Enter, ui.Mods {}, .Models { m: .SaveLimit { provider: provider.clone(), model: row.id.clone() } }) }
+                    models_input(mut v, "limit", hint, shown, true, |move t| .Models { m: .Limit { key: key.clone(), text: t } })
+                }
+                cell(mut v, "images", 56.0, true) { mut v => toggle(mut v, "t", row.images, .Models { m: .SetImages { provider: provider.clone(), model: row.id.clone(), on: !row.images } }) }
+                cell(mut v, "on", 52.0, true) { mut v => toggle(mut v, "t", row.enabled, .Models { m: .SetEnabled { provider: provider.clone(), model: row.id.clone(), on: !row.enabled } }) }
+            }
+            if i + 1 < end { divider(mut v, "line") }
+        }
+    }
+    if pages > 1 {
+        v.row("pages", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v =>
+            line(mut v, "count", "Showing ${first + 1}–$end of ${rows.len()}", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+            grow(mut v, "grow")
+            button(mut v, "previous", "Previous", 0, .Outline, page > 0, .Models { m: .Page { page: if page > 0 { page - 1 } else { 0 } } })
+            button(mut v, "next", "Next", 0, .Outline, page + 1 < pages, .Models { m: .Page { page: page + 1 } })
+        }
+    }
+}
+
+priv fn role_row(s: App, mut v: ui.View<Msg>, role: str, label: str, subtitle: str, mono: bool, code: u32, primary: bool, slot: Option<ModelSlot>, choices: Vec<str>, none: str, reasoning_default: str) {
+    let allow_none = !none.is_empty()
+    let value = match slot { .Some(x) => "${x.provider}/${x.model}", .None => "" }
+    let reasoning = match slot { .Some(x) => if x.reasoning.is_empty() { reasoning_default.clone() } else { x.reasoning.clone() }, .None => reasoning_default.clone() }
+    // What the list offers, and what each entry stands for.
+    let names: Vec<str> = []
+    let values: Vec<str> = []
+    if allow_none {
+        names.push(none.clone())
+        values.push("")
+    }
+    if !value.is_empty() && !choices.contains(value) { values.push(value.clone()); names.push(value.replace("/", " · ")) }
+    for c in choices {
+        values.push(c.clone())
+        names.push(c.clone())
+    }
+    let chosen: u64 = 0
+    for i in 0..values.len() { if values[i] == value { chosen = i } }
+    let current = match slot {
+        .Some(x) => x.model.clone(),
+        .None => if allow_none { none.clone() } else { "Choose main model" },
+    }
+    v.row(role, ui.Box { w: .Fill, h: .Fixed { pt: 60.0 }, gap: 12.0, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v =>
+        let badge = v.style(ui.Style { radius: 8.0, bg: .Some(if primary { rgba(PRIMARY, 0.1) } else { rgb(SECONDARY) }) })
+        v.row("badge", ui.Box { style: badge, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", code, 15.0, if primary { PRIMARY } else { MUTED_FOREGROUND }) }
+        v.col("text", ui.Box { w: .Fill }) { mut v =>
+            line(mut v, "label", label, 13.0, MEDIUM, FOREGROUND, 19.0)
+            line_fill(mut v, "sub", subtitle, 12.0, if mono { MONO } else { SANS }, MUTED_FOREGROUND, 17.0)
+        }
+        let menu = "role:$role"
+        models_select(mut v, "model", current, names.view_of(), chosen, 200.0, s.models.menu == menu, slot.is_some(), true, .Models { m: .Menu { key: menu.clone() } }, |i| .Models { m: .Role { role: role.clone(), value: values[i].clone(), reasoning: reasoning.clone() } })
+        if role != "decision" && (!allow_none || slot.is_some()) {
+            let effort = "effort:$role"
+            let level: u64 = 0
+            for i in 0..REASONING.len() { if REASONING[i] == reasoning { level = i } }
+            models_select(mut v, "reasoning", REASONING_NAMES[level], REASONING_NAMES, level, 108.0, s.models.menu == effort, false, true, .Models { m: .Menu { key: if value.is_empty() { "" } else { effort.clone() } } }, |i| .Models { m: .Role { role: role.clone(), value: value.clone(), reasoning: REASONING[i].clone() } })
+        }
+    }
+}
+
+priv fn roles(s: App, mut v: ui.View<Msg>) {
+    let enabled: Vec<str> = []
+    let deciders: Vec<str> = []
+    for group in s.models.data.providers {
+        for row in group.models {
+            if !row.enabled { continue }
+            if group.api == "decision" { deciders.push("${group.id}/${row.id}") } else { enabled.push("${group.id}/${row.id}") }
+        }
+    }
+    let main = s.models.data.main.clone()
+    let compaction = s.models.data.compaction.clone()
+    let utility = s.models.data.utility.clone()
+    let decision = s.models.data.decision.clone()
+    let main_sub = match main { .Some(x) => x.provider.clone(), .None => "Not set" }
+    let compaction_sub = match compaction { .Some(x) => x.provider.clone(), .None => "Same as main" }
+    let utility_sub = match utility { .Some(x) => x.provider.clone(), .None => "Off" }
+    let decision_sub = match decision { .Some(x) => x.provider.clone(), .None => if utility.is_some() { "Uses utility" } else { "Off" } }
+    card(mut v, "roles", .Fill, 0.0, pad_xy(1.0, 1.0)) { mut v =>
+        role_row(s, mut v, "main", "Main", main_sub, main.is_some(), I_SPARKLES, true, main, enabled, "", "medium")
+        divider(mut v, "l1")
+        role_row(s, mut v, "compaction", "Compaction", compaction_sub, compaction.is_some(), I_ARCHIVE, false, compaction, enabled, "Same as main", "medium")
+        divider(mut v, "l2")
+        role_row(s, mut v, "utility", "Utility", utility_sub, utility.is_some(), I_CPU, false, utility, enabled, "None", "off")
+        if !deciders.is_empty() || decision.is_some() {
+            divider(mut v, "l3")
+            role_row(s, mut v, "decision", "Decision", decision_sub, decision.is_some(), I_SLIDERS, false, decision, deciders, if utility.is_some() { "Same as utility" } else { "None" }, "")
+        }
+    }
+}
+
+priv fn models_field(mut v: ui.View<Msg>, key: str, label: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fill, gap: 16.0, align: .Start }) { mut v =>
+        v.row("label", ui.Box { w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v => line(mut v, "l", label, 13.0, MEDIUM, FOREGROUND, 20.0) }
+        v.col("control", ui.Box { w: .Fill }, body)
+    }
+}
+
+/// The shade and card of a dialog; `models_close` ends both.
+priv fn models_open_dialog(mut v: ui.View<Msg>, title: str, width: f32) -> (ui.Group, ui.Group, ui.Group, ui.Group) {
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.25)), overlay: true })
+    let outer = v.open_stack("modal", ui.Box { style: shade, w: .Fill, h: .Fill })
+    v.on_click(.Models { m: .Cancel })
+    let down = v.open_col("down", ui.Box { w: .Fill, h: .Fill, justify: .Center })
+    let across = v.open_row("across", ui.Box { w: .Fill, justify: .Center })
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 48.0, shadow_dy: 10.0, shadow_alpha: 0.2 })
+    let inner = v.open_col("dialog", ui.Box { style: st, w: .Fixed { pt: width }, gap: 12.0, pad: pad_xy(16.0, 14.0) })
+    // Swallows clicks, so only the shade around the dialog closes it; one also closes a menu.
+    v.on_click(.Models { m: .CloseMenus })
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+        line(mut v, "title", title, 14.0, SEMIBOLD, FOREGROUND, 22.0)
+        grow(mut v, "grow")
+        icon_button(mut v, "close", I_X, 24.0, MUTED_FOREGROUND, .Models { m: .Cancel })
+    }
+    (move outer, move down, move across, move inner)
+}
+
+priv fn add_dialog(s: App, mut v: ui.View<Msg>) {
+    let (outer, down, across, inner) = models_open_dialog(mut v, "Add provider", 448.0)
+    v.col("form", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Models { m: .Add })
+        models_field(mut v, "id", "Provider ID") { mut v => models_input(mut v, "i", "openai", s.models.new_id, false, |move t| .Models { m: .NewId { text: t } }) }
+        models_field(mut v, "api", "API") { mut v =>
+            let chosen: u64 = 0
+            for k in 0..MODEL_APIS.len() { if MODEL_APIS[k] == s.models.new_api { chosen = k } }
+            models_select(mut v, "s", MODEL_API_NAMES[chosen], MODEL_API_NAMES, chosen, 304.0, s.models.menu == "new-api", false, true, .Models { m: .Menu { key: "new-api" } }, |k| .Models { m: .NewApi { api: MODEL_APIS[k].clone() } })
+        }
+        // The open API menu covers what follows. It would draw over the menu, so it is left out.
+        if s.models.menu == "new-api" { space(mut v, "covered", 1.0, 120.0) } else {
+            models_field(mut v, "url", "Base URL") { mut v => models_input(mut v, "i", "https://api.openai.com/v1", s.models.new_url, true, |move t| .Models { m: .NewUrl { text: t } }) }
+            models_field(mut v, "key", "API key") { mut v => models_secret(mut v, "i", "Optional", s.models.new_key, |move t| .Models { m: .NewKey { text: t } }) }
+            models_field(mut v, "models", "Models") { mut v => models_input(mut v, "i", "Optional comma-separated model IDs", s.models.new_models, false, |move t| .Models { m: .NewModels { text: t } }) }
+        }
+    }
+    if s.models.menu == "new-api" {
+        space(mut v, "covered-foot", 1.0, 28.0)
+    } else {
+        if !s.models.add_error.is_empty() { line_fill(mut v, "error", s.models.add_error, 12.0, SANS, DESTRUCTIVE, 18.0) }
+        v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            button(mut v, "cancel", "Cancel", 0, .Ghost, !s.models.saving, .Models { m: .Cancel })
+            let ready = !s.models.saving && !s.models.new_id.trim().is_empty() && !s.models.new_url.trim().is_empty()
+            button(mut v, "connect", if s.models.saving { "Connecting…" } else { "Connect provider" }, 0, .Primary, ready, .Models { m: .Add })
+        }
+    }
+    v.end(move inner)
+    v.end(move across)
+    v.end(move down)
+    v.end(move outer)
+}
+
+priv fn key_dialog(s: App, mut v: ui.View<Msg>) {
+    let (outer, down, across, inner) = models_open_dialog(mut v, "API key · ${s.models.key_for}", 448.0)
+    v.col("form", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Models { m: .SaveKey })
+        models_secret(mut v, "key", "Leave empty to clear the key", s.models.key_draft, |move t| .Models { m: .KeyDraft { text: t } })
+    }
+    if !s.models.key_error.is_empty() { line_fill(mut v, "error", s.models.key_error, 12.0, SANS, DESTRUCTIVE, 18.0) }
+    v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        button(mut v, "cancel", "Cancel", 0, .Ghost, !s.models.key_saving, .Models { m: .Cancel })
+        let label = if s.models.key_saving { "Saving…" } else if s.models.key_draft.trim().is_empty() { "Clear key" } else { "Save key" }
+        button(mut v, "save", label, 0, .Primary, !s.models.key_saving, .Models { m: .SaveKey })
+    }
+    v.end(move inner)
+    v.end(move across)
+    v.end(move down)
+    v.end(move outer)
+}
+
+priv fn remove_dialog(s: App, mut v: ui.View<Msg>) {
+    let (outer, down, across, inner) = models_open_dialog(mut v, "Remove ${s.models.removing}?", 384.0)
+    // Two lines tall, so the sentence wraps instead of being cut off.
+    let wrapped = v.style(ui.Style { font: font(13.0, SANS), color: .Some(rgb(MUTED_FOREGROUND)) })
+    v.text_box("detail", "Its stored API key and discovered models will be removed.", .Fill, .Fixed { pt: 52.0 }, wrapped)
+    v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Models { m: .Cancel })
+        button(mut v, "remove", "Remove", 0, .Danger, true, .Models { m: .Remove })
+    }
+    v.end(move inner)
+    v.end(move across)
+    v.end(move down)
+    v.end(move outer)
+}
+
+pub fn models_draw(s: App, mut v: ui.View<Msg>) {
+    let width = content_width(s)
+    v.stack("models", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if !s.models.loaded || !s.models.listed {
+                let card = header(mut v, "Models") { mut _v => () }
+                v.end(move card)
+            } else {
+                let card = models_toolbar(s, mut v)
+                v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    if s.models.tab == 2 {
+                        v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+                            v.col("roles", ui.Box { w: .Fixed { pt: std.f32.min(width - 64.0, 640.0) }, pad: pad(0.0, 24.0, 0.0, 40.0) }) { mut v => roles(s, mut v) }
+                        }
+                    } else {
+                        v.col("table", ui.Box { w: .Fill, pad: pad(33.0, 8.0, 33.0, 40.0) }) { mut v =>
+                            if s.models.tab == 0 { providers_table(s, mut v, width - 78.0) } else { catalogue(s, mut v) }
+                        }
+                    }
+                }
+                v.end(move card)
+            }
+        }
+        let menu = !s.models.menu.is_empty()
+        close_on_outside(mut v, menu, .Models { m: .CloseMenus })
+        let dialog = s.models.adding || !s.models.key_for.is_empty() || !s.models.removing.is_empty()
+        // Escape closes the menu first, then the dialog.
+        if menu { v.key(.Escape, ui.Mods {}, .Models { m: .CloseMenus }) } else if dialog { v.key(.Escape, ui.Mods {}, .Models { m: .Cancel }) }
+        if s.models.adding { add_dialog(s, mut v) }
+        if !s.models.key_for.is_empty() { key_dialog(s, mut v) }
+        if !s.models.removing.is_empty() { remove_dialog(s, mut v) }
+    }
+}
+
+/// Saves the context limits typed and not yet sent, when their field is left.
+pub fn models_blur(mut s: App) needs { Rust } {
+    let typed: Vec<str> = []
+    for key in s.models.limits.keys_view() { typed.push(key.clone()) }
+    for key in typed {
+        let cut = key.find("/") catch { std.NotFound { .. } => continue }
+        let .Some(text) = s.models.limits.lookup(key) else { continue }
+        let .Some(limit) = parse_limit(text) else { continue }
+        let _ = s.models.limits.remove(key)
+        mutate(mut s, "models.setLimit", "{${model_ref(key[0..cut], key[cut + 1..key.len()])},\"limit\":$limit}")
+    }
+}
+
+/// Makes `model` of `provider` the main one, thinking at `reasoning`.
+pub fn set_main(mut s: App, provider: str, model: str, reasoning: str) needs { Rust } {
+    mutate(mut s, "models.setMain", "{${model_ref(provider, model)},\"reasoning\":${std.json.encode(reasoning)}}")
+}

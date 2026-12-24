@@ -1,0 +1,250 @@
+/// The web dashboard's design, as the native app draws it: the colours of `apps/web/src/theme.css`,
+/// its two typefaces and icon set, and the controls every page shares.
+namespace app
+
+// Font slots, registered at startup from the bundled files.
+pub const SANS: u8 = 16u8
+pub const MEDIUM: u8 = 17u8
+pub const SEMIBOLD: u8 = 18u8
+pub const BOLD: u8 = 19u8
+pub const MONO: u8 = 20u8
+pub const MONO_BOLD: u8 = 21u8
+pub const ICONS: u8 = 22u8
+
+// Colours, named as in theme.css. Each is 0xRRGGBB.
+pub const BACKGROUND: u32 = 0xf9f9fa
+pub const FOREGROUND: u32 = 0x1b1b1b
+pub const CARD: u32 = 0xfefeff
+pub const PRIMARY: u32 = 0x5e6ad2
+pub const PRIMARY_HOVER: u32 = 0x4f5ec4
+pub const PRIMARY_FAINT: u32 = 0xaeb4e8
+pub const PRIMARY_FOREGROUND: u32 = 0xfefeff
+pub const SECONDARY: u32 = 0xeeeeef
+pub const MUTED: u32 = 0xf0f0f1
+pub const MUTED_FOREGROUND: u32 = 0x5b5c5e
+pub const SUBTLE: u32 = 0x8a8b8e
+pub const ACCENT: u32 = 0xe9e9ea
+pub const NAV_ACTIVE: u32 = 0xe2e2e4
+pub const DESTRUCTIVE: u32 = 0xc31930
+pub const BORDER: u32 = 0xe5e5e7
+pub const INPUT: u32 = 0xdcdcdf
+pub const RING: u32 = 0x6d78d5
+pub const SHELF: u32 = 0xefeff0
+pub const OK: u32 = 0x26a544
+pub const WHITE: u32 = 0xffffff
+
+// Icons, as code points of the bundled Lucide font.
+pub const I_CHAT: u32 = 0xe11a
+pub const I_INBOX: u32 = 0xe0fa
+pub const I_SCHEDULES: u32 = 0xe303
+pub const I_SETTINGS: u32 = 0xe157
+pub const I_LOGOUT: u32 = 0xe111
+pub const I_SLIDERS: u32 = 0xe299
+pub const I_CPU: u32 = 0xe0ad
+pub const I_SPARKLES: u32 = 0xe416
+pub const I_STAR: u32 = 0xe179
+pub const I_SEND: u32 = 0xe155
+pub const I_PLUG: u32 = 0xe382
+pub const I_KEY_ROUND: u32 = 0xe4a7
+pub const I_DRIVE: u32 = 0xe0f0
+pub const I_LINK: u32 = 0xe108
+pub const I_IMAGE_PLUS: u32 = 0xe1f6
+pub const I_ARROW_UP: u32 = 0xe04e
+pub const I_CHEVRON_RIGHT: u32 = 0xe073
+pub const I_CHEVRON_LEFT: u32 = 0xe072
+pub const I_CHEVRON_DOWN: u32 = 0xe071
+pub const I_X: u32 = 0xe1b1
+pub const I_PLUS: u32 = 0xe140
+pub const I_REFRESH: u32 = 0xe148
+pub const I_TRASH: u32 = 0xe18d
+pub const I_SEARCH: u32 = 0xe154
+pub const I_DOWNLOAD: u32 = 0xe0b6
+pub const I_ARCHIVE: u32 = 0xe045
+pub const I_CHECK_CHECK: u32 = 0xe391
+pub const I_BELL: u32 = 0xe05d
+pub const I_REPLY: u32 = 0xe229
+pub const I_EYE: u32 = 0xe0be
+pub const I_EYE_OFF: u32 = 0xe0bf
+pub const I_REPEAT: u32 = 0xe149
+pub const I_GLOBE: u32 = 0xe0eb
+pub const I_BELL_OFF: u32 = 0xe05e
+pub const I_CLOCK: u32 = 0xe08b
+pub const I_COPY: u32 = 0xe0a2
+pub const I_ROTATE: u32 = 0xe14b
+pub const I_CHECK: u32 = 0xe070
+pub const I_ALERT: u32 = 0xe07b
+pub const I_PENCIL: u32 = 0xe1f8
+pub const I_EXTERNAL: u32 = 0xe0bd
+pub const I_FILE: u32 = 0xe0c4
+pub const I_PAPERCLIP: u32 = 0xe130
+pub const I_QUOTE: u32 = 0xe238
+pub const I_UPLOAD: u32 = 0xe19d
+pub const I_POWER: u32 = 0xe143
+pub const I_PLAY: u32 = 0xe13f
+
+pub fn rgb(c: u32) -> ui.Color {
+    ui.Color.srgb(((c >> 16) & 0xff).to_u8(), ((c >> 8) & 0xff).to_u8(), (c & 0xff).to_u8(), 1.0)
+}
+
+pub fn rgba(c: u32, alpha: f32) -> ui.Color {
+    ui.Color.srgb(((c >> 16) & 0xff).to_u8(), ((c >> 8) & 0xff).to_u8(), (c & 0xff).to_u8(), alpha)
+}
+
+pub fn font(size: f32, face: u8) -> ui.Font { ui.Font.sized(size, face) }
+
+pub fn pad(left: f32, top: f32, right: f32, bottom: f32) -> ui.Insets { ui.Insets { left, top, right, bottom } }
+
+pub fn pad_xy(x: f32, y: f32) -> ui.Insets { ui.Insets { left: x, top: y, right: x, bottom: y } }
+
+/// One line of text in a box `h` tall, centred in it vertically.
+pub fn line(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, color: u32, h: f32) {
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(rgb(color)) })
+    v.text_box(key, s, .Hug, .Fixed { pt: h }, st)
+}
+
+/// Like `line`, as wide as its container and cut off with an ellipsis.
+pub fn line_fill(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, color: u32, h: f32) {
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(rgb(color)) })
+    v.text_box(key, s, .Fill, .Fixed { pt: h }, st)
+}
+
+pub fn icon(mut v: ui.View<Msg>, key: str, code: u32, size: f32, color: u32) {
+    let glyph = ""
+    glyph.push_char(std.text.Char(code))
+    let st = v.style(ui.Style { font: ui.Font { size_pt: size, face: ICONS, align: .Center, explicit_face: true }, color: .Some(rgb(color)) })
+    v.text_box(key, glyph, .Fixed { pt: size + 2.0 }, .Fixed { pt: size + 2.0 }, st)
+}
+
+/// A square button that holds one icon.
+pub fn icon_button(mut v: ui.View<Msg>, key: str, code: u32, side: f32, color: u32, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(ACCENT)) })
+    let id = v.scope_id().child(key)
+    let label = tooltip_for(msg)
+    v.col(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center }) { mut v =>
+        v.row("button", ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(msg.clone())
+            icon(mut v, "i", code, 14.0, color)
+        }
+        // Below the button, so it never covers it.
+        tip(mut v, id, label, side, 0.0, 4.0)
+    }
+}
+
+pub enum ButtonKind {
+    /// Filled with the accent colour.
+    Primary,
+    /// Bordered, on the card colour.
+    Outline,
+    /// Bare until hovered.
+    Ghost,
+    Danger,
+}
+
+/// A labelled button, 28 points tall, with an optional icon (0 for none). A disabled one sends
+/// nothing and fades.
+pub fn button(mut v: ui.View<Msg>, key: str, label: str, code: u32, kind: ButtonKind, enabled: bool, move msg: Msg) {
+    let (bg, hover, ink, edge) = match kind {
+        .Primary => (if enabled { PRIMARY } else { PRIMARY_FAINT }, if enabled { PRIMARY_HOVER } else { PRIMARY_FAINT }, PRIMARY_FOREGROUND, 0u32),
+        .Outline => (CARD, ACCENT, if enabled { FOREGROUND } else { SUBTLE }, INPUT),
+        .Ghost => (BACKGROUND, ACCENT, if enabled { MUTED_FOREGROUND } else { SUBTLE }, 0u32),
+        .Danger => (CARD, MUTED, DESTRUCTIVE, INPUT),
+    }
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(bg)), hover_bg: .Some(rgb(hover)), border: if edge != 0 { .Some(rgb(edge)) } else { .None }, border_w: if edge != 0 { 1.0 } else { 0.0 } })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, justify: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+        if enabled { v.on_click(msg.clone()) }
+        if code != 0 { icon(mut v, "i", code, 13.0, ink) }
+        if !label.is_empty() { line(mut v, "l", label, 12.0, MEDIUM, ink, 18.0) }
+    }
+}
+
+/// A bordered one-line input. `change` sends the new text; Enter is the caller's to bind.
+pub fn input(mut v: ui.View<Msg>, key: str, hint: str, value: str, w: ui.Sizing, mono: bool, change: |move str| -> Msg) {
+    let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(INPUT)), border_w: 1.0 })
+    v.stack(key, ui.Box { style: frame, w, h: .Fixed { pt: 32.0 }, pad: pad_xy(10.0, 0.0), align: .Center }) { mut v =>
+        if value.is_empty() {
+            v.row("behind", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => line_fill(mut v, "hint", hint, 13.0, if mono { MONO } else { SANS }, SUBTLE, 20.0) }
+        }
+        v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            let st = v.style(ui.Style { font: font(13.0, if mono { MONO } else { SANS }), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+            v.field("field", "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, change)
+        }
+    }
+}
+
+/// An on/off switch.
+pub fn toggle(mut v: ui.View<Msg>, key: str, on: bool, move msg: Msg) {
+    let track = v.style(ui.Style { radius: 9.0, bg: .Some(rgb(if on { PRIMARY } else { INPUT })) })
+    v.row(key, ui.Box { style: track, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 18.0 }, pad: pad_xy(2.0, 2.0), justify: if on { .End } else { .Start }, align: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        let knob = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(WHITE)), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.15 })
+        v.rect("knob", ui.Box { style: knob, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } })
+    }
+}
+
+/// A bordered white card holding a column.
+pub fn card(mut v: ui.View<Msg>, key: str, w: ui.Sizing, gap: f32, inner: ui.Insets, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.03 })
+    v.col(key, ui.Box { style: st, w, gap, pad: inner }, body)
+}
+
+pub fn divider(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+}
+
+/// Empty space `w` by `h`.
+pub fn space(mut v: ui.View<Msg>, key: str, w: f32, h: f32) {
+    v.rect(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } })
+}
+
+/// Pushes what follows to the end of a row.
+pub fn grow(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) }
+
+/// The height of the macOS window's title strip, where the traffic lights are; 0 elsewhere.
+pub fn title_bar() -> f32 { if std.os.target() is .MacOs { 38.0 } else { 0.0 } }
+
+/// Opens a page's header row: in the title strip on macOS, `lead` points in so as to clear the
+/// traffic lights, and at the head of the page's card elsewhere, `inner` points in.
+pub fn head_begin(mut v: ui.View<Msg>, gap: f32, inner: f32, lead: f32) -> ui.Group {
+    let strip = title_bar() > 0.0
+    v.open_row("header", ui.Box { w: .Fill, h: .Fixed { pt: if strip { title_bar() } else { 43.0 } }, gap, align: .Center, pad: if strip { pad(lead, 0.0, 4.0, 0.0) } else { pad_xy(inner, 0.0) } })
+}
+
+/// Ends the header and opens what goes under it. End what is returned when the page is drawn.
+pub fn head_end(mut v: ui.View<Msg>, move row: ui.Group) -> ui.Group {
+    v.end(move row)
+    if !(title_bar() > 0.0) { divider(mut v, "header-line") }
+    card_begin(mut v)
+}
+
+/// The page's card under a header in the title strip. Elsewhere the window draws the card, around
+/// the header too, and this only groups.
+pub fn card_begin(mut v: ui.View<Msg>) -> ui.Group {
+    let strip = title_bar() > 0.0
+    let st = v.style(if strip { ui.Style { radius: 10.0, bg: .Some(rgb(BACKGROUND)), border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true } } else { ui.Style {} })
+    let inset: f32 = if strip { 1.0 } else { 0.0 }
+    v.open_col("card", ui.Box { style: st, w: .Fill, h: .Fill, pad: pad_xy(inset, inset) })
+}
+
+/// A page's header with `actions` at its right; returns as `head_end` does.
+pub fn header(mut v: ui.View<Msg>, title: str, actions: |mut ui.View<Msg>| -> ()) -> ui.Group {
+    let row = head_begin(mut v, 8.0, 24.0, 12.0)
+    line(mut v, "title", title, 13.0, SEMIBOLD, FOREGROUND, 20.0)
+    grow(mut v, "grow")
+    actions(mut v)
+    head_end(mut v, move row)
+}
+
+/// A settings page: a header, then a scrolling body in a centred column at most `width` wide.
+pub fn page(mut v: ui.View<Msg>, title: str, width: f32, actions: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+    let card = header(mut v, title, actions)
+    v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+            v.col("column", ui.Box { w: .Fill, max_w: width, gap: 12.0, pad: pad_xy(18.0, 18.0) }, body)
+        }
+    }
+    v.end(move card)
+}
+
+/// The quiet line an empty list shows.
+pub fn empty(mut v: ui.View<Msg>, key: str, s: str) { line(mut v, key, s, 13.0, SANS, MUTED_FOREGROUND, 24.0) }
