@@ -142,6 +142,7 @@ struct WatchItem: Decodable, Identifiable, Hashable {
     let id: String
     let text: String
     var until: Double?
+    var target: String?
 }
 
 struct Checkin: Codable, Hashable {

@@ -3,12 +3,12 @@ import SwiftUI
 struct SchedulesPlace: View {
     /// What the sheet is for.
     private enum Editing: Identifiable {
-        case schedule(ScheduleItem?), watch
+        case schedule(ScheduleItem?), watch(WatchItem?)
 
         var id: String {
             switch self {
             case .schedule(let item): item?.id ?? "new"
-            case .watch: "watch"
+            case .watch(let item): item?.id ?? "new watch"
             }
         }
     }
@@ -25,10 +25,11 @@ struct SchedulesPlace: View {
                 }
                 Section("Watching for") {
                     ForEach(state.watches) { watch in
-                        row(watch.text, watch.until.map { "Until \(due($0, state.timezone))" })
+                        Button { editing = .watch(watch) } label: { row(watch.text, watch.until.map { "Until \(due($0, state.timezone))" }) }
+                            .foregroundStyle(Color.primary)
                             .swipeActions { remove("watches.remove", watch.id) }
                     }
-                    Button("Add Watch", systemImage: "plus") { editing = .watch }
+                    Button("Add Watch", systemImage: "plus") { editing = .watch(nil) }
                 }
                 Section("Scheduled") {
                     ForEach(state.schedules.sorted { $0.nextDue < $1.nextDue }) { item in
@@ -50,7 +51,7 @@ struct SchedulesPlace: View {
                 let zone = data.value.flatMap { TimeZone(identifier: $0.timezone) } ?? .current
                 switch what {
                 case .schedule(let item): ScheduleSheet(item: item, zone: zone) { await data.refresh(server) }
-                case .watch: WatchSheet(zone: zone) { await data.refresh(server) }
+                case .watch(let item): WatchSheet(item: item, zone: zone) { await data.refresh(server) }
                 }
             }
         }
@@ -81,7 +82,9 @@ private struct CheckinSection: View {
     let save: (Checkin?) async -> Void
 
     private static let days = [("mon", "M", "Monday"), ("tue", "T", "Tuesday"), ("wed", "W", "Wednesday"), ("thu", "T", "Thursday"), ("fri", "F", "Friday"), ("sat", "S", "Saturday"), ("sun", "S", "Sunday")]
-    private static let rates = [300, 900, 1800, 3600, 7200, 14400, 28800, 86400]
+    /// The same choices as on the web and the Mac. Others are typed in, in minutes.
+    private static let rates = [(900, "15m"), (1800, "30m"), (3600, "1h"), (7200, "2h"), (14400, "4h")]
+    @State private var minutes = ""
 
     var body: some View {
         Section("Check-ins") {
@@ -90,8 +93,21 @@ private struct CheckinSection: View {
                 if let next { Text("Next \(next)") }
             }
             if let checkin {
-                Picker("Every", selection: change(checkin, \.every)) {
-                    ForEach(Set(Self.rates).union([checkin.every]).sorted(), id: \.self) { Text(Self.length($0)) }
+                VStack(spacing: 12) {
+                    LabeledContent("Every", value: Self.length(checkin.every))
+                    Picker("Every", selection: change(checkin, \.every)) { ForEach(Self.rates, id: \.0) { Text($0.1).tag($0.0) } }.pickerStyle(.segmented)
+                }
+                HStack {
+                    TextField("Custom minutes", text: $minutes).keyboardType(.numberPad)
+                    if !minutes.isEmpty {
+                        Button("Set") {
+                            var next = checkin
+                            next.every = (Int(minutes) ?? 0) * 60
+                            minutes = ""
+                            Task { await save(next) }
+                        }
+                        .disabled(!(5...10080 ~= Int(minutes) ?? 0))
+                    }
                 }
                 HStack(spacing: 0) {
                     ForEach(Self.days, id: \.0) { id, letter, name in
@@ -141,7 +157,7 @@ private struct CheckinSection: View {
     private static func hour(_ n: Int) -> String { String(format: "%02d:00", n) }
 
     private static func length(_ seconds: Int) -> String {
-        seconds % 86400 == 0 ? (seconds == 86400 ? "day" : "\(seconds / 86400) days") : seconds % 3600 == 0 ? (seconds == 3600 ? "hour" : "\(seconds / 3600) hours") : "\(seconds / 60) minutes"
+        seconds % 86400 == 0 ? "\(seconds / 86400)d" : seconds % 3600 == 0 ? "\(seconds / 3600)h" : "\(seconds / 60)m"
     }
 }
 
@@ -219,7 +235,7 @@ private struct ScheduleSheet: View {
             if let item { try await server.run("schedules.remove", NameRequest(id: item.id)) }
             await saved()
         } content: {
-            TextField("What should Blob-1 do?", text: $text, axis: .vertical).lineLimit(2...8)
+            TextField("What should Blob-1 do?", text: $text, axis: .vertical).lineLimit(2...20)
             Section {
                 Picker("Repeat", selection: $repeats) { ForEach(Rhythm.Kind.allCases, id: \.self) { Text($0.rawValue) } }
                 if repeats == .custom {
@@ -250,19 +266,31 @@ private struct ScheduleSheet: View {
 
 /// Something to look out for at each check-in.
 private struct WatchSheet: View {
+    let item: WatchItem?
     let zone: TimeZone
     let saved: () async -> Void
     @Environment(Server.self) private var server
-    @State private var text = ""
-    @State private var ends = false
-    @State private var until = Date.now.addingTimeInterval(7 * 86400)
+    @State private var text: String
+    @State private var ends: Bool
+    @State private var until: Date
+
+    init(item: WatchItem?, zone: TimeZone, saved: @escaping () async -> Void) {
+        self.item = item
+        self.zone = zone
+        self.saved = saved
+        _text = State(initialValue: item?.text ?? "")
+        _ends = State(initialValue: item?.until != nil)
+        _until = State(initialValue: item?.until.map(Date.init(timeIntervalSince1970:)) ?? .now.addingTimeInterval(7 * 86400))
+    }
 
     var body: some View {
-        AddSheet(title: "New Watch", button: "Save", canAdd: !text.trimmed.isEmpty) {
+        // One that answers somewhere else would lose that when added again, so it can only be read.
+        AddSheet(title: item == nil ? "New Watch" : "Watch", button: "Save", canAdd: !text.trimmed.isEmpty && item?.target == nil) {
             try await server.run("watches.add", JSON.object(["text": .text(text.trimmed), "until": ends ? .text(localTime(until, zone)) : nil]))
+            if let item { try await server.run("watches.remove", NameRequest(id: item.id)) }
             await saved()
         } content: {
-            TextField("Tell me when…", text: $text, axis: .vertical).lineLimit(2...8)
+            TextField("Tell me when…", text: $text, axis: .vertical).lineLimit(2...20)
             Section {
                 Toggle("Stop at a date", isOn: $ends)
                 if ends { DatePicker("Until", selection: $until).environment(\.timeZone, zone) }

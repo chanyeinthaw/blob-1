@@ -8,10 +8,15 @@ struct InboxPlace: View {
     @State private var hasMore = false
     @State private var isLoaded = false
     @State private var status = "open"
+    @State private var filter = Filter.all
     @State private var query = ""
     @State private var problem = ""
     /// The kept list that `items` is.
     @State private var shown: String?
+
+    private enum Filter { case all, notices, threads }
+
+    private var listed: [InboxItem] { filter == .all ? items : items.filter { $0.isThread == (filter == .threads) } }
 
     private struct Wanted: Hashable {
         let revision: Int
@@ -23,7 +28,7 @@ struct InboxPlace: View {
         @Bindable var navigator = navigator
         NavigationStack(path: $navigator.inbox) {
             List {
-                ForEach(items) { item in
+                ForEach(listed) { item in
                     NavigationLink(value: item.id) { InboxRow(item: item) }
                         .swipeActions(allowsFullSwipe: true) {
                             if status == "open", query.isEmpty {
@@ -33,19 +38,30 @@ struct InboxPlace: View {
                             }
                         }
                 }
-                if hasMore { ProgressView().frame(maxWidth: .infinity).task(id: items.last?.id) { await older() } }
+                // Every open thread comes with the first page.
+                if hasMore, filter != .threads { ProgressView().frame(maxWidth: .infinity).task(id: items.last?.id) { await older() } }
             }
             .listStyle(.plain)
             .overlay {
                 if !isLoaded {
                     Waiting(problem: problem)
-                } else if items.isEmpty {
-                    if query.isEmpty { ContentUnavailableView(status == "open" ? "All Caught Up" : "Nothing Done Yet", systemImage: "tray") } else { ContentUnavailableView.search(text: query) }
+                } else if listed.isEmpty {
+                    if query.isEmpty { ContentUnavailableView(emptyLabel, systemImage: "tray") } else { ContentUnavailableView.search(text: query) }
                 }
             }
             .navigationTitle("Inbox")
             .navigationSubtitle(server.isOffline ? "Offline" : "")
             .searchable(text: $query)
+            .safeAreaBar(edge: .top) {
+                let threads = items.count(where: \.isThread)
+                Picker("Show", selection: $filter) {
+                    Text(items.isEmpty ? "All" : "All \(items.count)").tag(Filter.all)
+                    Text(items.count == threads ? "Notifications" : "Notifications \(items.count - threads)").tag(Filter.notices)
+                    Text(threads == 0 ? "Threads" : "Threads \(threads)").tag(Filter.threads)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16).padding(.bottom, 8)
+            }
             .toolbar {
                 MenuButton()
                 ToolbarItem(placement: .topBarTrailing) {
@@ -71,6 +87,15 @@ struct InboxPlace: View {
                 if !query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
                 if !Task.isCancelled { await refresh() }
             }
+        }
+    }
+
+    private var emptyLabel: String {
+        if status == "done" { return "Nothing Done Yet" }
+        return switch filter {
+        case .all: "All Caught Up"
+        case .notices: "No Notifications"
+        case .threads: "No Thread Updates"
         }
     }
 
