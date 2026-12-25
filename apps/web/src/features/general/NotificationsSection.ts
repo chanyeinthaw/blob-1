@@ -6,7 +6,7 @@ import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import { BellIcon, BellOffIcon, ClockIcon, SendIcon } from '~/components/icons'
+import { BellIcon, BellOffIcon, ClockIcon, ExternalLinkIcon, SendIcon } from '~/components/icons'
 import { Select } from '~/components/ui/Select'
 import { Switch } from '~/components/ui/Switch'
 import { buttonClass } from '~/components/ui/styles'
@@ -19,6 +19,7 @@ import {
   showLocalNotification,
   unregisterWebPush,
 } from '~/lib/notifications'
+import { isIphone, opensAlertsInIphoneApp, setOpensAlertsInIphoneApp } from '~/lib/iphoneApp'
 import { InvalidateQueries, PushStatusQuery } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 
@@ -82,6 +83,7 @@ const NotifMessage = UiSchema.TaggedEnum({
   InactiveTimeoutSaved: {
     error: Schema.NullOr(Schema.String),
   },
+  ToggledIphoneApp: { enable: Schema.Boolean },
 })
 
 const CheckBrowserPushCommand = Command.make('general/CheckBrowserPush', {}, () =>
@@ -263,6 +265,12 @@ export class SetPushInactiveTimeout extends Command.Service<SetPushInactiveTimeo
   )
 }
 
+const SaveIphoneAppCommand = Command.make(
+  'general/SaveIphoneApp',
+  { args: { enable: Schema.Boolean } },
+  ({ enable }) => Effect.sync(() => setOpensAlertsInIphoneApp(enable)),
+)
+
 export const NotificationsRow = Html.component({
   name: 'NotificationsRow',
   model: Schema.Struct({
@@ -272,6 +280,7 @@ export const NotificationsRow = Html.component({
     pendingTimeout: Schema.NullOr(PushInactiveTimeout),
     busy: Schema.Boolean,
     error: Schema.NullOr(Schema.String),
+    iphoneApp: Schema.Boolean,
   }),
   message: NotifMessage,
   queries: {
@@ -289,6 +298,7 @@ export const NotificationsRow = Html.component({
       pendingTimeout: null,
       busy: false,
       error: null,
+      iphoneApp: opensAlertsInIphoneApp(),
     }).run(CheckBrowserPushCommand.make()),
   update: {
     RefreshRequested: $ =>
@@ -324,6 +334,10 @@ export const NotificationsRow = Html.component({
         SetPushInactiveTimeout.make({ seconds }),
       ),
     InactiveTimeoutSaved: ($, { error }) => $.evolve({ busy: false, pendingTimeout: null, error }),
+    ToggledIphoneApp: ($, { enable }) =>
+      $.evolve({ iphoneApp: enable }).run(
+        SaveIphoneAppCommand.make({ enable }).pipe(Command.asNoop),
+      ),
   },
   view: (h, model) => {
     const isDesktop = getDesktopBridge() !== null
@@ -334,6 +348,7 @@ export const NotificationsRow = Html.component({
 
     return h.div.class('divide-y divide-border').children(
       isDesktop ? null : renderBrowserNotificationsRow(h, model, subscriptionCount),
+      isIphone() ? renderIphoneAppRow(h, model.iphoneApp) : null,
       h.div
         .class('flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between')
         .children(
@@ -379,6 +394,30 @@ export const NotificationsRow = Html.component({
     )
   },
 })
+
+function renderIphoneAppRow(h: Html.H<typeof NotifMessage.Type>, checked: boolean) {
+  return h.div.class('flex items-center justify-between gap-4 px-4 py-3').children(
+    h.div
+      .class('flex min-w-0 items-center gap-3')
+      .children(
+        h.div
+          .class(
+            'grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground',
+          )
+          .children(ExternalLinkIcon(h, { className: 'size-4' })),
+        h.p
+          .class('text-[13px] font-medium text-foreground')
+          .children('Open notifications in the iPhone app'),
+      ),
+    Switch(h, {
+      key: 'iphone-app-switch',
+      props: { ariaLabel: 'Open notifications in the iPhone app', checked },
+      onEmit: {
+        CheckedChanged: ({ checked: enable }) => NotifMessage.ToggledIphoneApp({ enable }),
+      },
+    }),
+  )
+}
 
 function renderBrowserNotificationsRow(
   h: Html.H<typeof NotifMessage.Type>,

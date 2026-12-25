@@ -6,6 +6,23 @@ priv const DEFAULT_TIMEOUT: i64 = 60
 @derive(std.Json, Eq)
 pub struct PushPayload { pub title: str, pub body: str, pub url: str, pub tag: str }
 
+/// Safari shows and opens these by itself, so a tap reaches `navigate` even when the web app was
+/// closed, where it can miss the service worker's click. The rest is for every other browser.
+@derive(std.Json)
+priv struct DeclarativePush { priv web_push: i64 = 8030, priv notification: DeclarativeAlert, priv title: str, priv body: str, priv url: str, priv tag: str }
+
+@derive(std.Json)
+priv struct DeclarativeAlert { priv title: str, priv body: str, priv navigate: str, priv tag: str }
+
+/// `p` as push services carry it. Safari needs a full address, so without one it gets the plain form.
+priv fn push_text(p: PushPayload, public_url: Option<str>) -> str {
+    let base = (public_url ?? "").clone()
+    if base.is_empty() { return std.json.encode(p) }
+    if base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let notification = DeclarativeAlert { title: p.title.clone(), body: p.body.clone(), navigate: "$base${p.url}?alert=${p.tag}", tag: p.tag.clone() }
+    std.json.encode(DeclarativePush { notification, title: p.title.clone(), body: p.body.clone(), url: p.url.clone(), tag: p.tag.clone() })
+}
+
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct PushStatus { pub public_key: str, pub subscription_count: i64, pub inactive_timeout_seconds: i64 }
@@ -78,7 +95,7 @@ pub fn send_push(payload: PushPayload) -> i64 needs { sql.Db, native.Http, nativ
     let all = storage.messenger.list_push_subscriptions()?
     if all.is_empty() { return 0 }
     let v = identity()?
-    let text = std.json.encode(payload)
+    let text = push_text(payload, shared.Settings.public_url())
     let sent: i64 = 0
     for s in all {
         let took = push_to(s, text, v) catch {

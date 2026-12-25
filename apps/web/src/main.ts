@@ -59,6 +59,7 @@ import { StopTask } from '~/features/webchat/TasksPanel'
 import { FetchOlderThread, MarkChatRead, SendThreadReply } from '~/features/webchat/ThreadPane'
 import { FetchOlderWebChat, SendWebChat } from '~/features/webchat/WebChatPage'
 import { ChangeWebhook, CopyWebhookUrl } from '~/features/webhooks/WebhooksPage'
+import { handAlertToIphoneApp } from '~/lib/iphoneApp'
 import { AppServicesLayer } from '~/lib/runtime'
 import { AppRoute } from '~/routes'
 
@@ -125,6 +126,8 @@ const BaseLayer = Layer.mergeAll(
 )
 
 const RuntimeLayer = Layer.provideMerge(AllCommandsLayer, BaseLayer)
+
+handAlertToIphoneApp()
 
 const root = document.getElementById('root')
 if (!root) {

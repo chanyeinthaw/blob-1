@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`apps/server` is the `blob-1` program, written in [Blood](https://blood-lang.org). It wires together the domain packages in `packages/*`. `native` is the one Rust library that links into the binary. The dashboard (`apps/web`) is TypeScript and uses `packages/contracts` and `packages/client`. `apps/desktop` is the Mac app, written in Blood, that draws the dashboard itself.
+`apps/server` is the `blob-1` program, written in [Blood](https://blood-lang.org). It wires together the domain packages in `packages/*`. `native` is the one Rust library that links into the binary. The dashboard (`apps/web`) is TypeScript and uses `packages/contracts` and `packages/client`. `apps/desktop` is the Mac app, written in Blood, that draws the dashboard itself. `apps/ios` is the iPhone app, in SwiftUI; the installed web app gets its notifications and opens them there.
 
 ## Commands
 
@@ -8,6 +8,7 @@
 - `scripts/blood.sh check` checks all Blood code, and `scripts/blood.sh test --release packages/<name>` runs a package's tests. `scripts/lint.sh` lints it and has to stay clean, because releases run it. `scripts/setup.sh` installs the pinned compiler into `.toolchain`, with the source of psychoscript, which `scripts/psychoscript.patch` changes.
 - `scripts/sim.sh` plays random moves against the real packages and checks rules after each. `SIM_NAME`, `SIM_RUNS` and `SIM_STEPS` choose what runs, and a failure prints the `SIM_SEED` command that replays it. Releases run it too.
 - `scripts/native-app.sh` builds the native app in `apps/desktop`, and `scripts/native-app.sh shot out.png` draws its window with no display. On macOS it also wraps the program in `apps/desktop/bin/Blob-1.app`, which alerts need; releases attach it zipped. It has its own staged workspace, so `check` and `lint` here skip it. `apps/desktop/blood-ui.patch` holds our changes to Blood's UI package. `BLOB_1_SCRIPT` clicks and types for checks (see `apps/desktop/app/src/drive.blood`).
+- `scripts/ios-app.sh` builds the iPhone app on a Mac with Xcode, as an unsigned `apps/ios/bin/Blob-1.ipa` for sideloading, and `scripts/ios-app.sh sim` builds it for the simulator. There is no Xcode project. `blob1://` links open its pages by the web app's paths (`apps/web/src/lib/iphoneApp.ts` sends them).
 - `scripts/native.sh` rebuilds the Rust library. Run it after changing `native`, a prompt, `codemode.js`, `schema.sql`, `tools.json`, `features.json` or the dashboard, because the library embeds them. Lint with `cargo clippy --release` in `native`.
 - `scripts/blood.sh pkg lock` updates `package.lock` after a `package.blood` changes.
 - `.github/workflows/release.yml` publishes the Linux build first and adds the Mac files when a Mac machine is free. The Mac files are the server and the app.

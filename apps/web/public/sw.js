@@ -43,7 +43,10 @@ self.addEventListener('push', event => {
 self.addEventListener('notificationclick', event => {
   event.notification.close()
   const targetUrl = String(event.notification.data?.url || '/')
-  const resolved = new URL(targetUrl, self.location.origin).href
+  // `alert` tells the page that it was opened by a tap: see `src/lib/iphoneApp.ts`.
+  const target = new URL(targetUrl, self.location.origin)
+  target.searchParams.set('alert', event.notification.tag)
+  const resolved = target.href
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async clientList => {

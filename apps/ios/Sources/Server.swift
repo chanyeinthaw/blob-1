@@ -1,0 +1,329 @@
+import Foundation
+import Observation
+import Security
+
+struct ServerError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// The signed-in token, kept in the keychain so that it outlives the app being signed again.
+enum Keychain {
+    private static func query(_ server: String) -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: "blob-1", kSecAttrAccount: server]
+    }
+
+    static func token(_ server: String) -> String? {
+        var q = query(server)
+        q[kSecReturnData] = true
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func save(_ token: String?, server: String) {
+        SecItemDelete(query(server) as CFDictionary)
+        guard let token else { return }
+        var q = query(server)
+        q[kSecValueData] = Data(token.utf8)
+        q[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(q as CFDictionary, nil)
+    }
+}
+
+/// Says when a WebSocket has opened.
+private nonisolated final class Opened: NSObject, URLSessionWebSocketDelegate {
+    let done: @Sendable () -> Void
+
+    init(done: @escaping @Sendable () -> Void) { self.done = done }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol name: String?) { done() }
+}
+
+/// The connection to one Blob-1 server: HTTP for signing in and files, and the dashboard's WebSocket
+/// for everything else.
+@MainActor @Observable
+final class Server {
+    enum Phase { case connecting, noServer, signedOut, elsewhere, signedIn }
+
+    private(set) var phase: Phase = .connecting
+    private(set) var isConnected = false
+    /// Goes up whenever something on the server may have changed, so pages know to fetch again.
+    private(set) var revision = 0
+    private(set) var address = UserDefaults.standard.string(forKey: "server") ?? ""
+
+    @ObservationIgnored private var token: String?
+    @ObservationIgnored private var socket: URLSessionWebSocketTask?
+    @ObservationIgnored private var waiting: [String: CheckedContinuation<Data, Error>] = [:]
+    @ObservationIgnored private var opening: [CheckedContinuation<Void, Error>] = []
+    @ObservationIgnored private var lastId = 0
+    @ObservationIgnored private var attempts = 0
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored private var isActive = true
+    @ObservationIgnored private var activeSentAt = Date.distantPast
+
+    var host: String { URL(string: address)?.host() ?? address }
+
+    // MARK: Signing in
+
+    private struct Session: Decodable { let state: String }
+    private struct Login: Decodable { let token: String }
+    private struct Problem: Decodable { let error: String }
+
+    func start() async {
+        guard !address.isEmpty else { return phase = .noServer }
+        token = Keychain.token(address)
+        await check()
+    }
+
+    /// Asks the server whether the token still works. An unreachable server keeps a signed-in app open.
+    func check() async {
+        do {
+            let state = try JSONDecoder().decode(Session.self, from: try await http("GET", "/api/session")).state
+            switch state {
+            case "authenticated":
+                phase = .signedIn
+                connect()
+            case "unauthenticated":
+                drop()
+                phase = .signedOut
+            default:
+                drop()
+                phase = .elsewhere
+            }
+        } catch {
+            if token != nil {
+                phase = .signedIn
+                connect()
+            } else {
+                phase = .noServer
+            }
+        }
+    }
+
+    func use(_ typed: String) async throws {
+        var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasSuffix("/") { text.removeLast() }
+        if !text.contains("://") { text = "https://" + text }
+        guard let url = URL(string: text), url.host() != nil else { throw ServerError(message: "That is not a server address") }
+        drop()
+        let before = address
+        address = text
+        token = Keychain.token(text)
+        do {
+            _ = try JSONDecoder().decode(Session.self, from: try await http("GET", "/api/session"))
+        } catch {
+            address = before
+            throw ServerError(message: "No Blob-1 server answered there")
+        }
+        UserDefaults.standard.set(text, forKey: "server")
+        await check()
+    }
+
+    func signIn(_ password: String) async throws {
+        let body = try JSONEncoder().encode(["password": password])
+        let got = try JSONDecoder().decode(Login.self, from: try await http("POST", "/api/login", body: body, type: "application/json"))
+        token = got.token
+        Keychain.save(got.token, server: address)
+        phase = .signedIn
+        connect()
+    }
+
+    func signOut() async {
+        _ = try? await http("POST", "/api/logout", body: Data("{}".utf8), type: "application/json")
+        Keychain.save(nil, server: address)
+        token = nil
+        drop()
+        phase = .signedOut
+    }
+
+    func changeServer() {
+        drop()
+        phase = .noServer
+    }
+
+    // MARK: HTTP
+
+    func http(_ method: String, _ path: String, body: Data? = nil, type: String? = nil) async throws -> Data {
+        guard let url = URL(string: address + path) else { throw ServerError(message: "Bad address") }
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.httpMethod = method
+        request.httpBody = body
+        // The token is sent by hand, so a cookie never signs in after signing out.
+        request.httpShouldHandleCookies = false
+        if let type { request.setValue(type, forHTTPHeaderField: "content-type") }
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw ServerError(message: (try? JSONDecoder().decode(Problem.self, from: data).error) ?? "The server answered \(status)")
+        }
+        return data
+    }
+
+    func upload(_ image: Data, type: String) async throws -> String {
+        String(decoding: try await http("POST", "/api/images", body: image, type: type), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func answerSecret(_ request: String, value: String) async throws {
+        var plain = CharacterSet.alphanumerics
+        plain.insert(charactersIn: "-._~")
+        let coded = value.addingPercentEncoding(withAllowedCharacters: plain) ?? ""
+        _ = try await http("POST", "/secret/\(request)", body: Data("value=\(coded)".utf8), type: "application/x-www-form-urlencoded")
+    }
+
+    // MARK: WebSocket
+
+    private struct Frame<Payload: Encodable>: Encodable {
+        let id: String
+        let type: String
+        let payload: Payload
+    }
+
+    private struct Head: Decodable {
+        var id: String?
+        var type: String?
+        var ok: Bool?
+        var error: String?
+    }
+
+    private struct Body<Reply: Decodable>: Decodable { let payload: Reply }
+
+    /// Calls a dashboard method and waits for its reply.
+    func call<Reply: Decodable>(_ method: String, _ payload: some Encodable = Empty(), as: Reply.Type = Reply.self) async throws -> Reply {
+        try await opened()
+        guard let socket else { throw ServerError(message: "Not connected") }
+        lastId += 1
+        let id = String(lastId)
+        let text = String(decoding: try JSONEncoder().encode(Frame(id: id, type: method, payload: payload)), as: UTF8.self)
+        let limit = Task { [weak self] in
+            try await Task.sleep(for: .seconds(20))
+            self?.settle(id, .failure(ServerError(message: "The server took too long to answer")))
+            // The network can go away without the socket noticing.
+            self?.lost(socket)
+        }
+        defer { limit.cancel() }
+        let data = try await withCheckedThrowingContinuation { waiter in
+            waiting[id] = waiter
+            socket.send(.string(text)) { error in
+                guard let error else { return }
+                Task { @MainActor in self.settle(id, .failure(error)) }
+            }
+        }
+        return try JSONDecoder().decode(Body<Reply>.self, from: data).payload
+    }
+
+    /// Calls a method whose reply only says that it worked.
+    func run(_ method: String, _ payload: some Encodable = Empty()) async throws {
+        _ = try await call(method, payload, as: OkReply.self)
+    }
+
+    private func settle(_ id: String, _ result: Result<Data, Error>) {
+        waiting.removeValue(forKey: id)?.resume(with: result)
+    }
+
+    private func opened() async throws {
+        if isConnected { return }
+        connect()
+        try await withCheckedThrowingContinuation { opening.append($0) }
+    }
+
+    private func connect() {
+        guard socket == nil, isActive, phase == .signedIn, let token else { return failOpening() }
+        guard let url = URL(string: address.replacing(/^http/, with: "ws") + "/ws?changes=1") else { return failOpening() }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.httpShouldHandleCookies = false
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
+        let next = URLSession.shared.webSocketTask(with: request)
+        next.maximumMessageSize = 64 << 20
+        next.delegate = Opened { [weak self] in Task { @MainActor in self?.didOpen(next) } }
+        socket = next
+        next.resume()
+        Task { await listen(next) }
+    }
+
+    private func didOpen(_ current: URLSessionWebSocketTask) {
+        guard socket === current else { return }
+        isConnected = true
+        attempts = 0
+        activeSentAt = .distantPast
+        opening.forEach { $0.resume() }
+        opening = []
+        stillHere()
+        revision += 1
+    }
+
+    private func listen(_ current: URLSessionWebSocketTask) async {
+        while socket === current {
+            guard let message = try? await current.receive() else { return lost(current) }
+            guard case .string(let text) = message else { continue }
+            let data = Data(text.utf8)
+            guard let head = try? JSONDecoder().decode(Head.self, from: data) else { continue }
+            if head.type == "changed" {
+                revision += 1
+            } else if let id = head.id {
+                settle(id, head.ok == true ? .success(data) : .failure(ServerError(message: head.error ?? "Something went wrong")))
+            }
+        }
+    }
+
+    private func failOpening() {
+        guard socket == nil else { return }
+        opening.forEach { $0.resume(throwing: ServerError(message: "Not connected")) }
+        opening = []
+    }
+
+    private func close() {
+        socket?.cancel(with: .normalClosure, reason: nil)
+        socket = nil
+        isConnected = false
+        let failed = waiting
+        waiting = [:]
+        failed.values.forEach { $0.resume(throwing: ServerError(message: "The connection was lost")) }
+        failOpening()
+    }
+
+    private func drop() {
+        retry?.cancel()
+        retry = nil
+        close()
+    }
+
+    private func lost(_ current: URLSessionWebSocketTask) {
+        guard socket === current else { return }
+        close()
+        guard isActive, phase == .signedIn else { return }
+        let delay = min(pow(2, Double(attempts)), 30)
+        attempts = min(attempts + 1, 5)
+        retry?.cancel()
+        retry = Task {
+            try? await Task.sleep(for: .seconds(delay))
+            // Also finds out when the session has ended.
+            if !Task.isCancelled { await check() }
+        }
+    }
+
+    // MARK: Presence
+
+    /// The server holds back push to other devices while someone is here, and sends it once they leave.
+    func setActive(_ active: Bool) async {
+        guard active != isActive else { return }
+        isActive = active
+        if active {
+            attempts = 0
+            if phase == .signedIn { await check() }
+        } else {
+            if let socket { try? await socket.send(.string(#"{"type":"presence","state":"idle"}"#)) }
+            // iOS cuts the connection in the background anyway.
+            if !isActive { drop() }
+        }
+    }
+
+    /// Call when the person does something.
+    func stillHere() {
+        guard isConnected, Date().timeIntervalSince(activeSentAt) > 15 else { return }
+        activeSentAt = Date()
+        socket?.send(.string(#"{"type":"presence","state":"active"}"#)) { _ in }
+    }
+}
