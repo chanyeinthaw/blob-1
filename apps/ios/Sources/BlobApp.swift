@@ -6,10 +6,18 @@ final class Navigator {
     enum Tab { case chat, inbox, schedules }
 
     var tab = Tab.chat
-    var threads: [Int] = []
+    /// A page over the main chat.
+    enum Page: Hashable { case thread(Int), found(Int), search }
+
+    var chat: [Page] = []
     var inbox: [Int] = []
     var showsTasks = false
     var showsSettings = false
+
+    func openThread(_ id: Int) {
+        tab = .chat
+        chat.append(.thread(id))
+    }
 
     /// Opens `blob1://t/12`, `blob1://inbox/34` or `blob1://chat`: the web app's own paths.
     func open(_ url: URL) {
@@ -19,7 +27,7 @@ final class Navigator {
         switch url.host() {
         case "t":
             tab = .chat
-            threads = id.map { [$0] } ?? []
+            chat = id.map { [.thread($0)] } ?? []
         case "inbox":
             tab = .inbox
             inbox = id.map { [$0] } ?? []
@@ -27,7 +35,7 @@ final class Navigator {
             tab = .schedules
         default:
             tab = .chat
-            threads = []
+            chat = []
         }
     }
 }
@@ -89,7 +97,13 @@ struct Tabs: View {
             Tab(value: .inbox) { InboxTab() } label: { icon("tray", "Inbox") }.badge(badges.inbox)
             Tab(value: .schedules) { SchedulesTab() } label: { icon("calendar", "Schedules") }
         }
-        .task(id: server.revision) { await badges.refresh(server) }
+        .task(id: server.revision) {
+            guard server.isConnected else { return }
+            await badges.refresh(server)
+            // So that these can be read offline before they were ever opened.
+            _ = try? await server.call("inbox.list", InboxRequest(status: "open"), as: InboxPage.self, keep: "inbox-open")
+            _ = try? await server.call("schedules.get", as: ScheduleState.self, keep: "schedules")
+        }
         .sheet(isPresented: $navigator.showsTasks) { TasksSheet() }
         .sheet(isPresented: $navigator.showsSettings) { SettingsSheet() }
     }

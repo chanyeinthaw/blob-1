@@ -48,6 +48,8 @@ final class Server {
 
     private(set) var phase: Phase = .connecting
     private(set) var isConnected = false
+    /// Whether the last try to connect failed, so what is shown is what was kept.
+    private(set) var isOffline = false
     /// Goes up whenever something on the server may have changed, so pages know to fetch again.
     private(set) var revision = 0
     private(set) var address = UserDefaults.standard.string(forKey: "server") ?? ""
@@ -62,6 +64,8 @@ final class Server {
     @ObservationIgnored private var isActive = true
     @ObservationIgnored private var activeSentAt = Date.distantPast
 
+    private var offline: Offline { Offline(server: address) }
+
     var host: String { URL(string: address)?.host() ?? address }
 
     // MARK: Signing in
@@ -73,6 +77,10 @@ final class Server {
     func start() async {
         guard !address.isEmpty else { return phase = .noServer }
         token = Keychain.token(address)
+        // What was kept can be read while the server is asked.
+        if token != nil { phase = .signedIn }
+        let kept = offline
+        Task.detached { kept.prune() }
         await check()
     }
 
@@ -94,6 +102,7 @@ final class Server {
         } catch {
             if token != nil {
                 phase = .signedIn
+                isOffline = true
                 connect()
             } else {
                 phase = .noServer
@@ -132,6 +141,7 @@ final class Server {
     func signOut() async {
         _ = try? await http("POST", "/api/logout", body: Data("{}".utf8), type: "application/json")
         Keychain.save(nil, server: address)
+        offline.forget()
         token = nil
         drop()
         phase = .signedOut
@@ -191,14 +201,17 @@ final class Server {
     private struct Body<Reply: Decodable>: Decodable { let payload: Reply }
 
     /// Calls a dashboard method and waits for its reply.
-    func call<Reply: Decodable>(_ method: String, _ payload: some Encodable = Empty(), as: Reply.Type = Reply.self) async throws -> Reply {
+    /// With a name in `keep`, the reply can be read again with `kept`, even without a connection.
+    func call<Reply: Decodable>(
+        _ method: String, _ payload: some Encodable = Empty(), as: Reply.Type = Reply.self, keep: String? = nil, within seconds: Double = 20
+    ) async throws -> Reply {
         try await opened()
         guard let socket else { throw ServerError(message: "Not connected") }
         lastId += 1
         let id = String(lastId)
         let text = String(decoding: try JSONEncoder().encode(Frame(id: id, type: method, payload: payload)), as: UTF8.self)
         let limit = Task { [weak self] in
-            try await Task.sleep(for: .seconds(20))
+            try await Task.sleep(for: .seconds(seconds))
             self?.settle(id, .failure(ServerError(message: "The server took too long to answer")))
             // The network can go away without the socket noticing.
             self?.lost(socket)
@@ -211,12 +224,27 @@ final class Server {
                 Task { @MainActor in self.settle(id, .failure(error)) }
             }
         }
-        return try JSONDecoder().decode(Body<Reply>.self, from: data).payload
+        let reply = try JSONDecoder().decode(Body<Reply>.self, from: data).payload
+        if let keep { offline.keep(data, keep) }
+        return reply
+    }
+
+    /// The reply last kept under `name`.
+    func kept<Reply: Decodable>(_ name: String, as: Reply.Type = Reply.self) -> Reply? {
+        offline.data(name).flatMap { try? JSONDecoder().decode(Body<Reply>.self, from: $0).payload }
+    }
+
+    /// A picture, from the phone when it was loaded before.
+    func picture(_ id: String) async throws -> Data {
+        if let data = offline.data(id) { return data }
+        let data = try await http("GET", "/api/images/\(id)")
+        offline.keep(data, id)
+        return data
     }
 
     /// Calls a method whose reply only says that it worked.
     func run(_ method: String, _ payload: some Encodable = Empty()) async throws {
-        _ = try await call(method, payload, as: OkReply.self)
+        _ = try await call(method, payload, as: Ignored.self)
     }
 
     private func settle(_ id: String, _ result: Result<Data, Error>) {
@@ -246,6 +274,7 @@ final class Server {
     private func didOpen(_ current: URLSessionWebSocketTask) {
         guard socket === current else { return }
         isConnected = true
+        isOffline = false
         attempts = 0
         activeSentAt = .distantPast
         opening.forEach { $0.resume() }
@@ -293,6 +322,7 @@ final class Server {
     private func lost(_ current: URLSessionWebSocketTask) {
         guard socket === current else { return }
         close()
+        isOffline = true
         guard isActive, phase == .signedIn else { return }
         let delay = min(pow(2, Double(attempts)), 30)
         attempts = min(attempts + 1, 5)

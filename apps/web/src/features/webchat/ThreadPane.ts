@@ -651,6 +651,7 @@ function renderThreadTimeline(
         hasMore: opts.hasMore,
         dismiss: opts.dismiss,
         scrollToEndSeq: opts.scrollToEndSeq,
+        targetId: null,
       }).pipe(Mount.map(mapThreadScrollEvent)),
     )
     .children(

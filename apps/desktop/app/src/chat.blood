@@ -18,6 +18,7 @@ priv struct WireMessage {
     priv failure: Option<str> = .None
     priv text: str = ""
     priv thread_id: Option<i64> = .None
+    priv thread_title: Option<str> = .None
     priv reply_count: Option<u64> = .None
     priv unread_count: Option<u64> = .None
     priv last_reply_at: Option<i64> = .None
@@ -56,6 +57,9 @@ pub struct Message {
     pub request: str = ""
     pub secret_name: str = ""
     pub secret_label: str = ""
+    /// The thread it belongs to, or 0, and that thread's title when it was found by a search.
+    pub thread: i64 = 0
+    pub thread_title: str = ""
 }
 
 /// One conversation: the main chat, or a thread.
@@ -81,7 +85,19 @@ pub struct Pane {
     pub sent_text: str = ""
 }
 
+/// The part of the main chat around a found message.
+pub struct Past {
+    /// The message, or 0 while the newest ones are shown.
+    pub found: i64 = 0
+    pub messages: Vec<Message> = []
+    pub has_more: bool = false
+    pub has_later: bool = false
+    pub loading_older: bool = false
+    pub loading_later: bool = false
+}
+
 pub struct Chat {
+    pub past: Past = Past {}
     /// The chat's share of the width while a thread is open.
     pub split: f32 = 0.3
     pub dragging: bool = false
@@ -142,6 +158,8 @@ priv fn ready(w: WireMessage) -> Message {
     m.replies = w.reply_count ?? 0
     m.unread = w.unread_count ?? 0
     m.last_reply = w.last_reply_at ?? 0
+    m.thread = w.thread_id ?? 0
+    m.thread_title = (w.thread_title ?? "").clone()
     if w.quote is .Some(q) {
         m.quote_who = if q.home { "Inbox" } else if q.bot { "Blob-1" } else { "You" }
         let title = (q.title ?? "").trim()
@@ -167,6 +185,8 @@ priv fn thread_page(mut s: App) needs { Rust } {
 priv fn older_page(mut s: App, thread: bool) needs { Rust } {
     if thread {
         net_call(mut s.net, "chat.thread", "older", "{\"threadId\":${s.chat.open.thread},\"before\":${s.chat.open.messages[0].id},\"limit\":60}")
+    } else if s.chat.past.found != 0 {
+        net_call(mut s.net, "chat.history", "past", "{\"before\":${s.chat.past.messages[0].id},\"limit\":40}")
     } else {
         net_call(mut s.net, "chat.history", "older", "{\"before\":${s.chat.main.messages[0].id},\"limit\":60}")
     }
@@ -213,7 +233,7 @@ pub fn chat_seen(mut s: App) needs { Rust } {
 priv fn mark_read(mut s: App, thread: bool) needs { Rust } {
     let n = if thread { s.chat.open.messages.len() } else { s.chat.main.messages.len() }
     // Nothing is read while the window is in the background.
-    if n == 0 || !(s.page is .Chat) || !s.alerts.focused { return }
+    if n == 0 || !(s.page is .Chat) || !s.alerts.focused || (!thread && s.chat.past.found != 0) { return }
     let last = if thread { s.chat.open.messages[n - 1].id } else { s.chat.main.messages[n - 1].id }
     if last == 0 { return }
     let read = if thread { s.chat.open.read_to } else { s.chat.main.read_to }
@@ -237,8 +257,10 @@ priv fn take_page(mut pane: Pane, page: WirePage, older: bool) -> bool {
     // Keep what was loaded from further back than this page reaches.
     let first = if fresh.len() > 0 { fresh[0].id } else { 0 }
     let kept: Vec<Message> = []
+    // After a long time away there can be messages between the two that neither holds, so then only the page is kept.
+    let joined = !page.has_more || before >= first
     // A message still on its way (id 0) is dropped: the page holds its saved copy.
-    for m in pane.messages { if m.id > 0 && m.id < first { kept.push(m.clone()) } }
+    for m in pane.messages { if joined && m.id > 0 && m.id < first { kept.push(m.clone()) } }
     if kept.is_empty() { pane.has_more = page.has_more }
     for m in fresh { kept.push(m.clone()) }
     pane.messages = kept
@@ -269,6 +291,7 @@ pub fn chat_reply(mut s: App, reply: Reply) needs { Rust } {
     let page = std.json.decode<WirePage>(reply.body) catch {
         std.json.Bad { .. } => return notify(mut s, "Unexpected reply to ${reply.method}"),
     }
+    if reply.ctx.starts_with("found ") || reply.ctx == "past" || reply.ctx == "later" { return past_reply(mut s, reply.ctx, reply.ok, page) }
     let older = reply.ctx == "older"
     let thread = reply.method == "chat.thread"
     if older {
@@ -283,7 +306,7 @@ pub fn chat_reply(mut s: App, reply: Reply) needs { Rust } {
         s.chat.open.starter = [ready(starter.clone())]
         if take_page(mut s.chat.open, page, older) && !away(s, true) { scroll_newest(mut s, true) }
     } else {
-        if take_page(mut s.chat.main, page, older) && !away(s, false) { scroll_newest(mut s, false) }
+        if take_page(mut s.chat.main, page, older) && !away(s, false) && s.chat.past.found == 0 { scroll_newest(mut s, false) }
     }
     // Rows added above: stand where the reader stood. The inbox's thread is the only conversation there.
     if older { s.asks.push(.RestorePlace { thread: thread && s.page is .Chat }) }
@@ -295,9 +318,54 @@ pub fn chat_reply(mut s: App, reply: Reply) needs { Rust } {
     for p in paths { want_picture(mut s, p) }
 }
 
+/// The messages in a page of history or of search results.
+pub fn messages_in(body: str) -> Vec<Message> {
+    let page = std.json.decode<WirePage>(body) catch { std.json.Bad { .. } => return [] }
+    let out: Vec<Message> = []
+    for w in page.messages { out.push(ready(w.clone())) }
+    out
+}
+
+/// A page of the chat around a found message: the first, which ends at it, or one before or after.
+priv fn past_reply(mut s: App, ctx: str, ok: bool, page: WirePage) needs { Rust } {
+    let fresh: Vec<Message> = []
+    if ok { for w in page.messages { fresh.push(ready(w.clone())) } }
+    for m in fresh { for i in m.images { want_picture(mut s, "/api/images/$i") } }
+    let n = fresh.len()
+    if ctx.starts_with("found ") {
+        if n == 0 { return }
+        let newest = if s.chat.main.messages.is_empty() { 0 } else { s.chat.main.messages[s.chat.main.messages.len() - 1].id }
+        s.chat.past = Past { found: fresh[n - 1].id, messages: fresh, has_more: page.has_more, has_later: fresh[n - 1].id < newest }
+        s.asks.push(.ScrollToEnd)
+        return
+    }
+    let had = s.chat.past.messages.len()
+    if ctx == "past" { s.chat.past.loading_older = false } else { s.chat.past.loading_later = false }
+    // The newest messages may be back by now, or another part.
+    if n == 0 || had == 0 { return }
+    if ctx == "past" {
+        if fresh[n - 1].id >= s.chat.past.messages[0].id { return }
+        for m in s.chat.past.messages { fresh.push(m.clone()) }
+        s.chat.past.messages = fresh
+        s.chat.past.has_more = page.has_more
+        s.asks.push(.RestorePlace { thread: false })
+    } else {
+        if fresh[0].id <= s.chat.past.messages[had - 1].id { return }
+        for m in fresh { s.chat.past.messages.push(m.clone()) }
+        s.chat.past.has_later = page.has_more
+        s.asks.push(.RestoreTop)
+    }
+}
+
 /// Whether the reader has scrolled up in a conversation. Only the chat page tracks it.
 priv fn away(s: App, thread: bool) -> bool {
     s.page is .Chat && (if thread { s.away_thread } else { s.away_main })
+}
+
+/// Leaves the main chat where it is being read while a panel opens or closes beside it.
+pub fn keep_place(mut s: App) {
+    s.asks.push(.HoldPlace)
+    s.asks.push(.RestorePlace { thread: false })
 }
 
 /// Shows a conversation's newest message, leaving the other one where it is being read.
@@ -322,6 +390,7 @@ priv fn send(mut s: App, thread: bool) needs { Rust } {
     if busy || (text.is_empty() && images.is_empty()) { return }
     let payload = "{\"text\":${std.json.encode(text)}"
     if !images.is_empty() { payload.push(",\"images\":${std.json.encode(images)}") }
+    if !thread { s.chat.past = Past {} }
     let pending = Message { id: 0, bot: false, text: text.clone(), blocks: [], images: images.clone(), at: s.now }
     let quote = if thread { s.chat.open.reply_to } else { s.chat.main.reply_to }
     if quote != 0 { payload.push(",\"quoteId\":$quote") }
@@ -388,6 +457,7 @@ priv fn form_value(value: str) -> str {
 pub fn chat_show_thread(mut s: App, id: i64) needs { Rust } {
     s.chat.open = Pane { thread: id }
     s.tasks.open = false
+    s.search.open = false
     thread_page(mut s)
     s.asks.push(.ScrollToEnd)
 }
@@ -404,7 +474,7 @@ pub fn chat_update(mut s: App, m: ChatMsg, mut cmds: ui.Cmds<Msg>) needs { Rust 
             let pane_is_empty = if thread { s.chat.open.messages.is_empty() } else { s.chat.main.messages.is_empty() }
             if pane_is_empty { return }
             s.asks.push(.HoldPlace)
-            if thread { s.chat.open.loading_older = true } else { s.chat.main.loading_older = true }
+            if thread { s.chat.open.loading_older = true } else if s.chat.past.found != 0 { s.chat.past.loading_older = true } else { s.chat.main.loading_older = true }
             older_page(mut s, thread)
         },
         .Attach { thread } => s.asks.push(.PickFiles { what: if thread { "chat-thread" } else { "chat-main" } }),
@@ -437,7 +507,7 @@ pub fn chat_update(mut s: App, m: ChatMsg, mut cmds: ui.Cmds<Msg>) needs { Rust 
             s.asks.push(.ScrollToEnd)
         },
         .Jump { thread } => {
-            if thread { s.away_thread = false } else { s.away_main = false }
+            if thread { s.away_thread = false } else { s.away_main = false; s.chat.past = Past {} }
             scroll_newest(mut s, thread)
         },
         .Copy { id, text } => {
@@ -512,7 +582,8 @@ priv fn action(mut v: ui.View<Msg>, key: str, code: u32, move msg: Msg) { icon_b
 
 priv fn bubble(s: App, mut v: ui.View<Msg>, m: Message, limit: f32, thread: bool) {
     let inner = limit - 30.0
-    let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(if m.bot { CARD } else { PRIMARY })), border: if m.bot { .Some(rgb(BORDER)) } else { .None }, border_w: if m.bot { 1.0 } else { 0.0 }, shadow_blur: if m.bot { 6.0 } else { 0.0 }, shadow_dy: 2.0, shadow_alpha: 0.03 })
+    let found = !thread && s.chat.past.found == m.id && m.id > 0
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(if m.bot { CARD } else { PRIMARY })), border: if found { .Some(rgb(if m.bot { PRIMARY } else { FOREGROUND })) } else if m.bot { .Some(rgb(BORDER)) } else { .None }, border_w: if found { 2.0 } else if m.bot { 1.0 } else { 0.0 }, shadow_blur: if m.bot { 6.0 } else { 0.0 }, shadow_dy: 2.0, shadow_alpha: 0.03 })
     let ink = if m.bot { FOREGROUND } else { PRIMARY_FOREGROUND }
     let blocks: Vec<MdBlock> = if m.bot { chipped(s, m.blocks) } else { [MdBlock { kind: .Para, spans: [Span { text: m.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }] }
     let width = markdown_width(mut v, blocks, 14.0, inner)
@@ -725,6 +796,8 @@ priv fn composer(s: App, mut v: ui.View<Msg>, pane: Pane, hint: str, column: f32
 /// The room the floating composer takes, which the list leaves below its last message.
 priv fn composer_room(s: App, mut v: ui.View<Msg>, pane: Pane, column: f32, thread: bool) -> f32 {
     let room: f32 = 80.0
+    // The arrow back to the newest message stands over the button for later ones.
+    if !thread && s.chat.past.found != 0 { room += 38.0 }
     if pane.typing_until > s.now || (pane.tasks > 0 && (thread || !(title_bar() > 0.0))) { room += 32.0 }
     if !pane.images.is_empty() || pane.uploading > 0 { room += 70.0 }
     if pane.reply_to != 0 { room += 36.0 }
@@ -774,14 +847,29 @@ pub fn conversation(s: App, mut v: ui.View<Msg>, pane: Pane, width: f32, thread:
                     }
                     message_row(s, mut v, pane.messages[i], column, thread, i)
                 }
+                if !thread && s.chat.past.has_later {
+                    v.row("later", ui.Box { w: .Fill, justify: .Center }) { mut v => button(mut v, "b", if s.chat.past.loading_later { "Loading…" } else { "Load later messages" }, 0, .Ghost, !s.chat.past.loading_later, .Search { m: .Later }) }
+                }
             } }
         }
         // The composer floats over the foot of the list, which scrolls on under it.
         v.col("foot", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 0.0, 0.0, 12.0) }) { mut v =>
-            if away(s, thread) { jump_button(mut v, thread) }
+            if away(s, thread) || (!thread && s.chat.past.found != 0) { jump_button(mut v, thread) }
             v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v => composer(s, mut v, pane, if thread { "Reply in thread…" } else { "Message Blob-1…" }, wide, thread) }
         }
     }
+}
+
+/// The main chat, or the part of it around a found message.
+priv fn main_conversation(s: App, mut v: ui.View<Msg>, width: f32) {
+    if s.chat.past.found == 0 { return conversation(s, mut v, s.chat.main, width, false) }
+    let pane = s.chat.main.clone()
+    pane.messages = s.chat.past.messages.clone()
+    pane.has_more = s.chat.past.has_more
+    pane.loading_older = s.chat.past.loading_older
+    pane.boundary = 0
+    pane.typing_until = 0
+    conversation(s, mut v, pane, width, false)
 }
 
 /// The web's limits for the split between the chat and a thread.
@@ -799,6 +887,7 @@ priv fn chat_head(s: App, mut v: ui.View<Msg>) {
     line(mut v, "title", "Blob-1", 13.0, SEMIBOLD, FOREGROUND, 20.0)
     grow(mut v, "grow")
     // Always there, so that ended tasks can be looked up too.
+    icon_button(mut v, "search", I_SEARCH, 28.0, if s.search.open { FOREGROUND } else { MUTED_FOREGROUND }, .Search { m: .Toggle })
     let tasks = s.chat.main.tasks
     let st = v.style(ui.Style { radius: 8.0, bg: if s.tasks.open { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
     v.row("running", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
@@ -834,13 +923,13 @@ pub fn chat_draw(s: App, mut v: ui.View<Msg>) {
 
 priv fn chat_body(s: App, mut v: ui.View<Msg>) {
     if title_bar() > 0.0 { chat_head(s, mut v) }
-    if s.tasks.open {
-        // Two cards, the list of tasks a fixed one at the right.
+    if s.tasks.open || s.search.open {
+        // Two cards, the panel a fixed one at the right.
         let chat_w = v.width() - 56.0 - 8.0 - TASKS_WIDTH
         let card = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(BACKGROUND)), border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true })
         v.row("chat", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
-            v.col("main", ui.Box { style: card, w: .Fixed { pt: chat_w }, h: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v => conversation(s, mut v, s.chat.main, chat_w - 2.0, false) }
-            v.col("tasks", ui.Box { style: card, w: .Fixed { pt: TASKS_WIDTH }, h: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v => tasks_panel(s, mut v) }
+            v.col("main", ui.Box { style: card, w: .Fixed { pt: chat_w }, h: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v => main_conversation(s, mut v, chat_w - 2.0) }
+            v.col(if s.search.open { "search" } else { "tasks" }, ui.Box { style: card, w: .Fixed { pt: TASKS_WIDTH }, h: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v => if s.search.open { search_panel(s, mut v) } else { tasks_panel(s, mut v) } }
         }
         return
     }
@@ -848,7 +937,7 @@ priv fn chat_body(s: App, mut v: ui.View<Msg>) {
         // From the viewport itself, so a resized window lays out again: less the rail and margins.
         let width = v.width() - 58.0
         let under = card_begin(mut v)
-        conversation(s, mut v, s.chat.main, width, false)
+        main_conversation(s, mut v, width)
         v.end(move under)
         return
     }
@@ -858,7 +947,7 @@ priv fn chat_body(s: App, mut v: ui.View<Msg>) {
     let thread_w = area - 8.0 - main_w
     let card = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(BACKGROUND)), border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true })
     v.row("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("main", ui.Box { style: card, w: .Fixed { pt: main_w }, h: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v => conversation(s, mut v, s.chat.main, main_w - 2.0, false) }
+        v.col("main", ui.Box { style: card, w: .Fixed { pt: main_w }, h: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v => main_conversation(s, mut v, main_w - 2.0) }
         split_handle(s, mut v)
         v.col("thread", ui.Box { style: card, w: .Fill, h: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, pad: pad_xy(14.0, 0.0) }) { mut v =>

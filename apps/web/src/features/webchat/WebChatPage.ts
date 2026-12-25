@@ -7,8 +7,9 @@ import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { BlobTile } from '~/components/BlobMark'
-import { ChevronRightIcon, MessageSquareIcon } from '~/components/icons'
+import { ChevronRightIcon, MessageSquareIcon, SearchIcon } from '~/components/icons'
 import { PageError, TitleStrip, focusRingClassName } from '~/components/layout/Page'
+import { buttonClass } from '~/components/ui/styles'
 import {
   ChatHistoryQuery,
   ChatUnreadQuery,
@@ -43,6 +44,7 @@ import {
 } from './ChatParts'
 import { retryFor } from './FailedReply'
 import { ModelPicker } from './ModelPicker'
+import { SearchPanel } from './SearchPanel'
 import { TasksPanel } from './TasksPanel'
 import { MarkChatRead, ThreadPane, uploadChatImage } from './ThreadPane'
 
@@ -65,6 +67,46 @@ function mergeChatMessages(
   const latestIds = new Set(latest.map(m => m.id))
   const uniqueOlder = older.filter(m => !latestIds.has(m.id))
   return [...uniqueOlder, ...latest, ...reconcilePendingMessages(pending, latest)]
+}
+
+/** The part of the chat around a found message, shown instead of the newest messages. */
+const FoundPart = Schema.Struct({
+  id: Schema.Int,
+  messages: Schema.Array(ChatMessage),
+  hasEarlier: Schema.Boolean,
+  hasLater: Schema.Boolean,
+})
+
+/** What the list shows: the part around a found message, or the newest messages. */
+function shownPart(
+  model: {
+    readonly found: typeof FoundPart.Type | null
+    readonly olderMessages: ReadonlyArray<ChatMessage>
+    readonly olderHasMore: boolean | null
+    readonly pendingMessages: ReadonlyArray<PendingChatMessage>
+    readonly scrolledUp: boolean
+  },
+  page: ChatPage,
+) {
+  const { found } = model
+  if (found !== null) {
+    return {
+      messages: found.messages,
+      hasMore: found.hasEarlier,
+      hasLater: found.hasLater,
+      foundId: found.id,
+      scrolledUp: true,
+      typingUntil: null,
+    }
+  }
+  return {
+    messages: mergeChatMessages(model.olderMessages, page.messages, model.pendingMessages),
+    hasMore: model.olderHasMore ?? page.hasMore,
+    hasLater: false,
+    foundId: null,
+    scrolledUp: model.scrolledUp,
+    typingUntil: (page.typingThreadId ?? null) === null ? page.typingUntil : null,
+  }
 }
 
 const WebChatMessage = UiSchema.TaggedEnum({
@@ -90,6 +132,13 @@ const WebChatMessage = UiSchema.TaggedEnum({
   ClosedThread: {},
   ToggledTasks: {},
   ClosedTasks: {},
+  ToggledSearch: {},
+  ClosedSearch: {},
+  OpenedFound: { message: ChatMessage },
+  LoadedFound: { part: FoundPart },
+  LoadFoundFailed: { error: Schema.String },
+  ClickedLater: {},
+  LoadedLater: { page: ChatPage },
   ChangedChatRatio: { ratio: Schema.Finite },
   ChangedResizing: { resizing: Schema.Boolean },
 })
@@ -109,6 +158,59 @@ export class FetchOlderWebChat extends Command.Service<FetchOlderWebChat>()(
           Effect.match({
             onSuccess: page => WebChatMessage.LoadedOlder({ page }),
             onFailure: () => WebChatMessage.LoadOlderFailed(),
+          }),
+        )
+    }),
+  )
+}
+
+export class FetchFound extends Command.Service<FetchFound>()('webchat/FetchFound', {
+  args: { id: Schema.Int },
+  success: WebChatMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      return ({ id }) =>
+        Effect.all(
+          [
+            api.request('chat.history', { before: id + 1, limit: 40 }),
+            api.request('chat.history', { after: id, limit: 40 }),
+          ],
+          { concurrency: 2 },
+        ).pipe(
+          Effect.match({
+            onSuccess: ([earlier, later]) =>
+              WebChatMessage.LoadedFound({
+                part: {
+                  id,
+                  messages: [...earlier.messages, ...later.messages],
+                  hasEarlier: earlier.hasMore,
+                  hasLater: later.hasMore,
+                },
+              }),
+            onFailure: err => WebChatMessage.LoadFoundFailed({ error: formatApiError(err) }),
+          }),
+        )
+    }),
+  )
+}
+
+export class FetchLaterWebChat extends Command.Service<FetchLaterWebChat>()(
+  'webchat/FetchLaterWebChat',
+  {
+    args: { after: Schema.Int },
+    success: WebChatMessage,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      return ({ after }) =>
+        api.request('chat.history', { after, limit: 60 }).pipe(
+          Effect.match({
+            onSuccess: page => WebChatMessage.LoadedLater({ page }),
+            onFailure: err => WebChatMessage.LoadFoundFailed({ error: formatApiError(err) }),
           }),
         )
     }),
@@ -184,6 +286,9 @@ export const WebChatPage = Html.component({
     chatRatio: Schema.Finite,
     resizing: Schema.Boolean,
     tasksOpen: Schema.Boolean,
+    searchOpen: Schema.Boolean,
+    found: Schema.NullOr(FoundPart),
+    loadingLater: Schema.Boolean,
   }),
   message: WebChatMessage,
   queries: {
@@ -218,6 +323,9 @@ export const WebChatPage = Html.component({
     chatRatio: DEFAULT_CHAT_RATIO,
     resizing: false,
     tasksOpen: false,
+    searchOpen: false,
+    found: null,
+    loadingLater: false,
   }),
   update: {
     ChatSynced: ($, { page }) => {
@@ -238,21 +346,45 @@ export const WebChatPage = Html.component({
     ReachedTop: $ => {
       if ($.model.loadingOlder || !AsyncResult.isSuccess($.queries.chat)) return $.model
       const page = $.queries.chat.value
+      if ($.model.found !== null) {
+        const first = $.model.found.messages[0]
+        if (!$.model.found.hasEarlier || first === undefined) return $.model
+        return $.evolve({ loadingOlder: true }).run(FetchOlderWebChat.make({ before: first.id }))
+      }
       const hasMore = $.model.olderHasMore !== null ? $.model.olderHasMore : page.hasMore
       const all = mergeChatMessages($.model.olderMessages, page.messages, [])
       if (!hasMore || all.length === 0) return $.model
       const before = all[0]?.id ?? 0
       return $.evolve({ loadingOlder: true }).run(FetchOlderWebChat.make({ before }))
     },
-    LoadedOlder: ($, { page }) =>
-      $.evolve({
+    LoadedOlder: ($, { page }) => {
+      const { found } = $.model
+      const last = page.messages.at(-1)
+      // An answer for the part that was left, or for the newest messages, belongs to the other list.
+      if (found !== null && last !== undefined && last.id < (found.messages[0]?.id ?? 0)) {
+        return $.evolve({
+          loadingOlder: false,
+          found: {
+            ...found,
+            messages: [...page.messages, ...found.messages],
+            hasEarlier: page.hasMore,
+          },
+        })
+      }
+      if (found !== null) return $.evolve({ loadingOlder: false })
+      return $.evolve({
         loadingOlder: false,
         olderMessages: prev => [...page.messages, ...prev],
         olderHasMore: page.hasMore,
-      }),
+      })
+    },
     LoadOlderFailed: $ => $.evolve({ loadingOlder: false }),
     Scrolled: ($, { scrolledUp }) => $.evolve({ scrolledUp }),
-    ClickedScrollToEnd: $ => $.evolve({ scrollToEndSeq: s => s + 1 }),
+    // From a found part, the way to the newest message is back to the chat itself.
+    ClickedScrollToEnd: $ =>
+      $.model.found === null
+        ? $.evolve({ scrollToEndSeq: s => s + 1 })
+        : $.evolve({ found: null, scrolledUp: false }),
     ViewedLatest: ($, { upToId }) => $.run(MarkChatRead.make({ threadId: null, upToId })),
     UpdatedText: ($, { value }) =>
       $.evolve({ text: value, sendError: $.model.sendError !== null ? null : $.model.sendError }),
@@ -286,6 +418,7 @@ export const WebChatPage = Html.component({
         text: '',
         files: [],
         replyTo: null,
+        found: null,
         sending: true,
         sentSeq: s => s + 1,
         lastSubmittedText: text,
@@ -308,16 +441,62 @@ export const WebChatPage = Html.component({
       }),
     TypingExpired: $ => $.evolve({ typingNow: Date.now() / 1000 }),
     OpenedThread: ($, { id }) =>
-      $.evolve({ tasksOpen: false }).run(
+      $.evolve({ tasksOpen: false, searchOpen: false }).run(
         AppNavigation.Thread.push({ params: { threadId: String(id) } }).pipe(Command.asNoop),
       ),
     // The panel takes the thread's place, so opening it closes the thread.
     ToggledTasks: $ => {
       if ($.model.tasksOpen) return $.evolve({ tasksOpen: false })
-      const next = $.evolve({ tasksOpen: true })
+      const next = $.evolve({ tasksOpen: true, searchOpen: false })
       return $.props.threadId === undefined
         ? next
         : next.run(AppNavigation.Chat.push().pipe(Command.asNoop))
+    },
+    ToggledSearch: $ => {
+      if ($.model.searchOpen) return $.evolve({ searchOpen: false })
+      const next = $.evolve({ searchOpen: true, tasksOpen: false })
+      return $.props.threadId === undefined
+        ? next
+        : next.run(AppNavigation.Chat.push().pipe(Command.asNoop))
+    },
+    ClosedSearch: $ => $.evolve({ searchOpen: false }),
+    // On a phone the panel covers the chat, so it makes way for what was found.
+    OpenedFound: ($, { message }) => {
+      const next = $.evolve({
+        searchOpen: !window.matchMedia('(max-width: 767px)').matches,
+        sendError: null,
+      })
+      const threadId = message.threadId ?? null
+      return threadId === null
+        ? next.run(FetchFound.make({ id: message.id }))
+        : next.run(
+            AppNavigation.Thread.push({ params: { threadId: String(threadId) } }).pipe(
+              Command.asNoop,
+            ),
+          )
+    },
+    LoadedFound: ($, { part }) =>
+      $.evolve({ found: part, loadingOlder: false, loadingLater: false, scrolledUp: true }),
+    LoadFoundFailed: ($, { error }) => $.evolve({ loadingLater: false, sendError: error }),
+    ClickedLater: $ => {
+      const last = $.model.found?.messages.at(-1)
+      if ($.model.loadingLater || last === undefined) return $.model
+      return $.evolve({ loadingLater: true }).run(FetchLaterWebChat.make({ after: last.id }))
+    },
+    LoadedLater: ($, { page }) => {
+      const { found } = $.model
+      const first = page.messages[0]
+      if (found === null || (first && first.id <= (found.messages.at(-1)?.id ?? 0))) {
+        return $.evolve({ loadingLater: false })
+      }
+      return $.evolve({
+        loadingLater: false,
+        found: {
+          ...found,
+          messages: [...found.messages, ...page.messages],
+          hasLater: page.hasMore,
+        },
+      })
     },
     ClosedTasks: $ => $.evolve({ tasksOpen: false }),
     ClosedThread: $ => $.run(AppNavigation.Chat.push().pipe(Command.asNoop)),
@@ -329,58 +508,66 @@ export const WebChatPage = Html.component({
     const page = queryValue(chatResult)
     if (page === undefined) return renderUnloaded(h, chatResult)
     const lastReadId = page.lastReadId ?? 0
-    const messages = mergeChatMessages(model.olderMessages, page.messages, model.pendingMessages)
-    const hasMore = model.olderHasMore !== null ? model.olderHasMore : page.hasMore
-    const typingUntil = (page.typingThreadId ?? null) === null ? page.typingUntil : null
-
     const threadId = h.props.threadId
     const hasThread = threadId !== undefined
 
     const tasksOpen = model.tasksOpen && !hasThread
+    const searchOpen = model.searchOpen && !hasThread
     return h.div
       .class(
         cn('flex min-h-0 min-w-0 flex-1 flex-col md:mr-2 md:mb-2', model.resizing && 'select-none'),
       )
       .children(
-        renderHeader(h, taskCount(page), tasksOpen, hasThread),
-        h.div.class(cn('relative flex min-h-0 min-w-0 flex-1', tasksOpen && 'gap-2')).children(
-          renderChatPane(
-            h,
-            {
-              messages,
-              hasMore,
-              lastReadId,
-              initialBoundary: model.initialBoundary ?? lastReadId,
-              scrollToEndSeq: model.scrollToEndSeq,
-              scrolledUp: model.scrolledUp,
-              typingUntil,
-              typingNow: model.typingNow,
-              workingTasks: taskCount(page),
-              dragging: model.dragging,
-              text: model.text,
-              files: model.files,
-              sending: model.sending,
-              sendError: model.sendError,
-              replyTo: model.replyTo,
-              focusSeq: model.focusSeq,
-              chatRatio: model.chatRatio,
-            },
-            threadId,
+        renderHeader(h, taskCount(page), { tasksOpen, searchOpen, hasThread }),
+        h.div
+          .class(cn('relative flex min-h-0 min-w-0 flex-1', (tasksOpen || searchOpen) && 'gap-2'))
+          .children(
+            renderChatPane(
+              h,
+              {
+                ...shownPart(model, page),
+                lastReadId,
+                initialBoundary: model.initialBoundary ?? lastReadId,
+                scrollToEndSeq: model.scrollToEndSeq,
+                loadingLater: model.loadingLater,
+                typingNow: model.typingNow,
+                workingTasks: taskCount(page),
+                dragging: model.dragging,
+                text: model.text,
+                files: model.files,
+                sending: model.sending,
+                sendError: model.sendError,
+                replyTo: model.replyTo,
+                focusSeq: model.focusSeq,
+                chatRatio: model.chatRatio,
+              },
+              threadId,
+            ),
+            ...renderSidePane(h, model, threadId, { tasksOpen, searchOpen }),
           ),
-          ...renderSidePane(h, model, threadId, tasksOpen),
-        ),
       )
   },
 })
 
-/** What sits beside the chat: a thread behind its resize handle, the task list, or nothing. */
+/** What sits beside the chat: a thread behind its resize handle, search, the task list, or nothing. */
 function renderSidePane(
   h: Html.H<typeof WebChatMessage.Type>,
   model: { readonly chatRatio: number; readonly resizing: boolean },
   threadId: number | undefined,
-  tasksOpen: boolean,
+  { tasksOpen, searchOpen }: { readonly tasksOpen: boolean; readonly searchOpen: boolean },
 ) {
   if (threadId === undefined) {
+    if (searchOpen) {
+      return [
+        SearchPanel(h, {
+          key: 'search',
+          onEmit: {
+            Closed: () => WebChatMessage.ClosedSearch(),
+            Opened: ({ message }) => WebChatMessage.OpenedFound({ message }),
+          },
+        }),
+      ]
+    }
     if (!tasksOpen) return []
     return [TasksPanel(h, { key: 'tasks', onEmit: { Closed: () => WebChatMessage.ClosedTasks() } })]
   }
@@ -421,13 +608,31 @@ function renderUnloaded(
 function renderHeader(
   h: Html.H<typeof WebChatMessage.Type>,
   workingTasks: number,
-  tasksOpen: boolean,
-  hasThread: boolean,
+  {
+    tasksOpen,
+    searchOpen,
+    hasThread,
+  }: { readonly tasksOpen: boolean; readonly searchOpen: boolean; readonly hasThread: boolean },
 ) {
   return TitleStrip(
     h,
     'Blob-1',
     [
+      h.button
+        .attrs({
+          type: 'button',
+          'aria-label': 'Search messages',
+          'aria-expanded': searchOpen ? 'true' : 'false',
+        })
+        .class(
+          cn(
+            'grid size-7 place-items-center rounded-lg text-muted-foreground hover:bg-accent',
+            searchOpen && 'bg-accent',
+            focusRingClassName,
+          ),
+        )
+        .on('click', WebChatMessage.ToggledSearch())
+        .children(SearchIcon(h, { className: 'size-3.5' })),
       h.button
         .attrs({ type: 'button', 'aria-expanded': tasksOpen ? 'true' : 'false' })
         .class(
@@ -496,6 +701,9 @@ function renderChatPane(
     readonly initialBoundary: number | null
     readonly scrollToEndSeq: number
     readonly scrolledUp: boolean
+    readonly foundId: number | null
+    readonly hasLater: boolean
+    readonly loadingLater: boolean
     readonly typingUntil: number | null
     readonly typingNow: number
     readonly workingTasks: number
@@ -513,7 +721,10 @@ function renderChatPane(
   const hasThread = threadId !== undefined
   const typing = model.typingUntil !== null && model.typingUntil > model.typingNow
   const boundary = Math.min(model.initialBoundary ?? model.lastReadId, model.lastReadId)
-  const firstUnreadId = model.messages.find(m => m.bot && m.id > 0 && m.id > boundary)?.id ?? null
+  const firstUnreadId =
+    model.foundId !== null
+      ? null
+      : (model.messages.find(m => m.bot && m.id > 0 && m.id > boundary)?.id ?? null)
 
   return h.div
     .class(
@@ -541,6 +752,9 @@ function renderChatPane(
             lastReadId: model.lastReadId,
             scrollToEndSeq: model.scrollToEndSeq,
             typing,
+            foundId: model.foundId,
+            hasLater: model.hasLater,
+            loadingLater: model.loadingLater,
             firstUnreadId,
             threadId,
             hasReply: model.replyTo !== null,
@@ -613,6 +827,9 @@ function renderChatTimeline(
     readonly lastReadId: number
     readonly scrollToEndSeq: number
     readonly typing: boolean
+    readonly foundId: number | null
+    readonly hasLater: boolean
+    readonly loadingLater: boolean
     readonly firstUnreadId: number | null
     readonly threadId: number | undefined
     readonly hasReply: boolean
@@ -620,6 +837,7 @@ function renderChatTimeline(
   },
 ) {
   return h.div
+    .key(opts.foundId === null ? 'newest' : `found-${opts.foundId}`)
     .class(
       'scrollbar-gutter-both scrollbar-hide flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain',
     )
@@ -627,11 +845,13 @@ function renderChatTimeline(
       AttachChatScroller({
         firstId: opts.messages[0]?.id ?? null,
         messageCount: opts.messages.length,
-        latestBotId: latestBotId(opts.messages),
+        // Looking at an old part of the chat reads nothing.
+        latestBotId: opts.foundId === null ? latestBotId(opts.messages) : 0,
         lastReadId: opts.lastReadId,
         hasMore: opts.hasMore,
         dismiss: false,
         scrollToEndSeq: opts.scrollToEndSeq,
+        targetId: opts.foundId,
       }).pipe(Mount.map(mapScrollEvent)),
     )
     .children(
@@ -660,11 +880,13 @@ function renderChatTimeline(
             const hasReplies = message.id > 0 && (message.replyCount ?? 0) > 0
             const row = h.li
               .key(String(message.id))
+              .attrs({ 'data-message-id': String(message.id) })
               .class(
                 cn(
                   'group/msg flex max-w-[92%] flex-col gap-1 first:mt-0 md:max-w-[85%]',
                   grouped ? 'mt-1.5' : 'mt-5',
                   message.bot ? 'self-start items-start' : 'self-end items-end',
+                  opts.foundId === message.id && 'rounded-2xl ring-2 ring-primary/40 ring-offset-4',
                 ),
               )
               .children(
@@ -678,6 +900,19 @@ function renderChatTimeline(
               )
             return showNew ? [NewDivider(h), row] : [row]
           }),
+          opts.hasLater
+            ? h.li
+                .key('later')
+                .class('mt-4 flex justify-center')
+                .children(
+                  h.button
+                    .attrs({ type: 'button' })
+                    .disabled(opts.loadingLater)
+                    .class(buttonClass({ variant: 'ghost', size: 'xs' }))
+                    .on('click', WebChatMessage.ClickedLater())
+                    .children(opts.loadingLater ? 'Loading…' : 'Load later messages'),
+                )
+            : null,
         ),
     )
 }

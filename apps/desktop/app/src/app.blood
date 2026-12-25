@@ -85,6 +85,11 @@ pub enum Ask {
     /// Remember where the conversations stand, then put one back after rows are added above.
     HoldPlace,
     RestorePlace { thread: bool },
+    /// The same from the top, for rows added below the main chat's.
+    HoldTop,
+    RestoreTop,
+    /// Type into the text field declared last.
+    FocusLast,
     Copy { text: str },
     OpenUrl { url: str },
     /// Type the clipboard into the focused box.
@@ -118,6 +123,7 @@ pub struct App {
     /// The Discord addresses seen, and what each names.
     pub chips: Vec<Chip> = []
     pub tasks: Tasks = Tasks {}
+    pub search: Search = Search {}
     pub full_screen: bool = false
     /// A short message at the bottom of the window, usually an error.
     pub notice: str = ""
@@ -191,6 +197,7 @@ pub enum Msg {
     Select { m: SelectMsg },
     Picker { m: PickerMsg },
     Tasks { m: TasksMsg },
+    Search { m: SearchMsg },
     Server { text: str },
     Password { text: str },
     AppKey { text: str },
@@ -242,6 +249,7 @@ pub fn open_page(mut s: App) needs { Rust } {
 fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
     // Its popover says why it failed, and it is asked every second.
     if reply.method == "chat.tasks" { return tasks_reply(mut s, reply) }
+    if reply.method == "chat.search" { return search_reply(mut s, reply) }
     if reply.method == "chat.stopTask" { return tasks_stopped(mut s) }
     if reply.method == "discord.link" { return chips_reply(mut s, reply) }
     let area = reply.method.split(".")[0].clone()
@@ -372,6 +380,7 @@ pub fn forget_pages(mut s: App) {
     s.alerts = Alerts { focused: s.alerts.focused }
     s.picker = Picker {}
     s.tasks = Tasks {}
+    s.search = Search {}
     s.chips.clear()
 }
 
@@ -463,6 +472,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
                 s.chat.over_link = false
                 s.chat.lit_link = ""
                 s.tasks.open = false
+                s.search.open = false
                 close_menus(mut s)
                 s.schedules.placed = false
                 s.page = page
@@ -501,6 +511,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Select { m } => selection_update(mut s, m),
         .Picker { m } => picker_update(mut s, m),
         .Tasks { m } => tasks_update(mut s, m),
+        .Search { m } => search_update(mut s, m),
         .Server { text } => s.server_draft = text.clone(),
         .Password { text } => s.password = text.clone(),
         .AppKey { text } => s.app_key = text.clone(),
@@ -707,7 +718,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                     if is_settings(s.page) { settings_nav(s, mut v) }
                     v.col("outer", ui.Box { w: .Fill, h: .Fill, pad: pad(0.0, if title_bar() > 0.0 { 0.0 } else { 8.0 }, 8.0, 8.0) }) { mut v =>
                         // A chat with a thread open draws two cards of its own.
-                        let split = s.page is .Chat && (s.chat.open.thread != 0 || s.tasks.open)
+                        let split = s.page is .Chat && (s.chat.open.thread != 0 || s.tasks.open || s.search.open)
                         // On macOS each page draws its own card, under its header in the title strip.
                         let bare = split || title_bar() > 0.0
                         let panel = v.style(if bare { ui.Style {} } else { ui.Style { radius: 10.0, bg: .Some(rgb(BACKGROUND)), border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true } })
@@ -864,6 +875,9 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
     let pasting: Vec<Posted> = []
     let pasted: u64 = 0
     let auto = !s.password.is_empty()
+    let tops: Vec<f32> = []
+    let restore_top: u64 = 0
+    let focus_last: u64 = 0
     let resize_cursor = false
     let hand_cursor = false
     // When a script's `wait` is over.
@@ -938,6 +952,9 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
                     }
                 },
                 .HoldPlace => places = r.tail_gaps(),
+                .HoldTop => tops = r.tail_offsets(),
+                .RestoreTop => restore_top = 3,
+                .FocusLast => focus_last = 2,
                 .RestorePlace { thread } => {
                     restore = 3
                     restore_at = if thread { 1 } else { 0 }
@@ -990,6 +1007,14 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
         if restore > 0 {
             restore -= 1
             if restore_at < places.len() { r.scroll_to_gap(restore_at, places[restore_at]) }
+        }
+        if restore_top > 0 {
+            restore_top -= 1
+            if !tops.is_empty() { let _ = r.scroll_tail_to(0, tops[0]) }
+        }
+        if focus_last > 0 {
+            focus_last -= 1
+            if focus_last == 0 { r.focus_last_field() }
         }
         if s.show_caret > 0 {
             s.show_caret -= 1

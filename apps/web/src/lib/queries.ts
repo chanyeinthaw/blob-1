@@ -53,6 +53,17 @@ export class ChatHistoryQuery extends Query.Service<ChatHistoryQuery>()('blob1/c
   static readonly layer = this.toLayer(apiLayerFor('chat.history'))
 }
 
+export class ChatSearchQuery extends Query.Service<ChatSearchQuery>()('blob1/chat.search', {
+  args: requests['chat.search'].request,
+  success: requests['chat.search'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['chat', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('chat.search'))
+}
+
 export class ChatThreadQuery extends Query.Service<ChatThreadQuery>()('blob1/chat.thread', {
   args: requests['chat.thread'].request,
   success: requests['chat.thread'].reply,
@@ -326,6 +337,7 @@ export const AllQueryFetchersLayer = Layer.mergeAll(
   TasksQuery.layer,
   InboxFollowUpsQuery.layer,
   ChatHistoryQuery.layer,
+  ChatSearchQuery.layer,
   ChatThreadQuery.layer,
   ChatUnreadQuery.layer,
   InboxListQuery.layer,

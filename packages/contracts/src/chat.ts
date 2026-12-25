@@ -161,9 +161,20 @@ export const chatRequests = {
     reply: Schema.Struct({ tasks: Schema.Array(RunningTask) }),
   },
   'chat.stopTask': { request: Schema.Struct({ id: Schema.String }), reply: OkReply },
+  'chat.search': {
+    request: Schema.Struct({
+      query: Schema.String,
+      before: Schema.optional(Schema.Finite),
+      limit: Schema.optional(Schema.Finite),
+    }),
+    /** Newest first, from the chat and its threads. */
+    reply: Schema.Struct({ messages: Schema.Array(ChatMessage), hasMore: Schema.Boolean }),
+  },
   'chat.history': {
     request: Schema.Struct({
       before: Schema.optional(Schema.Finite),
+      /** Later messages, oldest first, instead of earlier ones. */
+      after: Schema.optional(Schema.Finite),
       limit: Schema.optional(Schema.Finite),
     }),
     reply: ChatPage,

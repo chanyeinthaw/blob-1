@@ -296,6 +296,26 @@ pub fn web_history(before: Option<i64>, limit: Option<i64>) -> ChatPage needs { 
     ChatPage { messages: page.messages.clone(), has_more: page.has_more, last_read_id: last_read(0)?, unread_count: storage.messenger.unread_main_chat_count()? }
 }
 
+/// The main chat after the message `after`, oldest first. `has_more` says whether later ones are left.
+pub fn web_history_after(after: i64, limit: Option<i64>) -> ChatPage needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let size = page_size(limit)
+    let rows = storage.messenger.history_after(after, size + 1)?
+    let messages: Vec<ChatMessage> = []
+    for i in 0..std.num.min(rows.len(), size.to_u64()) { messages.push(show_message(rows[i])?) }
+    ChatPage { messages, has_more: rows.len() > size.to_u64(), last_read_id: last_read(0)?, unread_count: storage.messenger.unread_main_chat_count()? }
+}
+
+/// Messages of the chat and its threads that contain `query`, newest first.
+pub fn web_search(query: str, before: Option<i64>, limit: Option<i64>) -> MessagePage needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let wanted = std.text.lower(query.trim())
+    if wanted.is_empty() { return MessagePage { messages: [], has_more: false } }
+    let size = page_size(limit)
+    let rows = storage.messenger.search_chat(wanted, before ?? NEWEST, size + 1)?
+    let messages: Vec<ChatMessage> = []
+    for i in 0..std.num.min(rows.len(), size.to_u64()) { messages.push(show_message(rows[i])?) }
+    MessagePage { messages, has_more: rows.len() > size.to_u64() }
+}
+
 /// The newest follow-ups the owner sent to the message `id`.
 pub fn web_follow_ups(id: i64) -> MessagePage needs { sql.Db } fails { sql.Error, shared.Problem } { show_page(storage.messenger.follow_ups(id)?, 50)? }
 

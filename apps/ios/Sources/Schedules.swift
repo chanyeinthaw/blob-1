@@ -41,6 +41,7 @@ struct SchedulesTab: View {
                 }
             }
             .navigationTitle("Schedules")
+            .navigationSubtitle(server.isOffline ? "Offline" : "")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { isAdding = true } } }
             .sheet(isPresented: $isAdding) { NewScheduleSheet(timezone: state?.timezone, added: refresh) }
             .refreshable { await refresh() }
@@ -49,7 +50,8 @@ struct SchedulesTab: View {
     }
 
     private func refresh() async {
-        do { state = try await server.call("schedules.get", as: ScheduleState.self) } catch { problem = error.localizedDescription }
+        if state == nil { state = server.kept("schedules") }
+        do { state = try await server.call("schedules.get", as: ScheduleState.self, keep: "schedules") } catch { problem = error.localizedDescription }
     }
 
     private func remove(_ method: String, _ id: String) -> some View {

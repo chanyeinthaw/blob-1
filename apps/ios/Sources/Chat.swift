@@ -8,7 +8,7 @@ struct ChatTab: View {
 
     var body: some View {
         @Bindable var navigator = navigator
-        NavigationStack(path: $navigator.threads) {
+        NavigationStack(path: $navigator.chat) {
             ConversationView(chat: main)
                 .navigationTitle("Blob-1")
                 .navigationSubtitle(status)
@@ -17,15 +17,26 @@ struct ChatTab: View {
                         Button("Settings", systemImage: "gearshape") { navigator.showsSettings = true }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
+                        Button("Search", systemImage: "magnifyingglass") { navigator.chat = [.search] }
+                    }
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button("Tasks", systemImage: "checklist") { navigator.showsTasks = true }.badge(main.tasks)
                     }
                 }
-                .navigationDestination(for: Int.self) { ThreadPage(id: $0) }
+                .navigationDestination(for: Navigator.Page.self) { page in
+                    switch page {
+                    case .thread(let id): ThreadPage(id: id)
+                    case .found(let id): FoundPage(id: id)
+                    case .search: SearchList()
+                    }
+                }
+                .task(id: main.isLoaded ? server.revision : -1) { if server.isConnected { await main.keepThreads(server) } }
         }
     }
 
     private var status: String {
-        if !server.isConnected { return "Connecting…" }
+        if !server.isConnected { return server.isOffline ? "Offline" : "Connecting…" }
         return main.tasks == 0 ? "" : "Working · \(main.tasks) task\(main.tasks == 1 ? "" : "s")"
     }
 }
@@ -127,6 +138,8 @@ struct Bubble: View {
 struct MessageRow: View {
     let message: Message
     let chat: Conversation
+    /// Whether the page has a composer to quote in.
+    var canQuote = true
     @Environment(Server.self) private var server
     @Environment(Navigator.self) private var navigator
 
@@ -150,7 +163,7 @@ struct MessageRow: View {
             }
             if let form = message.ui, form.component == "SecretRequest" { SecretCard(form: form) }
             if let replies = message.replyCount, replies > 0, chat.thread == nil {
-                Button { navigator.threads = [message.id] } label: {
+                Button { navigator.openThread(message.id) } label: {
                     HStack(spacing: 6) {
                         Text("\(replies) repl\(replies == 1 ? "y" : "ies")").fontWeight(.semibold)
                         if let last = message.lastReplyAt { Text(Date(timeIntervalSince1970: last), format: .relative(presentation: .named)).foregroundStyle(Color.secondary) }
@@ -164,8 +177,8 @@ struct MessageRow: View {
         .contentShape(.rect)
         .contextMenu {
             Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
-            Button("Quote", systemImage: "arrowshape.turn.up.left") { chat.quoted = message }
-            if chat.thread == nil { Button("Reply in Thread", systemImage: "bubble.left.and.text.bubble.right") { navigator.threads = [message.id] } }
+            if canQuote { Button("Quote", systemImage: "arrowshape.turn.up.left") { chat.quoted = message } }
+            if chat.thread == nil { Button("Reply in Thread", systemImage: "bubble.left.and.text.bubble.right") { navigator.openThread(message.id) } }
             Section { Text(message.date, format: .dateTime.weekday().day().month().hour().minute()) }
         }
     }

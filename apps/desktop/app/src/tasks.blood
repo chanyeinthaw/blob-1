@@ -35,12 +35,19 @@ pub enum TasksMsg { Toggle, Close, Stop { id: str } }
 pub fn tasks_update(mut s: App, m: TasksMsg) needs { Rust } {
     match m {
         .Toggle => {
+            keep_place(mut s)
             s.tasks = Tasks { open: !s.tasks.open }
             s.picker.open = false
-            if s.tasks.open { s.chat.open = Pane {} }
+            if s.tasks.open {
+                s.chat.open = Pane {}
+                s.search.open = false
+            }
             tasks_refresh(mut s)
         },
-        .Close => s.tasks.open = false,
+        .Close => {
+            keep_place(mut s)
+            s.tasks.open = false
+        },
         .Stop { id } => {
             if s.tasks.stopping == id { return }
             s.tasks.stopping = id.clone()

@@ -13,7 +13,7 @@ priv fn zone(s: App, x: f32) -> Option<Zone> {
     let after_rail: f32 = 48.0
     if s.page is .Chat {
         let all = Zone { what: "chat-main", left: after_rail, width: s.width - after_rail - 8.0 }
-        if s.tasks.open { return .Some(Zone { what: "chat-main", left: after_rail, width: s.width - after_rail - 16.0 - TASKS_WIDTH }) }
+        if s.tasks.open || s.search.open { return .Some(Zone { what: "chat-main", left: after_rail, width: s.width - after_rail - 16.0 - TASKS_WIDTH }) }
         if s.chat.open.thread == 0 { return .Some(all) }
         let area = s.width - 56.0
         let main_w = split_width(s.chat.split, area)

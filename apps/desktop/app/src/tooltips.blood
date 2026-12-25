@@ -10,6 +10,7 @@ pub fn tooltip_for(msg: Msg) -> str {
         .Chat { m: .Copy { .. } } => "Copy",
         .Mcp { m: .Refresh } => "Refresh servers",
         .Tasks { m: .Stop { .. } } => "Stop",
+        .Search { m: .Toggle } => "Search messages",
         .Mcp { m: .Login { .. } } => "OAuth login",
         .Mcp { m: .Logout { .. } } => "Sign out",
         .Mcp { m: .Reconnect { .. } } => "Reconnect",

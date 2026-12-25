@@ -10,6 +10,8 @@ struct InboxTab: View {
     @State private var status = "open"
     @State private var query = ""
     @State private var problem = ""
+    /// The kept list that `items` is.
+    @State private var shown: String?
 
     private struct Wanted: Hashable {
         let revision: Int
@@ -42,6 +44,7 @@ struct InboxTab: View {
                 }
             }
             .navigationTitle("Inbox")
+            .navigationSubtitle(server.isOffline ? "Offline" : "")
             .searchable(text: $query)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -76,13 +79,19 @@ struct InboxTab: View {
     }
 
     private func refresh() async {
+        let name = query.isEmpty ? "inbox-\(status)" : nil
+        if let name, shown != name, let kept = server.kept(name, as: InboxPage.self) { show(kept, name) }
         do {
-            let page = try await server.call("inbox.list", wanted(), as: InboxPage.self)
-            if Task.isCancelled { return }
-            items = page.items
-            hasMore = page.hasMore
-            isLoaded = true
+            let page = try await server.call("inbox.list", wanted(), as: InboxPage.self, keep: name)
+            if !Task.isCancelled { show(page, name) }
         } catch { problem = error.localizedDescription }
+    }
+
+    private func show(_ page: InboxPage, _ name: String?) {
+        items = page.items
+        hasMore = page.hasMore
+        isLoaded = true
+        shown = name
     }
 
     private func older() async {
@@ -134,6 +143,7 @@ struct InboxDetail: View {
     @Environment(Server.self) private var server
     @State private var item: InboxItem?
     @State private var isMissing = false
+    @State private var problem = ""
     @State private var chat = Conversation()
     @State private var followUps: [Message] = []
     @State private var opened: URL?
@@ -145,7 +155,7 @@ struct InboxDetail: View {
             } else if isMissing {
                 ContentUnavailableView("Not Found", systemImage: "tray")
             } else {
-                ProgressView()
+                Waiting(problem: problem)
             }
         }
         .toolbar {
@@ -166,9 +176,18 @@ struct InboxDetail: View {
     }
 
     private func refresh() async {
-        guard let reply = try? await server.call("inbox.get", IdRequest(id: id), as: InboxReply.self) else { return }
-        item = reply.item
-        isMissing = reply.item == nil
+        if item == nil {
+            item = ["inbox-open", "inbox-done"].lazy.compactMap { server.kept($0, as: InboxPage.self)?.items.first { $0.id == id } }.first
+                ?? server.kept("item-\(id)", as: InboxReply.self)?.item
+        }
+        do {
+            let reply = try await server.call("inbox.get", IdRequest(id: id), as: InboxReply.self, keep: "item-\(id)")
+            item = reply.item
+            isMissing = reply.item == nil
+        } catch {
+            problem = error.localizedDescription
+            return
+        }
         if let got = try? await server.call("inbox.followUps", IdRequest(id: id), as: FollowUps.self) { followUps = got.messages }
     }
 

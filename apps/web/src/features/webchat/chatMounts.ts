@@ -33,12 +33,18 @@ export const AttachChatScroller = Mount.makeStream(
       hasMore: Schema.Boolean,
       dismiss: Schema.Boolean,
       scrollToEndSeq: Schema.Int,
+      /** The found message to show first instead of the newest. Read once, when it mounts. */
+      targetId: Schema.NullOr(Schema.Int),
     },
   },
   (node: HTMLDivElement, initial, changes) =>
     Stream.callback<ChatScrollEvent>(
       Effect.fnUntraced(function* (queue) {
-        let atEnd = true
+        const target =
+          initial.targetId === null
+            ? null
+            : node.querySelector(`[data-message-id="${initial.targetId}"]`)
+        let atEnd = target === null
         let scrolledUp = false
         let prevFirstId = initial.firstId
         let heightBefore = node.scrollHeight
@@ -78,7 +84,8 @@ export const AttachChatScroller = Mount.makeStream(
 
         yield* Effect.acquireRelease(
           Effect.sync(() => {
-            node.scrollTop = node.scrollHeight
+            if (target === null) node.scrollTop = node.scrollHeight
+            else target.scrollIntoView({ block: 'center' })
             heightBefore = node.scrollHeight
             node.addEventListener('scroll', onScroll, { passive: true })
             observer.observe(node, {
@@ -131,6 +138,27 @@ export const AttachChatScroller = Mount.makeStream(
             tryMarkRead()
           }),
         ).pipe(Effect.forkScoped)
+      }),
+    ),
+)
+
+/** Takes the focus when it appears, and emits when Escape is pressed. */
+export const AttachSearchInput = Mount.makeStream(
+  'AttachSearchInput',
+  {},
+  (node: HTMLInputElement) =>
+    Stream.callback<{ readonly _tag: 'Escaped' }>(
+      Effect.fnUntraced(function* (queue) {
+        const onKeyDown = (event: KeyboardEvent) => {
+          if (event.key === 'Escape') Queue.offerUnsafe(queue, { _tag: 'Escaped' })
+        }
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            node.addEventListener('keydown', onKeyDown)
+            node.focus()
+          }),
+          () => Effect.sync(() => node.removeEventListener('keydown', onKeyDown)),
+        )
       }),
     ),
 )

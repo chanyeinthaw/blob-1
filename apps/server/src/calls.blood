@@ -38,11 +38,12 @@ priv fn one_of(value: str, allowed: Vec<str>) fails { shared.Problem } {
     if !allowed.contains(value) { fail shared.problem("Invalid arguments: \"$value\" is not one of ${std.text.join(allowed, ", ")}") }
 }
 
-/// What changed after a call, for the browsers that show it.
+/// What changed after a call, for the browsers that show it. A call that only reads has to be listed
+/// here: browsers fetch again after a change, so announcing one would make them do it forever.
 priv fn topic_of(name: str) -> Option<str> {
     let parts = name.split(".")
     match parts[parts.len() - 1] {
-        "get" | "list" | "history" | "thread" | "unread" | "status" | "read" | "occurrences" | "githubPreview" | "send" | "markRead" => return .None,
+        "get" | "list" | "history" | "thread" | "unread" | "status" | "read" | "occurrences" | "githubPreview" | "send" | "markRead" | "tasks" | "followUps" | "link" | "search" => return .None,
         _ => (),
     }
     if name == "general.setTimezone" { return .Some("schedule") }
@@ -155,7 +156,14 @@ priv fn merged(a: str, b: str) -> str { "${a[0..a.len() - 1]},${b[1..]}" }
 
 priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Crypto, native.Http, native.PushCrypto, harness.Board, harness.MemoryState, llm.Language, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
-        "chat.history" => return merged(std.json.encode(messenger.web_history(opt_int(p, "before")?, opt_int(p, "limit")?)?), std.json.encode(harness.status())),
+        "chat.history" => {
+            let page = match opt_int(p, "after")? {
+                .Some(after) => messenger.web_history_after(after, opt_int(p, "limit")?)?,
+                .None => messenger.web_history(opt_int(p, "before")?, opt_int(p, "limit")?)?,
+            }
+            return merged(std.json.encode(page), std.json.encode(harness.status()))
+        },
+        "chat.search" => return std.json.encode(messenger.web_search(text(p, "query")?, opt_int(p, "before")?, opt_int(p, "limit")?)?),
         "chat.thread" => return merged(std.json.encode(messenger.web_thread(int(p, "threadId")?, opt_int(p, "before")?, opt_int(p, "limit")?)?), std.json.encode(harness.status())),
         "chat.tasks" => return "{\"tasks\":${std.json.encode(harness.listed_tasks()?)}}",
         "chat.stopTask" => harness.stop_for_owner(text(p, "id")?)?,

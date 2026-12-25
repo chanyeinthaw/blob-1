@@ -3,7 +3,8 @@ import Foundation
 // The server's replies, as `packages/contracts/src` describes them.
 
 nonisolated struct Empty: Codable {}
-struct OkReply: Decodable { let ok: Bool }
+/// A reply that only matters for having come.
+struct Ignored: Decodable { init(from _: Decoder) {} }
 
 struct SecretForm: Decodable, Hashable {
     let component: String
@@ -30,6 +31,7 @@ struct Message: Decodable, Identifiable, Hashable {
     var ui: SecretForm?
     var failure: String?
     let text: String
+    var threadId: Int?
     var threadTitle: String?
     var replyCount: Int?
     var unreadCount: Int?
@@ -150,9 +152,21 @@ struct ScheduleState: Decodable {
 
 // What the app sends.
 
+struct SearchRequest: Encodable {
+    let query: String
+    var before: Int?
+    var limit = 50
+}
+
+struct SearchPage: Decodable {
+    let messages: [Message]
+    let hasMore: Bool
+}
+
 struct PageRequest: Encodable {
     var threadId: Int?
     var before: Int?
+    var after: Int?
     var limit = 60
 }
 

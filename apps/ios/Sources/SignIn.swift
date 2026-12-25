@@ -12,27 +12,24 @@ private struct EntryForm<Field: View, Footer: View>: View {
     @State private var isBusy = false
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                Image("Logo").resizable().frame(width: 84, height: 84).clipShape(.rect(cornerRadius: 20))
-                Text(title).font(.title2.bold())
-                field
-                    .padding(.horizontal, 18).padding(.vertical, 14)
-                    .background(Color(.secondarySystemBackground), in: .capsule)
-                    .onSubmit(send)
-                Button(action: send) {
-                    Text(button).fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 6)
-                }
-                .buttonStyle(.glassProminent)
-                .disabled(!canSubmit || isBusy)
-                if !problem.isEmpty { Text(problem).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center) }
-                footer.font(.footnote)
+        VStack(spacing: 20) {
+            Image("Logo").resizable().frame(width: 84, height: 84).clipShape(.rect(cornerRadius: 20))
+            Text(title).font(.title2.bold())
+            field
+                .padding(.horizontal, 18).padding(.vertical, 14)
+                .background(Color(.secondarySystemBackground), in: .capsule)
+                .onSubmit(send)
+            Button(action: send) {
+                Text(button).fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 6)
             }
-            .frame(maxWidth: 360)
-            .padding(.horizontal, 24)
-            .containerRelativeFrame(.vertical)
+            .buttonStyle(.glassProminent)
+            .disabled(!canSubmit || isBusy)
+            if !problem.isEmpty { Text(problem).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center) }
+            footer.font(.footnote)
         }
-        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxWidth: 360)
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func send() {
@@ -92,40 +89,5 @@ struct LockedNotice: View {
             Button("Try Again") { Task { await server.check() } }
             Button("Change Server") { server.changeServer() }
         }
-    }
-}
-
-struct SettingsSheet: View {
-    @Environment(Server.self) private var server
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Server") {
-                    LabeledContent("Address", value: server.host)
-                    Button("Change Server") {
-                        dismiss()
-                        server.changeServer()
-                    }
-                }
-                if let url = URL(string: server.address + "/settings/general") {
-                    Section { Link("All Settings", destination: url) }
-                }
-                Section {
-                    Button("Sign Out", role: .destructive) {
-                        dismiss()
-                        Task { await server.signOut() }
-                    }
-                }
-                Section {
-                    LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "BlobVersion") as? String ?? "")
-                }
-            }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } } }
-        }
-        .presentationDetents([.medium, .large])
     }
 }

@@ -24,17 +24,32 @@ final class Conversation {
 
     init(thread: Int? = nil) { self.thread = thread }
 
-    private func page(_ server: Server, before: Int? = nil) async throws -> ChatPage {
-        try await server.call(thread == nil ? "chat.history" : "chat.thread", PageRequest(threadId: thread, before: before))
+    /// Loads the threads in view that changed since they were last kept, so they can be read offline.
+    func keepThreads(_ server: Server) async {
+        for message in messages.suffix(60).filter({ ($0.replyCount ?? 0) > 0 }).suffix(10) {
+            let name = Self.keptName(thread: message.id)
+            if let kept = server.kept(name, as: ChatPage.self), (kept.messages.last?.createdAt ?? 0) >= (message.lastReplyAt ?? 0) { continue }
+            guard (try? await server.call("chat.thread", PageRequest(threadId: message.id), as: ChatPage.self, keep: name)) != nil else { return }
+        }
     }
 
     func refresh(_ server: Server) async {
-        let page: ChatPage
-        do { page = try await self.page(server) } catch { return loadProblem = error.localizedDescription }
+        if !isLoaded, let kept = server.kept(name, as: ChatPage.self) { take(kept) }
+        do { take(try await server.call(method, PageRequest(threadId: thread), as: ChatPage.self, keep: name)) } catch { loadProblem = error.localizedDescription }
+    }
+
+    private var method: String { thread == nil ? "chat.history" : "chat.thread" }
+    private var name: String { thread.map(Self.keptName) ?? "chat" }
+
+    static func keptName(thread: Int) -> String { "thread-\(thread)" }
+
+    private func take(_ page: ChatPage) {
         starter = page.starter
         // Keep what was loaded from further back than this page reaches.
         let first = page.messages.first?.id ?? 0
-        let kept = messages.filter { $0.id < first }
+        // Unless messages in between are missing, after a long time away.
+        let isJoined = !page.hasMore || (messages.last?.id ?? 0) >= first
+        let kept = isJoined ? messages.filter { $0.id < first } : []
         if kept.isEmpty { hasMore = page.hasMore }
         messages = kept + page.messages
         tasks = page.workingTasks ?? 0
@@ -46,7 +61,7 @@ final class Conversation {
         guard hasMore, !isLoadingOlder, let first = messages.first else { return }
         isLoadingOlder = true
         defer { isLoadingOlder = false }
-        guard let page = try? await page(server, before: first.id) else { return }
+        guard let page = try? await server.call(method, PageRequest(threadId: thread, before: first.id), as: ChatPage.self) else { return }
         messages = page.messages.filter { $0.id < first.id } + messages
         hasMore = page.hasMore
     }

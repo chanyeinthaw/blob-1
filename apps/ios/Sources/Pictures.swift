@@ -19,7 +19,7 @@ struct Picture: View {
 
     static func load(_ id: String, _ server: Server) async -> UIImage? {
         if let kept = cache.object(forKey: id as NSString) { return kept }
-        guard let data = try? await server.http("GET", "/api/images/\(id)"), let image = UIImage(data: data) else { return nil }
+        guard let data = try? await server.picture(id), let image = UIImage(data: data) else { return nil }
         cache.setObject(image, forKey: id as NSString)
         return image
     }
@@ -49,7 +49,7 @@ struct Pictures: View {
     }
 
     private func saved(_ id: String) async -> URL? {
-        guard let data = try? await server.http("GET", "/api/images/\(id)") else { return nil }
+        guard let data = try? await server.picture(id) else { return nil }
         return save(data, as: id)
     }
 }

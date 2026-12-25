@@ -57,7 +57,12 @@ import { RetryReply } from '~/features/webchat/FailedReply'
 import { LoadFavorites, SaveFavorites, SetMainModel } from '~/features/webchat/ModelPicker'
 import { StopTask } from '~/features/webchat/TasksPanel'
 import { FetchOlderThread, MarkChatRead, SendThreadReply } from '~/features/webchat/ThreadPane'
-import { FetchOlderWebChat, SendWebChat } from '~/features/webchat/WebChatPage'
+import {
+  FetchFound,
+  FetchLaterWebChat,
+  FetchOlderWebChat,
+  SendWebChat,
+} from '~/features/webchat/WebChatPage'
 import { ChangeWebhook, CopyWebhookUrl } from '~/features/webhooks/WebhooksPage'
 import { handAlertToIphoneApp } from '~/lib/iphoneApp'
 import { AppServicesLayer } from '~/lib/runtime'
@@ -74,6 +79,8 @@ const AllCommandsLayer = Layer.mergeAll(
   SubmitLogin.layer,
   CopyEncryptionKey.layer,
   FetchOlderWebChat.layer,
+  FetchFound.layer,
+  FetchLaterWebChat.layer,
   RetryReply.layer,
   LookUpDiscordLink.layer,
   LoadFavorites.layer,

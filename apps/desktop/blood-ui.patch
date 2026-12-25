@@ -1,7 +1,7 @@
 diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
---- a/pkg/ui/app/runner.blood	2026-12-25 20:44:56.707470975 +0900
-+++ b/pkg/ui/app/runner.blood	2026-12-25 20:44:56.721724178 +0900
-@@ -2828,3 +2828,48 @@
+--- a/pkg/ui/app/runner.blood	2026-12-25 22:14:31.669095993 +0900
++++ b/pkg/ui/app/runner.blood	2026-12-25 22:14:31.716935636 +0900
+@@ -2828,3 +2828,61 @@
      }
      0u8
  }
@@ -16,6 +16,19 @@ diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 +pub fn Runner.tail_gaps<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> Vec<f32> {
 +    if r.live.is_empty() { return [] }
 +    r.live[0].session.scene.tail_gaps()
++}
++
++/// The first window's `Scene.focus_last_field`.
++pub fn Runner.focus_last_field<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
++    if r.live.is_empty() { return }
++    r.live[0].session.scene.focus_last_field()
++    r.wake_now()
++}
++
++/// The first window's `Scene.tail_offsets`.
++pub fn Runner.tail_offsets<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> Vec<f32> {
++    if r.live.is_empty() { return [] }
++    r.live[0].session.scene.tail_offsets()
 +}
 +
 +pub fn Runner.scroll_to_gap<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, index: u64, gap: f32) {
@@ -51,9 +64,9 @@ diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 +    done
 +}
 diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
---- a/pkg/ui/app.blood	2026-12-25 20:44:56.707400850 +0900
-+++ b/pkg/ui/app.blood	2026-12-25 20:44:56.721699762 +0900
-@@ -180,3 +180,144 @@
+--- a/pkg/ui/app.blood	2026-12-25 22:14:31.669026837 +0900
++++ b/pkg/ui/app.blood	2026-12-25 22:14:31.716547218 +0900
+@@ -180,3 +180,166 @@
  pub fn Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id) {
      c.items.push(ui.Effect<Msg>.Authority { change: ui.engine.AuthorityChange.Retire { id } })
  }
@@ -83,6 +96,28 @@ diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
 +    for t in w.tails() {
 +        let (id, limit) = t
 +        out.push(limit - w.eph.scroll_of(id))
++    }
++    out
++}
++
++/// Gives the text field declared last the keyboard, as a click on it does.
++pub fn Scene.focus_last_field<Msg>(mut w: ui.Scene<Msg>) {
++    let n = w.slab.v.fields.len()
++    if n == 0 { return }
++    let id = w.slab.v.fields[n - 1].id
++    let .Some(pick) = w.control(id) else { return }
++    let _ = ui.focus_button(mut w.eph, id)
++    w.eph.focus_owner = .Some(pick.target.owner)
++    let _ = ui.engine.place_field_focus(mut w, id)
++    w.pending = w.pending.join(.Paint)
++}
++
++/// How far each of those is from its top.
++pub fn Scene.tail_offsets<Msg>(w: ui.Scene<Msg>) -> Vec<f32> {
++    let out: Vec<f32> = []
++    for t in w.tails() {
++        let (id, _) = t
++        out.push(w.eph.scroll_of(id))
 +    }
 +    out
 +}
@@ -199,8 +234,8 @@ diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
 +    true
 +}
 diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
---- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-25 20:44:56.711301063 +0900
-+++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-25 20:44:56.723598502 +0900
+--- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-25 22:14:31.672676895 +0900
++++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-25 22:14:31.694675014 +0900
 @@ -77,6 +77,7 @@
  @group(0) @binding(5) var<storage, read> images: array<ImageInst>;
  @group(0) @binding(6) var atlas: texture_2d<f32>;
@@ -224,8 +259,8 @@ diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
      if (in.frac.x > 0.0 || in.frac.y > 0.0) {
          // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
 diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
---- a/pkg/ui/linux/text_linux.c	2026-12-25 20:44:56.711498337 +0900
-+++ b/pkg/ui/linux/text_linux.c	2026-12-25 20:44:56.723669584 +0900
+--- a/pkg/ui/linux/text_linux.c	2026-12-25 22:14:31.672841470 +0900
++++ b/pkg/ui/linux/text_linux.c	2026-12-25 22:14:31.694751674 +0900
 @@ -22,19 +22,13 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
@@ -882,7 +917,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      errno = ENOSYS;
 diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 --- a/pkg/ui/linux/ui_fallback.h	1970-01-01 09:00:00.000000000 +0900
-+++ b/pkg/ui/linux/ui_fallback.h	2026-12-25 20:44:56.723847591 +0900
++++ b/pkg/ui/linux/ui_fallback.h	2026-12-25 22:14:31.694856201 +0900
 @@ -0,0 +1,125 @@
 +// Splits a UTF-8 string into stretches that one font can draw, so each is shaped whole: the
 +// requested face where it covers the text, else the font Fontconfig names for it. Shared by drawing
@@ -1010,8 +1045,8 @@ diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 +
 +#endif
 diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
---- a/pkg/ui/linux/ui_linux.h	2026-12-25 20:44:56.711693104 +0900
-+++ b/pkg/ui/linux/ui_linux.h	2026-12-25 20:44:56.723747430 +0900
+--- a/pkg/ui/linux/ui_linux.h	2026-12-25 22:14:31.673002721 +0900
++++ b/pkg/ui/linux/ui_linux.h	2026-12-25 22:14:31.694903009 +0900
 @@ -70,7 +70,7 @@
  // On ELF (Clang or GCC), emit SHT_LLVM_DEPENDENT_LIBRARIES (0x6fff4c04) records only when the
  // matching system headers were present above, so headless links never require desktop -dev libs.
@@ -1031,8 +1066,8 @@ diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
  // out[0..4] = ascent, descent (positive), leading, cap height in points.
  bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
 diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
---- a/pkg/ui/linux/wgpu_linux.c	2026-12-25 20:44:56.711814607 +0900
-+++ b/pkg/ui/linux/wgpu_linux.c	2026-12-25 20:44:56.723782178 +0900
+--- a/pkg/ui/linux/wgpu_linux.c	2026-12-25 22:14:31.673127008 +0900
++++ b/pkg/ui/linux/wgpu_linux.c	2026-12-25 22:14:31.695022306 +0900
 @@ -115,6 +115,8 @@
      WGPUBuffer          stroke_buf;
      WGPUBuffer          image_buf;
@@ -1212,8 +1247,8 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
      if (cacheable) {
 diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
---- a/pkg/ui/mac/metal_mac.m	2026-12-25 20:44:56.712347185 +0900
-+++ b/pkg/ui/mac/metal_mac.m	2026-12-25 20:44:56.723994027 +0900
+--- a/pkg/ui/mac/metal_mac.m	2026-12-25 22:14:31.673627158 +0900
++++ b/pkg/ui/mac/metal_mac.m	2026-12-25 22:14:31.695413287 +0900
 @@ -3625,7 +3625,10 @@
              rclip[0] >= tr->rect[0] - 0.5f &&
              (rclip[0] + rclip[2]) <= (tr->rect[0] + tr->rect[2] + 0.5f);
@@ -1237,8 +1272,8 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
          // A windowed renderer without a drawable layer can never present a frame.
          fprintf(stderr, "ui metal: windowed renderer without a CAMetalLayer\n");
 diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
---- a/pkg/ui/mac/shell_mac.m	2026-12-25 20:44:56.712574662 +0900
-+++ b/pkg/ui/mac/shell_mac.m	2026-12-25 20:44:56.724152863 +0900
+--- a/pkg/ui/mac/shell_mac.m	2026-12-25 22:14:31.673944232 +0900
++++ b/pkg/ui/mac/shell_mac.m	2026-12-25 22:14:31.695863183 +0900
 @@ -1420,6 +1420,52 @@
  }
  
@@ -1346,8 +1381,8 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
                  win.toolbar = toolbar;
                  [win setContentSize:rect.size];
 diff -ruN a/pkg/ui/package.blood b/pkg/ui/package.blood
---- a/pkg/ui/package.blood	2026-12-25 20:44:56.713617644 +0900
-+++ b/pkg/ui/package.blood	2026-12-25 20:44:56.724639112 +0900
+--- a/pkg/ui/package.blood	2026-12-25 22:14:31.674765689 +0900
++++ b/pkg/ui/package.blood	2026-12-25 22:14:31.696028509 +0900
 @@ -33,17 +33,20 @@
              c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
              libs: [
@@ -1380,8 +1415,8 @@ diff -ruN a/pkg/ui/package.blood b/pkg/ui/package.blood
          // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
          windows: Link {
 diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
---- a/pkg/ui/slab/field.blood	2026-12-25 20:44:56.714733701 +0900
-+++ b/pkg/ui/slab/field.blood	2026-12-25 20:44:56.725239666 +0900
+--- a/pkg/ui/slab/field.blood	2026-12-25 22:14:31.675758829 +0900
++++ b/pkg/ui/slab/field.blood	2026-12-25 22:14:31.696082800 +0900
 @@ -219,6 +219,15 @@
      shown.field_text.clear()
      shown.field_preedit_node = ui.NO_NODE
@@ -1399,8 +1434,8 @@ diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
 diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
---- a/pkg/ui/step.blood	2026-12-25 20:44:56.715344280 +0900
-+++ b/pkg/ui/step.blood	2026-12-25 20:44:56.725439779 +0900
+--- a/pkg/ui/step.blood	2026-12-25 22:14:31.676310775 +0900
++++ b/pkg/ui/step.blood	2026-12-25 22:14:31.696255505 +0900
 @@ -199,6 +199,17 @@
      priv last_projects_paint: bool = false
      /// `auto_confirm` recorded at the latest full commit.

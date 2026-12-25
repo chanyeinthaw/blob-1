@@ -1,0 +1,160 @@
+import SwiftUI
+
+/// Finds messages in the chat and its threads.
+struct SearchList: View {
+    @Environment(Server.self) private var server
+    @Environment(Navigator.self) private var navigator
+    @State private var query = ""
+    @State private var found: [Message] = []
+    @State private var hasMore = false
+    @State private var answered = ""
+    @State private var problem = ""
+    @State private var isSearching = true
+
+    private var words: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        List {
+            ForEach(found) { message in
+                Button { navigator.chat.append(message.threadId.map { .thread($0) } ?? .found(message.id)) } label: { row(message) }
+            }
+            if hasMore { ProgressView().frame(maxWidth: .infinity).task(id: found.last?.id) { await older() } }
+        }
+        .listStyle(.plain)
+        .overlay {
+            if !problem.isEmpty { Waiting(problem: problem) } else if !words.isEmpty, answered == words, found.isEmpty { ContentUnavailableView.search(text: words) }
+        }
+        .navigationTitle("Search")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, isPresented: $isSearching, prompt: "Messages")
+        .task(id: words) {
+            if words == answered { return }
+            problem = ""
+            if words.isEmpty { return (found, hasMore, answered) = ([], false, "") }
+            try? await Task.sleep(for: .milliseconds(250))
+            if Task.isCancelled { return }
+            do {
+                let page = try await server.call("chat.search", SearchRequest(query: words), as: SearchPage.self)
+                if !Task.isCancelled { (found, hasMore, answered) = (page.messages, page.hasMore, words) }
+            } catch { if !Task.isCancelled { (found, hasMore, problem) = ([], false, error.localizedDescription) } }
+        }
+    }
+
+    private func older() async {
+        let asked = words
+        guard let last = found.last, let page = try? await server.call("chat.search", SearchRequest(query: asked, before: last.id), as: SearchPage.self) else { return }
+        guard asked == words, found.last?.id == last.id else { return }
+        found += page.messages
+        hasMore = page.hasMore
+    }
+
+    private func row(_ message: Message) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text((message.bot ? "Blob-1" : "You") + (message.threadId == nil ? "" : " · \(message.threadTitle ?? "Thread")")).lineLimit(1)
+                Spacer()
+                Text(message.date, format: .dateTime.day().month().year(.twoDigits))
+            }
+            .font(.footnote).foregroundStyle(Color.secondary)
+            Text(excerpt(message.text)).lineLimit(3).foregroundStyle(Color.primary)
+        }
+    }
+
+    /// The words around the first match, with the matches standing out.
+    private func excerpt(_ text: String) -> AttributedString {
+        let flat = text.replacing("**", with: "").replacing("`", with: "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        var shown = flat
+        if let match = flat.range(of: words, options: .caseInsensitive), flat.distance(from: flat.startIndex, to: match.lowerBound) > 60 {
+            let from = flat.index(match.lowerBound, offsetBy: -40)
+            shown = "…" + flat[(flat[from...].firstIndex(of: " ") ?? from)...].dropFirst()
+        }
+        var out = AttributedString(shown.prefix(240))
+        var rest = out.startIndex..<out.endIndex
+        while let match = out[rest].range(of: words, options: .caseInsensitive) {
+            out[match].font = .body.bold()
+            out[match].backgroundColor = .brand.opacity(0.18)
+            rest = match.upperBound..<out.endIndex
+        }
+        return out
+    }
+}
+
+/// The part of the chat around a found message, which can be read on in both directions.
+struct FoundPage: View {
+    let id: Int
+    @Environment(Server.self) private var server
+    @Environment(Navigator.self) private var navigator
+    @State private var chat = Conversation()
+    @State private var messages: [Message] = []
+    @State private var hasEarlier = false
+    @State private var hasLater = false
+    @State private var isBusy = false
+    @State private var problem = ""
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if hasEarlier { more("Load Earlier Messages") { await earlier(scroll) } }
+                    ForEach(messages) { message in
+                        MessageRow(message: message, chat: chat, canQuote: false)
+                            .padding(message.id == id ? 8 : 0)
+                            .background(.brand.opacity(message.id == id ? 0.14 : 0), in: .rect(cornerRadius: 26))
+                            .padding(message.id == id ? -8 : 0)
+                            .id(message.id)
+                    }
+                    if hasLater { more("Load Later Messages") { await later() } }
+                }
+                .padding(16)
+            }
+            .overlay { if messages.isEmpty { Waiting(problem: problem) } }
+            .task {
+                await open()
+                await show(id, .center, scroll)
+            }
+        }
+        .navigationTitle(messages.first { $0.id == id }?.date.formatted(.dateTime.day().month().year()) ?? "")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Newest messages", systemImage: "arrow.down.to.line") { navigator.chat = [] } } }
+    }
+
+    private func more(_ label: String, _ load: @escaping () async -> Void) -> some View {
+        Button(label) {
+            isBusy = true
+            Task {
+                await load()
+                isBusy = false
+            }
+        }
+        .buttonStyle(.glass).disabled(isBusy).frame(maxWidth: .infinity)
+    }
+
+    private func page(before: Int? = nil, after: Int? = nil) async throws -> ChatPage {
+        try await server.call("chat.history", PageRequest(before: before, after: after, limit: 40))
+    }
+
+    private func open() async {
+        guard messages.isEmpty else { return }
+        do {
+            let (before, after) = (try await page(before: id + 1), try await page(after: id))
+            (messages, hasEarlier, hasLater) = (before.messages + after.messages, before.hasMore, after.hasMore)
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func earlier(_ scroll: ScrollViewProxy) async {
+        guard let first = messages.first?.id, let page = try? await page(before: first) else { return }
+        (messages, hasEarlier) = (page.messages + messages, page.hasMore)
+        await show(first, .top, scroll)
+    }
+
+    /// Goes to a message once what was just loaded has been laid out.
+    private func show(_ id: Int, _ anchor: UnitPoint, _ scroll: ScrollViewProxy) async {
+        try? await Task.sleep(for: .milliseconds(50))
+        scroll.scrollTo(id, anchor: anchor)
+    }
+
+    private func later() async {
+        guard let last = messages.last?.id, let page = try? await page(after: last) else { return }
+        (messages, hasLater) = (messages + page.messages, page.hasMore)
+    }
+}

@@ -1,0 +1,117 @@
+/// Finding messages in the chat and its threads, in a panel beside the chat where tasks open.
+/// A found message is shown in its part of the chat, in place of the newest messages.
+namespace app
+
+pub struct Search {
+    pub open: bool = false
+    priv query: str = ""
+    priv found: Vec<Message> = []
+    /// Whether `found` answers `query`.
+    priv answered: bool = false
+}
+
+pub enum SearchMsg { Toggle, Close, Query { text: str }, Open { id: i64, thread: i64 }, Later }
+
+pub fn search_update(mut s: App, m: SearchMsg) needs { Rust } {
+    match m {
+        .Toggle => {
+            keep_place(mut s)
+            s.search = Search { open: !s.search.open }
+            s.picker.open = false
+            if !s.search.open { return }
+            s.tasks.open = false
+            s.chat.open = Pane {}
+            s.asks.push(.FocusLast)
+        },
+        .Close => {
+            keep_place(mut s)
+            s.search.open = false
+        },
+        .Query { text } => {
+            s.search.query = text.clone()
+            s.search.answered = false
+            let wanted = text.trim()
+            if wanted.is_empty() { s.search.found = [] } else { net_call(mut s.net, "chat.search", wanted, "{\"query\":${std.json.encode(wanted)},\"limit\":50}") }
+        },
+        .Open { id, thread } => {
+            if thread != 0 {
+                s.search.open = false
+                return chat_show_thread(mut s, thread)
+            }
+            net_call(mut s.net, "chat.history", "found $id", "{\"before\":${id + 1},\"limit\":40}")
+        },
+        .Later => {
+            let n = s.chat.past.messages.len()
+            if n == 0 || s.chat.past.loading_later { return }
+            s.chat.past.loading_later = true
+            s.asks.push(.HoldTop)
+            net_call(mut s.net, "chat.history", "later", "{\"after\":${s.chat.past.messages[n - 1].id},\"limit\":40}")
+        },
+    }
+}
+
+pub fn search_reply(mut s: App, reply: Reply) {
+    // An answer to what was typed before.
+    if !reply.ok || reply.ctx != s.search.query.trim() { return }
+    s.search.found = messages_in(reply.body)
+    s.search.answered = true
+}
+
+/// The words around the first match in `text`, with the match in bold.
+priv fn excerpt(text: str, query: str) -> Vec<Span> {
+    let flat = preview(text.replace("**", "").replace("`", ""), 100000)
+    let lower = std.text.lower(flat)
+    let wanted = std.text.lower(query.trim())
+    let plain: Vec<Span> = [Span { text: preview(flat, 140), style: STYLE_PLAIN, dest: "" }]
+    // Lowercase can have another length, and then its places are not the text's.
+    if lower.len() != flat.len() || wanted.len() != query.trim().len() { return plain }
+    let at = lower.find(wanted) catch { std.NotFound { .. } => return plain }
+    let from: u64 = 0
+    if at > 40 { for i in (at - 40)..at { if flat.byte(i) == ' ' { from = i + 1; break } } }
+    let end = at + wanted.len()
+    let spans: Vec<Span> = []
+    if at > from || from > 0 { spans.push(Span { text: "${if from > 0 { "…" } else { "" }}${flat[from..at]}", style: STYLE_PLAIN, dest: "" }) }
+    spans.push(Span { text: flat[at..end].clone(), style: STYLE_BOLD, dest: "" })
+    let rest = flat[end..flat.len()].clone()
+    // `preview` trims, and the space after the match has to stay.
+    if !rest.is_empty() { spans.push(Span { text: "${if rest.starts_with(" ") { " " } else { "" }}${preview(rest, 90)}", style: STYLE_PLAIN, dest: "" }) }
+    spans
+}
+
+pub fn search_panel(s: App, mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, .Search { m: .Close })
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v =>
+        icon(mut v, "i", I_SEARCH, 13.0, MUTED_FOREGROUND)
+        v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+            if s.search.query.is_empty() { v.row("behind", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => line_fill(mut v, "hint", "Search messages…", 13.0, SANS, SUBTLE, 18.0) } }
+            let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), font: font(13.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
+            v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => v.field("field", "", s.search.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 24.0 }, style: st }, |move t| .Search { m: .Query { text: t.clone() } }) }
+        }
+        icon_button(mut v, "close", I_X, 26.0, MUTED_FOREGROUND, .Search { m: .Close })
+    }
+    divider(mut v, "line")
+    if s.search.answered && s.search.found.is_empty() {
+        v.row("note", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v => line_fill(mut v, "t", "No matching messages", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+        return
+    }
+    scroll_barred(mut v, "list", ui.Box { w: .Fill, h: .Fill }, 3.0) { mut v =>
+        for i in 0..s.search.found.len() {
+            if i > 0 { divider(mut v, "line${i}") }
+            found_row(s, mut v, s.search.found[i], i)
+        }
+    }
+}
+
+priv fn found_row(s: App, mut v: ui.View<Msg>, m: Message, i: u64) {
+    let shown = s.chat.past.found == m.id
+    let st = v.style(ui.Style { bg: if shown { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+    v.col_at("found", i, ui.Box { style: st, w: .Fill, gap: 2.0, pad: pad(12.0, 8.0, 12.0, 8.0) }) { mut v =>
+        v.on_click(.Search { m: .Open { id: m.id, thread: m.thread } })
+        v.row("who", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            let name = if m.bot { "Blob-1" } else { "You" }
+            line_fill(mut v, "name", if m.thread == 0 { name } else if m.thread_title.is_empty() { "$name · Thread" } else { "$name · ${m.thread_title}" }, 12.0, MEDIUM, MUTED_FOREGROUND, 18.0)
+            line(mut v, "at", ago(s, m.at), 12.0, SANS, SUBTLE, 18.0)
+        }
+        markdown(mut v, "text", [MdBlock { kind: .Para, spans: excerpt(m.text, s.search.query), quote: 0 }], TASKS_WIDTH - 26.0, 13.0, FOREGROUND, "")
+    }
+}
