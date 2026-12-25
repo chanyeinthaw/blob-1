@@ -1443,5 +1443,22 @@
         "additionalProperties": true
       }
     }
-  ]
+  ],
+  "code": {
+    "name": "execute",
+    "description": "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results.\nSend plain JavaScript exactly as written: no code fence, JSON or other wrapper.\nEach call is a fresh program; nothing carries over from earlier calls.\nUse `fetch` for HTTP requests, and `Bun.file`, `Bun.write`, and `Bun.Glob` instead of Node's `fs`; `path` has Node's path functions. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.\nInside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don't infer or normalize names; keep bracket notation like `tools.<namespace>[\"tool-name\"](input)`.\nPrefer an explicit `return`; if omitted, the final top-level expression becomes the result.\nAwait every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.\nPut multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.\n// @input: readme <<'END'\nRun `npm run ${task}` from C:\\work\\app\nEND\nawait tools.write({ path: \"README.md\", content: inputs.readme })\nA multi-line command works the same way: `tools.bash({ command: inputs.cmd })`.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "The JavaScript program"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": true
+    }
+  }
 }

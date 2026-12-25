@@ -14,6 +14,8 @@ fn asset(name: &str) -> Option<&'static [u8]> {
         "identity.txt" => include_bytes!("../../packages/storage/src/identity.txt"),
         "memory.txt" => include_bytes!("../../packages/harness/src/prompts/memory.txt"),
         "task.txt" => include_bytes!("../../packages/harness/src/prompts/task.txt"),
+        "codemode.txt" => include_bytes!("../../packages/harness/src/prompts/codemode.txt"),
+        "codemode.js" => include_bytes!("../../packages/harness/src/prompts/codemode.js"),
         "tools.json" => include_bytes!("../../packages/harness/tools.json"),
         "features.json" => include_bytes!("../../apps/server/features.json"),
         "install.sh" => include_bytes!("../../scripts/install.sh"),

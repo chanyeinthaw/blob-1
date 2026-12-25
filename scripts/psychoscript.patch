@@ -1,0 +1,41 @@
+diff --git i/blood/psychoscript/src/runtime.blood w/blood/psychoscript/src/runtime.blood
+index 42808cd..cf61ce3 100644
+--- i/blood/psychoscript/src/runtime.blood
++++ w/blood/psychoscript/src/runtime.blood
+@@ -256,7 +256,7 @@ priv fn rt_eval_resumable_mode(mut rt: Runtime, source: str, batch_calls: bool)
+     if vm.has_fatal || vm.has_exception || vm.program_rejected {
+         return rt_finish_vm(mut rt, mut vm)
+     }
+-    if !vm.program_done && rt_has_pending(vm) {
++    if rt_is_waiting(mut vm) {
+         rt.active_vm = vm
+         rt.has_active_vm = true
+         return rt_suspend(mut rt)
+@@ -303,7 +303,7 @@ pub fn rt_resume_call(mut rt: Runtime, call_id: u64, is_err: bool, err_kind: str
+         }
+         return rt_finish_active(mut rt)
+     }
+-    if !rt.active_vm.program_done && rt_has_pending(rt.active_vm) {
++    if rt_is_waiting(mut rt.active_vm) {
+         return rt_suspend(mut rt)
+     }
+     if rt.is_session {
+@@ -706,6 +706,18 @@ priv fn rt_drop_run(mut rt: Runtime) needs { std.sys.Clock } {
+ }
+ 
+ /// Whether any host call is still waiting for an answer.
++/// Whether a run waits for a host call, either to go on or for the promise it returned.
++priv fn rt_is_waiting(mut vm: Vm) -> bool {
++    if !vm.program_done { return rt_has_pending(vm) }
++    if vm.program_rejected { return false }
++    let result: Slot = vm.program_result
++    let status: u8 = rt_promise_status(vm, result)
++    if status == RT_PROM_PENDING { return rt_has_pending(vm) }
++    if status != RT_PROM_NONE { vm.program_result = rt_promise_value(vm, result) }
++    vm.program_rejected = status == RT_PROM_REJECTED
++    false
++}
++
+ priv fn rt_has_pending(vm: Vm) -> bool {
+     let i: u64 = 0u64
+     while i < vm.pending_calls.len() {

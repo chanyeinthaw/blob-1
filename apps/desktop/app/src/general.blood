@@ -9,6 +9,7 @@ priv struct GeneralWireInstructions { priv text: str = "", priv isDefault: bool 
 priv struct GeneralWirePage {
     priv instructions: GeneralWireInstructions
     priv timezone: str = "UTC"
+    priv codeMode: Option<bool> = .None
 }
 
 @derive(std.Json)
@@ -58,6 +59,8 @@ pub struct General {
     pub saving: bool = false
     pub confirm_reset: bool = false
     pub zone: str = "UTC"
+    /// None when the server is from before code mode.
+    pub code_mode: Option<bool> = .None
     pub zone_open: bool = false
     pub zone_query: str = ""
     pub timeout: u64 = 60
@@ -81,6 +84,7 @@ pub enum GeneralMsg {
     ZoneToggle,
     ZoneQuery { text: str },
     ZonePick { zone: str },
+    CodeMode { on: bool },
     TimeoutToggle,
     TimeoutPick { index: u64 },
     Range { index: u64 },
@@ -181,6 +185,7 @@ pub fn general_reply(mut s: App, reply: Reply) needs { Rust } {
             s.general.text = page.instructions.text.clone()
             s.general.is_default = page.instructions.isDefault
             s.general.zone = page.timezone.clone()
+            s.general.code_mode = page.codeMode
             if !s.general.changed { s.general.draft = s.general.text.clone() }
             s.general.changed = s.general.draft != s.general.text
         },
@@ -191,7 +196,7 @@ pub fn general_reply(mut s: App, reply: Reply) needs { Rust } {
                 net_call(mut s.net, "general.get", "", "{}")
             }
         },
-        "general.setTimezone" => {
+        "general.setTimezone" | "general.setCodeMode" => {
             s.general.saving = false
             net_call(mut s.net, "general.get", "", "{}")
         },
@@ -257,6 +262,10 @@ pub fn general_update(mut s: App, m: GeneralMsg, mut cmds: ui.Cmds<Msg>) needs {
             s.general.zone = zone.clone()
             s.general.saving = true
             net_call(mut s.net, "general.setTimezone", "", "{\"timezone\":${std.json.encode(zone)}}")
+        },
+        .CodeMode { on } => {
+            s.general.code_mode = .Some(on)
+            net_call(mut s.net, "general.setCodeMode", "", "{\"enabled\":$on}")
         },
         .TimeoutToggle => {
             s.general.timeout_open = !s.general.timeout_open
@@ -415,6 +424,17 @@ pub fn general_draw(s: App, mut v: ui.View<Msg>) {
                         area(s, mut v, Area { key: "instructions", value: s.general.draft.clone(), width: 640.0, height: 226.0 }, .None, |move t| .General { m: .Draft { text: t } })
                     }
                     section(mut v, "preferences", "Preferences", { mut _v => () }) { mut v => preferences(s, mut v) }
+                    if s.general.code_mode is .Some(on) {
+                        section(mut v, "experimental", "Experimental", { mut _v => () }) { mut v =>
+                            general_panel(mut v, "experiments", 0.0, pad_xy(16.0, 12.0)) { mut v =>
+                                v.row("code", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                                    line(mut v, "title", "Code mode for tasks", 13.0, MEDIUM, FOREGROUND, 20.0)
+                                    grow(mut v, "grow")
+                                    toggle(mut v, "switch", on, .General { m: .CodeMode { on: !on } })
+                                }
+                            }
+                        }
+                    }
                     section(mut v, "usage", "Usage", { mut v =>
                         let labels: [str; 3] = ["24h", "7d", "30d"]
                         let current: u64 = if s.general.days == 1 { 0 } else if s.general.days == 30 { 2 } else { 1 }

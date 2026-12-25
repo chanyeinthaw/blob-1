@@ -61,3 +61,9 @@ pub fn main() -> u8 {
 2. Remove `Ffi` from the `needs` of `spawn`, `Process.Live` and `Rpc.Live`, and from the two tests.
 3. Delete `Ffi.spawn_chdir` and `blob_spawn_chdir`.
 4. Run `scripts/blood.sh check`, `scripts/blood.sh test --release packages/native` and `pnpm build`.
+
+## psychoscript as a fetched workspace member
+
+`scripts/setup.sh` fetches psychoscript's Blood port at a pinned commit into `.toolchain/psychoscript`, because `blood pkg` cannot fetch a package from a subfolder whose workspace is not the repository's root. If that works, use a `.Git` dependency instead.
+
+`scripts/psychoscript.patch` makes a program that returns a promise wait for it, as the TypeScript version does. To check a newer commit, change `script_rev`, drop the patch, and run a program that ends in `return tools.bash({ command: "echo 1" })`.

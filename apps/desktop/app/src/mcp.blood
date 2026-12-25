@@ -17,6 +17,7 @@ priv struct WireServer {
     priv status: str = ""
     priv error: Option<str> = .None
     priv tool_count: Option<u64> = .None
+    priv in_code_mode: Option<bool> = .None
 }
 
 @derive(std.Json)
@@ -31,6 +32,8 @@ pub struct McpServer {
     pub status: str
     pub error: str
     pub tools: Option<u64>
+    /// Whether code mode programs reach its tools. None while code mode is off.
+    pub code: Option<bool>
 }
 
 pub struct Mcp {
@@ -66,6 +69,7 @@ pub enum McpField {
 pub enum McpMsg {
     Refresh,
     Enable { id: str, on: bool },
+    CodeMode { id: str, on: bool },
     Reconnect { id: str },
     Logout { id: str },
     Login { id: str },
@@ -144,6 +148,7 @@ pub fn mcp_update(mut s: App, m: McpMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } 
     match m {
         .Refresh => mcp_action(mut s, "mcp.reconnect", "{}"),
         .Enable { id, on } => { if !s.mcp.busy { mcp_action(mut s, "mcp.setEnabled", "{\"id\":${std.json.encode(id)},\"enabled\":$on}") } },
+        .CodeMode { id, on } => { if !s.mcp.busy { mcp_action(mut s, "mcp.setCodeMode", "{\"id\":${std.json.encode(id)},\"enabled\":$on}") } },
         .Reconnect { id } => { if !s.mcp.busy { mcp_action(mut s, "mcp.reconnect", "{\"id\":${std.json.encode(id)}}") } },
         .Logout { id } => { if !s.mcp.busy { mcp_action(mut s, "mcp.logout", "{\"id\":${std.json.encode(id)}}") } },
         // Sign-in happens in the browser, which must be signed in to the dashboard.
@@ -208,7 +213,7 @@ pub fn mcp_reply(mut s: App, reply: Reply) needs { Rust } {
                         cmd.trim()
                     },
                 }
-                servers.push(McpServer { id: w.id.clone(), http: w.transport == "http", target, enabled: w.enabled, auth: w.auth.clone(), status: w.status.clone(), error: w.error.clone() ?? "", tools: w.tool_count })
+                servers.push(McpServer { id: w.id.clone(), http: w.transport == "http", target, enabled: w.enabled, auth: w.auth.clone(), status: w.status.clone(), error: w.error.clone() ?? "", tools: w.tool_count, code: w.in_code_mode })
             }
             s.mcp.servers = servers
             s.mcp.load_error = ""
@@ -282,6 +287,11 @@ priv fn server_row(s: App, mut v: ui.View<Msg>, i: u64, name_w: f32, target_w: f
         v.row("on", ui.Box { w: .Fixed { pt: 48.0 }, justify: .End }) { mut v =>
             toggle(mut v, "switch", s.mcp.servers[i].enabled, .Mcp { m: .Enable { id: s.mcp.servers[i].id.clone(), on: !s.mcp.servers[i].enabled } })
         }
+        if s.mcp.servers[i].code is .Some(on) {
+            v.row("code", ui.Box { w: .Fixed { pt: CODE_WIDTH }, justify: .End }) { mut v =>
+                toggle(mut v, "switch", on, .Mcp { m: .CodeMode { id: s.mcp.servers[i].id.clone(), on: !on } })
+            }
+        }
         v.row("act", ui.Box { w: .Fixed { pt: 124.0 }, gap: 4.0, justify: .End }) { mut v =>
             if needs_login(s.mcp.servers[i]) {
                 icon_button(mut v, "login", I_EXTERNAL, 24.0, MUTED_FOREGROUND, .Mcp { m: .Login { id: s.mcp.servers[i].id.clone() } })
@@ -294,9 +304,13 @@ priv fn server_row(s: App, mut v: ui.View<Msg>, i: u64, name_w: f32, target_w: f
     }
 }
 
+/// The "Code mode" column, which is there while code mode is on.
+priv const CODE_WIDTH: f32 = 72.0
+
 priv fn server_table(s: App, mut v: ui.View<Msg>) {
     // The two flexible columns share what the fixed ones and the gaps leave, 0.8 to 1.2.
-    let flex = std.f32.max(content_width(s) - 44.0 - 320.0 - 48.0, 200.0)
+    let has_code = !s.mcp.servers.is_empty() && s.mcp.servers[0].code.is_some()
+    let flex = std.f32.max(content_width(s) - 44.0 - 320.0 - 48.0 - (if has_code { CODE_WIDTH + 12.0 } else { 0.0 }), 200.0)
     let name_w = flex * 0.4
     let target_w = flex * 0.6
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center }) { mut v =>
@@ -304,6 +318,7 @@ priv fn server_table(s: App, mut v: ui.View<Msg>) {
         cell_head(mut v, "target", "Target", target_w)
         cell_head(mut v, "status", "Status", 148.0)
         v.row("on", ui.Box { w: .Fixed { pt: 48.0 }, justify: .End }) { mut v => line(mut v, "t", "On", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+        if has_code { v.row("code", ui.Box { w: .Fixed { pt: CODE_WIDTH }, justify: .End }) { mut v => line(mut v, "t", "Code mode", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) } }
         space(mut v, "act", 124.0, 1.0)
     }
     divider(mut v, "head-line")

@@ -42,6 +42,8 @@ pub const I_LOGOUT: u32 = 0xe111
 pub const I_SLIDERS: u32 = 0xe299
 pub const I_CPU: u32 = 0xe0ad
 pub const I_SPARKLES: u32 = 0xe416
+/// Not in the font, whose square is hollow and reads as a checkbox. `icon_button` draws it.
+pub const STOP_SIGN: u32 = 1
 pub const I_STAR: u32 = 0xe179
 pub const I_SEND: u32 = 0xe155
 pub const I_PLUG: u32 = 0xe382
@@ -123,7 +125,12 @@ pub fn icon_button(mut v: ui.View<Msg>, key: str, code: u32, side: f32, color: u
     v.col(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center }) { mut v =>
         v.row("button", ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v =>
             v.on_click(msg.clone())
-            icon(mut v, "i", code, 14.0, color)
+            if code == STOP_SIGN {
+                let sign = v.style(ui.Style { radius: 2.0, bg: .Some(rgb(color)) })
+                v.rect("i", ui.Box { style: sign, w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 } })
+            } else {
+                icon(mut v, "i", code, 14.0, color)
+            }
         }
         // Below the button, so it never covers it.
         tip(mut v, id, label, side, 0.0, 4.0)

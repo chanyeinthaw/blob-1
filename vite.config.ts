@@ -26,7 +26,12 @@ export default defineConfig({
     ignorePatterns: [...ignorePatterns, '*.md'],
   },
   lint: {
-    ignorePatterns: [...ignorePatterns, 'apps/web/src/components/ui/**'],
+    // `codemode.js` runs on psychoscript, on values that models write.
+    ignorePatterns: [
+      ...ignorePatterns,
+      'apps/web/src/components/ui/**',
+      'packages/harness/src/prompts/codemode.js',
+    ],
     plugins: ['eslint', 'oxc', 'react', 'jsx-a11y', 'unicorn', 'typescript'],
     jsPlugins: [
       { name: 'anti-slop', specifier: './tools/oxlint/anti-slop/index.ts' },

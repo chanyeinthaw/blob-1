@@ -89,13 +89,25 @@ priv fn tell_task(p: std.json.Value) -> str needs { sql.Db, shared.Changes, Boar
 
 priv fn stop_task(p: std.json.Value) -> str needs { sql.Db, shared.Changes, Board, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let name = shared.text_field(p, "task")
+    halt(name, if shared.has_field(p, "reason") { shared.text_field(p, "reason") } else { "Stopped" })?
+    "Stopped $name"
+}
+
+/// Ends a running task, and tells the memory harness why.
+priv fn halt(name: str, reason: str) needs { sql.Db, shared.Changes, Board, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let missing = shared.problem("Task is not running")
     let .Some(t) = Board.get(name) else { fail missing }
     if t.is_stopped || t.is_done { fail missing }
     Board.stop(name)
     while Board.get(name).is_some() { std.tasks.sleep(std.time.millis(10)) catch { _ => fail shared.problem("Cancelled") } }
-    end_run(name, "stopped", if shared.has_field(p, "reason") { shared.text_field(p, "reason") } else { "Stopped" }, t.reply)?
-    "Stopped $name"
+    end_run(name, "stopped", reason, t.reply)?
+}
+
+/// Stops a task because the owner asked for it in an app. The report wakes the memory harness, which must not start
+/// the task again by itself.
+pub fn stop_for_owner(name: str) needs { sql.Db, shared.Changes, Board, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let title = match Board.get(name) { .Some(t) => t.title.clone(), .None => "" }
+    halt(name, "The owner pressed Stop on this task${if title.is_empty() { "" } else { " (\"$title\")" }}. Do not start it again, tell it to go on, or hand its work to another task. Ask the owner what they want first, and wait for their answer.")?
 }
 
 priv fn list_tasks() -> str needs { sql.Db, Board } fails { sql.Error } {
@@ -139,7 +151,7 @@ priv fn remind() needs { sql.Db, shared.Changes, Board, std.sys.Clock } fails { 
 }
 
 /// Runs queued tasks until `Board` closes, up to `workers` at once.
-pub fn run_tasks(path: str, workers: u64) needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+pub fn run_tasks(path: str, workers: u64) needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..workers {
@@ -153,7 +165,7 @@ pub fn run_tasks(path: str, workers: u64) needs { native.Ffi, native.Assets, nat
 priv struct Outcome { priv status: str, priv text: str }
 
 /// Runs one task beside a watcher that cancels it once it is stopped.
-priv fn supervise(path: str, name: str) needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn supervise(path: str, name: str) needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let outcome = Outcome { status: "failed", text: "" }
     scope {
         let token = std.tasks.scope_token()
@@ -185,8 +197,8 @@ pub fn work(name: str) needs { sql.Db, native.Assets, native.Crypto, native.Http
     conclude(name, outcome)
 }
 
-priv fn attempt_task(path: str, name: str) -> Outcome needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
-    try { provide { native.Sqlite(path, false) } { attempt(name) } } catch {
+priv fn attempt_task(path: str, name: str) -> Outcome needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    try { provide { native.Sqlite(path, false) } { if storage.settings.code_mode()? { attempt_code(path, name) } else { attempt(name) } } } catch {
         e => {
             Board.end(name)
             Outcome { status: "failed", text: "Database error: $e" }

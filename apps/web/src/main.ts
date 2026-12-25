@@ -55,6 +55,7 @@ import { CopySharedLink, RemoveSharedItem } from '~/features/sharing/SharingPage
 import { LookUpDiscordLink } from '~/components/ui/DiscordLink'
 import { RetryReply } from '~/features/webchat/FailedReply'
 import { LoadFavorites, SaveFavorites, SetMainModel } from '~/features/webchat/ModelPicker'
+import { StopTask } from '~/features/webchat/TasksPanel'
 import { FetchOlderThread, MarkChatRead, SendThreadReply } from '~/features/webchat/ThreadPane'
 import { FetchOlderWebChat, SendWebChat } from '~/features/webchat/WebChatPage'
 import { ChangeWebhook, CopyWebhookUrl } from '~/features/webhooks/WebhooksPage'
@@ -77,6 +78,7 @@ const AllCommandsLayer = Layer.mergeAll(
   LoadFavorites.layer,
   SaveFavorites.layer,
   SetMainModel.layer,
+  StopTask.layer,
   SendWebChat.layer,
   FetchOlderThread.layer,
   SendThreadReply.layer,

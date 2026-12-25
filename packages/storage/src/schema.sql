@@ -231,6 +231,7 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     url TEXT,
     headers TEXT NOT NULL DEFAULT '{}',
     enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+    codemode INTEGER CHECK (codemode IN (0,1)),
     CHECK ((transport = 'stdio') = (command IS NOT NULL)),
     CHECK ((transport = 'http') = (url IS NOT NULL))
 ) STRICT;
@@ -281,6 +282,7 @@ CREATE TABLE IF NOT EXISTS settings (
     compaction_model TEXT,
     compaction_reasoning TEXT CHECK (compaction_reasoning IN ('off', 'low', 'medium', 'high', 'xhigh', 'max')),
     auto_respond INTEGER NOT NULL DEFAULT 1 CHECK (auto_respond IN (0, 1)),
+    code_mode INTEGER NOT NULL DEFAULT 0 CHECK (code_mode IN (0, 1)),
     FOREIGN KEY (default_provider, default_model) REFERENCES models (provider, id) ON DELETE SET NULL,
     FOREIGN KEY (compaction_provider, compaction_model) REFERENCES models (provider, id) ON DELETE SET NULL
 ) STRICT;

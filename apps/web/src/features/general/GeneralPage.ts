@@ -7,9 +7,16 @@ import { Html } from 'effect/ui/html'
 import { GlobeIcon } from '~/components/icons'
 import { Page, PageError, Section } from '~/components/layout/Page'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
+import { Switch } from '~/components/ui/Switch'
 import { buttonClass } from '~/components/ui/styles'
 import { Picker } from '~/components/Picker'
-import { GeneralQuery, InvalidateQueries, queryErrorMessage, queryValue } from '~/lib/queries'
+import {
+  GeneralQuery,
+  InvalidateQueries,
+  McpQuery,
+  queryErrorMessage,
+  queryValue,
+} from '~/lib/queries'
 
 import { NotificationsRow } from './NotificationsSection'
 import { UsageSection } from './UsageSection'
@@ -28,6 +35,7 @@ const GeneralMessage = UiSchema.TaggedEnum({
   SavedInstructions: {},
   ResetInstructions: {},
   ChangedTimezone: { timezone: Schema.String },
+  ToggledCodeMode: { enabled: Schema.Boolean },
   MutationDone: { resetDraft: Schema.Boolean },
 })
 
@@ -37,25 +45,35 @@ export class MutateGeneral extends Command.Service<MutateGeneral>()('general/Mut
       Schema.Struct({ kind: Schema.Literal('setInstructions'), text: Schema.String }),
       Schema.Struct({ kind: Schema.Literal('resetInstructions') }),
       Schema.Struct({ kind: Schema.Literal('setTimezone'), timezone: Schema.String }),
+      Schema.Struct({ kind: Schema.Literal('setCodeMode'), enabled: Schema.Boolean }),
     ]),
   },
   success: GeneralMessage,
-  invalidates: () => [GeneralQuery],
+  invalidates: () => [GeneralQuery, McpQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
       return ({ action }) => {
-        const write =
-          action.kind === 'setInstructions'
-            ? api.request('general.setInstructions', { text: action.text })
-            : action.kind === 'resetInstructions'
-              ? api.request('general.resetInstructions', {})
-              : api.request('general.setTimezone', { timezone: action.timezone })
+        const write = (() => {
+          switch (action.kind) {
+            case 'setInstructions':
+              return api.request('general.setInstructions', { text: action.text })
+            case 'resetInstructions':
+              return api.request('general.resetInstructions', {})
+            case 'setTimezone':
+              return api.request('general.setTimezone', { timezone: action.timezone })
+            case 'setCodeMode':
+              return api.request('general.setCodeMode', { enabled: action.enabled })
+          }
+        })()
         return write.pipe(
           Effect.match({
             onSuccess: () =>
-              GeneralMessage.MutationDone({ resetDraft: action.kind !== 'setTimezone' }),
+              GeneralMessage.MutationDone({
+                resetDraft:
+                  action.kind === 'setInstructions' || action.kind === 'resetInstructions',
+              }),
             onFailure: () => GeneralMessage.MutationDone({ resetDraft: false }),
           }),
         )
@@ -104,6 +122,10 @@ export const GeneralPage = Html.component({
     ChangedTimezone: ($, { timezone }) =>
       $.evolve({ saving: true }).run(
         MutateGeneral.make({ action: { kind: 'setTimezone', timezone } }),
+      ),
+    ToggledCodeMode: ($, { enabled }) =>
+      $.evolve({ saving: true }).run(
+        MutateGeneral.make({ action: { kind: 'setCodeMode', enabled } }),
       ),
     MutationDone: ($, { resetDraft }) =>
       $.evolve({
@@ -235,6 +257,29 @@ export const GeneralPage = Html.component({
                   ),
                 ),
               NotificationsRow(h, { key: 'notifications' }),
+            ),
+        ),
+        Section(
+          h,
+          'Experimental',
+          h.div
+            .class(
+              'flex items-center justify-between gap-3 rounded-[10px] border border-border bg-card px-4 py-3 shadow-[var(--shadow-card)]',
+            )
+            .children(
+              h.p.class('text-[13px] font-medium text-foreground').children('Code mode for tasks'),
+              Switch(h, {
+                key: 'code-mode',
+                props: {
+                  checked: data.codeMode,
+                  disabled: model.saving,
+                  ariaLabel: 'Code mode for tasks',
+                },
+                onEmit: {
+                  CheckedChanged: ({ checked }) =>
+                    GeneralMessage.ToggledCodeMode({ enabled: checked }),
+                },
+              }),
             ),
         ),
         UsageSection(h, { key: 'usage' }),

@@ -11,6 +11,8 @@ pub struct Server {
     pub headers: str
     pub enabled: i64
     pub credentials: Option<str>
+    /// 1 or 0 once the owner chose whether code mode programs reach it.
+    pub codemode: Option<i64>
 }
 
 @derive(sql.Row, std.Json)
@@ -23,13 +25,17 @@ pub fn list() -> Vec<Server> needs { sql.Db } fails { sql.Error } {
     sql"select s.*,t.credentials from mcp_servers s left join mcp_tokens t on t.server=s.id order by s.id".query_as<Server>()?
 }
 
-/// Adds a server. `credentials` is stored separately, so it is ignored here.
+/// Adds a server. `credentials` is stored separately and `codemode` is chosen later, so both are ignored here.
 pub fn insert(s: Server) needs { sql.Db } fails { sql.Error } {
     let _ = sql"insert into mcp_servers(id,transport,command,args,env,url,headers,enabled) values(${s.id},${s.transport},${s.command},${s.args},${s.env},${s.url},${s.headers},${s.enabled})".exec()?
 }
 
 pub fn set_enabled(enabled: i64, id: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update mcp_servers set enabled=$enabled where id=$id".exec()?
+}
+
+pub fn set_code_mode(enabled: i64, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update mcp_servers set codemode=$enabled where id=$id".exec()?
 }
 
 pub fn remove(id: str) needs { sql.Db } fails { sql.Error } {

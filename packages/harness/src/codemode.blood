@@ -1,0 +1,321 @@
+/// Runs a code mode program: JavaScript that works with files and calls tools, on the psychoscript interpreter.
+///
+/// `codemode.js` gives the program its globals. File work is answered at once through `Files`. A tool call or
+/// `fetch` leaves the program waiting, runs in a task of its own beside the others, and wakes the program when done.
+namespace harness
+
+/// A tool that programs can call.
+priv struct CodeTool {
+    /// Its place in `tools`, such as `["github", "get_issue"]`.
+    priv path: Vec<str>
+    priv description: str
+    /// Shown instead of what the schemas say.
+    priv signature: Option<str> = .None
+    priv input: std.json.Value
+    priv output: Option<std.json.Value> = .None
+    /// The MCP server it belongs to, or none for our own.
+    priv server: Option<str> = .None
+    /// Its own name, unlike the last part of `path`, which is always safe to write.
+    priv name: str
+}
+
+/// What the program reads about a tool.
+@derive(std.Json)
+priv struct ListedTool {
+    priv path: Vec<str>
+    priv description: str
+    @std.Json(omit_empty: true) priv signature: Option<str>
+    priv input: std.json.Value
+    @std.Json(omit_empty: true) priv output: Option<std.json.Value>
+}
+
+@derive(std.Json)
+priv struct Globals { priv tools: std.json.Value, priv Bun: std.json.Value, priv path: std.json.Value, priv inputs: Map<str, str>, priv __catalog: Vec<ListedTool>, priv __cwd: str }
+
+/// A call the program waits for.
+@derive(std.Json)
+priv struct Asked { priv call_id: u64, priv args: Vec<std.json.Value> }
+
+/// How a call ended: JSON, or why it failed.
+priv struct Answer { priv call: u64, priv value: str = "null", priv failure: Option<str> = .None, priv images: Vec<storage.sessions.Image> = [] }
+
+/// How a program ended.
+priv struct Ran { priv text: str, priv images: Vec<storage.sessions.Image> }
+
+// ---- Files, answered at once ----
+
+@derive(std.Json)
+priv struct FileArgs {
+    priv path: str
+    priv from: Option<str>
+    priv offset: Option<u64>
+    priv length: Option<u64>
+    priv text: Option<str>
+    priv base64: Option<str>
+    priv parents: Option<bool>
+    priv append: Option<bool>
+    priv hidden: Option<bool>
+    priv depth: Option<i64>
+}
+
+/// Carries out one file operation for `codemode.js` and answers `{"value": ..}` or `{"code": .., "message": ..}`.
+priv fn file_work(workspace: str, op: str, input: str) -> str needs { std.sys.Fs } {
+    let a = std.json.decode<FileArgs>(input) catch { std.json.Bad { .. } => return "{\"code\":\"EINVAL\",\"message\":\"invalid argument\"}" }
+    let value = file_value(workspace, op, a) catch {
+        e => {
+            let (code, message) = match e.kind {
+                .NotFound => ("ENOENT", "no such file or directory"),
+                .Denied => ("EACCES", "permission denied"),
+                .Exists => ("EEXIST", "file already exists"),
+                .NotDir => ("ENOTDIR", "not a directory"),
+                .IsDir => ("EISDIR", "illegal operation on a directory"),
+                _ => ("EIO", "i/o error"),
+            }
+            return "{\"code\":\"$code\",\"message\":\"$message\"}"
+        },
+    }
+    "{\"value\":$value}"
+}
+
+priv fn file_value(workspace: str, op: str, a: FileArgs) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = shared.resolve(workspace, a.path)
+    match op {
+        "stat" => file_info(file)?,
+        "read" => {
+            let data = std.sys.Fs.read(file)?
+            let from = std.num.min(a.offset ?? 0, data.len())
+            packed(data.view_of()[from..std.num.min(from + (a.length ?? data.len()), data.len())])
+        },
+        "write" => put_file(file, a, match a.base64 { .Some(b) => std.enc.base64_decode_vec(b, .Standard) ?? [], .None => shared.bytes(a.text ?? "") })?,
+        "copy" => put_file(file, a, std.sys.Fs.read(shared.resolve(workspace, a.from ?? ""))?)?,
+        "unlink" => {
+            std.sys.Fs.remove(file)?
+            "null"
+        },
+        _ => {
+            let out: Vec<str> = []
+            walk(file, "", a.depth ?? 1, a.hidden ?? false, mut out)?
+            "[${std.text.join(out, ",")}]"
+        },
+    }
+}
+
+/// Text as it is, and anything that is not UTF-8, or that starts with a byte order mark, as base64.
+priv fn packed(data: [u8]) -> str {
+    let is_marked = data.len() >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191
+    if !is_marked && (try std.text.from_utf8_slice(data)) is .Ok(text) { return "{\"text\":${std.json.encode(text)}}" }
+    "{\"base64\":\"${std.enc.base64_str(data, .Standard)}\"}"
+}
+
+/// What a path leads to, through links. `null` when there is nothing.
+priv fn file_info(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(std.sys.Fs.resolve(file)?)? }
+    let s = match found {
+        .Ok(info) => info,
+        .Err(e) => {
+            if e.kind == .NotFound || e.kind == .NotDir { return "null" }
+            fail e
+        },
+    }
+    "{\"type\":\"${kind_name(s.kind)}\",\"size\":${s.len},\"mtimeMs\":${s.modified.ns / 1_000_000}}"
+}
+
+priv fn kind_name(kind: std.sys.FileKind) -> str { match kind { .File => "file", .Dir => "directory", .Symlink => "symlink", .Other => "other" } }
+
+priv fn put_file(file: str, a: FileArgs, data: Vec<u8>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if a.parents ?? false { std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")? }
+    if a.append ?? false {
+        let fd = std.sys.Fs.open(file, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, data)?
+    } else {
+        std.sys.Fs.write(file, data)?
+    }
+    "${data.len()}"
+}
+
+/// Lists what is under `root`, `depth` levels down, as `["name", "kind"]`. Links are listed, not followed.
+priv fn walk(root: str, under: str, depth: i64, hidden: bool, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(if under.is_empty() { root } else { "$root/$under" })? {
+        if !hidden && entry.name.starts_with(".") { continue }
+        let name = if under.is_empty() { entry.name.clone() } else { "$under/${entry.name}" }
+        out.push("[${std.json.encode(name)},\"${kind_name(entry.kind)}\"]")
+        // A folder that cannot be opened is listed without what is in it.
+        if entry.kind is .Dir && depth > 1 { walk(root, name, depth - 1, hidden, mut out) ?? () }
+    }
+}
+
+// ---- What the interpreter runs on ----
+
+/// Answers `__sync`.
+priv layer Files(workspace: str): ps.Host needs { std.sys.Fs } {
+    fn call(_name: str, args: Vec<ps.Value>) -> ps.Return {
+        if args.len() != 2 { return .Fail { failure: ps.failure("TypeError", "Expected an operation and its input") } }
+        .Value { value: ps.str(file_work(workspace, ps.Value.text(args[0]) ?? "", ps.Value.text(args[1]) ?? "")) }
+    }
+    fn decide(_d: ps.Decision) -> ps.Verdict { .Allow }
+    fn derive(_d: ps.Derivation) -> ps.Derived { .Allow }
+    fn resolve(ns: str, _path: Vec<str>) -> ps.Resolved { .Missing { failure: ps.failure("NotFound", "Unknown name $ns") } }
+    fn module(name: str) -> ps.ModuleSource { .Missing { failure: ps.failure("ModuleNotFound", "Cannot import $name in Code Mode") } }
+    fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { .Unhandled }
+}
+
+/// The interpreter's way out for `__call`: `invoke` leaves the program waiting. Nothing else is reachable.
+priv layer Later: ps.OsAbi {
+    fn invoke(_fp: u64, _ud: u64, _cid: u64, _p: [u8], _a: [u8], _l: [u8], _lk: u32, mut _out: [u8]) -> i64 { -100 }
+    fn ns_keys(_fp: u64, _ud: u64, _p: [u8], mut _out: [u8]) -> i64 { -3 }
+    fn label_decide(_fp: u64, _ud: u64, _j: [u8], mut _out: [u8]) -> i64 { 0 }
+    fn label_derive(_fp: u64, _ud: u64, _j: [u8], mut _out: [u8]) -> i64 { 0 }
+    fn fetch_hook(_fp: u64, _ud: u64, _r: [u8], mut _out: [u8]) -> i64 { -1 }
+    fn module_hook(_fp: u64, _ud: u64, _n: [u8], mut _out: [u8]) -> i64 { -3 }
+    fn reply_len() -> i64 { 0 }
+    fn take_reply(mut _out: [u8]) -> i64 { 0 }
+    fn sys_random(mut _out: [u8]) -> i64 { -1 }
+    fn sys_env_get(_name: [u8], mut _out: [u8]) -> i64 { -1 }
+    fn sys_fs_read_bounded(_path: [u8], _max: u64, mut _out: [u8]) -> i64 { -1013 }
+    fn sys_fs_write_atomic(_path: [u8], _data: [u8], _mode: i32) -> i64 { 13 }
+    fn sys_fs_stat(_path: [u8], mut _out: [u8]) -> i64 { -1013 }
+    fn sys_fs_list(_path: [u8], mut _out: [u8]) -> i64 { -1013 }
+    fn sys_fs_remove(_path: [u8], _rec: i32) -> i64 { -1013 }
+    fn sys_proc_exec(_ab: [u8], _ac: u32, _eb: [u8], _ec: u32, _c: [u8], _sb: [u8], _hs: i32, _tm: u64, _cb: u64, _lb: u64, mut _out: [u8]) -> i64 { -1 }
+    fn sys_dns_resolve(_host: [u8], mut _out: [u8]) -> i64 { -1 }
+    fn sys_http_exchange(_ip: [u8], _port: u32, _v6: i32, _req: [u8], _tm: u32, _mr: u64, mut _out: [u8]) -> i64 { -1 }
+}
+
+/// A program may run for this long, which it never does: only a stop gets there.
+priv const RUN_MS: u64 = 1_000_000_000_000
+
+/// Programs have no time limit, but stopping a task must end one that never waits. The interpreter reads this clock
+/// every few thousand steps, so once the task is stopped it jumps past `RUN_MS`.
+priv layer UntilStopped(name: str): std.sys.Clock needs { Board, std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() + (if is_stopped(name) { RUN_MS * 2_000_000 } else { 0 }) }
+    fn wall() -> std.time.Timestamp { std.sys.Clock.wall() }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}
+
+priv fn is_stopped(name: str) -> bool needs { Board } { match Board.get(name) { .Some(t) => t.is_stopped, .None => true } }
+
+// ---- The program's text ----
+
+priv struct Source { priv code: str, priv inputs: Map<str, str> }
+
+/// The name and tag of a line such as `// @input: readme <<'END'`.
+priv fn input_opener(line: str) -> Option<(str, str)> {
+    let rest = line.trim().strip_prefix("//") catch { std.NotFound { .. } => return .None }
+    let given = rest.trim().strip_prefix("@input:") catch { std.NotFound { .. } => return .None }
+    let parts = given.split("<<")
+    if parts.len() != 2 { return .None }
+    let name = parts[0].trim()
+    let tag = parts[1].trim().replace("'", "").replace("\"", "")
+    if name.is_empty() || tag.is_empty() || name.contains(" ") || tag.contains(" ") { return .None }
+    .Some((name.clone(), tag))
+}
+
+/// Takes the input blocks out of a program. Empty lines stand in for them, so errors still name the right line.
+priv fn read_source(given: str) -> Source fails { shared.Problem } {
+    let lines = given.replace("\r\n", "\n").split("\n")
+    let out: Vec<str> = []
+    let inputs: Map<str, str> = Map.new()
+    let i: u64 = 0
+    while i < lines.len() {
+        let end = i
+        if input_opener(lines[i]) is .Some((name, tag)) {
+            end = i + 1
+            while end < lines.len() && lines[end] != tag { end += 1 }
+            if end == lines.len() { fail shared.problem("SyntaxError: input block \"$name\" has no closing $tag line") }
+            if inputs.contains(name) { fail shared.problem("SyntaxError: duplicate input block name \"$name\"") }
+            inputs.insert(name.clone(), std.text.join(lines.slice(i + 1, end), "\n"))
+            for _ in i..end + 1 { out.push("") }
+        } else {
+            out.push(lines[i].clone())
+        }
+        i = end + 1
+    }
+    Source { code: std.text.join(out, "\n"), inputs }
+}
+
+/// An error as the program's author should read it: without the `ahead` lines of ours that come first.
+priv fn own_lines(message: str, ahead: u64) -> str {
+    let out: Vec<str> = []
+    for line in message.split("\n") {
+        let parts = line.split("<program>:")
+        if parts.len() != 2 {
+            out.push(line.clone())
+            continue
+        }
+        let digits = parts[1].skip_bytes(0, { b => b >= '0' && b <= '9' })
+        let at = std.text.parse_u64(parts[1][0..digits]) ?? 0
+        if at > ahead { out.push("${parts[0]}<program>:${at - ahead}${parts[1][digits..]}") }
+    }
+    std.text.join(out, "\n")
+}
+
+// ---- Running ----
+
+priv const PROGRAM_BYTES: u64 = 16_777_216
+
+priv fn list_tools(tools: Vec<CodeTool>) -> Vec<ListedTool> {
+    [ListedTool { path: t.path.clone(), description: t.description.clone(), signature: t.signature.clone(), input: t.input.clone(), output: t.output.clone() } for t in tools]
+}
+
+/// Runs a program to its end. `answer` carries out one call, in a task of its own.
+@inline
+priv fn run_program(name: str, tools: Vec<CodeTool>, given: str, answer: |Asked| -> Answer) -> Ran needs { native.Assets, shared.Settings, Board, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } {
+    let source = read_source(given)?
+    // On its own first, so that a syntax error shows the program's text and not ours.
+    match ps.compile_script(ps.Script { name: "<program>", code: source.code.clone() }, false, .Some(PROGRAM_BYTES)) { .Err(e) => fail shared.problem(e.message), .Ok(_) => () }
+    // The program goes in a block, where it can have names of its own such as `path`.
+    let before = "${(native.Assets.text("codemode.js") catch { e => fail shared.problem(e.message) }).trim_end()};{\n"
+    let ahead = before.count("\n")
+    let workspace = shared.Settings.workspace()
+    let none = std.json.Value.parse("{}") catch { _ => fail shared.problem("Cannot start the program") }
+    let globals = std.json.encode(Globals { tools: none.clone(), Bun: none.clone(), path: none, inputs: source.inputs.clone(), __catalog: list_tools(tools), __cwd: workspace.clone() })
+    let images: Vec<storage.sessions.Image> = []
+    let rt = provide { UntilStopped(name) } { ps.rt_new() }
+    let _ = ps.rt_set_limits(mut rt, ps.VmLimits { has_timeout_ms: true, timeout_ms: RUN_MS, max_source_bytes: PROGRAM_BYTES * 2, ..ps.diag_limits_default() })
+    ps.rt_set_bindings_json(mut rt, globals)
+    ps.rt_register_host_fn(mut rt, "__call", 2, ps.HOST_FLAG_ASYNC | ps.HOST_FLAG_DURABLE, 4096, 0)
+    ps.rt_register_host_fn(mut rt, "__sync", 2, ps.HOST_FLAG_BLOOD, 0, 0)
+    let out = provide { Files(workspace), Later, ps.InternalSecrets, ps.NoCodeStore, UntilStopped(name) } { ps.rt_eval_resumable_batch(mut rt, "$before${source.code}\n}") }
+    let calls: std.sync.Channel<Asked> = std.sync.Channel.unbounded<Asked>()
+    let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded<Answer>()
+    defer std.sync.Channel.release<Asked>(move calls)
+    defer std.sync.Channel.release<Answer>(move answers)
+    scope {
+        let token = std.tasks.scope_token()
+        let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let begun: Set<u64> = Set.new()
+        while out.ok {
+            let waiting = std.json.decode<Vec<Asked>>(ps.rt_pending_calls_json(rt)) ?? []
+            if waiting.is_empty() { break }
+            for w in waiting {
+                if !begun.insert(w.call_id) { continue }
+                let _ = calls.try_send(w.clone())
+                let task: std.tasks.Task<(), std.tasks.NoError> = fork {
+                    if (try calls.recv()) is .Ok(asked) { let _ = answers.try_send(answer(asked)) }
+                }
+                running.push_linear(move task)
+            }
+            let a = answers.recv() catch { std.sync.ChannelClosed { .. } => break }
+            for i in a.images { images.push(i.clone()) }
+            out = provide { Files(workspace), Later, ps.InternalSecrets, ps.NoCodeStore, UntilStopped(name) } {
+                ps.rt_resume_call(mut rt, a.call, a.failure.is_some(), "ToolFailure", match a.failure { .Some(why) => std.json.encode(why), .None => a.value.clone() })
+            }
+        }
+        // Calls the program did not wait for end with it.
+        token.cancel()
+        for t in move running { std.tasks.Task.join_ok<()>(move t) }
+    }
+    if is_stopped(name) { fail shared.problem("Stopped") }
+    Ran { text: outcome_text(out, ahead), images }
+}
+
+/// The result, then what the program logged.
+priv fn outcome_text(out: ps.OutcomeData, ahead: u64) -> str {
+    let logs = if out.logs.is_empty() { "" } else { "Logs:\n${std.text.join(out.logs, "\n")}" }
+    let value = if !out.ok { "error: ${own_lines(out.error.message, ahead)}" } else { std.json.decode<str>(out.value_json) ?? out.value_json }
+    if logs.is_empty() { return value }
+    // A program that only logs returns nothing, and saying so before its logs tells nothing.
+    if out.ok && value == "null" { logs } else { "$value\n\n$logs" }
+}

@@ -26,9 +26,11 @@ pub struct Tasks {
     priv running: Vec<RunningTask> = []
     /// When `running` arrived, which its ages count from.
     priv at: i64 = 0
+    /// The task being stopped.
+    priv stopping: str = ""
 }
 
-pub enum TasksMsg { Toggle, Close }
+pub enum TasksMsg { Toggle, Close, Stop { id: str } }
 
 pub fn tasks_update(mut s: App, m: TasksMsg) needs { Rust } {
     match m {
@@ -39,6 +41,11 @@ pub fn tasks_update(mut s: App, m: TasksMsg) needs { Rust } {
             tasks_refresh(mut s)
         },
         .Close => s.tasks.open = false,
+        .Stop { id } => {
+            if s.tasks.stopping == id { return }
+            s.tasks.stopping = id.clone()
+            net_call(mut s.net, "chat.stopTask", "", "{\"id\":${std.json.encode(id)}}")
+        },
     }
 }
 
@@ -55,6 +62,12 @@ pub fn tasks_reply(mut s: App, reply: Reply) {
     let list = std.json.decode<RunningList>(reply.body) catch { std.json.Bad { .. } => { s.tasks.failed = true; return } }
     s.tasks.running = list.tasks.clone()
     s.tasks.at = s.now
+}
+
+/// A task that had just ended cannot be stopped, and the new list says so.
+pub fn tasks_stopped(mut s: App) needs { Rust } {
+    s.tasks.stopping = ""
+    tasks_refresh(mut s)
 }
 
 priv fn spent(tokens: i64) -> str {
@@ -134,7 +147,7 @@ priv fn task_row(s: App, mut v: ui.View<Msg>, task: RunningTask, live: bool, i: 
         }
         v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
             let title = if task.title.is_empty() { "Task ${task.id}" } else { task.title.clone() }
-            markdown(mut v, "title", [MdBlock { kind: .Para, spans: [Span { text: title, style: STYLE_PLAIN, dest: "" }], quote: 0 }], TASKS_WIDTH - 46.0, 13.0, if live { FOREGROUND } else { MUTED_FOREGROUND }, "")
+            markdown(mut v, "title", [MdBlock { kind: .Para, spans: [Span { text: title, style: STYLE_PLAIN, dest: "" }], quote: 0 }], TASKS_WIDTH - (if live { 74.0 } else { 46.0 }), 13.0, if live { FOREGROUND } else { MUTED_FOREGROUND }, "")
             v.row("model", ui.Box { w: .Fill, pad: pad(0.0, 3.0, 0.0, 0.0) }) { mut v => line_fill(mut v, "t", "${task.model} · ${effort_name(task.reasoning)}", 12.0, SANS, SUBTLE, 18.0) }
             let age = elapsed(task.seconds + std.num.max(s.now - s.tasks.at, 0i64))
             let use = if live {
@@ -146,6 +159,7 @@ priv fn task_row(s: App, mut v: ui.View<Msg>, task: RunningTask, live: bool, i: 
             }
             if !use.is_empty() { v.row("use", ui.Box { w: .Fill }) { mut v => line_fill(mut v, "t", use, 12.0, SANS, if live { MUTED_FOREGROUND } else { SUBTLE }, 18.0) } }
         }
+        if live { icon_button(mut v, "stop", STOP_SIGN, 22.0, if s.tasks.stopping == task.id { SUBTLE } else { MUTED_FOREGROUND }, .Tasks { m: .Stop { id: task.id.clone() } }) }
     }
 }
 

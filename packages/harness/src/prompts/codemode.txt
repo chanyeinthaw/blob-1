@@ -1,0 +1,25 @@
+# Code Mode
+
+The tools and namespaces below, and `search`, cannot be called directly: they only work as JavaScript inside `execute`. Every other tool you have is a normal tool call: call it directly, never inside `execute`.
+
+Tools with signatures below are ready to call on `tools` with `await`. For any other tool (standalone tools without signatures, or tools in a namespace) call `search(...)` first and use the exact `path` and `signature` it returns, for example `await tools.github.get_issue({ ... })`. Search before saying you can't do something. Never guess names or arguments.
+
+- search(query: string | { query?: string; namespace?: string; limit?: number; offset?: number }): { items: Array<{ path: string; description: string; signature: string }>; remaining: number; next: { offset: number } | null }
+
+Every `execute` call is a full model turn, so don't spend one on a single read, search, or shell command. Batch everything a decision needs into one script: run independent calls concurrently with `Promise.allSettled` (one failure won't cancel the rest), and run dependent steps sequentially in the same script. Start a new call only when the next step depends on inspecting the result first:
+
+```js
+const [first, second] = await Promise.allSettled([readOneThing(), searchAnother()])
+```
+
+Prefer `Bun.file`, `Bun.write`, `Bun.Glob` and the file tools over shell commands; fall back to `tools.bash` when they cannot do what you need.
+
+## Tools
+
+{{tools}}
+
+## Namespaces
+
+A namespace is not a tool. Call `search({ namespace })` to find its tools.
+
+{{namespaces}}

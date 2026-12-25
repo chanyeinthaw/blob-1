@@ -160,6 +160,7 @@ export const chatRequests = {
     request: EmptyPayload,
     reply: Schema.Struct({ tasks: Schema.Array(RunningTask) }),
   },
+  'chat.stopTask': { request: Schema.Struct({ id: Schema.String }), reply: OkReply },
   'chat.history': {
     request: Schema.Struct({
       before: Schema.optional(Schema.Finite),

@@ -5,7 +5,7 @@ namespace harness
 pub struct ToolSpec { pub name: str, pub description: str, pub parameters: std.json.Value }
 
 @derive(std.Json)
-priv struct Catalog { priv chat: Vec<ToolSpec>, priv skill: ToolSpec, priv task: Vec<ToolSpec> }
+priv struct Catalog { priv chat: Vec<ToolSpec>, priv skill: ToolSpec, priv task: Vec<ToolSpec>, priv code: ToolSpec }
 
 priv fn tools_for(kind: str, has_skills: bool) -> Vec<ToolSpec> needs { native.Assets, Features } fails { shared.Problem } {
     let text = native.Assets.text("tools.json") catch { e => fail shared.problem(e.message) }

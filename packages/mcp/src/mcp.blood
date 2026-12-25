@@ -16,6 +16,8 @@ pub struct ServerStatus {
     pub auth: str
     @std.Json(omit_empty: true) pub tool_count: Option<i64>
     @std.Json(omit_empty: true) pub error: Option<str>
+    /// Whether code mode programs reach its tools. Left out while code mode is off.
+    @std.Json(omit_empty: true) pub in_code_mode: Option<bool>
 }
 
 /// A server to save. Headers and environment are JSON objects of text.
@@ -157,6 +159,7 @@ priv fn reconnect_as(only: Option<str>, is_rejected: bool) needs { sql.Db, nativ
 
 pub fn list() -> Vec<ServerStatus> needs { sql.Db, Links } fails { sql.Error, shared.Problem } {
     let out: Vec<ServerStatus> = []
+    let has_code_mode = storage.settings.code_mode()?
     for s in storage.mcp.list()? {
         let now = Links.status(s.id)
         let said = std.text.ascii_lower_str(now.error.clone() ?? "")
@@ -177,6 +180,7 @@ pub fn list() -> Vec<ServerStatus> needs { sql.Db, Links } fails { sql.Error, sh
             auth: if is_oauth { "oauth" } else { "none" },
             tool_count: now.tool_count,
             error: now.error.clone(),
+            in_code_mode: if has_code_mode { .Some(is_in_code_mode(s, tools_of(s.id))) } else { .None },
         })
     }
     out
@@ -203,6 +207,7 @@ pub fn add(n: NewServer) needs { sql.Db, native.Http, native.Rpc, native.Crypto,
         headers: secrets.seal(n.headers)?,
         enabled: if n.is_enabled { 1 } else { 0 },
         credentials: .None,
+        codemode: .None,
     })?
     reconnect(.Some(n.id.clone()))?
 }
@@ -210,6 +215,12 @@ pub fn add(n: NewServer) needs { sql.Db, native.Http, native.Rpc, native.Crypto,
 pub fn set_enabled(id: str, enabled: bool) needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links } fails { sql.Error } {
     storage.mcp.set_enabled(if enabled { 1 } else { 0 }, id)?
     reconnect(.Some(id.clone()))?
+}
+
+/// Says whether code mode programs reach a server's tools. Tasks read it when they start.
+pub fn set_code_mode(id: str, enabled: bool) needs { sql.Db, shared.Changes } fails { sql.Error } {
+    storage.mcp.set_code_mode(if enabled { 1 } else { 0 }, id)?
+    shared.Changes.publish("mcp")
 }
 
 pub fn remove(id: str) needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links } fails { sql.Error } {
@@ -220,6 +231,67 @@ pub fn remove(id: str) needs { sql.Db, native.Http, native.Rpc, shared.Changes, 
 pub fn logout(id: str) needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links } fails { sql.Error } {
     storage.mcp.clear_token(id)?
     reconnect(.Some(id.clone()))?
+}
+
+/// A tool of a connected server, as the server describes it.
+pub struct OfferedTool { pub server: str, pub in_code_mode: bool, pub name: str, pub json: str }
+
+/// Every tool of the connected servers. A server that is still connecting gets a few seconds to finish.
+pub fn offered() -> Vec<OfferedTool> needs { sql.Db, Links, std.tasks.Tasks } fails { sql.Error } {
+    let servers = storage.mcp.list()?
+    for _ in 0..250 {
+        let is_waiting = false
+        for s in servers { is_waiting = is_waiting || s.enabled != 0 && Links.status(s.id).is_connecting }
+        if !is_waiting { break }
+        std.tasks.sleep(std.time.millis(20)) catch { std.tasks.Cancelled { .. } => break }
+    }
+    let out: Vec<OfferedTool> = []
+    for link in Links.all("", true) {
+        let in_code_mode = true
+        for s in servers { if s.id == link.connection.server { in_code_mode = is_in_code_mode(s, link.tools) } }
+        for t in link.tools { out.push(OfferedTool { server: link.connection.server.clone(), in_code_mode, name: t.name.clone(), json: t.json.clone() }) }
+    }
+    out
+}
+
+priv fn tools_of(id: str) -> Vec<Tool> needs { Links } {
+    for link in Links.all(id, true) { return link.tools.clone() }
+    []
+}
+
+/// Whether any connected server has `resources` or `prompts`.
+pub fn has_any(kind: str) -> bool needs { Links } {
+    for link in Links.all("", false) { if has_kind(link.connection, kind) { return true } }
+    false
+}
+
+priv fn has_kind(c: Connection, kind: str) -> bool { if kind == "resources" { c.has_resources } else { c.has_prompts } }
+
+/// All `resources` or `prompts` of one server, or of every connected one, as a JSON list. Each says its server.
+pub fn list_items(kind: str, only: str) -> str needs { native.Http, native.Rpc, Links } fails { shared.Problem } {
+    let out: Vec<str> = []
+    for link in Links.all(only, false) {
+        let c = link.connection.clone()
+        if !has_kind(c, kind) { continue }
+        let server = std.json.encode(c.server)
+        for item in list_all(mut c, kind) catch { f => fail shared.problem(f.message) } {
+            let json = item.encode()
+            out.push(if json == "{}" { "{\"server\":$server}" } else { "{\"server\":$server,${json[1..]}" })
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Whether code mode programs reach a server's tools. One that runs programs itself, as Executor does with its
+/// `execute` tool, is better called directly, unless the owner says otherwise.
+priv fn is_in_code_mode(s: storage.mcp.Server, tools: Vec<Tool>) -> bool {
+    if s.codemode is .Some(chosen) { return chosen != 0 }
+    for t in tools {
+        if t.name != "execute" { continue }
+        let schema = field(std.json.Value.parse(t.json) ?? .Null, "inputSchema")
+        if field(field(schema, "properties"), "code").is_object() { return false }
+    }
+    true
 }
 
 /// Finds tools, `resources` or `prompts` whose JSON holds every word of the query, ten at a time.

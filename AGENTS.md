@@ -5,10 +5,10 @@
 ## Commands
 
 - `pnpm build` builds the dashboard, the Rust library and `apps/server/bin/blob-1`. Set `BLOB_1_VERSION` for a release.
-- `scripts/blood.sh check` checks all Blood code, and `scripts/blood.sh test --release packages/<name>` runs a package's tests. `scripts/lint.sh` lints it and has to stay clean, because releases run it. `scripts/setup.sh` installs the pinned compiler into `.toolchain`.
+- `scripts/blood.sh check` checks all Blood code, and `scripts/blood.sh test --release packages/<name>` runs a package's tests. `scripts/lint.sh` lints it and has to stay clean, because releases run it. `scripts/setup.sh` installs the pinned compiler into `.toolchain`, with the source of psychoscript, which `scripts/psychoscript.patch` changes.
 - `scripts/sim.sh` plays random moves against the real packages and checks rules after each. `SIM_NAME`, `SIM_RUNS` and `SIM_STEPS` choose what runs, and a failure prints the `SIM_SEED` command that replays it. Releases run it too.
 - `scripts/native-app.sh` builds the native app in `apps/desktop`, and `scripts/native-app.sh shot out.png` draws its window with no display. On macOS it also wraps the program in `apps/desktop/bin/Blob-1.app`, which alerts need; releases attach it zipped. It has its own staged workspace, so `check` and `lint` here skip it. `apps/desktop/blood-ui.patch` holds our changes to Blood's UI package. `BLOB_1_SCRIPT` clicks and types for checks (see `apps/desktop/app/src/drive.blood`).
-- `scripts/native.sh` rebuilds the Rust library. Run it after changing `native`, a prompt, `schema.sql`, `tools.json`, `features.json` or the dashboard, because the library embeds them. Lint with `cargo clippy --release` in `native`.
+- `scripts/native.sh` rebuilds the Rust library. Run it after changing `native`, a prompt, `codemode.js`, `schema.sql`, `tools.json`, `features.json` or the dashboard, because the library embeds them. Lint with `cargo clippy --release` in `native`.
 - `scripts/blood.sh pkg lock` updates `package.lock` after a `package.blood` changes.
 - `.github/workflows/release.yml` publishes the Linux build first and adds the Mac files when a Mac machine is free. The Mac files are the server and the app.
 - `pnpm check` formats, lints and typechecks the TypeScript. `pnpm dev` runs the dashboard with hot reload.
@@ -19,7 +19,7 @@
 
 - `.agents/skills/blood` is Blood's own skill for the pinned compiler, copied from `skills/blood` in `anomalyco/blood`. Copy it again when the compiler changes.
 - `docs/blood-workarounds.md` lists code we carry because of Blood bugs. When the compiler changes, check each entry and switch back to Blood's own call where it is fixed.
-- `packages/harness` holds two agents. The memory harness (`memory.blood`, `memory.txt`) is the one conversation with the owner and works from long-term memory. The task harness (`tasks.blood`, `sessions.blood`, `task.txt`) runs background tasks on a transcript. Stored values and API names still say `chat`.
+- `packages/harness` holds two agents. The memory harness (`memory.blood`, `memory.txt`) is the one conversation with the owner and works from long-term memory. The task harness (`tasks.blood`, `sessions.blood`, `task.txt`) runs background tasks on a transcript. With "Code mode for tasks" on, tasks run in `task_codemode.blood` instead, where the model writes JavaScript that `codemode.blood` runs on psychoscript; `prompts/codemode.js` is what programs find around them. Keep the two harnesses apart: a change to code mode must not change tasks for those who have it off. Stored values and API names still say `chat`.
 - Sources are in `packages/<name>/src/*.blood`, one namespace per package, with `package.blood` listing dependencies and capabilities.
 - Functions name the services they need. Wire concrete layers in `apps/server/src/main.blood`. Tests and tools provide their own.
 - Each forked task opens the database for itself with `native.Sqlite(path, false)`. Rust shares one connection per path.

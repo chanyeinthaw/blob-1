@@ -1,10 +1,12 @@
+import { Api } from '@blob-1/client/api'
 import type { RunningTask } from '@blob-1/contracts'
-import { Schema, Stream } from 'effect'
+import { Effect, Schema, Stream } from 'effect'
 import { Command, Subscription, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { CheckIcon, XIcon } from '~/components/icons'
 import { focusRingClassName } from '~/components/layout/Page'
+import { TipButton } from '~/components/ui/TipButton'
 import { InvalidateQueries, queryErrorMessage, queryValue, TasksQuery } from '~/lib/queries'
 import { cn } from '~/lib/utils'
 
@@ -12,7 +14,26 @@ const TasksMessage = UiSchema.TaggedEnum({
   Ticked: {},
   Synced: {},
   ClickedClose: {},
+  ClickedStop: { id: Schema.String },
+  StopSettled: {},
 })
+
+export class StopTask extends Command.Service<StopTask>()('webchat/StopTask', {
+  args: { id: Schema.String },
+  success: TasksMessage,
+  invalidates: () => [TasksQuery],
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      // A task that has just ended cannot be stopped, and the refreshed list says so.
+      return ({ id }) =>
+        api
+          .request('chat.stopTask', { id })
+          .pipe(Effect.ignore, Effect.as(TasksMessage.StopSettled()))
+    }),
+  )
+}
 
 export const TasksPanelEvents = UiSchema.TaggedEnum({ Closed: {} })
 
@@ -44,14 +65,18 @@ const OUTCOMES = new Map([
 /** The tasks running now and those that ended last, beside the chat where a thread would be. */
 export const TasksPanel = Html.component({
   name: 'TasksPanel',
-  model: Schema.Struct({ now: Schema.Finite, receivedAt: Schema.Finite }),
+  model: Schema.Struct({
+    now: Schema.Finite,
+    receivedAt: Schema.Finite,
+    stopping: Schema.NullOr(Schema.String),
+  }),
   message: TasksMessage,
   events: TasksPanelEvents,
   queries: {
     tasks: { query: TasksQuery, args: () => ({}), onChange: () => TasksMessage.Synced() },
   },
 }).make({
-  init: () => ({ now: Date.now(), receivedAt: Date.now() }),
+  init: () => ({ now: Date.now(), receivedAt: Date.now(), stopping: null }),
   subscriptions: () => [
     Subscription.make('tasks-tick', Stream.tick('1 second').pipe(Stream.as(TasksMessage.Ticked()))),
   ],
@@ -61,6 +86,8 @@ export const TasksPanel = Html.component({
         InvalidateQueries.make({ keys: ['tasks'] }).pipe(Command.asNoop),
       ),
     Synced: $ => $.evolve({ receivedAt: Date.now(), now: Date.now() }),
+    ClickedStop: ($, { id }) => $.evolve({ stopping: id }).run(StopTask.make({ id })),
+    StopSettled: $ => $.evolve({ stopping: null }),
     ClickedClose: $ => $.emit(TasksPanelEvents.Closed()),
   },
   view: (h, model) => {
@@ -90,7 +117,9 @@ export const TasksPanel = Html.component({
               .children(queryErrorMessage(h.queries.tasks, 'Loading…'))
           : tasks.length === 0
             ? empty(h)
-            : h.div.class('min-h-0 flex-1 overflow-y-auto').children(rows(h, tasks, since)),
+            : h.div
+                .class('min-h-0 flex-1 overflow-y-auto')
+                .children(rows(h, tasks, since, model.stopping)),
       )
   },
 })
@@ -112,7 +141,37 @@ function empty(h: H) {
     )
 }
 
-function rows(h: H, tasks: ReadonlyArray<typeof RunningTask.Type>, since: number) {
+function mark(h: H, status: string) {
+  if (status === 'done') return CheckIcon(h, { className: 'size-3 text-emerald-600' })
+  if (status === 'failed') return XIcon(h, { className: 'size-3 text-destructive' })
+  const color = status === 'running' ? 'bg-amber-600' : 'bg-input'
+  return h.span.class(cn('size-[7px] rounded-full', color))
+}
+
+function stopButton(h: H, task: typeof RunningTask.Type, stopping: boolean) {
+  return TipButton(h, {
+    key: `stop-${task.id}`,
+    props: {
+      tip: 'Stop',
+      ariaLabel: `Stop ${task.title || `task ${task.id}`}`,
+      icon: 'square',
+      variant: 'ghost',
+      size: 'icon-xs',
+      className: 'shrink-0',
+      iconClassName: 'size-2.5 fill-current',
+      disabled: stopping,
+      side: 'left',
+    },
+    onEmit: { Clicked: () => TasksMessage.ClickedStop({ id: task.id }) },
+  })
+}
+
+function rows(
+  h: H,
+  tasks: ReadonlyArray<typeof RunningTask.Type>,
+  since: number,
+  stopping: string | null,
+) {
   const firstEnded = tasks.findIndex(task => task.status !== 'running')
   return tasks.flatMap((task, index) => {
     const live = task.status === 'running'
@@ -128,13 +187,7 @@ function rows(h: H, tasks: ReadonlyArray<typeof RunningTask.Type>, since: number
       .children(
         h.span
           .class('flex h-5 w-3 shrink-0 items-center justify-center')
-          .children(
-            task.status === 'done'
-              ? CheckIcon(h, { className: 'size-3 text-emerald-600' })
-              : task.status === 'failed'
-                ? XIcon(h, { className: 'size-3 text-destructive' })
-                : h.span.class(cn('size-[7px] rounded-full', live ? 'bg-amber-600' : 'bg-input')),
-          ),
+          .children(mark(h, task.status)),
         h.div
           .class('min-w-0 flex-1')
           .children(
@@ -150,6 +203,7 @@ function rows(h: H, tasks: ReadonlyArray<typeof RunningTask.Type>, since: number
                   .class(cn('text-xs', live ? 'text-muted-foreground' : 'text-muted-foreground/70'))
                   .children(usage),
           ),
+        live ? stopButton(h, task, stopping === task.id) : null,
       )
     return index === firstEnded
       ? [

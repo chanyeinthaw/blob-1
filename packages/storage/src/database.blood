@@ -75,6 +75,8 @@ priv fn upgrade(tables: Set<str>) needs { sql.Db } fails { sql.Error } {
     let columns = names(sql"pragma table_info(extensions)")?
     if !columns.contains("origin") { run_all(["alter table extensions add column origin TEXT NOT NULL DEFAULT 'agent' CHECK (origin IN ('builtin', 'agent'))"])? }
     if !columns.contains("builtin_hash") { run_all(["alter table extensions add column builtin_hash TEXT"])? }
+    if !names(sql"pragma table_info(settings)")?.contains("code_mode") { run_all(["alter table settings add column code_mode INTEGER NOT NULL DEFAULT 0 CHECK (code_mode IN (0, 1))"])? }
+    if !names(sql"pragma table_info(mcp_servers)")?.contains("codemode") { run_all(["alter table mcp_servers add column codemode INTEGER CHECK (codemode IN (0, 1))"])? }
     if tables.contains("app_kv") { run_all(["drop table app_kv"])? }
     run_all([
         "delete from extensions where kind='ui'",

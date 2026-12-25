@@ -12,6 +12,8 @@ export const McpServerStatus = Schema.Struct({
   status: Schema.String,
   error: Schema.optional(Schema.String),
   toolCount: Schema.optional(Schema.Finite),
+  /** Whether code mode programs reach its tools. Absent while code mode is off. */
+  inCodeMode: Schema.optional(Schema.Boolean),
 })
 export type McpServerStatus = typeof McpServerStatus.Type
 
@@ -37,6 +39,10 @@ export const mcpRequests = {
   },
   'mcp.remove': { request: Schema.Struct({ id: Schema.String }), reply: OkReply },
   'mcp.setEnabled': {
+    request: Schema.Struct({ id: Schema.String, enabled: Schema.Boolean }),
+    reply: OkReply,
+  },
+  'mcp.setCodeMode': {
     request: Schema.Struct({ id: Schema.String, enabled: Schema.Boolean }),
     reply: OkReply,
   },

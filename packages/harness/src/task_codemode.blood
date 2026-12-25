@@ -1,0 +1,329 @@
+/// The code mode task harness, an experiment beside the one in `tasks.blood` and `sessions.blood`: the model works by
+/// writing programs that read files and call tools, instead of calling tools one at a time.
+///
+/// `attempt_task` comes here while the owner has it on. The board, the transcript and its compaction are the same, so
+/// a task can go on in either harness.
+namespace harness
+
+/// Our tools that stay direct calls: they read memory, or act on what the owner guards.
+priv fn is_direct(name: str) -> bool { name == "zoom" || name == "date" || name == "secret" || name == "manage_skills" }
+
+/// The longest result kept in the transcript, as for `bash`. The rest goes to a file.
+priv const SHOWN_BYTES: u64 = 51200
+priv const SHOWN_LINES: u64 = 2000
+/// The most a command may print to a program.
+priv const PRINTED_BYTES: u64 = 16_777_216
+/// Longer tool names are refused by model providers.
+priv const NAME_BYTES: u64 = 64
+
+/// Who the agent is, what its programs can call, and the tools it calls directly on MCP servers.
+priv struct CodeContext { priv base: Context, priv tools: Vec<CodeTool>, priv remote: Vec<CodeTool> }
+
+// ---- What the model is given ----
+
+priv fn safe_name(name: str) -> str {
+    let out = ""
+    let raw: [u8] = name
+    for i in 0..raw.len() {
+        let b = raw[i]
+        let is_plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-'
+        // Bytes that continue a letter outside ASCII are part of the one before.
+        if is_plain { out.push(name[i..i + 1]) } else if b < 128 || b >= 192 { out.push("_") }
+    }
+    out
+}
+
+/// What our own tools give a program, where their schemas do not say it.
+priv fn signature_of(name: str) -> Option<str> {
+    match name {
+        "read" => .Some("tools.read(input: { path: string; offset?: number; limit?: number }): Promise<string>"),
+        "write" => .Some("tools.write(input: { path: string; content: string }): Promise<string>"),
+        "edit" => .Some("tools.edit(input: { path: string; edits: Array<{ oldText: string; newText: string }> }): Promise<string>"),
+        "bash" => .Some("tools.bash(input: { command: string; timeout?: number /* seconds */ }): Promise<{ exitCode: number | null; output: string; timedOut?: true }>"),
+        _ => .None,
+    }
+}
+
+priv fn about(t: ToolSpec) -> str {
+    match t.name {
+        "read" => "Read a text or image file. An image is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB. Use `Bun.file` to read files without these limits.",
+        "bash" => "Execute a bash command in the workspace directory and return its exit code and output, stdout and stderr together. A failing command does not throw: check `exitCode`.",
+        _ => t.description.clone(),
+    }
+}
+
+/// The first sentence of a description.
+priv fn first_sentence(text: str) -> str {
+    let line = text.trim().split("\n")[0].clone()
+    let end = line.find(". ") catch { std.NotFound { .. } => return line }
+    line[0..end + 1].clone()
+}
+
+priv fn remote_tool(t: mcp.OfferedTool, own: Vec<CodeTool>) -> CodeTool fails { shared.Problem } {
+    let v = std.json.Value.parse(t.json) catch { _ => fail shared.problem("MCP server ${t.server} lists a tool that is not JSON") }
+    let output = shared.field(v, "outputSchema")
+    let space = safe_name(t.server)
+    // One of our own tools has the name already.
+    for o in own { if o.path[0] == space { space = "${space}_mcp"; break } }
+    CodeTool { path: [space, safe_name(t.name)], description: shared.text_field(v, "description"), input: shared.field(v, "inputSchema"), output: if output.is_object() { .Some(output) } else { .None }, server: .Some(t.server.clone()), name: t.name.clone() }
+}
+
+/// What servers offer besides tools, for programs. Left out when no server has any.
+priv fn extra_tools() -> Vec<CodeTool> needs { mcp.Links } fails { shared.Problem } {
+    let out: Vec<CodeTool> = []
+    if mcp.has_any("resources") {
+        out.push(extra_tool(Extra { name: "list_resources", description: "List the resources of connected MCP servers, or of one.", input: "{ server?: string }", output: "Array<{ server: string; uri: string; name: string; description?: string; mimeType?: string }>", properties: "{\"server\":{\"type\":\"string\"}}", required: "" })?)
+        out.push(extra_tool(Extra { name: "read_resource", description: "Read one resource by its server and URI.", input: "{ server: string; uri: string }", output: "{ contents: Array<{ uri: string; mimeType?: string; text?: string; blob?: string }> }", properties: "{\"server\":{\"type\":\"string\"},\"uri\":{\"type\":\"string\"}}", required: "\"server\",\"uri\"" })?)
+    }
+    if mcp.has_any("prompts") {
+        out.push(extra_tool(Extra { name: "list_prompts", description: "List the prompts of connected MCP servers, or of one.", input: "{ server?: string }", output: "Array<{ server: string; name: string; description?: string; arguments?: Array<{ name: string; required?: boolean }> }>", properties: "{\"server\":{\"type\":\"string\"}}", required: "" })?)
+        out.push(extra_tool(Extra { name: "get_prompt", description: "Get the messages of one prompt.", input: "{ server: string; name: string; arguments?: Record<string, string> }", output: "{ messages: Array<{ role: string; content: unknown }> }", properties: "{\"server\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"}}", required: "\"server\",\"name\"" })?)
+    }
+    out
+}
+
+/// `input` and `output` are TypeScript for the signature. `properties` and `required` are the JSON schema of the input.
+priv struct Extra { priv name: str, priv description: str, priv input: str, priv output: str, priv properties: str, priv required: str }
+
+priv fn extra_tool(e: Extra) -> CodeTool fails { shared.Problem } {
+    let schema = std.json.Value.parse("{\"type\":\"object\",\"properties\":${e.properties},\"required\":[${e.required}]}") catch { _ => fail shared.problem("Invalid schema of ${e.name}") }
+    CodeTool { path: ["mcp", e.name.clone()], description: e.description.clone(), signature: .Some("tools.mcp.${e.name}(input: ${e.input}): Promise<${e.output}>"), input: schema, name: "mcp.${e.name}" }
+}
+
+priv fn call_extra(name: str, p: std.json.Value) -> str needs { sql.Db, native.Http, native.Rpc, shared.Changes, mcp.Links, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let server = std.json.encode(shared.text_field(p, "server"))
+    match name {
+        "mcp.list_resources" => mcp.list_items("resources", shared.text_field(p, "server"))?,
+        "mcp.list_prompts" => mcp.list_items("prompts", shared.text_field(p, "server"))?,
+        "mcp.read_resource" => mcp.run_tool("mcp_execute", "{\"kind\":\"resource\",\"server\":$server,\"uri\":${shared.field(p, "uri").encode()}}")?,
+        _ => mcp.run_tool("mcp_execute", "{\"kind\":\"prompt\",\"server\":$server,\"name\":${shared.field(p, "name").encode()},\"arguments\":${if shared.has_field(p, "arguments") { shared.field(p, "arguments").encode() } else { "{}" }}}")?,
+    }
+}
+
+priv fn open_code_context(task: str) -> CodeContext needs { sql.Db, native.Assets, shared.Settings, mcp.Links, Features, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let direct: Vec<ToolSpec> = []
+    let inside: Vec<CodeTool> = []
+    for t in tools_for("task", false)? {
+        // Programs reach MCP servers through `tools`.
+        if t.name == "mcp_search" || t.name == "mcp_execute" { continue }
+        if is_direct(t.name) { direct.push(t.clone()) } else { inside.push(CodeTool { path: [t.name.clone()], description: about(t), signature: signature_of(t.name), input: t.parameters.clone(), name: t.name.clone() }) }
+    }
+    // Servers that are still connecting get their time here, before anything asks what they have.
+    let offered = mcp.offered()?
+    for t in extra_tools()? { inside.push(t.clone()) }
+    let own = inside.clone()
+    let remote: Vec<CodeTool> = []
+    let spaces: Vec<str> = []
+    for t in offered {
+        let made = remote_tool(t, own)?
+        if t.in_code_mode {
+            if !spaces.contains(made.path[0]) { spaces.push(made.path[0].clone()) }
+            inside.push(made)
+        } else {
+            remote.push(CodeTool { path: [shared.clip_bytes(std.text.join(made.path, "_"), NAME_BYTES)], ..made })
+        }
+    }
+    let assets = std.json.Value.parse(native.Assets.text("tools.json") catch { e => fail shared.problem(e.message) }) catch { _ => fail shared.problem("tools.json is invalid") }
+    direct.push(std.json.decode<ToolSpec>(shared.field(assets, "code").encode()) catch { _ => fail shared.problem("tools.json is invalid") })
+    let model_tools = [llm.Tool { name: t.name.clone(), description: t.description.clone(), parameters: t.parameters.encode() } for t in direct]
+    for t in remote { model_tools.push(llm.Tool { name: t.path[0].clone(), description: t.description.clone(), parameters: t.input.encode() }) }
+    CodeContext { base: Context { task: .Some(task.clone()), system: code_prompt(own, spaces)?, tools: direct, model_tools }, tools: inside, remote }
+}
+
+priv fn code_prompt(own: Vec<CodeTool>, spaces: Vec<str>) -> str needs { sql.Db, native.Assets, shared.Settings, Features, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let listed: Vec<str> = []
+    for t in own { if t.signature is .Some(s) { listed.push("- $s // ${t.description}") } }
+    listed.push("\nOther tools (look up the signature with `search(...)` before calling):")
+    for t in own { if t.signature.is_none() { listed.push("- tools.${t.path[0]} // ${first_sentence(t.description)}") } }
+    let fields: Map<str, str> = Map.new()
+    fields.insert("workspace", shared.Settings.workspace())
+    fields.insert("taskSkills", skill_list(skills.list()?, ["both", "task"], true))
+    // The namespaces below say which servers there are.
+    fields.insert("servers", "")
+    fields.insert("tools", std.text.join(listed, "\n"))
+    fields.insert("namespaces", if spaces.is_empty() { "None are connected." } else { std.text.join(["- $s" for s in spaces], "\n") })
+    let parts: Vec<str> = []
+    for file in ["task.txt", "codemode.txt"] { parts.push(fill_template(native.Assets.text(file) catch { e => fail shared.problem(e.message) }, fields)?) }
+    for section in Features.prompts("task") { parts.push(section.clone()) }
+    std.text.join(parts, "\n\n")
+}
+
+// ---- What programs call ----
+
+/// The text and images of an MCP result, and the JSON a program gets for it.
+priv struct Unwrapped { priv text: str, priv value: str, priv images: Vec<storage.sessions.Image> }
+
+/// Reads a `tools/call` result. JSON that a server sends as text becomes a value, since programs expect one.
+priv fn unwrap(result: str) -> Unwrapped fails { shared.Problem } {
+    let v = std.json.Value.parse(result) catch { _ => fail shared.problem("The MCP server's result is not JSON") }
+    let texts: Vec<str> = []
+    let images: Vec<storage.sessions.Image> = []
+    for part in items_of(shared.field(v, "content")) {
+        match shared.text_field(part, "type") {
+            "text" => texts.push(shared.text_field(part, "text")),
+            "image" => {
+                let data = std.enc.base64_decode_vec(shared.text_field(part, "data"), .Standard) catch { _ => fail shared.problem("The MCP server sent an image that cannot be read") }
+                images.push(storage.sessions.Image { mime: shared.text_field(part, "mimeType"), data })
+            },
+            _ => texts.push(part.encode()),
+        }
+    }
+    let text = std.text.join(texts, "\n")
+    let structured = shared.field(v, "structuredContent")
+    let has_structure = !structured.is_null()
+    if shared.field(v, "isError").as_bool() ?? false { fail shared.problem(if has_structure { structured.encode() } else if text.trim().is_empty() { "The MCP tool failed" } else { text.trim() }) }
+    let value = if has_structure { structured.encode() } else { as_value(text) }
+    Unwrapped { text: if text.is_empty() && has_structure { value.clone() } else { text }, value, images }
+}
+
+/// Text as JSON: what it holds when it is an object or a list, and otherwise the text itself.
+priv fn as_value(text: str) -> str {
+    if text.is_empty() { return "null" }
+    if (text.starts_with("{") || text.starts_with("[")) && (try std.json.Value.parse(text)) is .Ok(_) { return text.clone() }
+    std.json.encode(text)
+}
+
+priv fn call_remote(t: CodeTool, server: str, input: str) -> Unwrapped needs { sql.Db, native.Http, native.Rpc, shared.Changes, mcp.Links, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    unwrap(mcp.run_tool("mcp_execute", "{\"server\":${std.json.encode(server)},\"name\":${std.json.encode(t.name)},\"arguments\":$input}")?)?
+}
+
+@derive(std.Json)
+priv struct CommandArgs { priv command: str, priv timeout: Option<f64> }
+
+/// Runs a command for a program, which gets all it printed.
+priv fn run_command(input: str) -> str needs { native.Process, environment.Environment } fails { shared.Problem } {
+    let a = std.json.decode<CommandArgs>(input) catch { e => fail shared.bad_arguments(e) }
+    let seconds = a.timeout ?? 0.0
+    if a.timeout.is_some() && !(seconds > 0.0 && seconds <= 2147483.0) { fail shared.problem("Invalid arguments: timeout must be positive") }
+    let spec = environment.Environment.command(a.command)
+    let id = native.Process.start(native.Spawn { timeout_ms: (seconds * 1000.0).to_u64(), ..spec }) catch { e => fail shared.problem("Cannot run bash: ${e.message}") }
+    defer native.Process.kill(id)
+    let printed = std.bytes.Bytes.new()
+    loop {
+        let piece = native.Process.read(id) catch { e => fail shared.problem(e.message) }
+        if piece.is_empty() { break }
+        printed.push_bytes(piece)
+        if printed.len() > PRINTED_BYTES { fail shared.problem("The command printed more than 16 MiB. Send its output to a file and read that") }
+    }
+    let end = native.Process.wait(id) catch { e => fail shared.problem(e.message) }
+    let code = if end.code < 0 { "null" } else { "${end.code}" }
+    "{\"exitCode\":$code,\"output\":${std.json.encode(std.text.from_utf8_lossy(printed.view_of()))}${if end.code == native.OUT_OF_TIME { ",\"timedOut\":true" } else { "" }}}"
+}
+
+@derive(std.Json)
+priv struct FetchArgs { priv url: str, priv method: str, priv headers: Vec<Vec<str>>, priv follow: bool, priv text: Option<str>, priv base64: Option<str> }
+
+priv fn fetch(input: str) -> str needs { native.Http } fails { shared.Problem } {
+    let a = std.json.decode<FetchArgs>(input) catch { e => fail shared.bad_arguments(e) }
+    let headers: Vec<(str, str)> = []
+    for h in a.headers { if h.len() == 2 { headers.push((h[0].clone(), h[1].clone())) } }
+    let body = match a.base64 { .Some(b) => std.enc.base64_decode_vec(b, .Standard) ?? [], .None => shared.bytes(a.text ?? "") }
+    let r = native.Http.send(native.HttpRequest { method: a.method.clone(), url: a.url.clone(), headers, body, follow: a.follow }) catch { e => fail shared.problem("fetch failed: ${e.message}") }
+    let names: Vec<Vec<str>> = []
+    for h in r.headers {
+        let (name, value) = h
+        names.push([name.clone(), value.clone()])
+    }
+    "{\"status\":${r.status},\"url\":${std.json.encode(r.url)},\"headers\":${std.json.encode(names)},${packed(r.body)[1..]}"
+}
+
+/// Carries out a call for a program.
+priv fn call_for(c: CodeContext, name: str, asked: Asked) -> Answer needs { sql.Db, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    if asked.args.len() != 2 { fail shared.problem("Expected a call and its input") }
+    let input = asked.args[1].clone()
+    if asked.args[0].as_str() == .Some("fetch") {
+        Board.step(name, "fetch", shared.now())
+        return Answer { call: asked.call_id, value: fetch(input.encode())? }
+    }
+    let at = shared.int_field(input, "at", -1)
+    if at < 0 || at.to_u64() >= c.tools.len() { fail shared.problem("Unknown tool") }
+    let t = c.tools[at.to_u64()].clone()
+    let given = shared.field(input, "input")
+    Board.step(name, std.text.join(t.path, "."), shared.now())
+    if t.server is .Some(server) {
+        let r = call_remote(t, server, given.encode())?
+        return Answer { call: asked.call_id, value: r.value.clone(), images: r.images.clone() }
+    }
+    let p = check_arguments(t.input, given) catch { e => fail shared.problem("Invalid arguments for ${t.name}: ${e.message}") }
+    if t.name == "bash" { return Answer { call: asked.call_id, value: run_command(p.encode())? } }
+    if t.path[0] == "mcp" { return Answer { call: asked.call_id, value: call_extra(t.name, p)? } }
+    let shown = task_tool(c.base, t.name, p)?
+    // A file or a report of ours is text, whatever it looks like.
+    let value = if t.name == "read" || t.name == "write" || t.name == "edit" { std.json.encode(shown.text) } else { as_value(shown.text) }
+    Answer { call: asked.call_id, value, images: shown.images.clone() }
+}
+
+/// Each call has its own task, which opens the database for itself.
+priv fn answer_call(path: str, c: CodeContext, name: str, asked: Asked) -> Answer needs { native.Ffi, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    try { provide { native.Sqlite(path, false) } { call_for(c, name, asked)? } } catch {
+        shared.Problem { message, .. } => Answer { call: asked.call_id, failure: .Some(message) },
+        e => Answer { call: asked.call_id, failure: .Some("Database error: $e") },
+    }
+}
+
+// ---- The task ----
+
+/// What of a result goes in the transcript. A long one is cut, with the whole of it in a file.
+priv fn fit_result(text: str) -> str needs { std.sys.Fs, std.sys.Random } fails { shared.Problem } {
+    let lines = text.split("\n")
+    if text.len() <= SHOWN_BYTES && lines.len() <= SHOWN_LINES { return text.clone() }
+    let folder = "/tmp/blob-execute-${std.enc.hex_str(shared.random(8)?)}"
+    let saved: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        std.sys.Fs.write("$folder/output", shared.bytes(memory.redact(text)))?
+    }
+    let shown = shared.clip_bytes(std.text.join(lines.slice(0, std.num.min(lines.len(), SHOWN_LINES)), "\n"), SHOWN_BYTES)
+    if saved.is_ok() { "$shown\n[Output truncated. Full output: $folder/output]" } else { "$shown\n[Output truncated]" }
+}
+
+/// Runs a call of the model: a program, one of our direct tools, or a tool of a server that is not in code mode.
+priv fn run_code_call(path: str, c: CodeContext, name: str, call: llm.ToolCall) -> environment.Shown needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    try {
+        for t in c.remote {
+            if t.path[0] != call.name { continue }
+            let r = call_remote(t, t.server.clone() ?? "", if call.arguments.trim().is_empty() { "{}" } else { call.arguments })?
+            return environment.Shown { text: fit_result(r.text)?, images: r.images.clone() }
+        }
+        let p = check_call(c.base.tools, call)?
+        if call.name != "execute" { return task_tool(c.base, call.name, p)? }
+        let ran = run_program(name, c.tools, shared.text_field(p, "code"), |asked| answer_call(path, c, name, asked))?
+        environment.Shown { text: fit_result(ran.text)?, images: ran.images.clone() }
+    } catch {
+        shared.Problem { message, .. } => failure_text(message),
+        e => failure_text("Database error: $e"),
+    }
+}
+
+/// Runs a task that is on the board and returns its last words, as `run_task` does.
+priv fn run_code_task(path: str, name: str, choice: storage.sessions.Slot) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let c = open_code_context(name)?
+    loop {
+        if Board.take_news(name) { sql.tx { tx => provide { sql.InTx(tx.id()) } { read_texts(name)? } }? }
+        Board.step(name, "model", shared.now())
+        let (g, prompt_len) = next_step(name, choice, c.base)?
+        Board.used(name, g.input_tokens + g.output_tokens)
+        storage.sessions.log_tokens(name, g.input_tokens + g.output_tokens)?
+        let calls = g.calls()
+        let results: Vec<storage.sessions.Entry> = []
+        for call in calls {
+            Board.step(name, call.name, shared.now())
+            let out = run_code_call(path, c, name, call)
+            // Stopping ends the program, which looks like a failed call. The step is dropped, not recorded.
+            if is_stopped(name) { fail shared.problem("Stopped") }
+            results.push(storage.sessions.Entry { role: "tool_result", tool_name: .Some(call.name.clone()), tool_call_id: .Some(call.id.clone()), content: out.text.clone(), images: out.images.clone() })
+        }
+        record(name, g, prompt_len, results)?
+        if calls.is_empty() && Board.finish(name) { return g.text() }
+    }
+}
+
+/// `attempt`, in this harness.
+priv fn attempt_code(path: str, name: str) -> Outcome needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let choice = match Board.get(name) { .Some(t) => t.choice.clone(), .None => return Outcome { status: "failed", text: "Unknown task" } }
+    let result = try { Outcome { status: "done", text: run_code_task(path, name, choice)? } } catch {
+        shared.Problem { message, .. } => Outcome { status: "failed", text: message },
+        e => Outcome { status: "failed", text: "Database error: $e" },
+    }
+    Board.end(name)
+    result
+}

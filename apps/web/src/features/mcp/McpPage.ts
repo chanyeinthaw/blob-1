@@ -35,6 +35,8 @@ import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
 const gridClassName = '@2xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_148px_48px_124px]'
+const codeModeGridClassName =
+  '@2xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_148px_48px_72px_124px]'
 
 function mcpDotClass(status: string): string {
   if (status === 'connected') return 'bg-ok'
@@ -92,6 +94,7 @@ const McpAddDraft = Schema.Struct({
 const McpMessage = UiSchema.TaggedEnum({
   RefreshRequested: {},
   ToggledEnabled: { id: Schema.String, enabled: Schema.Boolean },
+  ToggledCodeMode: { id: Schema.String, enabled: Schema.Boolean },
   ClickedReconnect: { id: Schema.optional(Schema.String) },
   ClickedLogout: { id: Schema.String },
   RemovedServer: { id: Schema.String },
@@ -117,6 +120,11 @@ export class RunMcpAction extends Command.Service<RunMcpAction>()('mcp/Action', 
         id: Schema.String,
         enabled: Schema.Boolean,
       }),
+      Schema.Struct({
+        kind: Schema.Literal('setCodeMode'),
+        id: Schema.String,
+        enabled: Schema.Boolean,
+      }),
       Schema.Struct({ kind: Schema.Literal('reconnect'), id: Schema.optional(Schema.String) }),
       Schema.Struct({ kind: Schema.Literal('logout'), id: Schema.String }),
       Schema.Struct({ kind: Schema.Literal('remove'), id: Schema.String }),
@@ -133,6 +141,8 @@ export class RunMcpAction extends Command.Service<RunMcpAction>()('mcp/Action', 
           switch (action.kind) {
             case 'setEnabled':
               return api.request('mcp.setEnabled', { id: action.id, enabled: action.enabled })
+            case 'setCodeMode':
+              return api.request('mcp.setCodeMode', { id: action.id, enabled: action.enabled })
             case 'reconnect':
               return api.request('mcp.reconnect', action.id ? { id: action.id } : {})
             case 'logout':
@@ -253,6 +263,10 @@ export const McpPage = Html.component({
       $.evolve({ busy: true }).run(
         RunMcpAction.make({ action: { kind: 'setEnabled', id, enabled } }),
       ),
+    ToggledCodeMode: ($, { id, enabled }) =>
+      $.evolve({ busy: true }).run(
+        RunMcpAction.make({ action: { kind: 'setCodeMode', id, enabled } }),
+      ),
     ClickedReconnect: ($, { id }) =>
       $.evolve({ busy: true }).run(
         RunMcpAction.make({
@@ -339,6 +353,7 @@ export const McpPage = Html.component({
     }
 
     const servers = data.servers
+    const hasCodeMode = servers.some(server => server.inCodeMode !== undefined)
     const d = model.draft
     const canSubmitAdd =
       !model.addSaving &&
@@ -358,7 +373,7 @@ export const McpPage = Html.component({
                   .class(
                     cn(
                       'hidden h-9 items-center gap-x-3 border-b border-border text-[12px] font-medium text-muted-foreground @2xl:grid',
-                      gridClassName,
+                      hasCodeMode ? codeModeGridClassName : gridClassName,
                     ),
                   )
                   .children(
@@ -366,6 +381,7 @@ export const McpPage = Html.component({
                     h.span.children('Target'),
                     h.span.children('Status'),
                     h.span.class('text-right').children('On'),
+                    hasCodeMode ? h.span.class('text-right').children('Code mode') : null,
                     h.span,
                   ),
                 h.ul
@@ -544,6 +560,30 @@ export const McpPage = Html.component({
   },
 })
 
+/** Whether tasks call the server from code mode programs. Present only while code mode is on. */
+function renderCodeModeSwitch(
+  h: Html.H<typeof McpMessage.Type>,
+  server: McpServerStatus,
+  busy: boolean,
+) {
+  if (server.inCodeMode === undefined) return null
+  return h.div.class('flex items-center gap-2 @2xl:justify-end').children(
+    Switch(h, {
+      key: `mcp-code-${server.id}`,
+      props: {
+        checked: server.inCodeMode,
+        disabled: busy,
+        ariaLabel: `Code mode for ${server.id}`,
+      },
+      onEmit: {
+        CheckedChanged: ({ checked }) =>
+          McpMessage.ToggledCodeMode({ id: server.id, enabled: checked }),
+      },
+    }),
+    h.span.class('text-xs text-muted-foreground @2xl:hidden').children('Code mode'),
+  )
+}
+
 function renderMcpRow(h: Html.H<typeof McpMessage.Type>, server: McpServerStatus, busy: boolean) {
   const target = server.url ?? `${server.command ?? ''} ${(server.args ?? []).join(' ')}`.trim()
   return h.li
@@ -551,7 +591,7 @@ function renderMcpRow(h: Html.H<typeof McpMessage.Type>, server: McpServerStatus
     .class(
       cn(
         '-mx-2 grid grid-cols-1 items-center gap-x-3 gap-y-2 rounded-[6px] px-2 py-2 @2xl:min-h-11 @2xl:py-1.5',
-        gridClassName,
+        server.inCodeMode === undefined ? gridClassName : codeModeGridClassName,
         tableRowHoverClassName,
       ),
     )
@@ -600,6 +640,7 @@ function renderMcpRow(h: Html.H<typeof McpMessage.Type>, server: McpServerStatus
           },
         }),
       ),
+      renderCodeModeSwitch(h, server, busy),
       h.div.class('flex items-center justify-end gap-1').children(
         needsOauth(server)
           ? TipButton(h, {
