@@ -97,7 +97,7 @@ pub fn tasks_panel(s: App, mut v: ui.View<Msg>) {
     }
     divider(mut v, "line")
     if s.tasks.loaded && !s.tasks.failed && s.tasks.running.is_empty() { return no_tasks(mut v) }
-    v.scroll("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    scroll_barred(mut v, "list", ui.Box { w: .Fill, h: .Fill }, 3.0) { mut v =>
         let note = if !s.tasks.loaded { "Loading…" } else if s.tasks.failed { "This server can't list tasks yet." } else { "" }
         if !note.is_empty() {
             v.row("note", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v => line_fill(mut v, "t", note, 12.0, SANS, MUTED_FOREGROUND, 18.0) }

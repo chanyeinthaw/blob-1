@@ -131,6 +131,13 @@ pub struct App {
     /// Where settings are kept between runs.
     pub home: str = ""
     pub caret: Caret = Caret {}
+    /// Boxes whose corner was dragged, by key, and how tall each is now.
+    pub heights: Vec<(str, f32)> = []
+    /// While a corner is dragged, the box's height less the pointer's place.
+    pub corner: Option<f32> = .None
+    pub over_corner: bool = false
+    /// Frames left in which to scroll to the caret, which must be laid out first.
+    pub show_caret: u64 = 0
     pub pictures: Vec<Picture> = []
     /// The path of the picture shown enlarged, or "".
     pub zoom: str = ""
@@ -170,6 +177,9 @@ pub enum Msg {
     Resized { width: f32, height: f32 },
     /// A text area moved its caret, and `then` holds what that changed.
     Typed { caret: Caret, then: Vec<Msg> },
+    /// The corner of the text area `key` was taken, pulled or dropped with the pointer at `y`.
+    Corner { key: str, y: f32, height: f32, step: CornerStep },
+    OverCorner { on: bool },
     Paste,
     Zoom { path: str },
     CloseDialogs,
@@ -471,9 +481,13 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         },
         .Typed { caret, then } => {
             if caret.field != s.caret.field { close_menus(mut s) }
+            // A press leaves the text where it is: what was pressed is in view.
+            if !caret.dragging && !caret.blurred { s.show_caret = 2 }
             s.caret = caret.clone()
             for m in then { update(mut s, m.clone(), mut cmds) }
         },
+        .Corner { key, y, height, step } => corner_moved(mut s, key, y, height, step),
+        .OverCorner { on } => s.over_corner = on || s.corner.is_some(),
         .Paste => s.asks.push(.Paste),
         .Zoom { path } => s.zoom = path.clone(),
         .CloseDialogs => close_dialogs(mut s),
@@ -852,6 +866,9 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
     let auto = !s.password.is_empty()
     let resize_cursor = false
     let hand_cursor = false
+    // When a script's `wait` is over.
+    let resume_at: u64 = 0
+    let tall_cursor = false
     let timing: u64 = 0
     let hour_at: f32 = 0.0
     let minute_at: f32 = 0.0
@@ -862,6 +879,8 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
                 // Light, not the shorthand's dark: the system draws the window's controls to match.
                 let spec = ui.app.WindowSpec.standard(1280.0, 800.0)
                 spec.theme = ui.tokens.Theme.Light
+                // The window's controls sit in the app's own header.
+                spec.kind = .Standard { initial_size: ui.app.Size { w: 1280.0, h: 800.0 }, toolbar: .Unified {} }
                 sh.window_with(ui.app.MAIN, "Blob-1", spec)
                 sh.fd(s.net.bell, .Bell)
                 // Each tick redraws the window, so it runs every second only while something on
@@ -972,6 +991,10 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
             restore -= 1
             if restore_at < places.len() { r.scroll_to_gap(restore_at, places[restore_at]) }
         }
+        if s.show_caret > 0 {
+            s.show_caret -= 1
+            let _ = r.show_caret()
+        }
         // Tried until the page it is for has been laid out, then once more as its data arrives.
         if jumping > 0 && r.scroll_tail_to(0, jump) { jumping -= 1 }
         if timing > 0 {
@@ -989,10 +1012,12 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
         // Set only as the pointer arrives or leaves, so other cursors are left alone.
         let resizing = s.page is .Chat && s.chat.open.thread != 0 && (s.chat.over_split || s.chat.dragging)
         let linking = s.chat.over_link
-        if resizing != resize_cursor || linking != hand_cursor {
+        let heightening = s.over_corner || s.corner.is_some()
+        if resizing != resize_cursor || linking != hand_cursor || heightening != tall_cursor {
+            tall_cursor = heightening
             resize_cursor = resizing
             hand_cursor = linking
-            let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.set_cursor(if resizing { .ResizeEW } else if linking { .Pointer } else { .Default }) }
+            let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.set_cursor(if heightening { .ResizeNS } else if resizing { .ResizeEW } else if linking { .Pointer } else { .Default }) }
         }
         let (focused, text_box) = r.focused_control()
         if focused != focus {
@@ -1017,11 +1042,12 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
             // With no screen there is no frame clock, so send the ticks a display would.
             let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.post_event(1, 0, 0, 0) }
             quiet = if s.net.calls.is_empty() && s.net.jobs.len() <= 1 && !(s.auth is .Checking) && !s.busy { quiet + 1 } else { 0 }
-            if quiet > 12 {
+            if quiet > 12 && std.sys.Clock.now() >= resume_at {
                 quiet = 0
                 if next_step == steps.len() { break }
                 let step = steps[next_step].trim()
                 next_step += 1
+                if step.starts_with("wait ") { resume_at = std.sys.Clock.now() + (std.text.parse_u64(step[5..step.len()].trim()) ?? 0) * 1_000_000 }
                 if step.starts_with("drop ") || step.starts_with("drag-over ") {
                     let words = step.split(" ")
                     let report = ""

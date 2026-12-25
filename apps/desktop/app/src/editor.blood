@@ -39,6 +39,7 @@ pub struct TextSnapshot {
 const HISTORY: u64 = 100
 
 /// A box as it is drawn: `[start, end)` byte ranges of the text, one per visual line.
+@derive(Copy)
 priv struct Row {
     priv start: u64
     priv end: u64
@@ -170,12 +171,21 @@ priv fn spliced(text: str, lo: u64, hi: u64, piece: str) -> str {
 }
 
 /// How many lines an unframed box of `width` points shows for `text`, up to its eight.
-pub fn line_count(mut v: ui.View<Msg>, text: str, f: ui.Font, width: f32) -> u64 { std.num.min(rows(mut v, text, f, width - 2.0).len(), 8u64) }
+pub fn line_count(mut v: ui.View<Msg>, text: str, f: ui.Font, width: f32) -> u64 { std.num.min(laid(mut v, text, f, width - 2.0).0.len(), 8u64) }
 
-/// Breaks `text` at newlines, and at spaces where a line is wider than `width`; a word wider than
-/// a line is cut between clusters.
-priv fn rows(mut v: ui.View<Msg>, text: str, f: ui.Font, width: f32) -> Vec<Row> {
+/// A place the caret can stand: byte `at` of visual line `line`, `x` points from its left.
+@derive(Copy)
+priv struct Stop {
+    priv line: u64
+    priv at: u64
+    priv x: f32
+}
+
+/// Breaks `text` at newlines, and at spaces where a line is wider than `width`; a word wider than a line is cut
+/// between clusters. Gives every stop too, measured while drawing because the input handler has no view to measure with.
+priv fn laid(mut v: ui.View<Msg>, text: str, f: ui.Font, width: f32) -> (Vec<Row>, Vec<Stop>) {
     let out: Vec<Row> = []
+    let stops: Vec<Stop> = [Stop { line: 0, at: 0, x: 0.0 }]
     let start: u64 = 0
     let at: u64 = 0
     let space: u64 = 0
@@ -186,40 +196,36 @@ priv fn rows(mut v: ui.View<Msg>, text: str, f: ui.Font, width: f32) -> Vec<Row>
             out.push(Row { start, end: at })
             start = next
             space = 0
-        } else if cluster == " " {
+            stops.push(Stop { line: out.len(), at: next, x: 0.0 })
+            at = next
+            continue
+        }
+        let x = v.measure_text(text[start..next].clone(), f)
+        if cluster == " " {
             space = next
-        } else if at > start && v.measure_text(text[start..next].clone(), f) > width {
+        } else if at > start && x > width {
             let cut = if space > start { space } else { at }
             out.push(Row { start, end: cut })
             start = cut
             space = 0
+            // What moved to the new line is measured again from its start.
+            let moved: Vec<u64> = []
+            while !stops.is_empty() && stops[stops.len() - 1].at > cut {
+                moved.push(stops[stops.len() - 1].at)
+                stops.truncate(stops.len() - 1)
+            }
+            stops.push(Stop { line: out.len(), at: cut, x: 0.0 })
+            for i in 0..moved.len() {
+                let to = moved[moved.len() - 1 - i]
+                stops.push(Stop { line: out.len(), at: to, x: v.measure_text(text[start..to].clone(), f) })
+            }
+            x = v.measure_text(text[start..next].clone(), f)
         }
+        stops.push(Stop { line: out.len(), at: next, x })
         at = next
     }
     out.push(Row { start, end: text.len() })
-    out
-}
-
-/// A place the caret can stand: byte `at` of visual line `line`, `x` points from its left.
-priv struct Stop {
-    priv line: u64
-    priv at: u64
-    priv x: f32
-}
-
-/// Every stop of the lines on screen and the one above and below, measured while drawing because
-/// the input handler has no view to measure with.
-priv fn stops(mut v: ui.View<Msg>, text: str, lines: Vec<Row>, from: u64, to: u64, f: ui.Font) -> Vec<Stop> {
-    let out: Vec<Stop> = []
-    for i in from..to {
-        let row = lines[i]
-        out.push(Stop { line: i, at: row.start, x: 0.0 })
-        let part = text[row.start..row.end].clone()
-        for b in bounds(part) {
-            if b > 0 { out.push(Stop { line: i, at: row.start + b, x: v.measure_text(part[0..b].clone(), f) }) }
-        }
-    }
-    out
+    (out, stops)
 }
 
 /// The offset on `line` whose stop is closest to `x`.
@@ -248,7 +254,8 @@ pub struct Area {
     pub hint: str = ""
     pub value: str
     pub width: f32
-    /// Fixed height; 0 grows with the text up to `max_lines`.
+    /// The height a box starts with, which its corner changes and past which the text scrolls; 0 grows with the text
+    /// up to `max_lines`.
     pub height: f32 = 0.0
     pub max_lines: u64 = 8
     pub size: f32 = 12.5
@@ -335,6 +342,8 @@ priv fn stepped(c: Caret, again: bool) -> Option<Caret> {
 
 /// What the input handler needs to know about the box as drawn.
 priv struct Drawn {
+    /// It is in a scroll view, which takes the wheel.
+    priv tall: bool
     priv lines: Vec<Row>
     priv places: Vec<Stop>
     priv first: u64
@@ -468,6 +477,7 @@ priv fn key_edit(event: ui.InputEvent, c: Caret, box: Drawn) -> Edit {
             }
         },
         .Wheel { dy, .. } => {
+            if box.tall { return .Pass }
             let most = if box.lines.len() > box.shown { (box.lines.len() - box.shown).to_f64().to_f32() * box.line_h } else { 0.0 }
             let from = if c.wheeled { c.scroll } else { box.first.to_f64().to_f32() * box.line_h }
             let to = std.f32.max(std.f32.min(from + dy, most), 0.0)
@@ -532,6 +542,8 @@ priv fn key_edit(event: ui.InputEvent, c: Caret, box: Drawn) -> Edit {
 /// A many-line input. `change` sends the new text. With `submit`, Enter sends it and Shift+Enter
 /// breaks the line.
 pub fn area(s: App, mut v: ui.View<Msg>, spec: Area, submit: Option<Msg>, change: |move str| -> Msg) {
+    let tall = spec.height > 0.0
+    let full = if tall { area_height(s, spec.key, spec.height) } else { 0.0 }
     let f = font(spec.size, spec.face)
     let line_h = if spec.face == MONO { 20.0 } else { 22.0 }
     let pad_x: f32 = if spec.framed { 10.0 } else { 0.0 }
@@ -546,11 +558,12 @@ pub fn area(s: App, mut v: ui.View<Msg>, spec: Area, submit: Option<Msg>, change
     let at = if composing { low(c) + (if c.composing_at < c.composing.len() { c.composing_at } else { c.composing.len() }) } else { c.at }
     let lo = if composing { at } else { low(c) }
     let hi = if composing { at } else { high(c) }
-    let lines = rows(mut v, text, f, inner)
+    let (lines, places) = laid(mut v, text, f, inner)
     let current: u64 = 0
     for i in 0..lines.len() { if at >= lines[i].start { current = i } }
     let count = lines.len()
-    let most = if spec.height > 0.0 { std.f32.max((spec.height - pad_y * 2.0) / line_h, 1.0) } else { spec.max_lines.to_f64().to_f32() }
+    // A box of a set height draws every line, and the scroll view it is in moves them.
+    let most = if tall { count.to_f64().to_f32() } else { spec.max_lines.to_f64().to_f32() }
     let shown: u64 = 1
     while (shown + 1).to_f64().to_f32() <= most { shown += 1 }
     // Lines above the box: where it was left, moved as little as keeps the caret in view. A box
@@ -564,68 +577,167 @@ pub fn area(s: App, mut v: ui.View<Msg>, spec: Area, submit: Option<Msg>, change
     let end = if count > shown { count - shown } else { 0 }
     if first > end { first = end }
     let visible = if count - first < shown { count - first } else { shown }
-    let height = if spec.height > 0.0 { spec.height } else { visible.to_f64().to_f32() * line_h + pad_y * 2.0 }
+    let height = if tall { full } else { visible.to_f64().to_f32() * line_h + pad_y * 2.0 }
 
     // Rounded only with a frame: the clip rounds too, and would take the corner off the first
     // letter of a box whose text starts at its edge.
     let frame = v.style(ui.Style { radius: if spec.framed { 8.0 } else { 0.0 }, bg: if spec.framed { .Some(rgb(CARD)) } else { .None }, border: if spec.framed { .Some(rgb(if focused { RING } else { INPUT })) } else { .None }, border_w: if spec.framed { 1.0 } else { 0.0 }, clip_children: true })
-    v.col(spec.key, ui.Box { style: frame, w: .Fixed { pt: spec.width }, h: .Fixed { pt: height }, pad: pad_xy(pad_x, pad_y) }) { mut v =>
-        if text.is_empty() {
-            v.row("hint", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
-                if focused { caret_mark(mut v, line_h) }
-                line(mut v, "t", spec.hint, spec.size, spec.face, SUBTLE, line_h)
-            }
-        } else {
-            for i in 0..visible {
-                let row = lines[first + i]
-                v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: line_h } }) { mut v =>
-                    if focused && lo < hi && lo <= row.end && hi > row.start {
-                        let from = if lo > row.start { lo } else { row.start }
-                        let to = if hi < row.end { hi } else { row.end }
-                        let x0 = v.measure_text(text[row.start..from].clone(), f)
-                        // A selection running on past the line shows its line break too.
-                        let x1 = v.measure_text(text[row.start..to].clone(), f) + (if hi > row.end { 5.0 } else { 0.0 })
-                        v.row("selected", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
-                            space(mut v, "to", x0, 1.0)
-                            let st = v.style(ui.Style { bg: .Some(rgba(RING, 0.28)) })
-                            v.rect("mark", ui.Box { style: st, w: .Fixed { pt: x1 - x0 }, h: .Fixed { pt: line_h - 2.0 } })
-                        }
-                    }
-                    line_fill(mut v, "t", text[row.start..row.end], spec.size, spec.face, FOREGROUND, line_h)
-                    if composing {
-                        let start = low(c)
-                        let stop = start + c.composing.len()
-                        if start < row.end && stop > row.start {
-                            let x0 = v.measure_text(text[row.start..(if start > row.start { start } else { row.start })].clone(), f)
-                            let x1 = v.measure_text(text[row.start..(if stop < row.end { stop } else { row.end })].clone(), f)
-                            v.row("composing", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .End }) { mut v =>
-                                space(mut v, "to", x0, 1.0)
-                                let st = v.style(ui.Style { bg: .Some(rgb(FOREGROUND)) })
-                                v.rect("under", ui.Box { style: st, w: .Fixed { pt: x1 - x0 }, h: .Fixed { pt: 1.0 } })
-                            }
-                        }
-                    }
-                    if focused && first + i == current {
-                        let x = v.measure_text(text[row.start..at].clone(), f)
-                        v.row("caret", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
-                            space(mut v, "to", x, 1.0)
-                            caret_mark(mut v, line_h)
-                        }
-                    }
-                }
-            }
-        }
-    }
     // A box used for the first time takes its caret from the first event, with focus.
     let start = c.clone()
     // While the wheel moves it, the exact place is kept: rounding it to a line here would throw
     // away every small step downwards, as a trackpad sends.
     if !start.wheeled { start.scroll = first.to_f64().to_f32() * line_h }
     if !mine { start.blurred = s.caret.field != spec.key }
-    let from = if first > 0 { first - 1 } else { 0 }
-    let through = if first + visible + 1 < count { first + visible + 1 } else { count }
-    let places = stops(mut v, text, lines, from, through, f)
-    let box = Drawn { lines, places, first, current, shown, line_h, pad_x, pad_y, enters: submit.is_some() }
+    let look = Look { text: text.clone(), hint: spec.hint.clone(), lines: lines.clone(), first, visible, current, at, lo, hi, focused, composing, from: low(c), to: low(c) + c.composing.len(), size: spec.size, face: spec.face, line_h }
+    let box = Drawn { tall, lines, places, first, current, shown, line_h, pad_x, pad_y, enters: submit.is_some() }
+    if !tall {
+        v.col(spec.key, ui.Box { style: frame, w: .Fixed { pt: spec.width }, h: .Fixed { pt: height }, pad: pad_xy(pad_x, pad_y) }) { mut v => area_lines(mut v, look) }
+        area_input(mut v, start, box, submit, change)
+        return
+    }
+    v.stack(spec.key, ui.Box { style: frame, w: .Fixed { pt: spec.width }, h: .Fixed { pt: height } }) { mut v =>
+        scroll_barred(mut v, "scroll", ui.Box { w: .Fill, h: .Fill }, 14.0) { mut v =>
+            // At least as tall as the box, so a press below the text lands in it.
+            v.col("lines", ui.Box { w: .Fill, min_h: height - 2.0, pad: pad_xy(pad_x, pad_y) }) { mut v => area_lines(mut v, look) }
+            area_input(mut v, start, box, submit, change)
+        }
+        area_corner(s, mut v, spec.key, height)
+    }
+}
+
+/// What `area_lines` draws.
+priv struct Look {
+    priv text: str
+    priv hint: str
+    priv lines: Vec<Row>
+    priv first: u64
+    priv visible: u64
+    priv current: u64
+    priv at: u64
+    priv lo: u64
+    priv hi: u64
+    priv focused: bool
+    priv composing: bool
+    /// The text being composed, `[from, to)`.
+    priv from: u64
+    priv to: u64
+    priv size: f32
+    priv face: u8
+    priv line_h: f32
+}
+
+priv fn area_lines(mut v: ui.View<Msg>, k: Look) {
+    let f = font(k.size, k.face)
+    let line_h = k.line_h
+    if k.text.is_empty() {
+        v.row("hint", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
+            if k.focused { caret_mark(mut v, line_h) }
+            line(mut v, "t", k.hint, k.size, k.face, SUBTLE, line_h)
+        }
+    } else {
+        for i in 0..k.visible {
+            let row = k.lines[k.first + i]
+            v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: line_h } }) { mut v =>
+                if k.focused && k.lo < k.hi && k.lo <= row.end && k.hi > row.start {
+                    let from = if k.lo > row.start { k.lo } else { row.start }
+                    let to = if k.hi < row.end { k.hi } else { row.end }
+                    let x0 = v.measure_text(k.text[row.start..from].clone(), f)
+                    // A selection running on past the line shows its line break too.
+                    let x1 = v.measure_text(k.text[row.start..to].clone(), f) + (if k.hi > row.end { 5.0 } else { 0.0 })
+                    v.row("selected", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
+                        space(mut v, "to", x0, 1.0)
+                        let st = v.style(ui.Style { bg: .Some(rgba(RING, 0.28)) })
+                        v.rect("mark", ui.Box { style: st, w: .Fixed { pt: x1 - x0 }, h: .Fixed { pt: line_h - 2.0 } })
+                    }
+                }
+                // Without the space a line was broken at, which would not fit and be cut to an ellipsis.
+                    line_fill(mut v, "t", k.text[row.start..row.end].trim_end(), k.size, k.face, FOREGROUND, line_h)
+                if k.composing {
+                    let start = k.from
+                    let stop = k.to
+                    if start < row.end && stop > row.start {
+                        let x0 = v.measure_text(k.text[row.start..(if start > row.start { start } else { row.start })].clone(), f)
+                        let x1 = v.measure_text(k.text[row.start..(if stop < row.end { stop } else { row.end })].clone(), f)
+                        v.row("composing", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .End }) { mut v =>
+                            space(mut v, "to", x0, 1.0)
+                            let st = v.style(ui.Style { bg: .Some(rgb(FOREGROUND)) })
+                            v.rect("under", ui.Box { style: st, w: .Fixed { pt: x1 - x0 }, h: .Fixed { pt: 1.0 } })
+                        }
+                    }
+                }
+                if k.focused && k.first + i == k.current {
+                    let x = v.measure_text(k.text[row.start..k.at].clone(), f)
+                    v.row("caret", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
+                        space(mut v, "to", x, 1.0)
+                        caret_mark(mut v, line_h)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The corner that sets a box's height, as a browser's textarea has.
+priv fn area_corner(s: App, mut v: ui.View<Msg>, key: str, height: f32) {
+    let over = s.over_corner
+    v.col("corner-at", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+        v.col("corner", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .End, justify: .End, pad: pad(0.0, 0.0, 3.0, 3.0) }) { mut v =>
+            v.on_drag() { event =>
+                .Some(.Corner { key: key.clone(), y: event.y, height, step: match event.kind { .Start => .Take, .Move => .Pull, .End | .Cancel => .Drop } })
+            }
+            v.canvas_static("lines", ui.Size { w: 8.0, h: 8.0 }) { mut c =>
+                let ink = ui.canvas.StrokeStyle.plain(rgb(SUBTLE))
+                c.line(ui.canvas.Pt { x: 0.5, y: 7.5 }, ui.canvas.Pt { x: 7.5, y: 0.5 }, ink)
+                c.line(ui.canvas.Pt { x: 4.5, y: 7.5 }, ui.canvas.Pt { x: 7.5, y: 4.5 }, ink)
+            }
+        }
+        // After the corner: an input handler attaches to what was declared last.
+        v.on_input() { move event =>
+            match event.kind {
+                .Move => if over { .Pass } else { .Send(.OverCorner { on: true }) },
+                .Leave => .Send(.OverCorner { on: false }),
+                _ => .Pass,
+            }
+        }
+    }
+}
+
+@derive(Copy)
+pub enum CornerStep { Take, Pull, Drop }
+
+/// The shortest a box can be made.
+priv const LEAST_HEIGHT: f32 = 56.0
+
+/// How tall the box `key` is: as its corner left it, or `given`.
+priv fn area_height(s: App, key: str, given: f32) -> f32 {
+    for h in s.heights { if h.0 == key { return h.1 } }
+    given
+}
+
+/// Follows the corner of a box from where it was taken.
+pub fn corner_moved(mut s: App, key: str, y: f32, height: f32, step: CornerStep) {
+    match step {
+        .Take => s.corner = .Some(height - y),
+        .Drop => {
+            s.corner = .None
+            s.over_corner = false
+        },
+        .Pull => {
+            let .Some(from) = s.corner else { return }
+            let to = std.f32.max(from + y, LEAST_HEIGHT)
+            for i in 0..s.heights.len() {
+                if s.heights[i].0 == key {
+                    s.heights[i] = (key.clone(), to)
+                    return
+                }
+            }
+            s.heights.push((key.clone(), to))
+        },
+    }
+}
+
+/// Hands what is typed and pressed in the box declared last to its caret.
+priv fn area_input(mut v: ui.View<Msg>, start: Caret, box: Drawn, submit: Option<Msg>, change: |move str| -> Msg) {
     v.on_input() { move event =>
         match key_edit(event, start, box) {
             .Pass => .Pass,

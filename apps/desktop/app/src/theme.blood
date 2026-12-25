@@ -117,6 +117,17 @@ pub fn icon(mut v: ui.View<Msg>, key: str, code: u32, size: f32, color: u32) {
     v.text_box(key, glyph, .Fixed { pt: size + 2.0 }, .Fixed { pt: size + 2.0 }, st)
 }
 
+/// A scroll view with a scrollbar while there is more than fits. Blood has none yet, so the patched UI puts the thumb
+/// in place as it paints (see `place_thumbs` in `blood-ui.patch`), and leaves `below` points free under it.
+@inline
+pub fn scroll_barred(mut v: ui.View<Msg>, key: str, b: ui.Box, below: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, b) { mut v =>
+        v.scroll("view", ui.Box { w: .Fill, h: .Fill }) { mut v => body(mut v) }
+        let thumb = v.style(ui.Style { radius: 3.0, bg: .Some(rgba(FOREGROUND, 0.28)), skip_text_measure: true })
+        v.rect("thumb", ui.Box { style: thumb, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: below } })
+    }
+}
+
 /// A square button that holds one icon.
 pub fn icon_button(mut v: ui.View<Msg>, key: str, code: u32, side: f32, color: u32, move msg: Msg) {
     let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(ACCENT)) })

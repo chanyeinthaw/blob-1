@@ -9,7 +9,8 @@
 ///   type TEXT          type into the focused field
 ///   key NAME           enter, tab, escape, backspace, delete, left, right, up, down, home, end
 ///                      or one letter; prefix `shift-` and `cmd-` to hold those keys
-///   scroll X Y DY      turn the wheel; a positive DY moves down
+///   scroll X Y DY [N]  turn the wheel; a positive DY moves down. N times makes one long gesture
+///   wait MS            do nothing for a while
 ///   pick FILE          the next file panel returns this file
 ///   shot FILE          save the window as a PNG
 namespace app
@@ -58,7 +59,7 @@ pub fn step_events(step: str) -> Vec<Posted> {
         },
         "scroll" => {
             out.push(Posted { kind: 3, a: coordinate(words, 1), b: coordinate(words, 2) })
-            out.push(Posted { kind: 6, b: -coordinate(words, 3) })
+            for _ in 0..std.num.max(coordinate(words, 4) / 16, 1i32) { out.push(Posted { kind: 6, b: -coordinate(words, 3) }) }
         },
         "type" => {
             let text = step.trim()

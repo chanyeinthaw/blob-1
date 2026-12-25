@@ -51,7 +51,7 @@ priv fn spawn_tasks(p: std.json.Value) -> str needs { sql.Db, memory.Memory, sha
     for s in specs {
         if s.task.is_empty() { fail shared.problem("A task needs a brief") }
         if (s.provider.clone() ?? "").is_empty() != (s.model.clone() ?? "").is_empty() { fail shared.problem("Specify both provider and model") }
-        let choice = storage.sessions.Slot { provider: s.provider.clone() ?? main.provider, model: s.model.clone() ?? main.model, reasoning: s.reasoning.clone() ?? main.reasoning }
+        let choice = storage.sessions.Slot { provider: s.provider.clone() ?? main.provider.clone(), model: s.model.clone() ?? main.model.clone(), reasoning: s.reasoning.clone() ?? main.reasoning.clone() }
         let is_known = false
         for x in all.providers { if x.id == choice.provider { for m in x.models { is_known = is_known || m.id == choice.model } } }
         if !is_known { fail shared.problem("Unknown task model") }

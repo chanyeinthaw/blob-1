@@ -7,21 +7,20 @@ Every checker error code (`type_mismatch`, `unhandled_failure`, `service_wiring`
 
 Diagnostics can include a hint or the expression to write instead. A broken or unproved refined rule and an unhandled failure also name the places that
 explain it (the rule, the parameter, the call), each with `file`, `line`, `col` and a label, and
-a run that traps names the expression that stopped it and the values it had. For checker and
-source-load reports, `blood --json check` and `blood --json load .` (as well as checker or
-source-load diagnostics from `blood --json build`, and source-load or check refusals returned by
-`blood --json lint` before linting) emit a compiler diagnostic report with `ok: bool` and
-`diagnostics: Vec<str>` containing sorted compact rendered diagnostic strings, with no separate
-`code`, `span`, or `fix` fields. Query-engine host refusals (such as workspace discovery or
-manifest failures) return a host refusal object with `route: "query-v2"`, `ok: false`,
-`error: "workspace_refused"`, and `message` (exit 1, no `diagnostics`) instead. Earlier refusals
-exit 2 with smaller shapes: outside a project under default store selection (`--db` absent,
-`$BLOOD_DB` unset or empty, and no existing `.blood/` store), `blood --json check` (and other
-store-opening verbs except `load` and standalone `--profdata` profiles) emits
-`{"ok":false,"error":"no_project","message":"..."}` with no `route`; past that check,
-`blood --json build` without `ENTRY` reads the nearest enclosing `package.blood` first and
-returns only `{"ok":false,"error":"..."}` on failures such as a missing, unreadable, or malformed
-manifest or missing `entry:`; and `blood --json load` requires a directory. CLI parse errors and
+a run that traps names the expression that stopped it and the values it had. `blood --json check`
+and `blood --json load .` (plus pre-lint `lint` and `build` load/check diagnostics) emit
+`ok: bool` and `diagnostics: Vec<str>` of sorted compact strings, with no separate `code`, `span`,
+or `fix` fields. Query-engine host refusals (workspace discovery or manifest failures) return
+`route: "query-v2"`, `ok: false`, `error: "workspace_refused"`, and `message` (exit 1, no
+`diagnostics`). Earlier refusals exit 2 without `route`: outside a project under default store
+selection (`--db` absent and `$BLOOD_DB` unset or empty; an existing `.blood/` is ignored),
+store-opening verbs except `load` and standalone `--profdata` profiles emit
+`{"ok":false,"error":"no_project","message":"..."}`. The same shape reports `no_store` (a
+read-only command such as `--frozen` with no workspace store slot) and workspace-store errors
+`cache_inside_checkout`, `invalid_slot`, `invalid_lock_name`, `unusable_cache`, and `cache_io`.
+Past that, `blood --json build` without `ENTRY` reads the nearest `package.blood` and returns
+`{"ok":false,"error":"..."}` if it is missing, unreadable, malformed, or lacks `entry:`;
+`blood --json load` requires a directory. CLI parse errors and
 retired-verb refusals (such as omitting `DIR` on `load`, `{"ok":false,"error":"missing_operand","message":"load requires DIR","verb":"load"}`)
 also exit 2 with no `diagnostics`, using `{"ok":false,"error":"<code>","message":"..."}` plus
 optional `"verb"` and `"flag"` fields (`error` is a snake_case code such as `missing_command`,
@@ -43,8 +42,8 @@ Common diagnostics and CLI refusals:
 | `dot_call` | `` `.copy()` is retired: write `.clone()` ... `` | strict ownership forbids `.copy()`; use `.clone()`, `.to_owned()` (views), or drop it on `std.Copy` |
 | (a CLI refusal, no code) | ``--frozen needs an accepted head; run `blood check` first`` | the selected store has no accepted snapshot; run `blood check` without `--frozen` first, or verify `--db` / `$BLOOD_DB` |
 | `duplicate_definition` | one name declared twice in a scope | rename or delete one |
-| `second_class_closure` | `a closure is second-class: pass the literal directly as a call argument` | pass the literal at the call; drop the local or field that kept it |
-| `unsupported:closure` | `unsupported closure: a closure is second-class: ...` (also hit by closure calls inline inside `fork { ... }`) | pass a closure literal directly at a call site, or move closure calls (such as `Shared.with` / `Shared.with_mutex`) inside `fork { ... }` into a named `fn` |
+| `second_class_closure` | ``a parameter written `T -> R` can only be called, or passed on to another one ..`` | to store or return it, declare the parameter as `fn(T) -> R`: callers can then pass only functions and closures with no captures, `needs` or `fails` |
+| `unsupported:closure` | ``unsupported closure: a closure or function can be stored or returned only as a `fn(T) -> R` ..`` | write that type if it captures nothing (`let f: fn(u64) -> u64 = { x => x + 1 }`); pass one that captures straight to a call whose parameter is `T -> R` |
 | `syntax_error` | ``trailing brace closure cannot be written unparenthesized in a condition`` (or ``in a `for` header``, ``in a `match` header``) | parenthesize the callback or call in `if`, `while`, `for`, and `match` headers: `if f({ x => ... }) { ... }` or `if (f { x => ... }) { ... }`; for a zero-arg trailing brace closure write `retry() { ... }` or `retry { => ... }` so `{ ... }` is not parsed as a struct literal or block |
 | `infinite_loop_without_type` | an `infinite loop without type` refusal | give the `loop` a `break` or a `return` path |
 | `moved_read_param` | `[access] rejected ... at file.blood:<line>:<col>` with a real span | a read parameter cannot be stored, returned, or passed as an owned value: `move` the parameter or copy the value, and see `references/language.md` |
@@ -68,6 +67,8 @@ A trap can surface through `blood test` as one failed row (`fail 101 blood trap:
 - `division_by_zero` also applies under `@overflow(wrap)`; `shift_out_of_bounds` applies to
   checked shifts by the bit width or more (it checks `rhs < width`, not shifted-out non-zero bits).
 - `bounds_check`: `v[i]` or `xs[i]` past the end. Use `v.get(i)?` for a failure instead.
+- `utf8_boundary`: `s[a..b]` splits a UTF-8 scalar, or bad UTF-8 from C.
+  Use `.chars()` or `.is_char_boundary(i)`.
 - `requires_violation` / `ensures_violation`: a runtime `requires`/`ensures` contract on a free
   function did not hold; `requires_violation` (`RequiresViolation`) blames the caller and its call
   site, and `ensures_violation` (`EnsuresViolation`) blames the callee (reporting the blamed party,

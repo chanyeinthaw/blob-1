@@ -1,7 +1,7 @@
 diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
---- a/pkg/ui/app/runner.blood	2026-12-25 07:17:05.322320067 +0900
-+++ b/pkg/ui/app/runner.blood	2026-12-25 07:17:05.349965376 +0900
-@@ -2828,3 +2828,40 @@
+--- a/pkg/ui/app/runner.blood	2026-12-25 20:44:56.707470975 +0900
++++ b/pkg/ui/app/runner.blood	2026-12-25 20:44:56.721724178 +0900
+@@ -2828,3 +2828,48 @@
      }
      0u8
  }
@@ -42,10 +42,18 @@ diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 +    if r.live.is_empty() { return }
 +    r.live[0].session.scene.hold_tails(on)
 +}
++
++/// The first window's `Scene.show_caret`.
++pub fn Runner.show_caret<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> bool {
++    if r.live.is_empty() { return false }
++    let done = r.live[0].session.scene.show_caret()
++    r.wake_now()
++    done
++}
 diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
---- a/pkg/ui/app.blood	2026-12-25 07:17:05.322225633 +0900
-+++ b/pkg/ui/app.blood	2026-12-25 07:17:05.350086580 +0900
-@@ -184,3 +184,78 @@
+--- a/pkg/ui/app.blood	2026-12-25 20:44:56.707400850 +0900
++++ b/pkg/ui/app.blood	2026-12-25 20:44:56.721699762 +0900
+@@ -180,3 +180,144 @@
  pub fn Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id) {
      c.items.push(ui.Effect<Msg>.Authority { change: ui.engine.AuthorityChange.Retire { id } })
  }
@@ -124,9 +132,75 @@ diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
 +    if w.eph.scroll_by(id, want - w.eph.scroll_of(id), limit, w.now_ns) { w.pending = w.pending.join(.Paint) }
 +    true
 +}
++
++/// How long a scrollbar shows after its view was last scrolled, the last quarter of a second fading.
++pub const THUMB_NS: u64 = 1_000_000_000
++
++/// Puts each scrollbar's thumb where its scroll view is now, so that scrolling only repaints. A thumb is an empty box
++/// with `Style.skip_text_measure`, declared in a stack right after the scroll view.
++/// Its own height is the room to leave below it. Only the view `key`, scrolled `age` nanoseconds ago, shows one.
++pub fn place_thumbs(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemera, key: u64, age: u64, mut shown: ui.engine.Shown) {
++    let left = if age < THUMB_NS { (THUMB_NS - age).to_f64().to_f32() / 250_000_000.0 } else { 0.0 }
++    let last = ui.NO_NODE
++    for i in 0..decl.len() {
++        if i >= shown.presented.len() || i >= laid.target.len() { break }
++        if decl.kind[i] is .Scroll { last = i.to_u32() }
++        let slot = decl.style[i].to_u64()
++        if last == ui.NO_NODE || decl.kind[i] is .Scroll || !(slot < decl.styles.len() && decl.styles[slot].skip_text_measure) { continue }
++        let s = last.to_u64()
++        if decl.parent[i] != decl.parent[s] { continue }
++        let height = ui.engine.scroll_viewport_h(decl, s, laid.target[s])
++        let extent = ui.engine.content_h_laid(decl, s, laid.target)
++        let view = shown.presented[s]
++        let own = shown.presented[i]
++        let limit = extent - height
++        if !(height > 0.0) || !(limit > 0.5) || decl.id[s].bits != key || !(left > 0.0) {
++            shown.presented[i] = ui.Rect { x: own.x, y: own.y, w: 0.0, h: 0.0 }
++            continue
++        }
++        let track = ui.nonneg_f32(height - 3.0 - own.h)
++        let size = std.f32.min(std.f32.max(track * height / extent, 24.0), track)
++        let at = std.f32.clamp(eph.scroll_of(decl.id[s]) / limit, 0.0, 1.0)
++        shown.presented[i] = ui.Rect { x: view.x + view.w - own.w - 3.0, y: view.y + 3.0 + (track - size) * at, w: own.w, h: size }
++        shown.alpha[i] = shown.alpha[i] * std.f32.min(left, 1.0)
++    }
++}
++
++/// Scrolls the view around the text caret, which `Style.snap_children` marks, as little as shows it. False while there
++/// is no caret laid out.
++pub fn Scene.show_caret<Msg>(mut w: ui.Scene<Msg>) -> bool {
++    let caret = ui.NO_NODE
++    for i in 0..w.slab.v.decl.len() {
++        if i >= w.slab.laid.target.len() { break }
++        let slot = w.slab.v.decl.style[i].to_u64()
++        if !(w.slab.v.decl.kind[i] is .Scroll) && slot < w.slab.v.decl.styles.len() && w.slab.v.decl.styles[slot].snap_children { caret = i.to_u32() }
++    }
++    if caret == ui.NO_NODE { return false }
++    let mark = w.slab.laid.target[caret.to_u64()]
++    let up = w.slab.v.decl.parent[caret.to_u64()]
++    while up != ui.NO_NODE {
++        let i = up.to_u64()
++        if w.slab.v.decl.kind[i] is .Scroll {
++            let height = ui.engine.scroll_viewport_h(w.slab.v.decl, i, w.slab.laid.target[i])
++            let limit = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, i, w.slab.laid.target) - height)
++            let id = w.slab.v.decl.id[i]
++            let from = w.eph.scroll_of(id)
++            let top = mark.y - w.slab.laid.target[i].y - 10.0
++            let bottom = top + mark.h + 20.0
++            let to = if top < from { top } else if bottom > from + height { bottom - height } else { from }
++            if to != from && w.eph.scroll_by(id, to - from, limit, w.now_ns) {
++                w.scroll_moved = true
++                w.pending = w.pending.join(.Paint)
++            }
++            return true
++        }
++        up = w.slab.v.decl.parent[i]
++    }
++    true
++}
 diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
---- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-25 07:17:05.328292593 +0900
-+++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-25 07:17:05.350146274 +0900
+--- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-25 20:44:56.711301063 +0900
++++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-25 20:44:56.723598502 +0900
 @@ -77,6 +77,7 @@
  @group(0) @binding(5) var<storage, read> images: array<ImageInst>;
  @group(0) @binding(6) var atlas: texture_2d<f32>;
@@ -150,9 +224,9 @@ diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
      if (in.frac.x > 0.0 || in.frac.y > 0.0) {
          // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
 diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
---- a/pkg/ui/linux/text_linux.c	2026-12-25 07:17:05.328484969 +0900
-+++ b/pkg/ui/linux/text_linux.c	2026-12-25 07:17:05.350225536 +0900
-@@ -22,24 +22,20 @@
+--- a/pkg/ui/linux/text_linux.c	2026-12-25 20:44:56.711498337 +0900
++++ b/pkg/ui/linux/text_linux.c	2026-12-25 20:44:56.723669584 +0900
+@@ -22,19 +22,13 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
  #include <hb-ft.h>
@@ -162,17 +236,22 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
  // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
  #define GLYPH_BITS   14u
  #define GLYPH_CAP    (1u << GLYPH_BITS)
- #define SHAPE_CAP    4096u
+-#define SHAPE_INIT_CAP 4096u
 -#define SHAPE_CACHE_SETS       128u
 -#define SHAPE_CACHE_WAYS       4u
 -#define SHAPE_CACHE_CAP        (SHAPE_CACHE_SETS * SHAPE_CACHE_WAYS)
 -#define SHAPE_CACHE_MAX_BYTES  512u
 -#define SHAPE_CACHE_MAX_GLYPHS 256u
 -_Static_assert((SHAPE_CACHE_SETS & (SHAPE_CACHE_SETS - 1u)) == 0u, "SHAPE_CACHE_SETS must be power of two");
--_Static_assert(SHAPE_CACHE_MAX_GLYPHS <= SHAPE_CAP, "SHAPE_CACHE_MAX_GLYPHS must fit SHAPE_CAP");
+-_Static_assert(SHAPE_CACHE_MAX_GLYPHS <= SHAPE_INIT_CAP, "SHAPE_CACHE_MAX_GLYPHS must fit SHAPE_INIT_CAP");
++#define SHAPE_CAP    4096u
  #define MAX_LINES    64u
  #define PATH_CAP     1024u
- #define GLYPH_MAX_PX 256u
+ // Largest glyph that fits an empty atlas with its 1 px border under `shelf + dim + 1 < UI_ATLAS_DIM`,
+@@ -42,8 +36,10 @@
+ #define GLYPH_MAX_PX        (UI_ATLAS_DIM - 3u)
+ // Above 128 px, keep one raster per glyph instead of four subpixel bins (matches metal_mac.m).
+ #define GLYPH_SINGLE_BIN_PX 128u
 -// The fallback face takes the slot after the last registrable one.
 +// Fallback fonts take the slots after the last registrable one.
  #define FALLBACK_SLOT UI_FACE_SLOTS
@@ -181,7 +260,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
  
  // Where a face slot's glyphs come from: a font file and the face inside it.
  typedef struct {
-@@ -57,6 +53,8 @@
+@@ -61,6 +57,8 @@
      float      descent_px;
      float      line_px;
      float      cap_px;
@@ -190,7 +269,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      uint64_t   last_use;
      bool       used;
  } SizedFont;
-@@ -66,54 +64,34 @@
+@@ -70,55 +68,34 @@
      uint16_t x, y, w, h;
      int16_t  bx, by;
      bool     used;
@@ -247,12 +326,14 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
 +    // Set when a glyph did not fit: the next frame starts the atlas over before it shapes.
      bool         atlas_full;
      hb_buffer_t *buf;
-     Shaped       shaped[SHAPE_CAP];
+-    Shaped      *shaped;
+-    uint32_t     shaped_cap;
 -    ShapeEntry   shapes[SHAPE_CACHE_CAP];
++    Shaped       shaped[SHAPE_CAP];
  };
  
  static float srgb_to_lin(uint8_t c) {
-@@ -169,16 +147,12 @@
+@@ -174,16 +151,12 @@
      memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
      t->shelf_x = 1; t->shelf_y = 1; t->shelf_h = 0;
      t->dirty_y0 = 0; t->dirty_y1 = UI_ATLAS_DIM;
@@ -272,7 +353,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
  static void drop_font(SizedFont *f) {
      if (f->hb) hb_font_destroy(f->hb);
      if (f->ft) FT_Done_Face(f->ft);
-@@ -189,8 +163,9 @@
+@@ -194,8 +167,9 @@
      UiText *t = calloc(1, sizeof(UiText));
      if (!t) return NULL;
      t->atlas = calloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM, 1);
@@ -283,7 +364,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
          ui_text_destroy(t);
          return NULL;
      }
-@@ -199,10 +174,6 @@
+@@ -204,10 +178,6 @@
      fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_MONO]);
      fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[UI_FACE_LIGHT]);
      fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_TABULAR_MONO]);
@@ -294,16 +375,18 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      if (!t->faces[0].set) {
          fprintf(stderr, "ui text: Fontconfig found no sans-serif face\n");
          ui_text_destroy(t);
-@@ -220,7 +191,7 @@
+@@ -224,9 +194,8 @@
+     }
      if (t->buf) hb_buffer_destroy(t->buf);
      if (t->ft) FT_Done_FreeType(t->ft);
+-    free(t->shaped);
      free(t->atlas);
 -    forget_shapes(t);
 +    free(t->colors);
      free(t);
  }
  
-@@ -232,7 +203,6 @@
+@@ -238,7 +207,6 @@
          if (t->fonts[i].used) drop_font(&t->fonts[i]);
      }
      t->atlas_full = true;
@@ -311,7 +394,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
  }
  
  bool ui_text_begin_frame(UiText *t) {
-@@ -265,7 +235,6 @@
+@@ -271,7 +239,6 @@
          if (t->fonts[i].used && (t->fonts[i].key >> 16) == face) drop_font(&t->fonts[i]);
      }
      t->atlas_full = true;
@@ -319,7 +402,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      t->faces[face] = found;
      return found.set;
  }
-@@ -276,8 +245,12 @@
+@@ -282,8 +249,12 @@
      // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
      if (!t || size_milli == 0u) return NULL;
      const FaceFile *ff;
@@ -334,7 +417,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      } else {
          if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) slot = 0;
          ff = &t->faces[slot];
-@@ -306,9 +279,13 @@
+@@ -312,9 +283,13 @@
      if (f->used) drop_font(f);
      FT_Face face = NULL;
      if (FT_New_Face(t->ft, ff->path, ff->index, &face) != 0) return NULL;
@@ -350,7 +433,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      }
      hb_font_t *hb = hb_ft_font_create_referenced(face);
      if (!hb) {
-@@ -320,6 +297,10 @@
+@@ -326,6 +301,10 @@
      f->hb = hb;
      f->ascent_px = (float)face->size->metrics.ascender / 64.0f;
      f->descent_px = -(float)face->size->metrics.descender / 64.0f;
@@ -361,7 +444,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      f->line_px = fmaxf((float)face->size->metrics.height / 64.0f, f->ascent_px + f->descent_px);
      float cap_px = 0.0f;
      const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
-@@ -337,11 +318,71 @@
+@@ -343,11 +322,71 @@
          }
      }
      f->cap_px = cap_px > 0.0f ? cap_px : 0.0f;
@@ -433,7 +516,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
  static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin) {
      // slot and size 25 bits | glyph 24 | subpixel bin 2.
      uint64_t key = ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
-@@ -352,18 +393,19 @@
+@@ -358,18 +397,19 @@
          if (!t->glyphs[i].used) { ix = i; break; }
          if (t->glyphs[i].key == key) return &t->glyphs[i];
      }
@@ -453,18 +536,18 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      uint32_t gh = err ? 0u : bm->rows;
 +    if (!err && bm->pixel_mode == FT_PIXEL_MODE_BGRA && bm->buffer) return raster_color(t, f, e, key);
      size_t stride = bm->pitch >= 0 ? (size_t)bm->pitch : (size_t)(-(ptrdiff_t)bm->pitch);
-     if (gw == 0 || gh == 0 || gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX || !bm->buffer || stride < gw || bm->pixel_mode != FT_PIXEL_MODE_GRAY) {
-         // Nothing to draw (a space, a colour bitmap): remember that, so it is not loaded again.
-@@ -376,7 +418,7 @@
-         t->shelf_h = 0u;
+     FT_Int bl = err ? 0 : f->ft->glyph->bitmap_left;
+     FT_Int bt = err ? 0 : f->ft->glyph->bitmap_top;
+@@ -387,7 +427,7 @@
+         sh = 0u;
      }
-     if (t->shelf_y + gh + 1u >= UI_ATLAS_DIM) {
+     if (ay + gh + 1u >= UI_ATLAS_DIM) {
 -        // Never wipe here: glyphs this frame already placed name these texels.
 +        // Never wipe mid-frame: glyphs this frame already placed name these texels.
          t->atlas_full = true;
          return NULL;
      }
-@@ -400,101 +442,40 @@
+@@ -411,119 +451,40 @@
      return e;
  }
  
@@ -483,6 +566,24 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
 -    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9uLL;
 -    h = (h ^ (h >> 27)) * 0x94d049bb133111ebuLL;
 -    return h ^ (h >> 31);
+-}
+-
+-// Grows the reusable shaped-glyph scratch buffer to hold at least 'need' glyphs.
+-// On allocation failure or overflow, keeps the existing buffer and returns its capacity.
+-static uint32_t ensure_shaped(UiText *t, uint32_t need) {
+-    if (need <= t->shaped_cap) return need;
+-    if ((size_t)need > SIZE_MAX / sizeof(Shaped)) return t->shaped_cap;
+-    uint32_t next = t->shaped_cap ? t->shaped_cap : SHAPE_INIT_CAP;
+-    while (next < need) {
+-        if (next > UINT32_MAX / 2u) { next = need; break; }
+-        next *= 2u;
+-    }
+-    if ((size_t)next > SIZE_MAX / sizeof(Shaped)) next = need;
+-    Shaped *grown = realloc(t->shaped, (size_t)next * sizeof(Shaped));
+-    if (!grown) return t->shaped_cap;
+-    t->shaped = grown;
+-    t->shaped_cap = next;
+-    return need;
 -}
 -
 -// Shapes 'len' bytes; a glyph 'f' lacks comes from the fallback face. Answers the glyph count
@@ -528,7 +629,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
 -    unsigned int count = 0;
 -    const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->buf, &count);
 -    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
--    uint32_t n = count < SHAPE_CAP ? (uint32_t)count : SHAPE_CAP;
+-    uint32_t n = ensure_shaped(t, (uint32_t)count);
 +    if (len > 0x7FFFFFFFu) len = 0x7FFFFFFF;
 +    // Loading a fallback font may evict f from the cache, so hold it by key.
 +    uint32_t primary = f->key >> 16;
@@ -551,7 +652,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
 -        w += g.adv;
 -    }
 -    *width_px = w;
--    if (cacheable && victim && count <= SHAPE_CACHE_MAX_GLYPHS) {
+-    if (cacheable && victim && count <= SHAPE_CACHE_MAX_GLYPHS && n == count) {
 -        size_t glyph_bytes = (size_t)n * sizeof(Shaped);
 -        size_t total = glyph_bytes + (size_t)len;
 -        void *raw = malloc(total);
@@ -595,8 +696,8 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      return n;
  }
  
-@@ -528,6 +509,11 @@
-         };
+@@ -561,6 +522,11 @@
+         g->pos = (blood_f32x2){ g->pos[0] * em->zoom, g->pos[1] * em->zoom_y };
      }
      g->color = em->color;
 +    if (e->color) {
@@ -604,10 +705,10 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
 +        g->color = (blood_f16x4){ (_Float16)-1, (_Float16)0, (_Float16)0, em->color[3] };
 +        inv = 1.0f / (float)COLOR_DIM;
 +    }
-     g->size = (blood_f16x2){ (_Float16)e->w, (_Float16)e->h };
+     g->size = (blood_f16x2){ (_Float16)(e->w * em->zoom), (_Float16)(e->h * em->zoom_y) };
      g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
      g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * inv), (_Float16)((float)e->h * inv) };
-@@ -535,21 +521,25 @@
+@@ -568,21 +534,25 @@
  }
  
  // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
@@ -639,7 +740,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      uint32_t keep = n;
      uint32_t ell = 0;
      if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
-@@ -559,7 +549,7 @@
+@@ -592,7 +562,7 @@
          if (ell && FT_Load_Glyph(f->ft, ell, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) ell_adv = (float)f->ft->glyph->advance.x / 64.0f;
          float w = 0.0f;
          keep = 0;
@@ -648,7 +749,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
          tw = w + ell_adv;
      }
      float ox = box_x;
-@@ -569,49 +559,51 @@
+@@ -602,49 +572,51 @@
      float base = ((tr->align & UI_RUN_TRIM_CAP) != 0u && f->cap_px > 0.0f)
          ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
          : (tr->rect[1] * sc + (tr->rect[3] * sc + f->ascent_px - f->descent_px) * 0.5f);
@@ -713,7 +814,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
              lines++;
              base += pitch;
              start = next;
-@@ -692,7 +684,6 @@
+@@ -725,7 +697,6 @@
          if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
          // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
          if (!clips || !clip_count || *clip_count >= clip_cap) continue;
@@ -721,7 +822,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
          SizedFont *f = get_font(t, tr->face, tr->size_milli);
          if (!f) continue;
          uint32_t slot = (*clip_count)++;
-@@ -722,13 +713,10 @@
+@@ -755,9 +726,6 @@
              (_Float16)(srgb_to_lin(tr->rgba[0]) * a), (_Float16)(srgb_to_lin(tr->rgba[1]) * a),
              (_Float16)(srgb_to_lin(tr->rgba[2]) * a), (_Float16)a,
          };
@@ -729,6 +830,11 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
 -        if (fb && !fb->used) fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
 -        if (fb == f) fb = NULL;
          const uint8_t *s = text_bytes + tr->byte_off;
+         em.zoom = ui_run_scale(tr);
+         em.zoom_y = ui_run_scale_y(tr, em.zoom);
+@@ -770,8 +738,8 @@
+             em.shift_y /= em.zoom_y;
+         }
          float size_pt = (float)tr->size_milli / 16.0f;
 -        if ((tr->align & UI_RUN_TRIM_CAP) == 0u && tr->rect[3] > size_pt * 2.2f) emit_wrapped(t, &em, f, fb, s, tr->byte_len, tr);
 -        else emit_line(t, &em, f, fb, s, tr->byte_len, tr);
@@ -737,7 +843,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      }
      return em.n - start;
  }
-@@ -742,6 +730,19 @@
+@@ -785,6 +753,19 @@
      return true;
  }
  
@@ -757,7 +863,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
  const uint8_t *ui_text_atlas(const UiText *t) {
      return t ? t->atlas : NULL;
  }
-@@ -841,6 +842,16 @@
+@@ -884,6 +865,16 @@
      return false;
  }
  
@@ -776,7 +882,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      errno = ENOSYS;
 diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 --- a/pkg/ui/linux/ui_fallback.h	1970-01-01 09:00:00.000000000 +0900
-+++ b/pkg/ui/linux/ui_fallback.h	2026-12-25 07:17:05.350329322 +0900
++++ b/pkg/ui/linux/ui_fallback.h	2026-12-25 20:44:56.723847591 +0900
 @@ -0,0 +1,125 @@
 +// Splits a UTF-8 string into stretches that one font can draw, so each is shaped whole: the
 +// requested face where it covers the text, else the font Fontconfig names for it. Shared by drawing
@@ -904,8 +1010,8 @@ diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 +
 +#endif
 diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
---- a/pkg/ui/linux/ui_linux.h	2026-12-25 07:17:05.328667389 +0900
-+++ b/pkg/ui/linux/ui_linux.h	2026-12-25 07:17:05.350377891 +0900
+--- a/pkg/ui/linux/ui_linux.h	2026-12-25 20:44:56.711693104 +0900
++++ b/pkg/ui/linux/ui_linux.h	2026-12-25 20:44:56.723747430 +0900
 @@ -70,7 +70,7 @@
  // On ELF (Clang or GCC), emit SHT_LLVM_DEPENDENT_LIBRARIES (0x6fff4c04) records only when the
  // matching system headers were present above, so headless links never require desktop -dev libs.
@@ -925,8 +1031,8 @@ diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
  // out[0..4] = ascent, descent (positive), leading, cap height in points.
  bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
 diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
---- a/pkg/ui/linux/wgpu_linux.c	2026-12-25 07:17:05.328785040 +0900
-+++ b/pkg/ui/linux/wgpu_linux.c	2026-12-25 07:17:05.350507015 +0900
+--- a/pkg/ui/linux/wgpu_linux.c	2026-12-25 20:44:56.711814607 +0900
++++ b/pkg/ui/linux/wgpu_linux.c	2026-12-25 20:44:56.723782178 +0900
 @@ -115,6 +115,8 @@
      WGPUBuffer          stroke_buf;
      WGPUBuffer          image_buf;
@@ -936,7 +1042,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      WGPUTextureView     atlas_view;
      WGPUSampler         nearest;
      WGPUSampler         linear;
-@@ -493,7 +495,7 @@
+@@ -494,7 +496,7 @@
      if (!g->shader) return false;
  
      // Group 0, every pipeline: uniforms, the six instance and clip buffers, the glyph atlas.
@@ -945,7 +1051,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      memset(fe, 0, sizeof(fe));
      for (uint32_t b = 0; b < 6; b++) {
          fe[b].binding = b;
-@@ -505,7 +507,8 @@
+@@ -506,7 +508,8 @@
      fe[7].binding = 7; fe[7].visibility = WGPUShaderStage_Fragment; fe[7].sampler.type = WGPUSamplerBindingType_Filtering;
      WGPUBindGroupLayoutDescriptor fd = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
      fe[8] = fe[1]; fe[8].binding = 8;
@@ -955,7 +1061,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      g->frame_bgl = wgpuDeviceCreateBindGroupLayout(g->device, &fd);
  
      // Group 1, images only: the image's texture and a linear sampler.
-@@ -541,7 +544,7 @@
+@@ -542,7 +545,7 @@
  }
  
  static WGPUBindGroup make_frame_group(UiGpu *g) {
@@ -964,7 +1070,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      memset(be, 0, sizeof(be));
      WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
      for (uint32_t b = 0; b < 6; b++) {
-@@ -552,8 +555,9 @@
+@@ -553,8 +556,9 @@
      be[8].binding = 8; be[8].buffer = g->tri_buf; be[8].size = wgpuBufferGetSize(g->tri_buf);
      be[6].binding = 6; be[6].textureView = g->atlas_view;
      be[7].binding = 7; be[7].sampler = g->nearest;
@@ -975,7 +1081,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      return wgpuDeviceCreateBindGroup(g->device, &bgd);
  }
  
-@@ -691,6 +695,12 @@
+@@ -692,6 +696,12 @@
      g->atlas_tex = wgpuDeviceCreateTexture(g->device, &ad);
      g->atlas_view = g->atlas_tex ? wgpuTextureCreateView(g->atlas_tex, NULL) : NULL;
  
@@ -988,7 +1094,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
      sd.addressModeU = WGPUAddressMode_ClampToEdge;
      sd.addressModeV = WGPUAddressMode_ClampToEdge;
-@@ -1426,6 +1436,16 @@
+@@ -1432,6 +1442,16 @@
          WGPUExtent3D ext = { UI_ATLAS_DIM, dy1 - dy0, 1 };
          wgpuQueueWriteTexture(g->queue, &dst, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)(dy1 - dy0) * UI_ATLAS_DIM, &lay, &ext);
      }
@@ -1005,7 +1111,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
      wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
      if (in_n) wgpuQueueWriteBuffer(g->queue, g->image_buf, 0, g->imgs, (size_t)in_n * sizeof(ImageInst));
-@@ -1954,6 +1974,8 @@
+@@ -1962,6 +1982,8 @@
      if (g->nearest) wgpuSamplerRelease(g->nearest);
      if (g->atlas_view) wgpuTextureViewRelease(g->atlas_view);
      if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
@@ -1014,7 +1120,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
      for (int i = 0; i < 6; i++) if (bufs[i]) wgpuBufferRelease(bufs[i]);
      WGPURenderPipeline psos[5] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso };
-@@ -2184,6 +2206,7 @@
+@@ -2194,6 +2216,7 @@
  #include FT_FREETYPE_H
  #include <hb.h>
  #include <hb-ft.h>
@@ -1022,7 +1128,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
  
  #define MEASURE_PATH_CAP  1024u
  #define MEASURE_FONT_CAP  64u
-@@ -2221,7 +2244,6 @@
+@@ -2231,7 +2254,6 @@
      FT_Library        ft;
      hb_buffer_t      *buf;
      MeasureFaceFile   sys_faces[UI_FACE_USER];
@@ -1030,7 +1136,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      MeasureRegFace    reg_faces[MEASURE_REG_CAP];
      MeasureSizedFont  fonts[MEASURE_FONT_CAP];
      uint64_t          clock;
-@@ -2315,10 +2337,6 @@
+@@ -2325,10 +2347,6 @@
      ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
      ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
      ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
@@ -1041,7 +1147,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      if (!g_measure.sys_faces[0].set) {
          g_measure.failed = true;
          return false;
-@@ -2528,35 +2546,36 @@
+@@ -2538,35 +2556,36 @@
          if (!ff) ff = &g_measure.sys_faces[0];
      }
  
@@ -1106,8 +1212,8 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
      if (cacheable) {
 diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
---- a/pkg/ui/mac/metal_mac.m	2026-12-25 07:17:05.329250090 +0900
-+++ b/pkg/ui/mac/metal_mac.m	2026-12-25 07:17:05.350924499 +0900
+--- a/pkg/ui/mac/metal_mac.m	2026-12-25 20:44:56.712347185 +0900
++++ b/pkg/ui/mac/metal_mac.m	2026-12-25 20:44:56.723994027 +0900
 @@ -3625,7 +3625,10 @@
              rclip[0] >= tr->rect[0] - 0.5f &&
              (rclip[0] + rclip[2]) <= (tr->rect[0] + tr->rect[2] + 0.5f);
@@ -1120,7 +1226,7 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
          if (has_clip) {
              float x0 = fmaxf(cx, rclip[0]);
              float y0 = fmaxf(cy, rclip[1]);
-@@ -5340,7 +5343,8 @@
+@@ -5359,7 +5362,8 @@
          m->layer.contentsScale = m->scale;
          m->layer.drawableSize = CGSizeMake(width_pt * m->scale, height_pt * m->scale);
          // Keep 3 on the main layer to match RING_COUNT for stall-free 120 Hz ProMotion triple buffering.
@@ -1131,10 +1237,10 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
          // A windowed renderer without a drawable layer can never present a frame.
          fprintf(stderr, "ui metal: windowed renderer without a CAMetalLayer\n");
 diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
---- a/pkg/ui/mac/shell_mac.m	2026-12-25 07:17:05.329569222 +0900
-+++ b/pkg/ui/mac/shell_mac.m	2026-12-25 07:17:05.374110752 +0900
-@@ -1363,6 +1363,52 @@
- static uint32_t translate_mods(NSEventModifierFlags flags);
+--- a/pkg/ui/mac/shell_mac.m	2026-12-25 20:44:56.712574662 +0900
++++ b/pkg/ui/mac/shell_mac.m	2026-12-25 20:44:56.724152863 +0900
+@@ -1420,6 +1420,52 @@
+ }
  
  @implementation UiMetalView
 +// Files dragged over the window, for the app to read once the bell has rung.
@@ -1186,7 +1292,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
  - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
  - (BOOL)isFlipped { return YES; }
  - (BOOL)wantsUpdateLayer { return YES; }
-@@ -1929,13 +1975,28 @@
+@@ -2055,6 +2101,10 @@
  
  // Per-window delegate routing focus, close, failed full-screen transitions, and display-link
  // ticks strictly to its own shell.
@@ -1197,25 +1303,28 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
  @interface UiWinDelegate : NSObject <NSWindowDelegate>
  @property (nonatomic, assign) uint64_t shellHandle;
  - (void)onDisplayLink:(id)link;
- @end
- 
- @implementation UiWinDelegate
-+// The toolbar only places the window's controls; in full screen it would be a bar over the content.
-+- (void)windowWillEnterFullScreen:(NSNotification *)n {
-+    ((NSWindow *)n.object).toolbar.visible = NO;
+@@ -2064,6 +2114,7 @@
+ - (void)windowWillEnterFullScreen:(NSNotification *)n {
+     NSWindow *target = n ? (NSWindow *)n.object : nil;
+     if (!target) return;
 +    g_blob_fullscreen = 1;
-+}
+     bool wake = false;
+     {
+         BORROW_SHELL(s, self.shellHandle);
+@@ -2100,7 +2151,12 @@
+     }
+     if (wake) post_wakeup_event();
+ }
 +- (void)windowWillExitFullScreen:(NSNotification *)n {
-+    ((NSWindow *)n.object).toolbar.visible = YES;
++    (void)n;
 +    g_blob_fullscreen = 0;
 +}
  - (void)windowDidFailToEnterFullScreen:(NSWindow *)window {
-+    window.toolbar.visible = YES;
 +    g_blob_fullscreen = 0;
      notify_fullscreen_transition_failed(
          self.shellHandle, window, @UI_MAC_WINDOW_DID_FAIL_TO_ENTER_FULLSCREEN_NOTIFICATION
      );
-@@ -1979,6 +2040,11 @@
+@@ -2145,6 +2201,11 @@
      if (have) sync_close_menu_item(tabbed);
  }
  - (BOOL)windowShouldClose:(NSWindow *)sender {
@@ -1227,17 +1336,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      (void)sender;
      bool live = false;
      bool wake = false;
-@@ -2379,7 +2445,8 @@
-             win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
-             win.titlebarAppearsTransparent = YES;
-             win.titleVisibility = NSWindowTitleHidden;
--            if (unified_toolbar) {
-+            (void)unified_toolbar;
-+            {
-                 NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"blood.unified"];
- #pragma clang diagnostic push
- #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-@@ -2387,7 +2454,7 @@
+@@ -2556,7 +2617,7 @@
  #pragma clang diagnostic pop
                  toolbar.displayMode = NSToolbarDisplayModeIconOnly;
                  if (@available(macOS 11.0, *)) {
@@ -1247,8 +1346,8 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
                  win.toolbar = toolbar;
                  [win setContentSize:rect.size];
 diff -ruN a/pkg/ui/package.blood b/pkg/ui/package.blood
---- a/pkg/ui/package.blood	2026-12-25 07:17:05.330344432 +0900
-+++ b/pkg/ui/package.blood	2026-12-25 07:17:05.351515358 +0900
+--- a/pkg/ui/package.blood	2026-12-25 20:44:56.713617644 +0900
++++ b/pkg/ui/package.blood	2026-12-25 20:44:56.724639112 +0900
 @@ -33,17 +33,20 @@
              c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
              libs: [
@@ -1281,9 +1380,9 @@ diff -ruN a/pkg/ui/package.blood b/pkg/ui/package.blood
          // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
          windows: Link {
 diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
---- a/pkg/ui/slab/field.blood	2026-12-25 07:17:05.331343434 +0900
-+++ b/pkg/ui/slab/field.blood	2026-12-25 07:17:05.351570638 +0900
-@@ -218,6 +218,15 @@
+--- a/pkg/ui/slab/field.blood	2026-12-25 20:44:56.714733701 +0900
++++ b/pkg/ui/slab/field.blood	2026-12-25 20:44:56.725239666 +0900
+@@ -219,6 +219,15 @@
      shown.field_text.clear()
      shown.field_preedit_node = ui.NO_NODE
      shown.ime_cursor = ui.ImeCursor.inactive()
@@ -1300,18 +1399,36 @@ diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
 diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
---- a/pkg/ui/step.blood	2026-12-25 07:17:05.331868740 +0900
-+++ b/pkg/ui/step.blood	2026-12-25 07:17:05.351745225 +0900
-@@ -194,6 +194,8 @@
+--- a/pkg/ui/step.blood	2026-12-25 20:44:56.715344280 +0900
++++ b/pkg/ui/step.blood	2026-12-25 20:44:56.725439779 +0900
+@@ -199,6 +199,17 @@
      priv last_projects_paint: bool = false
      /// `auto_confirm` recorded at the latest full commit.
      priv last_commit_auto_confirm: bool = true
 +    /// While set, how far short of its end each marked scroll view is kept, through every layout.
 +    held_gaps: Vec<f32> = []
++    /// The scroll view that the wheel gesture under way moves, or 0 before one has moved, and when it last sent.
++    wheel_owner: u64 = 0
++    wheel_ns: u64 = 0
++    /// When the wheel event being handled was sent. The frame clock stands still between frames.
++    wheel_now: u64 = 0
++    /// The scroll view whose scrollbar shows, or 0, and when it was last scrolled, or 0 until the next tick. The bar
++    /// hides again after a moment, as the system's do.
++    thumb_key: u64 = 0
++    thumb_ns: u64 = 0
      /// `eph.scroll_clock` recorded at the latest full commit.
      priv last_commit_scroll_clock: u64 = 0u64
      /// `sidecars` recorded at the latest full commit (invalidates if `Scene.trim` resets `prev`).
-@@ -1327,6 +1329,8 @@
+@@ -603,7 +614,7 @@
+ 
+ @budget(max_heap_allocs: 0)
+ priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
+-    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || w.slab.v.decl.drifting()
++    w.thumb_key != 0 || springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || w.slab.v.decl.drifting()
+ }
+ 
+ /// Internal to `pkg/ui`: swaps `w.slab.v` and `w.draft` so single-site inline pump loops always
+@@ -1345,6 +1356,8 @@
          }
          if w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, w.now_ns) { w.scroll_moved = true }
          w.slab.ran.push(ui.engine.Phase.Layout)
@@ -1320,7 +1437,78 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
      }
      w.surfaces_dirty = false
      if paint {
-@@ -4317,3 +4321,8 @@
+@@ -1388,6 +1401,7 @@
+             w.slab.swap_shown()
+             w.prev_pose_gen = old_shown_gen
+             ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
++            ui.place_thumbs(w.slab.v.decl, w.slab.laid, w.eph, w.thumb_key, if w.thumb_ns > 0 && w.now_ns > w.thumb_ns { w.now_ns - w.thumb_ns } else { 0 }, mut w.slab.shown)
+             w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
+             let focus_before = w.eph.focus
+             let vis_before = w.slab.shown.focus_visible
+@@ -2945,6 +2959,7 @@
+             return (move d, move p)
+         }
+         ui.Input.Wheel { x, y, dy, dx, precise, .. } => {
++            w.wheel_now = if meta.time_ns > 0 { meta.time_ns } else { w.now_ns }
+             if w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, _)) {
+                 w.input_stashed = .Some(clone_input(ev))
+                 let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx, dy, precise }, x, y, rect, meta.mods, meta.time_ns))
+@@ -4082,6 +4097,8 @@
+ }
+ 
+ @budget(max_heap_allocs: 0)
++/// One gesture moves one scroll view, as in a browser: once a view has moved, reaching its end stops there, and only
++/// the next gesture moves the one around it. A trackpad says when a gesture begins; a wheel begins one after a pause.
+ priv fn on_wheel<Msg>(
+     mut w: Scene<Msg>,
+     x: f32,
+@@ -4091,6 +4108,9 @@
+     momentum_phase: ui.ScrollPhase,
+     precise: bool,
+ ) -> ui.engine.FrameKind {
++    let paused = phase is .None && momentum_phase is .None && w.wheel_now > w.wheel_ns + 300_000_000
++    if phase is .Began | .MayBegin || paused { w.wheel_owner = 0 }
++    w.wheel_ns = w.wheel_now
+     w.hover_only_paint = false
+     w.eph.pointer_x = x
+     w.eph.pointer_y = y
+@@ -4100,6 +4120,15 @@
+     let allow_stretch = w.motion.pref is .Full
+     let has_dy = std.f32.is_finite(dy) && dy != 0.0
+     let moved = false
++    if has_dy && w.wheel_owner != 0 && w.scroll_range_for(w.wheel_owner) is .Some(s) && !(s.overscroll is ui.Overscroll.Stretch) {
++        moved = w.eph.scroll_by(ui.Id { bits: s.key }, dy, s.most, w.now_ns)
++        if moved {
++            w.scroll_moved = true
++            w.thumb_key = s.key
++            w.thumb_ns = 0
++        }
++        return paint_if(moved)
++    }
+     if has_dy || (is_direct && phase is .Began) {
+         let rem = if has_dy { dy } else { 0.0 }
+         let cursor = w.pointer_routes_len()
+@@ -4120,6 +4149,9 @@
+                 let before = w.eph.scroll_at(id, w.now_ns).x
+                 if w.eph.scroll_by(id, rem, s.most, w.now_ns) {
+                     moved = true
++                    w.wheel_owner = s.key
++                    w.thumb_key = s.key
++                    w.thumb_ns = 0
+                     let after = w.eph.scroll_at(id, w.now_ns).x
+                     let used = after - before
+                     if can_stretch && w.eph.stretch_active(id) {
+@@ -4385,6 +4417,9 @@
+         }
+         ui.Input.Tick { now_ns } => {
+             w.now_ns = now_ns
++            if w.thumb_key != 0 {
++                if w.thumb_ns == 0 { w.thumb_ns = now_ns } else if now_ns > w.thumb_ns + ui.THUMB_NS + 100_000_000 { w.thumb_key = 0 }
++            }
+             let _ = w.clock.advance(now_ns)
+             let n = w.later.len()
+             let any_due = for i in 0..n {
+@@ -4504,3 +4539,8 @@
      }
      done = true
  }

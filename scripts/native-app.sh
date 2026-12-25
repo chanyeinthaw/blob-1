@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 root=$PWD
 scripts/setup.sh
 
-blood_version=0.0.22
+blood_version=0.0.23
 src=.toolchain/blood-src-$blood_version
 if [ ! -d "$src" ]; then
   rm -rf "$src.tmp"
@@ -24,10 +24,10 @@ suffix=${BLOB_1_STAGE:+-$BLOB_1_STAGE}
 stage=.blood/native-app$suffix
 rm -rf "$stage/pkg" "$stage/app"
 mkdir -p "$stage/pkg"
-cp -r "$src/pkg/ui" "$src/pkg/abi" "$src/pkg/verify" "$src/pkg/md" "$src/pkg/ansi" "$src/pkg/image" "$src/pkg/time" "$stage/pkg/"
+cp -r "$src/pkg/ui" "$src/pkg/abi" "$src/pkg/verify" "$src/pkg/md" "$src/pkg/html" "$src/pkg/ansi" "$src/pkg/image" "$src/pkg/time" "$stage/pkg/"
 # BLOB_1_APP and BLOB_1_PATCH build other copies of the app and of the UI patch.
 cp -r "${BLOB_1_APP:-apps/desktop/app}" "$stage/app"
-printf 'Workspace { members: ["app", "pkg/verify", "pkg/abi", "pkg/md", "pkg/ansi", "pkg/image", "pkg/time", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"] }\n' >"$stage/workspace.blood"
+printf 'Workspace { members: ["app", "pkg/verify", "pkg/abi", "pkg/md", "pkg/html", "pkg/ansi", "pkg/image", "pkg/time", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"] }\n' >"$stage/workspace.blood"
 
 if [ "$(uname -s)" = Linux ]; then
   # wgpu-native draws the window on Linux. The app loads it from beside itself.
@@ -50,7 +50,7 @@ if [ "$(uname -s)" = Linux ]; then
   cmp -s "$wgpu/lib/libwgpu_native.so" apps/desktop/bin/libwgpu_native.so || cp "$wgpu/lib/libwgpu_native.so" apps/desktop/bin/
 fi
 # Our changes to Blood's UI: what the app calls on every platform, and on Linux what lets Blood
-# 0.0.22 link its host, with font fallback and colour emoji.
+# 0.0.23 link its host, with font fallback and colour emoji.
 patch -s -p1 -d "$stage" <"${BLOB_1_PATCH:-apps/desktop/blood-ui.patch}"
 
 # Networking is the server's Rust library, for its TLS.
@@ -81,7 +81,7 @@ if [ ! -d "$fonts" ]; then
 fi
 mkdir -p apps/desktop/bin/assets
 for f in "$fonts"/*; do cmp -s "$f" "apps/desktop/bin/assets/${f##*/}" || cp "$f" apps/desktop/bin/assets/; done
-(cd "$stage" && "$root/.toolchain/$blood_version/blood" --db "$root/.blood/native-app-db$suffix" build app.main -o "$root/apps/desktop/bin/blob-1-app$suffix")
+(cd "$stage" && "$root/.toolchain/$blood_version/blood" build app.main -o "$root/apps/desktop/bin/blob-1-app$suffix")
 
 # macOS only raises alerts for an app bundle, so wrap the program in one. Its identifier differs from
 # the Electron app's once was, so one that is still installed is left alone.

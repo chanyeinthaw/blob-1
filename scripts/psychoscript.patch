@@ -1,5 +1,5 @@
 diff --git i/blood/psychoscript/src/runtime.blood w/blood/psychoscript/src/runtime.blood
-index 42808cd..cf61ce3 100644
+index 7829b44..6e45124 100644
 --- i/blood/psychoscript/src/runtime.blood
 +++ w/blood/psychoscript/src/runtime.blood
 @@ -256,7 +256,7 @@ priv fn rt_eval_resumable_mode(mut rt: Runtime, source: str, batch_calls: bool)
@@ -11,7 +11,7 @@ index 42808cd..cf61ce3 100644
          rt.active_vm = vm
          rt.has_active_vm = true
          return rt_suspend(mut rt)
-@@ -303,7 +303,7 @@ pub fn rt_resume_call(mut rt: Runtime, call_id: u64, is_err: bool, err_kind: str
+@@ -305,7 +305,7 @@ pub fn rt_resume_call(mut rt: Runtime, call_id: u64, is_err: bool, err_kind: str
          }
          return rt_finish_active(mut rt)
      }
@@ -20,7 +20,7 @@ index 42808cd..cf61ce3 100644
          return rt_suspend(mut rt)
      }
      if rt.is_session {
-@@ -706,6 +706,18 @@ priv fn rt_drop_run(mut rt: Runtime) needs { std.sys.Clock } {
+@@ -712,6 +712,18 @@ priv fn rt_drop_run(mut rt: Runtime) needs { std.sys.Clock } {
  }
  
  /// Whether any host call is still waiting for an answer.

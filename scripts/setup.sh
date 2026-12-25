@@ -2,11 +2,11 @@
 # Installs the pinned Blood compiler and psychoscript's source into .toolchain, so nothing is written outside the repo.
 set -eu
 cd "$(dirname "$0")/.."
-version=0.0.22
+version=0.0.23
 
 # The JavaScript interpreter for code mode. Its package sits in a subfolder of a larger repository, which `blood pkg`
 # cannot fetch, so it is a workspace member instead. Its tests are left out, and `psychoscript.patch` is applied.
-script_rev=430022e57b26604c9ea329e3c05abd0f8b3e83ba
+script_rev=336a8a58be83523a3045b5095ba48cc81cdfa249
 script=.toolchain/psychoscript
 script_mark="$script_rev $(cksum <scripts/psychoscript.patch)"
 if [ "$(cat "$script/rev" 2>/dev/null)" != "$script_mark" ]; then

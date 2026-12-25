@@ -1,6 +1,6 @@
 FROM node:26-trixie AS build
 WORKDIR /src
-# Blood 0.0.22 needs Clang 18 or newer.
+# Blood 0.0.23 needs Clang 18 or newer.
 RUN apt-get update && apt-get install -y --no-install-recommends clang lld && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.98.1
 ENV PATH="/root/.cargo/bin:$PATH"

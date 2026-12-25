@@ -2,6 +2,8 @@
 
 Code we carry because of a bug or limit in Blood. Check every entry when the compiler version changes, and drop the ones Blood has fixed.
 
+Last checked with Blood 0.0.23.
+
 ## Setting a spawned program's working directory
 
 - **Added:** with Blood 0.0.22.
@@ -20,7 +22,7 @@ Blood 0.0.21 made `std.sys.ProcSys.actions_dir` macOS only. The portable replace
 
 ### Is it fixed?
 
-Put this in an empty directory. `blood check` passes once the bug is gone, and until then says `cannot provide layer` `repro.Runner.Live`.
+Put this in an empty directory, and set `BLOOD_DB` to a directory outside it. `blood check` passes once the bug is gone, and until then says `cannot provide layer` `repro.Runner.Live`.
 
 `package.blood`:
 
@@ -67,3 +69,21 @@ pub fn main() -> u8 {
 `scripts/setup.sh` fetches psychoscript's Blood port at a pinned commit into `.toolchain/psychoscript`, because `blood pkg` cannot fetch a package from a subfolder whose workspace is not the repository's root. If that works, use a `.Git` dependency instead.
 
 `scripts/psychoscript.patch` makes a program that returns a promise wait for it, as the TypeScript version does. To check a newer commit, change `script_rev`, drop the patch, and run a program that ends in `return tools.bash({ command: "echo 1" })`.
+
+## Scrollbars and scroll gestures in the Mac app
+
+- **Added:** with Blood 0.0.22.
+- **Upstream:** [anomalyco/blood#485](https://github.com/anomalyco/blood/issues/485), open when added.
+
+Blood's scroll views have no scrollbar, so `place_thumbs` in `apps/desktop/blood-ui.patch` positions one that `scroll_barred` in `theme.blood` draws, and shows it for a second after a scroll. The patch also keeps one wheel gesture to one scroll view, as browsers do (`wheel_owner`), and scrolls to the text caret (`show_caret`). When Blood has scrollbars, use them and drop `place_thumbs`.
+
+## The Mac app on Linux
+
+We draw the app on Linux only to check it without a screen. Two parts of `apps/desktop/blood-ui.patch` are for that:
+
+- `package.blood` and `ui_linux.h`: Blood's `optional=` libraries are not linked, so the build fails with undefined references. To check, remove those parts and run `scripts/native-app.sh`.
+- `text_linux.c`, `ui_fallback.h`, `wgpu_linux.c` and `shaders.wgsl.inc`: Blood has one fallback font and no colour emoji on Linux.
+
+## The Mac window
+
+`shell_mac.m` in the patch reports full screen (`blob_fullscreen`), reports dragged files (`blob_dragged`), makes the close button hide the app, and uses the compact title bar, which Blood's `Toolbar.Unified` has no setting for.
