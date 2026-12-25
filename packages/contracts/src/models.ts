@@ -19,7 +19,7 @@ export type DecisionSlot = typeof DecisionSlot.Type
 
 export const ModelInfo = Schema.Struct({
   id: Schema.String,
-  /** What the provider calls it, when that is more than its id. */
+  /** What the provider calls it, or a readable form of its id. Absent on older servers. */
   name: Schema.optional(Schema.NullOr(Schema.String)),
   context: Schema.NullOr(Schema.Finite),
   limit: Schema.NullOr(Schema.Finite),

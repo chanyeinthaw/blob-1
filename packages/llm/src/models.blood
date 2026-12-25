@@ -13,7 +13,7 @@ pub struct Slots {
 }
 
 @derive(std.Json)
-pub struct ModelInfo { pub id: str, pub name: Option<str>, pub context: Option<i64>, pub limit: Option<i64>, pub enabled: bool, pub images: bool }
+pub struct ModelInfo { pub id: str, pub name: str, pub context: Option<i64>, pub limit: Option<i64>, pub enabled: bool, pub images: bool }
 
 @derive(std.Json)
 pub struct ProviderModels { pub id: str, pub api: str, pub models: Vec<ModelInfo> }
@@ -45,6 +45,52 @@ pub fn slots() -> Slots needs { sql.Db } fails { sql.Error } {
     }
 }
 
+/// Parts of model ids that are not written with just a capital first letter.
+priv const SPELLINGS: [(str, str); 12] = [("gpt", "GPT"), ("glm", "GLM"), ("oss", "OSS"), ("vl", "VL"), ("ai", "AI"), ("tts", "TTS"), ("deepseek", "DeepSeek"), ("openai", "OpenAI"), ("minimax", "MiniMax"), ("mimo", "MiMo"), ("chatgpt", "ChatGPT"), ("xai", "xAI")]
+
+priv fn is_digits(text: str) -> bool { !text.is_empty() && text.skip_bytes(0, { b => b >= '0' && b <= '9' }) == text.len() }
+
+priv fn spelled(part: str) -> str {
+    for s in SPELLINGS {
+        let (plain, name) = s
+        if std.text.lower(part) == plain { return name.clone() }
+    }
+    // OpenAI writes its `o3` and `4o` small. A size such as `120b` is written large.
+    if part.starts_with("o") && is_digits(part[1..]) { return part.clone() }
+    if part.ends_with("b") && is_digits(part[0..part.len() - 1]) { return std.text.upper(part) }
+    let out = ""
+    let first = true
+    for c in part.chars() {
+        out.push_char(c)
+        if first { out = std.text.upper(out) }
+        first = false
+    }
+    out
+}
+
+/// A readable name for a model whose provider sends only its id: `gpt-6.2-sol` is "GPT 6.2 Sol", and
+/// `claude-opus-5-6` is "Claude Opus 5.6".
+priv fn readable(id: str) -> str {
+    let path = id.split("/")
+    let words: Vec<str> = []
+    // Two short numbers in a row are one version. A date is longer.
+    let is_open = false
+    for part in path[path.len() - 1].replace("_", "-").replace(":", "-").split("-") {
+        // A release date, as in `claude-opus-4-1-20250805`.
+        if part.is_empty() || is_digits(part) && part.len() == 8 { continue }
+        let is_short = is_digits(part) && part.len() <= 2
+        let n = words.len()
+        if is_short && is_open {
+            words[n - 1] = "${words[n - 1]}.$part"
+            is_open = false
+            continue
+        }
+        words.push(spelled(part))
+        is_open = is_short
+    }
+    if words.is_empty() { id.clone() } else { std.text.join(words, " ") }
+}
+
 pub fn models() -> Models needs { sql.Db } fails { sql.Error } {
     let rows = storage.models.catalog()?
     let providers: Vec<ProviderModels> = []
@@ -52,7 +98,7 @@ pub fn models() -> Models needs { sql.Db } fails { sql.Error } {
         providers.push(ProviderModels {
             id: p.id.clone(),
             api: p.api.clone(),
-            models: [ModelInfo { id: m.id.clone(), name: m.name.clone(), context: m.context, limit: m.limit, enabled: m.enabled != 0, images: m.images != 0 } for m in rows if m.provider == p.id],
+            models: [ModelInfo { id: m.id.clone(), name: m.name.clone() ?? readable(m.id), context: m.context, limit: m.limit, enabled: m.enabled != 0, images: m.images != 0 } for m in rows if m.provider == p.id],
         })
     }
     let s = slots()?

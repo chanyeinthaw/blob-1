@@ -10,7 +10,7 @@ struct ModelSlot: Decodable, Hashable {
 
 struct ModelInfo: Decodable, Identifiable, Hashable {
     let id: String
-    /// What the provider calls it, when that is more than its id.
+    /// What the provider calls it, or a readable form of its id. Older servers send none.
     var name: String?
     var context: Int?
     var limit: Int?
