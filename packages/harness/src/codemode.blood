@@ -30,14 +30,14 @@ priv struct ListedTool {
 }
 
 @derive(std.Json)
-priv struct Globals { priv tools: std.json.Value, priv Bun: std.json.Value, priv path: std.json.Value, priv inputs: Map<str, str>, priv __catalog: Vec<ListedTool>, priv __cwd: str }
+priv struct Globals { priv Bun: std.json.Value, priv path: std.json.Value, priv inputs: Map<str, str>, priv __catalog: Vec<ListedTool>, priv __cwd: str }
 
 /// A call the program waits for.
 @derive(std.Json)
-priv struct Asked { priv call_id: u64, priv args: Vec<std.json.Value> }
+priv struct Asked { priv call_id: u64, priv path: str, priv args: Vec<std.json.Value> }
 
-/// How a call ended: JSON, or why it failed.
-priv struct Answer { priv call: u64, priv value: str = "null", priv failure: Option<str> = .None, priv images: Vec<storage.sessions.Image> = [] }
+/// How a call ended: JSON, or why it failed. `hint` says what to try, for a program that the failure ends.
+priv struct Answer { priv call: u64, priv value: str = "null", priv failure: Option<str> = .None, priv hint: str = "", priv images: Vec<storage.sessions.Image> = [] }
 
 /// How a program ended.
 priv struct Ran { priv text: str, priv images: Vec<storage.sessions.Image> }
@@ -160,10 +160,37 @@ priv layer Files(workspace: str): ps.Host needs { std.sys.Fs } {
     fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { .Unhandled }
 }
 
-/// The interpreter's way out for `__call`: `invoke` leaves the program waiting. Nothing else is reachable.
-priv layer Later: ps.OsAbi {
+/// The names directly under `under` in `tools`, as a JSON list, or none when there are none.
+priv fn names_under(tools: Vec<str>, under: str) -> Option<str> {
+    let start = if under.is_empty() { "" } else { "$under." }
+    let out: Vec<str> = []
+    for name in tools {
+        if !name.starts_with(start) { continue }
+        let rest = name[start.len()..].clone()
+        let end = rest.find(".") catch { std.NotFound { .. } => rest.len() }
+        let next = rest[0..end].clone()
+        if !out.contains(next) { out.push(next) }
+    }
+    if out.is_empty() { .None } else { .Some(std.json.encode(out)) }
+}
+
+/// Writes `text` where the interpreter reads it. The size is what it takes, which may be more than there is room for.
+priv fn hand_over(text: str, mut out: [u8]) -> i64 {
+    let raw: [u8] = text
+    for i in 0..std.num.min(raw.len(), out.len()) { out[i] = raw[i] }
+    raw.len().to_i64()
+}
+
+/// The interpreter's way out for `__call` and for everything on `tools`: `invoke` leaves the program waiting.
+/// Nothing else is reachable. `tools` are the paths of the tools, for `Object.keys`.
+priv layer Later(tools: Vec<str>): ps.OsAbi {
     fn invoke(_fp: u64, _ud: u64, _cid: u64, _p: [u8], _a: [u8], _l: [u8], _lk: u32, mut _out: [u8]) -> i64 { -100 }
-    fn ns_keys(_fp: u64, _ud: u64, _p: [u8], mut _out: [u8]) -> i64 { -3 }
+    fn ns_keys(_fp: u64, _ud: u64, path: [u8], mut out: [u8]) -> i64 {
+        let under = std.text.from_utf8_lossy(path)
+        if names_under(tools, under) is .Some(names) { return hand_over(names, mut out) }
+        let _ = hand_over("Unknown tool namespace '$under'.\0", mut out)
+        -3
+    }
     fn label_decide(_fp: u64, _ud: u64, _j: [u8], mut _out: [u8]) -> i64 { 0 }
     fn label_derive(_fp: u64, _ud: u64, _j: [u8], mut _out: [u8]) -> i64 { 0 }
     fn fetch_hook(_fp: u64, _ud: u64, _r: [u8], mut _out: [u8]) -> i64 { -1 }
@@ -259,6 +286,23 @@ priv fn list_tools(tools: Vec<CodeTool>) -> Vec<ListedTool> {
     [ListedTool { path: t.path.clone(), description: t.description.clone(), signature: t.signature.clone(), input: t.input.clone(), output: t.output.clone() } for t in tools]
 }
 
+/// Our part of every program, which goes ahead of the owner's.
+priv fn preamble() -> str needs { native.Assets } fails { shared.Problem } { "${(native.Assets.text("codemode.js") catch { e => fail shared.problem(e.message) }).trim_end()};{\n" }
+
+priv fn global_values(tools: Vec<CodeTool>, inputs: Map<str, str>, workspace: str) -> str fails { shared.Problem } {
+    let none = std.json.Value.parse("{}") catch { _ => fail shared.problem("Cannot start the program") }
+    std.json.encode(Globals { Bun: none.clone(), path: none, inputs: inputs.clone(), __catalog: list_tools(tools), __cwd: workspace.clone() })
+}
+
+/// What to say about a call to `tools.<path>`, which is no tool, and what to try instead.
+priv fn explain_miss(tools: Vec<CodeTool>, path: str) -> (str, str) needs { native.Assets, std.sys.Clock } fails { shared.Problem } {
+    let rt = ps.rt_new()
+    ps.rt_set_bindings_json(mut rt, global_values(tools, Map.new(), "/")?)
+    let out = provide { ps.NoHost, Later([]), ps.InternalSecrets, ps.NoCodeStore } { ps.rt_eval_resumable_batch(mut rt, "${preamble()?}return __miss(${std.json.encode(path)})\n}") }
+    let said = std.json.decode<Vec<str>>(out.value_json) ?? []
+    if said.len() == 2 { (said[0].clone(), said[1].clone()) } else { ("Unknown tool '$path'.", "Use search to find available tools.") }
+}
+
 /// Runs a program to its end. `answer` carries out one call, in a task of its own.
 @inline
 priv fn run_program(name: str, tools: Vec<CodeTool>, given: str, answer: |Asked| -> Answer) -> Ran needs { native.Assets, shared.Settings, Board, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } {
@@ -266,18 +310,20 @@ priv fn run_program(name: str, tools: Vec<CodeTool>, given: str, answer: |Asked|
     // On its own first, so that a syntax error shows the program's text and not ours.
     match ps.compile_script(ps.Script { name: "<program>", code: source.code.clone() }, false, .Some(PROGRAM_BYTES)) { .Err(e) => fail shared.problem(e.message), .Ok(_) => () }
     // The program goes in a block, where it can have names of its own such as `path`.
-    let before = "${(native.Assets.text("codemode.js") catch { e => fail shared.problem(e.message) }).trim_end()};{\n"
+    let before = preamble()?
     let ahead = before.count("\n")
     let workspace = shared.Settings.workspace()
-    let none = std.json.Value.parse("{}") catch { _ => fail shared.problem("Cannot start the program") }
-    let globals = std.json.encode(Globals { tools: none.clone(), Bun: none.clone(), path: none, inputs: source.inputs.clone(), __catalog: list_tools(tools), __cwd: workspace.clone() })
+    let globals = global_values(tools, source.inputs, workspace)?
+    let names = [std.text.join(t.path, ".") for t in tools]
+    let hints: Vec<(str, str)> = []
     let images: Vec<storage.sessions.Image> = []
     let rt = provide { UntilStopped(name) } { ps.rt_new() }
     let _ = ps.rt_set_limits(mut rt, ps.VmLimits { has_timeout_ms: true, timeout_ms: RUN_MS, max_source_bytes: PROGRAM_BYTES * 2, ..ps.diag_limits_default() })
     ps.rt_set_bindings_json(mut rt, globals)
     ps.rt_register_host_fn(mut rt, "__call", 2, ps.HOST_FLAG_ASYNC | ps.HOST_FLAG_DURABLE, 4096, 0)
+    let _ = ps.abi_register_namespace(mut rt, "tools", 4096, 4096, 4096, 0)
     ps.rt_register_host_fn(mut rt, "__sync", 2, ps.HOST_FLAG_BLOOD, 0, 0)
-    let out = provide { Files(workspace), Later, ps.InternalSecrets, ps.NoCodeStore, UntilStopped(name) } { ps.rt_eval_resumable_batch(mut rt, "$before${source.code}\n}") }
+    let out = provide { Files(workspace), Later(names), ps.InternalSecrets, ps.NoCodeStore, UntilStopped(name) } { ps.rt_eval_resumable_batch(mut rt, "$before${source.code}\n}") }
     let calls: std.sync.Channel<Asked> = std.sync.Channel.unbounded<Asked>()
     let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded<Answer>()
     defer std.sync.Channel.release<Asked>(move calls)
@@ -299,7 +345,8 @@ priv fn run_program(name: str, tools: Vec<CodeTool>, given: str, answer: |Asked|
             }
             let a = answers.recv() catch { std.sync.ChannelClosed { .. } => break }
             for i in a.images { images.push(i.clone()) }
-            out = provide { Files(workspace), Later, ps.InternalSecrets, ps.NoCodeStore, UntilStopped(name) } {
+            if a.failure is .Some(why) && !a.hint.is_empty() { hints.push((why.clone(), a.hint.clone())) }
+            out = provide { Files(workspace), Later(names), ps.InternalSecrets, ps.NoCodeStore, UntilStopped(name) } {
                 ps.rt_resume_call(mut rt, a.call, a.failure.is_some(), "ToolFailure", match a.failure { .Some(why) => std.json.encode(why), .None => a.value.clone() })
             }
         }
@@ -308,13 +355,15 @@ priv fn run_program(name: str, tools: Vec<CodeTool>, given: str, answer: |Asked|
         for t in move running { std.tasks.Task.join_ok<()>(move t) }
     }
     if is_stopped(name) { fail shared.problem("Stopped") }
-    Ran { text: outcome_text(out, ahead), images }
+    let hint = ""
+    if !out.ok { for h in hints { if out.error.message.contains(h.0) { hint = "\n${h.1}" } } }
+    Ran { text: outcome_text(out, ahead, hint), images }
 }
 
 /// The result, then what the program logged.
-priv fn outcome_text(out: ps.OutcomeData, ahead: u64) -> str {
+priv fn outcome_text(out: ps.OutcomeData, ahead: u64, hint: str) -> str {
     let logs = if out.logs.is_empty() { "" } else { "Logs:\n${std.text.join(out.logs, "\n")}" }
-    let value = if !out.ok { "error: ${own_lines(out.error.message, ahead)}" } else { std.json.decode<str>(out.value_json) ?? out.value_json }
+    let value = if !out.ok { "error: ${own_lines(out.error.message, ahead)}$hint" } else { std.json.decode<str>(out.value_json) ?? out.value_json }
     if logs.is_empty() { return value }
     // A program that only logs returns nothing, and saying so before its logs tells nothing.
     if out.ok && value == "null" { logs } else { "$value\n\n$logs" }

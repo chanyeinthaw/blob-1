@@ -1,7 +1,8 @@
 // What a code mode program finds around it, modelled on opencode's: `tools`, `search`, `fetch`, `Bun` and `path`.
-// `codemode.blood` puts this before every program. `tools`, `Bun`, `path`, `__catalog` and `__cwd` exist already.
+// `codemode.blood` puts this before every program. `tools`, `Bun`, `path`, `__catalog` and `__cwd` exist already, and
+// every call on `tools` goes to the host.
 // The host has `__call`, which answers later, and `__sync`, which answers at once.
-const { fetch, search } = (() => {
+const { fetch, search, __miss } = (() => {
   // Which file each BunFile is. A program returning one gets its plain fields only.
   const files = new Map()
   const isObject = value => typeof value === 'object' && value !== null
@@ -434,15 +435,6 @@ const { fetch, search } = (() => {
   const expression = parts =>
     'tools' +
     parts.map(part => (plain(part) ? '.' + part : '[' + JSON.stringify(part) + ']')).join('')
-  __catalog.forEach((tool, at) => {
-    let node = tools
-    for (const part of tool.path.slice(0, -1)) node = node[part] ??= {}
-    node[tool.path.at(-1)] = input => {
-      if (input !== undefined && (!isObject(input) || Array.isArray(input)))
-        throw new TypeError(`${expression(tool.path)} takes one object with its arguments.`)
-      return __call('tool', { at, input: input ?? {} })
-    }
-  })
 
   // ---- Signatures ----
   const doc = (schema, pad) => {
@@ -594,5 +586,33 @@ const { fetch, search } = (() => {
     return { items, remaining, next: remaining > 0 ? { offset: from + items.length } : null }
   }
 
-  return { fetch, search }
+  // What to say about a call to a path that is no tool, and what to try instead.
+  const miss = name => {
+    const parts = name.split('.')
+    const hint = 'Use search to find available tools.'
+    const paths = __catalog.map(tool => tool.path.join('.'))
+    const under = __catalog.filter(tool => tool.path.join('.').startsWith(name + '.'))
+    if (under.length === 0) {
+      const inside = parts.length > 1 && paths.some(path => path.startsWith(parts[0] + '.'))
+      const found = inside
+        ? rank(parts.slice(1).join(' ')).filter(tool => tool.path[0] === parts[0])
+        : rank(name)
+      const closest = found.length > 0 ? ` Did you mean ${expression(found[0].path)}?` : ''
+      return [`Unknown tool '${name}'.${closest}`, hint]
+    }
+    const ranked = rank(parts.at(-1)).filter(tool => under.includes(tool))
+    const shown = [...ranked, ...under.filter(tool => !ranked.includes(tool))]
+      .slice(0, 3)
+      .map(tool => expression(tool.path))
+    const last = shown.length > 1 ? `${shown.length > 2 ? ',' : ''} or ${shown.pop()}` : ''
+    const more = under.length - Math.min(under.length, 3)
+    return [
+      `Tool '${name}' is not callable, it is a namespace. Did you mean ${shown.join(', ')}${last}?`,
+      more > 0
+        ? `${more} more under '${name}'. Use search({ namespace: ${JSON.stringify(name)} }) to list them.`
+        : hint,
+    ]
+  }
+
+  return { fetch, search, __miss: miss }
 })()

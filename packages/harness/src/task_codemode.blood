@@ -228,23 +228,29 @@ priv fn fetch(input: str) -> str needs { native.Http } fails { shared.Problem } 
 }
 
 /// Carries out a call for a program.
-priv fn call_for(c: CodeContext, name: str, asked: Asked) -> Answer needs { sql.Db, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
-    if asked.args.len() != 2 { fail shared.problem("Expected a call and its input") }
-    let input = asked.args[1].clone()
-    if asked.args[0].as_str() == .Some("fetch") {
+priv fn call_for(c: CodeContext, name: str, asked: Asked) -> Answer needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    if asked.path == "__call" {
         Board.step(name, "fetch", shared.now())
-        return Answer { call: asked.call_id, value: fetch(input.encode())? }
+        return Answer { call: asked.call_id, value: fetch(if asked.args.len() > 1 { asked.args[1].encode() } else { "{}" })? }
     }
-    let at = shared.int_field(input, "at", -1)
-    if at < 0 || at.to_u64() >= c.tools.len() { fail shared.problem("Unknown tool") }
-    let t = c.tools[at.to_u64()].clone()
-    let given = shared.field(input, "input")
+    let path = asked.path.strip_prefix("tools.") ?? asked.path
+    let found: Option<CodeTool> = .None
+    for t in c.tools { if std.text.join(t.path, ".") == path { found = .Some(t.clone()) } }
+    let .Some(t) = found else {
+        let (failure, hint) = explain_miss(c.tools, path)?
+        return Answer { call: asked.call_id, failure: .Some(failure), hint }
+    }
+    let given = if asked.args.is_empty() || asked.args[0].is_null() { shared.field(.Null, "") } else { asked.args[0].clone() }
+    if asked.args.len() > 1 || !given.is_null() && !given.is_object() { return Answer { call: asked.call_id, failure: .Some("Tool '$path' expects at most one input object.") } }
+    if given.is_null() { given = std.json.Value.parse("{}") catch { _ => fail shared.problem("Invalid input") } }
     Board.step(name, std.text.join(t.path, "."), shared.now())
     if t.server is .Some(server) {
         let r = call_remote(t, server, given.encode())?
         return Answer { call: asked.call_id, value: r.value.clone(), images: r.images.clone() }
     }
-    let p = check_arguments(t.input, given) catch { e => fail shared.problem("Invalid arguments for ${t.name}: ${e.message}") }
+    let p = check_arguments(t.input, given) catch {
+        e => return Answer { call: asked.call_id, failure: .Some("Invalid input for tool '$path': ${e.message}"), hint: "The signature may have changed. Use search to get the current signature." },
+    }
     if t.name == "bash" { return Answer { call: asked.call_id, value: run_command(p.encode())? } }
     if t.path[0] == "mcp" { return Answer { call: asked.call_id, value: call_extra(t.name, p)? } }
     let shown = task_tool(c.base, t.name, p)?
@@ -254,7 +260,7 @@ priv fn call_for(c: CodeContext, name: str, asked: Asked) -> Answer needs { sql.
 }
 
 /// Each call has its own task, which opens the database for itself.
-priv fn answer_call(path: str, c: CodeContext, name: str, asked: Asked) -> Answer needs { native.Ffi, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn answer_call(path: str, c: CodeContext, name: str, asked: Asked) -> Answer needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try { provide { native.Sqlite(path, false) } { call_for(c, name, asked)? } } catch {
         shared.Problem { message, .. } => Answer { call: asked.call_id, failure: .Some(message) },
         e => Answer { call: asked.call_id, failure: .Some("Database error: $e") },
