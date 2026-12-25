@@ -298,7 +298,7 @@ pub fn prepare_model() needs { sql.Db, native.Assets } fails { Broken } {
     try {
         storage.database.init()?
         storage.models.put_provider("p", "openai-completions", "http://model.test", .None)?
-        storage.models.put_model("p", "m", .None)?
+        storage.models.put_model("p", "m", .None, .None)?
         storage.models.enable("p", "m")?
         storage.models.ensure_slots()?
         storage.models.set_slot("default", .Some("p"), .Some("m"), .None)?

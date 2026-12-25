@@ -740,7 +740,7 @@ function renderThreadHeader(
 
   return h.header
     .class(
-      'flex h-[52px] shrink-0 items-center gap-1.5 border-b border-border/70 bg-background px-2 md:h-11 md:gap-2 md:px-3.5',
+      'flex h-16 shrink-0 items-center gap-1.5 border-border/70 bg-background px-3 md:h-11 md:gap-2 md:border-b md:px-3.5',
     )
     .children(
       h.button

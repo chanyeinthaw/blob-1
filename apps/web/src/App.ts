@@ -1,7 +1,7 @@
 import { Api } from '@blob-1/client/api'
 import { getDesktopBridge } from '@blob-1/client/serverUrl'
 import { Session } from '@blob-1/client/session'
-import { UnreadSummary } from '@blob-1/contracts'
+import { type ChatPage, UnreadSummary } from '@blob-1/contracts'
 import { Effect, Layer, Queue, Schema, Stream } from 'effect'
 import { KeyValueStore } from 'effect/persistence'
 import { AsyncResult } from 'effect/reactivity'
@@ -12,6 +12,7 @@ import { Tooltip } from 'effect/ui/kit'
 import { BlobTile } from '~/components/BlobMark'
 import { CalendarClockIcon, InboxIcon, MessageSquareIcon, SettingsIcon } from '~/components/icons'
 import { PageError, ReconnectingBanner, focusRingClassName } from '~/components/layout/Page'
+import { AttachPhoneMenu, PhoneMenu } from '~/components/layout/Phone'
 import { AttachViewportShell, DesktopUpdateButton, SignOutButton } from '~/components/layout/Shell'
 import { tooltipPopupClass, topLayerResetClass } from '~/components/ui/styles'
 import { InboxPage } from '~/features/inbox/InboxPage'
@@ -30,6 +31,7 @@ import {
 } from '~/lib/notifications'
 import {
   AuthenticatedQueryLayer,
+  ChatHistoryQuery,
   ChatUnreadQuery,
   ModelsQuery,
   clearPersistedQueries,
@@ -308,6 +310,7 @@ const AuthenticatedWorkspaceInner = Html.component({
           ? WorkspaceMessage.ModelsSettled({ hasMain: result.value.main !== null })
           : undefined,
     },
+    chat: { query: ChatHistoryQuery, args: () => ({ limit: 60 }) },
     unread: {
       query: ChatUnreadQuery,
       args: () => ({}),
@@ -402,7 +405,14 @@ const AuthenticatedWorkspaceInner = Html.component({
     const chatUnread = unreadData?.mainUnread ?? 0
     const inboxUnread = unreadData?.inboxUnread ?? 0
     const reconnecting = model.everConnected && !model.connected
-    return renderAppShell(h, h.props.route, chatUnread, inboxUnread, reconnecting)
+    return renderAppShell(
+      h,
+      h.props.route,
+      chatUnread,
+      inboxUnread,
+      queryValue(h.queries.chat),
+      reconnecting,
+    )
   },
 })
 
@@ -617,18 +627,39 @@ function renderAppShell(
   route: AppRoute,
   chatUnread: number,
   inboxUnread: number,
+  chat: ChatPage | undefined,
   reconnecting: boolean,
 ) {
-  const showFloatingNav = !isSettingsRoute(route) || route._tag === 'Settings'
+  // Other pages are opened from one of these, and go back to it.
+  const atRoot = ['Chat', 'Tasks', 'Inbox', 'Schedules', 'Settings'].includes(route._tag)
+  const badge = inboxUnread + (isChatRoute(route) ? 0 : chatUnread)
   return h.div
-    .attrs({ 'data-mobile-nav': showFloatingNav ? 'visible' : 'hidden' })
-    .class('flex min-h-0 min-w-0 flex-1 flex-col bg-background md:flex-row md:bg-shelf')
+    .attrs({
+      'data-phone-root': atRoot ? 'true' : 'false',
+      style: `--menu-badge: ${badge > 0 ? `"${badge > 99 ? '99+' : badge}"` : 'none'}`,
+    })
+    .class('relative flex min-h-0 min-w-0 flex-1 flex-col bg-shelf md:flex-row')
+    .onMount(AttachPhoneMenu())
     .children(
+      PhoneMenu(h, {
+        route,
+        chatUnread,
+        inboxUnread,
+        tasks: chat?.workingTasks ?? 0,
+        messages: chat?.messages ?? [],
+      }),
       renderIconRail(h, route, chatUnread, inboxUnread),
       h.main
-        .class('relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden')
-        .children(reconnecting ? ReconnectingBanner(h) : null, renderRouteView(h, route)),
-      showFloatingNav ? renderBottomNav(h, route, chatUnread, inboxUnread) : null,
+        .class(
+          'phone-card relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background md:bg-transparent',
+        )
+        .children(
+          reconnecting ? ReconnectingBanner(h) : null,
+          renderRouteView(h, route),
+          h.button
+            .attrs({ type: 'button', 'aria-label': 'Close menu' })
+            .class('phone-shade absolute inset-0 z-50 bg-background md:hidden'),
+        ),
     )
 }
 
@@ -673,6 +704,10 @@ function parsePositiveInt(raw: string): number | undefined {
 function renderRouteView(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRoute) {
   if (route._tag === 'Chat') {
     return WebChatPage(h, { key: 'webchat', props: {} })
+  }
+  if (route._tag === 'Tasks' || route._tag === 'Search') {
+    const panel = route._tag === 'Tasks' ? 'tasks' : 'search'
+    return WebChatPage(h, { key: 'webchat', props: { panel } })
   }
   if (route._tag === 'Thread') {
     const threadId = parsePositiveInt(route.params.threadId)
@@ -774,94 +809,5 @@ function renderIconRail(
         }),
         SignOutButton(h, { key: 'rail-signout', props: {} }),
       ),
-    )
-}
-
-function renderBottomNav(
-  h: Html.H<typeof WorkspaceMessage.Type>,
-  route: AppRoute,
-  chatUnread: number,
-  inboxUnread: number,
-) {
-  const items = [
-    {
-      key: 'bot-chat',
-      href: AppRoute.Chat.href(),
-      label: 'Chat',
-      active: isChatRoute(route),
-      unread: chatUnread,
-      icon: (active: boolean) =>
-        MessageSquareIcon(h, { className: 'size-[21px]', strokeWidth: active ? 2 : 1.75 }),
-    },
-    {
-      key: 'bot-inbox',
-      href: AppRoute.Inbox.href(),
-      label: 'Inbox',
-      active: isInboxRoute(route),
-      unread: inboxUnread,
-      icon: (active: boolean) =>
-        InboxIcon(h, { className: 'size-[21px]', strokeWidth: active ? 2 : 1.75 }),
-    },
-    {
-      key: 'bot-schedules',
-      href: AppRoute.Schedules.href(),
-      label: 'Schedules',
-      active: isSchedulesRoute(route),
-      unread: 0,
-      icon: (active: boolean) =>
-        CalendarClockIcon(h, { className: 'size-[21px]', strokeWidth: active ? 2 : 1.75 }),
-    },
-    {
-      key: 'bot-settings',
-      href: AppRoute.Settings.href(),
-      label: 'Settings',
-      active: isSettingsRoute(route),
-      unread: 0,
-      icon: (active: boolean) =>
-        SettingsIcon(h, { className: 'size-[21px]', strokeWidth: active ? 2 : 1.75 }),
-    },
-  ]
-
-  return h.div
-    .class(
-      'mobile-bottom-nav pointer-events-none fixed inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 flex justify-center px-3 md:hidden',
-    )
-    .children(
-      h.nav
-        .attrs({ 'aria-label': 'Primary' })
-        .class(
-          'pointer-events-auto flex h-[56px] items-center rounded-[28px] border border-border bg-card/80 p-1 shadow-[var(--shadow-popover)] backdrop-blur-[20px] backdrop-saturate-[1.8]',
-        )
-        .children(
-          items.map(item =>
-            h.a
-              .key(item.key)
-              .attrs({
-                href: item.href,
-                'aria-label': item.unread > 0 ? `${item.label} (${item.unread})` : item.label,
-                'aria-current': item.active ? 'page' : undefined,
-              })
-              .class(
-                cn(
-                  'relative grid h-12 w-[68px] place-items-center rounded-full transition-colors',
-                  focusRingClassName,
-                  item.active
-                    ? 'bg-muted text-foreground'
-                    : 'text-muted-foreground hover:text-foreground',
-                ),
-              )
-              .children(
-                item.icon(item.active),
-                item.unread > 0
-                  ? h.span
-                      .attrs({ 'aria-hidden': 'true' })
-                      .class(
-                        'absolute top-2 right-3.5 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-[16px] font-semibold text-primary-foreground tabular-nums',
-                      )
-                      .children(item.unread > 99 ? '99+' : String(item.unread))
-                  : null,
-              ),
-          ),
-        ),
     )
 }

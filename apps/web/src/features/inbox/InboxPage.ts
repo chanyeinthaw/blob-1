@@ -19,6 +19,7 @@ import {
   XIcon,
 } from '~/components/icons'
 import { Framed, PageError, focusRingClassName } from '~/components/layout/Page'
+import { PhoneHeader } from '~/components/layout/Phone'
 import { MarkdownView } from '~/components/ui/Markdown'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass } from '~/components/ui/styles'
@@ -828,16 +829,10 @@ function renderInboxSidebarHeader(
   showArchive: boolean,
   hasOpenItems: boolean,
 ) {
-  return h.header
-    .class(
-      'flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 md:hidden',
-    )
-    .children(
-      h.h1
-        .class('text-[17px] font-semibold tracking-[-0.01em] text-foreground')
-        .children(showArchive ? 'Archived' : 'Inbox'),
-      renderInboxListButtons(h, 'list', showArchive, hasOpenItems),
-    )
+  return PhoneHeader(h, {
+    middle: h.h1.children(showArchive ? 'Archived' : 'Inbox'),
+    right: renderInboxListButtons(h, 'list', showArchive, hasOpenItems),
+  })
 }
 
 function renderInboxSearchBar(h: Html.H<typeof InboxMessage.Type>, searchQuery: string) {
@@ -1197,7 +1192,7 @@ function renderInboxRowMeta(
 function renderNotificationHeader(h: Html.H<typeof InboxMessage.Type>, item: InboxItem) {
   return h.header
     .class(
-      'flex h-[52px] shrink-0 items-center gap-2 border-b border-border/70 px-4 md:h-[44px] md:px-6',
+      'flex h-16 shrink-0 items-center gap-2 border-border/70 px-4 md:h-[44px] md:border-b md:px-6',
     )
     .children(
       h.a

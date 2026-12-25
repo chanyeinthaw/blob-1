@@ -23,6 +23,7 @@ import {
   RepeatIcon,
 } from '~/components/icons'
 import { FieldError, FieldRow, Framed, PageError, panelClassName } from '~/components/layout/Page'
+import { PhoneHeader } from '~/components/layout/Phone'
 import { PanelNavigation } from '~/components/layout/PanelToolbar'
 import { Picker } from '~/components/Picker'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
@@ -572,7 +573,7 @@ export const SchedulesPage = Html.component({
       .children(
         h.div
           .class(
-            'flex h-[46dvh] min-h-[300px] max-h-[420px] min-w-0 flex-col @3xl/calendar:h-auto @3xl/calendar:max-h-none @3xl/calendar:min-h-0 @3xl/calendar:flex-1',
+            'hidden h-[46dvh] min-h-[300px] max-h-[420px] min-w-0 flex-col md:flex @3xl/calendar:h-auto @3xl/calendar:max-h-none @3xl/calendar:min-h-0 @3xl/calendar:flex-1',
           )
           .children(
             model.view === 'week'
@@ -581,7 +582,7 @@ export const SchedulesPage = Html.component({
           ),
         h.aside
           .class(
-            'flex shrink-0 flex-col divide-y divide-border/80 border-t border-border/80 pb-[var(--mobile-nav-clearance)] md:pb-0 @3xl/calendar:w-80 @3xl/calendar:overflow-y-auto @3xl/calendar:border-t-0 @3xl/calendar:border-l',
+            'flex shrink-0 flex-col gap-4 px-4 pt-1 pb-[calc(1.5rem+var(--mobile-nav-clearance))] max-md:*:rounded-[22px] max-md:*:bg-card max-md:*:shadow-[var(--shadow-card)] md:gap-0 md:divide-y md:divide-border/80 md:border-t md:border-border/80 md:p-0 @3xl/calendar:w-80 @3xl/calendar:overflow-y-auto @3xl/calendar:border-t-0 @3xl/calendar:border-l',
           )
           .children(
             renderCheckinSidebar(h, data, model.busy, model.checkinMinutes),
@@ -628,7 +629,16 @@ export const SchedulesPage = Html.component({
         renderAddWatchDialog(h, model),
       )
 
-    return Framed(h, toolbar, content)
+    return Framed(
+      h,
+      h.div
+        .class('shrink-0')
+        .children(
+          PhoneHeader(h, { middle: h.span.children('Schedules') }),
+          h.div.class('hidden md:block').children(toolbar),
+        ),
+      content,
+    )
   },
 })
 

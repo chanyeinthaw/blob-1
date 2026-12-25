@@ -6,6 +6,7 @@ import { Html } from 'effect/ui/html'
 
 import { CheckIcon, XIcon } from '~/components/icons'
 import { focusRingClassName } from '~/components/layout/Page'
+import { PhoneHeader } from '~/components/layout/Phone'
 import { TipButton } from '~/components/ui/TipButton'
 import { InvalidateQueries, queryErrorMessage, queryValue, TasksQuery } from '~/lib/queries'
 import { cn } from '~/lib/utils'
@@ -99,8 +100,11 @@ export const TasksPanel = Html.component({
         'linear-canvas fixed inset-0 z-30 flex min-h-0 flex-col overflow-hidden md:static md:z-auto md:w-[280px] md:shrink-0',
       )
       .children(
+        PhoneHeader(h, { middle: h.span.children('Tasks') }),
         h.header
-          .class('flex h-11 shrink-0 items-center justify-between border-b border-border px-3')
+          .class(
+            'hidden h-11 shrink-0 items-center justify-between border-b border-border px-3 md:flex',
+          )
           .children(
             h.h2.class('text-[13px] font-semibold').children('Tasks'),
             h.button

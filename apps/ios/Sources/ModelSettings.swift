@@ -10,6 +10,8 @@ struct ModelSlot: Decodable, Hashable {
 
 struct ModelInfo: Decodable, Identifiable, Hashable {
     let id: String
+    /// What the provider calls it, when that is more than its id.
+    var name: String?
     var context: Int?
     var limit: Int?
     let images: Bool
@@ -28,6 +30,11 @@ struct Models: Decodable {
     var utility: ModelSlot?
     var decision: ModelSlot?
     let providers: [ModelProvider]
+
+    /// The provider's name for a model, or its id.
+    func name(_ slot: ModelSlot) -> String {
+        providers.first { $0.id == slot.provider }?.models.first { $0.id == slot.model }?.name ?? slot.model
+    }
 
     /// The enabled models a role can use. Only decision providers serve the decision role.
     func choices(isDecision: Bool) -> [ModelSlot] {
@@ -49,7 +56,7 @@ struct ProviderList: Decodable {
 }
 
 private let apis = [("responses", "Responses"), ("completions", "Chat Completions"), ("opencode-go", "OpenCode Go"), ("decision", "Decision")]
-private let efforts = [("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")]
+let efforts = [("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")]
 
 struct ModelSettings: View {
     @Environment(Server.self) private var server
@@ -99,8 +106,8 @@ struct ModelSettings: View {
         }) {
             if slot == nil || none != nil { Text(none ?? "Not set").tag("") }
             // The one in use may have been turned off since.
-            if let slot, !choices.contains(where: { $0.key == slot.key }) { Text(slot.model).tag(slot.key) }
-            ForEach(choices, id: \.key) { Text("\($0.model)  \(Text($0.provider).foregroundStyle(.secondary))").tag($0.key) }
+            if let slot, !choices.contains(where: { $0.key == slot.key }) { Text(data.value?.name(slot) ?? slot.model).tag(slot.key) }
+            ForEach(choices, id: \.key) { Text("\(data.value?.name($0) ?? $0.model)  \(Text($0.provider).foregroundStyle(.secondary))").tag($0.key) }
         } label: {
             Text(name)
         }
@@ -156,10 +163,10 @@ private struct ProviderPage: View {
                 }
             }
             Section("Models") {
-                let shown = (all.providers.first { $0.id == id }?.models ?? []).filter { query.isEmpty || $0.id.localizedCaseInsensitiveContains(query) }
+                let shown = (all.providers.first { $0.id == id }?.models ?? []).filter { query.isEmpty || "\($0.id) \($0.name ?? "")".localizedCaseInsensitiveContains(query) }
                 ForEach(shown) { model in
                     NavigationLink { ModelPage(provider: id, id: model.id, models: models) } label: {
-                        LabeledContent(model.id, value: model.enabled ? "On" : "Off")
+                        LabeledContent(model.name ?? model.id, value: model.enabled ? "On" : "Off")
                     }
                     .swipeActions {
                         Button(model.enabled ? "Turn Off" : "Turn On") { change("models.setEnabled", ["provider": .text(id), "model": .text(model.id), "enabled": .flag(!model.enabled)]) }.tint(.brand)

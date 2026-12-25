@@ -56,6 +56,8 @@ struct Shell: View {
             case .schedules: SchedulesPlace()
             }
         }
+        // Pages fade out under their header, without a line.
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .allowsHitTesting(shown == 0)
         .accessibilityHidden(navigator.showsMenu)
         .overlay {
@@ -78,6 +80,26 @@ struct Shell: View {
     }
 }
 
+/// The logo's shape: the same curves as the web app's `blob-icon.svg`.
+struct BlobMark: Shape {
+    private static let start = CGPoint(x: 43.6, y: -58.9)
+    private static let curves: [[CGFloat]] = [
+        [55.7, -49.6, 64, -35.5, 68.6, -20.1], [73.3, -4.7, 74.2, 12, 67.9, 25.3], [61.6, 38.6, 48, 48.6, 33.2, 56.4],
+        [18.4, 64.2, 2.3, 69.8, -14.4, 69.4], [-31.1, 68.9, -48.3, 62.3, -58.6, 49.8], [-68.9, 37.3, -72.2, 18.6, -70.8, 1.4],
+        [-69.4, -15.8, -63.3, -31.6, -52.6, -41.4], [-41.9, -51.2, -26.6, -55, -11.9, -61.8], [2.8, -68.6, 31.5, -68.2, 43.6, -58.9],
+    ]
+
+    func path(in rect: CGRect) -> Path {
+        let scale = min(rect.width, rect.height) / 144
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.midX + x * scale, y: rect.midY + y * scale) }
+        return Path { path in
+            path.move(to: at(Self.start.x, Self.start.y))
+            for c in Self.curves { path.addCurve(to: at(c[4], c[5]), control1: at(c[0], c[1]), control2: at(c[2], c[3])) }
+            path.closeSubpath()
+        }
+    }
+}
+
 /// The button at the head of each page that opens the menu.
 struct MenuButton: ToolbarContent {
     @Environment(Navigator.self) private var navigator
@@ -85,7 +107,8 @@ struct MenuButton: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button("Menu", systemImage: "line.3.horizontal") { navigator.setMenu(true) }
+            Button { navigator.setMenu(true) } label: { BlobMark().fill(.brand).frame(width: 25, height: 25) }
+                .accessibilityLabel("Menu")
                 .badge(badges.inbox + (navigator.place == .chat ? 0 : badges.chat))
         }
     }

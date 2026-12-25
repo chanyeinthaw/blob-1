@@ -13,7 +13,7 @@ pub struct Slots {
 }
 
 @derive(std.Json)
-pub struct ModelInfo { pub id: str, pub context: Option<i64>, pub limit: Option<i64>, pub enabled: bool, pub images: bool }
+pub struct ModelInfo { pub id: str, pub name: Option<str>, pub context: Option<i64>, pub limit: Option<i64>, pub enabled: bool, pub images: bool }
 
 @derive(std.Json)
 pub struct ProviderModels { pub id: str, pub api: str, pub models: Vec<ModelInfo> }
@@ -52,7 +52,7 @@ pub fn models() -> Models needs { sql.Db } fails { sql.Error } {
         providers.push(ProviderModels {
             id: p.id.clone(),
             api: p.api.clone(),
-            models: [ModelInfo { id: m.id.clone(), context: m.context, limit: m.limit, enabled: m.enabled != 0, images: m.images != 0 } for m in rows if m.provider == p.id],
+            models: [ModelInfo { id: m.id.clone(), name: m.name.clone(), context: m.context, limit: m.limit, enabled: m.enabled != 0, images: m.images != 0 } for m in rows if m.provider == p.id],
         })
     }
     let s = slots()?
@@ -78,23 +78,24 @@ priv fn stored_api(api: str) -> str {
     match api { "responses" => "openai-responses", "completions" => "openai-completions", _ => api.clone() }
 }
 
-priv fn replace_models(provider: str, items: Vec<(str, Option<i64>)>) needs { sql.Db } fails { sql.Error } {
-    let ids: Vec<str> = []
-    for item in items {
-        let (id, _) = item
-        ids.push(id.clone())
-    }
-    storage.models.remove_stale(provider, std.json.encode(ids))?
-    for item in items {
-        let (id, window) = item
-        storage.models.put_model(provider, id, window)?
-    }
-}
-
+/// A model as a provider lists it. Some send a readable name, as `display_name` or `name`.
 @derive(std.Json)
-priv struct Listed { priv id: str, priv context_window: Option<i64> }
+priv struct Listed { priv id: str, priv context_window: Option<i64> = .None, priv display_name: Option<str> = .None, priv name: Option<str> = .None }
 @derive(std.Json)
 priv struct Listing { priv data: Vec<Listed> }
+
+/// The readable name of `m`, or none when it only repeats the id.
+priv fn given_name(m: Listed) -> Option<str> {
+    let name = (m.display_name ?? m.name ?? "").trim()
+    if name.is_empty() || name == m.id { .None } else { .Some(name) }
+}
+
+priv fn replace_models(provider: str, items: Vec<Listed>) needs { sql.Db } fails { sql.Error } {
+    let ids: Vec<str> = []
+    for m in items { ids.push(m.id.clone()) }
+    storage.models.remove_stale(provider, std.json.encode(ids))?
+    for m in items { storage.models.put_model(provider, m.id, m.context_window, given_name(m))? }
+}
 
 /// Asks providers for their models, or one provider when `only` names it. Returns how many there are.
 pub fn refresh(only: Option<str>) -> i64 needs { sql.Db, native.Http, native.Crypto, secrets.Keyring } fails { sql.Error, shared.Problem } {
@@ -106,10 +107,8 @@ pub fn refresh(only: Option<str>) -> i64 needs { sql.Db, native.Http, native.Cry
         let r = native.Http.send(native.HttpRequest { url, headers: authorization(c), timeout_ms: 30000 }) catch { e => fail shared.problem("Cannot reach ${p.id}: ${e.message}") }
         if r.status < 200 || r.status > 299 { fail shared.problem("${p.id} answered HTTP ${r.status}") }
         let listing = std.json.decode<Listing>(r.text()) catch { _ => fail shared.problem("${p.id} sent an unexpected model list") }
-        let items: Vec<(str, Option<i64>)> = []
-        for m in listing.data { items.push((m.id.clone(), m.context_window)) }
-        sql.tx { tx => provide { sql.InTx(tx.id()) } { replace_models(p.id, items)? } }?
-        count += items.len().to_i64()
+        sql.tx { tx => provide { sql.InTx(tx.id()) } { replace_models(p.id, listing.data)? } }?
+        count += listing.data.len().to_i64()
     }
     count
 }
@@ -128,9 +127,7 @@ pub fn add_provider(id: str, api: str, url: str, key: Option<str>, names: Vec<st
         provide { sql.InTx(tx.id()) } {
             storage.models.put_provider(id, stored_api(api), url, sealed)?
             if !names.is_empty() {
-                let items: Vec<(str, Option<i64>)> = []
-                for n in names { items.push((n.clone(), .None)) }
-                replace_models(id, items)?
+                replace_models(id, [Listed { id: n.clone() } for n in names])?
             }
         }
     }?

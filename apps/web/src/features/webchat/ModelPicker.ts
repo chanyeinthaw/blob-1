@@ -5,10 +5,13 @@ import { KeyValueStore } from 'effect/persistence'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import { CheckIcon, ChevronDownIcon } from '~/components/icons'
+import { CheckIcon, ChevronDownIcon, SearchIcon } from '~/components/icons'
 import { focusRingClassName } from '~/components/layout/Page'
 import { ModelsQuery, queryValue } from '~/lib/queries'
 import { cn } from '~/lib/utils'
+import { AppRoute } from '~/routes'
+
+import { ThinkingIndicator } from './ChatParts'
 
 const FAVORITES = 'favorites'
 const STORE_KEY = 'blob1:model-favorites'
@@ -98,9 +101,17 @@ interface PickerState {
   readonly favorites: ReadonlyArray<string>
 }
 
-/** The model and effort the chat uses, chosen from one popover: providers, models, efforts. */
+/**
+ * The model and effort the chat uses, chosen from one popover: providers, models, efforts. A phone
+ * shows it as a pill that also says what Blob-1 is doing, and chooses in a sheet.
+ */
 export const ModelPicker = Html.component({
   name: 'ModelPicker',
+  props: Schema.Struct({
+    phone: Schema.optional(Schema.Boolean),
+    typing: Schema.optional(Schema.Boolean),
+    tasks: Schema.optional(Schema.Int),
+  }),
   model: Schema.Struct({
     open: Schema.Boolean,
     provider: Schema.String,
@@ -115,7 +126,12 @@ export const ModelPicker = Html.component({
     Toggled: $ =>
       $.model.open
         ? $.evolve({ open: false })
-        : $.evolve({ open: true, provider: '', query: '' }).run(LoadFavorites.make({})),
+        : $.evolve({
+            open: true,
+            // The sheet starts where the model in use is.
+            provider: $.props.phone ? (queryValue($.queries.models)?.main?.provider ?? '') : '',
+            query: '',
+          }).run(LoadFavorites.make({})),
     Closed: $ => $.evolve({ open: false }),
     Loaded: ($, { favorites }) => $.evolve({ favorites }),
     Saved: $ => $.model,
@@ -142,6 +158,7 @@ export const ModelPicker = Html.component({
     const data = queryValue(h.queries.models)
     const main = data?.main
     if (data === undefined || !main) return h.div
+    if (h.props.phone) return phonePicker(h, data, main, model, h.props)
     return h.div.class('relative').children(
       h.button
         .attrs({ type: 'button', 'aria-expanded': model.open ? 'true' : 'false' })
@@ -155,7 +172,9 @@ export const ModelPicker = Html.component({
         .on('click', PickerMessage.Toggled())
         .children(
           badge(h, main.provider),
-          h.span.class('truncate text-[13px] font-medium text-foreground').children(main.model),
+          h.span
+            .class('truncate text-[13px] font-medium text-foreground')
+            .children(modelName(data, main)),
           h.span.class('text-xs text-muted-foreground').children(effortName(main.reasoning)),
           ChevronDownIcon(h, { className: 'size-3 shrink-0 text-muted-foreground' }),
         ),
@@ -175,23 +194,45 @@ function badge(h: H, provider: string) {
     .children(provider.slice(0, 1).toUpperCase())
 }
 
+/** What to call the model in use: the provider's name for it, or its id. */
+function modelName(
+  data: ModelsPayload,
+  slot: { readonly provider: string; readonly model: string },
+) {
+  const provider = data.providers.find(item => item.id === slot.provider)
+  return provider?.models.find(item => item.id === slot.model)?.name ?? slot.model
+}
+
+const chatProviders = (data: ModelsPayload) =>
+  data.providers.filter(provider => provider.api !== 'decision')
+
+function visibleModels(data: ModelsPayload, model: PickerState) {
+  const needle = model.query.trim().toLowerCase()
+  return chatProviders(data)
+    .flatMap(provider =>
+      provider.models
+        .filter(item => item.enabled)
+        .map(item => ({
+          provider: provider.id,
+          model: item.id,
+          name: item.name ?? item.id,
+          key: `${provider.id}/${item.id}`,
+        })),
+    )
+    .filter(
+      row =>
+        (model.provider === '' ||
+          (model.provider === FAVORITES
+            ? model.favorites.includes(row.key)
+            : row.provider === model.provider)) &&
+        (needle === '' || `${row.key} ${row.name}`.toLowerCase().includes(needle)),
+    )
+}
+
 function popover(h: H, data: ModelsPayload, model: PickerState) {
   const main = data.main
-  const providers = data.providers.filter(provider => provider.api !== 'decision')
-  const needle = model.query.trim().toLowerCase()
-  const rows = providers.flatMap(provider =>
-    provider.models
-      .filter(item => item.enabled)
-      .map(item => ({ provider: provider.id, model: item.id, key: `${provider.id}/${item.id}` })),
-  )
-  const shown = rows.filter(
-    row =>
-      (model.provider === '' ||
-        (model.provider === FAVORITES
-          ? model.favorites.includes(row.key)
-          : row.provider === model.provider)) &&
-      (needle === '' || row.key.toLowerCase().includes(needle)),
-  )
+  const providers = chatProviders(data)
+  const shown = visibleModels(data, model)
   const filter = (id: string, label: string, face: string) =>
     h.button
       .key(id)
@@ -270,7 +311,7 @@ function popover(h: H, data: ModelsPayload, model: PickerState) {
                           h.span
                             .class('min-w-0 flex-1')
                             .children(
-                              h.span.class('block truncate text-[13px]').children(row.model),
+                              h.span.class('block truncate text-[13px]').children(row.name),
                               h.span
                                 .class('block truncate text-[11px] text-muted-foreground')
                                 .children(row.provider),
@@ -325,4 +366,239 @@ function popover(h: H, data: ModelsPayload, model: PickerState) {
           ),
       ),
   )
+}
+
+type MainSlot = NonNullable<ModelsPayload['main']>
+
+function phonePicker(
+  h: H,
+  data: ModelsPayload,
+  main: MainSlot,
+  model: PickerState,
+  props: { readonly typing?: boolean | undefined; readonly tasks?: number | undefined },
+) {
+  const tasks = props.tasks ?? 0
+  const words = 'flex min-w-0 items-center gap-2'
+  const doing = props.typing
+    ? h.span
+        .class(words)
+        .children(
+          h.span.class('size-2 shrink-0 rounded-full bg-primary'),
+          ThinkingIndicator(h, { key: 'pill-thinking' }),
+        )
+    : tasks > 0
+      ? h.a
+          .attrs({ href: AppRoute.Tasks.href() })
+          .class(words)
+          .children(
+            h.span.class('size-2 shrink-0 rounded-full bg-amber-600'),
+            tasks === 1 ? '1 task running' : `${tasks} tasks running`,
+          )
+      : null
+  return h.div.class('min-w-0').children(
+    h.div
+      .class(
+        'flex h-10 max-w-[230px] items-center rounded-full border border-white/80 bg-card/70 text-[15px] font-semibold shadow-[0_4px_16px_rgba(0,0,0,0.1)] backdrop-blur-[18px] backdrop-saturate-[1.8]',
+      )
+      .children(
+        doing === null ? null : h.span.class('min-w-0 truncate pl-4').children(doing),
+        h.button
+          .attrs({
+            type: 'button',
+            'aria-label': `Model: ${modelName(data, main)}`,
+            'aria-expanded': model.open ? 'true' : 'false',
+          })
+          .class(
+            cn(
+              'flex h-full min-w-0 items-center gap-1.5 rounded-full pr-3.5',
+              doing === null ? 'pl-4' : 'pl-2',
+              focusRingClassName,
+            ),
+          )
+          .on('click', PickerMessage.Toggled())
+          .children(
+            doing === null ? h.span.class('truncate').children(modelName(data, main)) : null,
+            doing === null && main.reasoning !== 'off'
+              ? h.span.class('shrink-0 text-muted-foreground').children(effortName(main.reasoning))
+              : null,
+            ChevronDownIcon(h, {
+              className: 'size-3.5 shrink-0 text-muted-foreground',
+              strokeWidth: 2.4,
+            }),
+          ),
+      ),
+    model.open ? sheet(h, data, main, model) : null,
+  )
+}
+
+/** Favourites and providers at the left, their models beside them, and the effort below. */
+function sheet(h: H, data: ModelsPayload, main: MainSlot, model: PickerState) {
+  const searching = model.query.trim() !== ''
+  const shown = visibleModels(data, searching ? { ...model, provider: '' } : model)
+  const tile = (id: string, label: string, face: string) => {
+    const active = !searching && model.provider === id
+    return h.button
+      .key(id)
+      .attrs({ type: 'button', 'aria-label': label, 'aria-pressed': active ? 'true' : 'false' })
+      .class(
+        cn(
+          'grid size-12 shrink-0 place-items-center rounded-[14px] text-[20px] font-bold',
+          active ? 'bg-primary/14 text-primary' : 'text-muted-foreground',
+          focusRingClassName,
+        ),
+      )
+      .on('click', PickerMessage.Filtered({ provider: id }))
+      .children(face)
+  }
+  const heading = searching
+    ? 'Results'
+    : model.provider === FAVORITES
+      ? 'Favourites'
+      : model.provider || 'All models'
+  return h.div
+    .class(
+      'fixed inset-x-0 top-[var(--visual-viewport-offset-top,0px)] z-50 flex h-[var(--visual-viewport-height,100dvh)] items-end font-normal',
+    )
+    .on('keydown', ({ key }) => (key === 'Escape' ? PickerMessage.Closed() : undefined))
+    .children(
+      h.button
+        .attrs({ type: 'button', 'aria-label': 'Close', tabindex: '-1' })
+        .class('absolute inset-0 cursor-default bg-black/20')
+        .on('click', PickerMessage.Closed()),
+      h.div
+        .attrs({ role: 'dialog', 'aria-label': 'Choose a model' })
+        .class(
+          'phone-sheet relative mx-1.5 mb-1.5 flex h-[72%] w-full flex-col rounded-[36px] border border-white/80 bg-card/90 pt-2.5 pb-3 shadow-[0_10px_50px_rgba(0,0,0,0.2)] backdrop-blur-[24px] backdrop-saturate-[1.8]',
+        )
+        .children(
+          h.span
+            .attrs({ 'aria-hidden': 'true' })
+            .class('mx-auto mb-2 h-[5px] w-9 shrink-0 rounded-full bg-foreground/20'),
+          h.div.class('flex min-h-0 flex-1').children(
+            h.div
+              .class(
+                'scrollbar-hide flex w-16 shrink-0 flex-col items-center gap-2 overflow-y-auto border-r border-border py-1',
+              )
+              .children(
+                tile(FAVORITES, 'Favourites', '★'),
+                ...chatProviders(data)
+                  .filter(provider => provider.models.some(item => item.enabled))
+                  .map(provider =>
+                    tile(provider.id, provider.id, provider.id.slice(0, 1).toUpperCase()),
+                  ),
+              ),
+            h.div.class('flex min-w-0 flex-1 flex-col px-2.5').children(
+              h.div
+                .class('min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2')
+                .children(
+                  h.p
+                    .class('px-3 pt-1 pb-2 text-[14px] font-semibold text-muted-foreground')
+                    .children(heading),
+                  shown.length === 0
+                    ? h.p
+                        .class('px-3 py-2 text-[15px] text-muted-foreground')
+                        .children(
+                          searching
+                            ? 'No models found'
+                            : model.provider === FAVORITES
+                              ? 'No favourites yet'
+                              : 'No models',
+                        )
+                    : shown.map(row => sheetRow(h, row, main, model, searching)),
+                ),
+              h.p
+                .class('px-3 pt-2 pb-1.5 text-[14px] font-semibold text-muted-foreground')
+                .children('Options'),
+              h.label
+                .class(
+                  'flex h-12 shrink-0 items-center justify-between rounded-2xl bg-secondary pr-2 pl-3.5 text-[16px]',
+                )
+                .children(
+                  'Reasoning',
+                  h.select
+                    .attrs({ 'aria-label': 'Reasoning' })
+                    .value(main.reasoning)
+                    .class('bg-transparent text-[16px] font-medium text-primary outline-none')
+                    .on('change', ({ value }) => {
+                      const level = EFFORTS.find(([id]) => id === value)?.[0]
+                      return level === undefined
+                        ? undefined
+                        : PickerMessage.Picked({ ...main, reasoning: level })
+                    })
+                    .children(
+                      EFFORTS.map(([level, label]) =>
+                        h.option
+                          .key(level)
+                          .attrs({
+                            value: level,
+                            ...(main.reasoning === level && { selected: '' }),
+                          })
+                          .children(label),
+                      ),
+                    ),
+                ),
+            ),
+          ),
+          h.label
+            .class(
+              'mx-5 mt-3 mb-[max(0px,calc(env(safe-area-inset-bottom)-1rem))] flex h-12 shrink-0 items-center gap-2.5 rounded-full border border-border bg-card/80 px-4 shadow-[var(--shadow-card)]',
+            )
+            .children(
+              SearchIcon(h, { className: 'size-[19px] shrink-0' }),
+              h.input
+                .attrs({
+                  type: 'search',
+                  placeholder: 'Find a model',
+                  'aria-label': 'Find a model',
+                })
+                .value(model.query)
+                .class(
+                  'min-w-0 flex-1 bg-transparent text-[16px] outline-none [&::-webkit-search-cancel-button]:hidden',
+                )
+                .on('input', ({ value }) => PickerMessage.Searched({ query: value })),
+            ),
+        ),
+    )
+}
+
+function sheetRow(
+  h: H,
+  row: ReturnType<typeof visibleModels>[number],
+  main: MainSlot,
+  model: PickerState,
+  searching: boolean,
+) {
+  const current = main.provider === row.provider && main.model === row.model
+  const starred = model.favorites.includes(row.key)
+  return h.div
+    .key(row.key)
+    .class(cn('mb-0.5 flex items-center rounded-[14px]', current && 'bg-primary/12'))
+    .children(
+      h.button
+        .attrs({ type: 'button', 'aria-pressed': current ? 'true' : 'false' })
+        .class('flex min-h-12 min-w-0 flex-1 items-center gap-2 pl-3 text-left')
+        .on('click', PickerMessage.Picked({ ...main, provider: row.provider, model: row.model }))
+        .children(
+          h.span
+            .class('min-w-0 flex-1')
+            .children(
+              h.span.class('block truncate text-[16px] font-medium').children(row.name),
+              searching || model.provider === FAVORITES
+                ? h.span
+                    .class('block truncate text-[13px] text-muted-foreground')
+                    .children(row.provider)
+                : null,
+            ),
+          current ? CheckIcon(h, { className: 'size-[18px] shrink-0', strokeWidth: 2.4 }) : null,
+        ),
+      h.button
+        .attrs({
+          type: 'button',
+          'aria-label': starred ? 'Remove from favourites' : 'Add to favourites',
+          'aria-pressed': starred ? 'true' : 'false',
+        })
+        .class('grid h-12 w-11 shrink-0 place-items-center text-[20px] text-primary')
+        .on('click', PickerMessage.Starred({ key: row.key }))
+        .children(starred ? '★' : '☆'),
+    )
 }

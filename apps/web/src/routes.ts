@@ -7,6 +7,8 @@ export const AppRoute = Route.union({
   Thread: Route.make('/t/:threadId', {
     params: { threadId: Schema.String },
   }),
+  Tasks: Route.make('/tasks'),
+  Search: Route.make('/search'),
   Inbox: Route.make('/inbox'),
   InboxItem: Route.make('/inbox/:id', {
     params: { id: Schema.String },
@@ -51,7 +53,7 @@ export function isSettingsRoute(route: AppRoute): boolean {
 }
 
 export function isChatRoute(route: AppRoute): boolean {
-  return route._tag === 'Chat' || route._tag === 'Thread'
+  return ['Chat', 'Thread', 'Tasks', 'Search'].includes(route._tag)
 }
 
 export function isInboxRoute(route: AppRoute): boolean {

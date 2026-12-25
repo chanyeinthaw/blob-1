@@ -1443,14 +1443,14 @@ function renderRolesSection(
     .flatMap(p =>
       p.models
         .filter(m => m.enabled)
-        .map(m => ({ value: `${p.id}/${m.id}`, label: m.id, hint: p.id, group: p.id })),
+        .map(m => ({ value: `${p.id}/${m.id}`, label: m.name ?? m.id, hint: p.id, group: p.id })),
     )
   const decisionModels: ReadonlyArray<PickerOption> = models.providers
     .filter(p => p.api === 'decision')
     .flatMap(p =>
       p.models
         .filter(m => m.enabled)
-        .map(m => ({ value: `${p.id}/${m.id}`, label: m.id, hint: p.id, group: p.id })),
+        .map(m => ({ value: `${p.id}/${m.id}`, label: m.name ?? m.id, hint: p.id, group: p.id })),
     )
   const compactionItems: ReadonlyArray<PickerOption> = [
     { value: NONE_MODEL, label: 'Same as main', hint: null, group: null },

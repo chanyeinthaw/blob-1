@@ -6,7 +6,7 @@ namespace app
 pub struct ModelSlot { pub provider: str = "", pub model: str = "", pub reasoning: str = "" }
 
 @derive(std.Json)
-pub struct ModelRow { pub id: str = "", pub context: Option<u64> = .None, pub limit: Option<u64> = .None, pub images: bool = false, pub enabled: bool = false }
+pub struct ModelRow { pub id: str = "", pub name: Option<str> = .None, pub context: Option<u64> = .None, pub limit: Option<u64> = .None, pub images: bool = false, pub enabled: bool = false }
 
 @derive(std.Json)
 pub struct ModelGroup { pub id: str = "", pub api: str = "", pub models: Vec<ModelRow> = [] }
@@ -26,6 +26,18 @@ pub struct ProviderRow { pub id: str = "", pub api: str = "", pub base_url: str 
 
 @derive(std.Json)
 pub struct ProvidersData { pub providers: Vec<ProviderRow> = [] }
+
+/// What to call a model: the provider's name for it, or its id.
+pub fn model_name(row: ModelRow) -> str { (row.name ?? row.id).clone() }
+
+/// The same for the model a slot points at.
+pub fn slot_name(data: ModelsData, slot: ModelSlot) -> str {
+    for group in data.providers {
+        if group.id != slot.provider { continue }
+        for row in group.models { if row.id == slot.model { return model_name(row) } }
+    }
+    slot.model.clone()
+}
 
 const MODEL_APIS: [str; 4] = ["responses", "completions", "opencode-go", "decision"]
 const MODEL_API_NAMES: [str; 4] = ["Responses", "Chat Completions", "OpenCode Go", "Decision"]

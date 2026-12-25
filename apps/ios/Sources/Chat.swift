@@ -16,16 +16,7 @@ struct ChatPlace: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Search", systemImage: "magnifyingglass") { navigator.chat = [.search] }
                     }
-                    ToolbarItem(placement: .principal) {
-                        Button { navigator.go(to: .tasks) } label: {
-                            VStack(spacing: 1) {
-                                Text("Blob-1").font(.headline)
-                                if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .allowsHitTesting(main.tasks > 0)
-                    }
+                    ToolbarItem(placement: .principal) { ModelPill(main: main) }
                 }
                 .navigationDestination(for: Navigator.Page.self) { page in
                     switch page {
@@ -37,11 +28,6 @@ struct ChatPlace: View {
                 }
                 .task(id: main.isLoaded ? server.revision : -1) { if server.isConnected { await main.keepThreads(server) } }
         }
-    }
-
-    private var status: String {
-        if !server.isConnected { return server.isOffline ? "Offline" : "Connecting…" }
-        return main.tasks == 0 ? "" : "\(main.tasks) task\(main.tasks == 1 ? "" : "s") running"
     }
 }
 
@@ -78,7 +64,7 @@ struct ConversationView: View {
                 if let said = chat.sending { Bubble(text: said).opacity(0.6) }
                 TimelineView(.periodic(from: .now, by: 1)) { now in
                     if chat.typingUntil > now.date {
-                        Text("Thinking…").foregroundStyle(.secondary)
+                        Text(thinkingWord(now.date)).foregroundStyle(.secondary)
                             .padding(.horizontal, 15).padding(.vertical, 10)
                             .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 21))
                     }

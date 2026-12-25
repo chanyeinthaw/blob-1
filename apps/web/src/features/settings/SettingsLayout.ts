@@ -14,6 +14,7 @@ import {
   SparklesIcon,
 } from '~/components/icons'
 import { focusRingClassName } from '~/components/layout/Page'
+import { PhoneHeader } from '~/components/layout/Phone'
 import { SignOutButton } from '~/components/layout/Shell'
 import { SplitGroupLabel, SplitItem } from '~/components/layout/SplitPage'
 import { BackupsPage } from '~/features/backups/BackupsPage'
@@ -120,10 +121,9 @@ export const SettingsLayout = Html.component({
         ),
       )
       .children(
+        PhoneHeader(h, { middle: h.span.children('Settings') }),
         h.header
-          .class(
-            'flex h-[52px] shrink-0 items-center border-b border-border/70 px-4 md:h-[38px] md:border-0 md:px-[9px]',
-          )
+          .class('hidden h-[38px] shrink-0 items-center px-[9px] md:flex')
           .children(
             h.h1
               .class(
@@ -222,24 +222,20 @@ export const SettingsLayout = Html.component({
           ),
         )
         .children(
-          h.header
-            .class(
-              'flex h-[52px] shrink-0 items-center gap-1 border-b border-border/70 px-2 md:hidden',
-            )
-            .children(
-              h.a
-                .attrs({ href: AppRoute.Settings.href(), 'aria-label': 'Back to Settings' })
-                .class(
-                  cn(
-                    'grid size-11 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
-                    focusRingClassName,
-                  ),
-                )
-                .children(ChevronLeftIcon(h, { className: 'size-5', strokeWidth: 1.75 })),
-              h.h2
-                .class('truncate text-[17px] font-semibold tracking-[-0.01em] text-foreground')
-                .children(title),
-            ),
+          h.header.class('flex h-16 shrink-0 items-center gap-1 px-2 md:hidden').children(
+            h.a
+              .attrs({ href: AppRoute.Settings.href(), 'aria-label': 'Back to Settings' })
+              .class(
+                cn(
+                  'grid size-11 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
+                  focusRingClassName,
+                ),
+              )
+              .children(ChevronLeftIcon(h, { className: 'size-5', strokeWidth: 1.75 })),
+            h.h2
+              .class('truncate text-[17px] font-semibold tracking-[-0.01em] text-foreground')
+              .children(title),
+          ),
           content,
         ),
     )

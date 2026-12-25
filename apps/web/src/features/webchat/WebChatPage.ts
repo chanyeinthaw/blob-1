@@ -9,6 +9,7 @@ import { Html } from 'effect/ui/html'
 import { BlobTile } from '~/components/BlobMark'
 import { ChevronRightIcon, MessageSquareIcon, SearchIcon } from '~/components/icons'
 import { PageError, TitleStrip, focusRingClassName } from '~/components/layout/Page'
+import { PhoneHeader, phoneButtonClass } from '~/components/layout/Phone'
 import { buttonClass } from '~/components/ui/styles'
 import {
   ChatHistoryQuery,
@@ -19,7 +20,7 @@ import {
 } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
-import { AppNavigation } from '~/routes'
+import { AppNavigation, AppRoute } from '~/routes'
 
 import { mergeFiles } from './ChatImages'
 import {
@@ -264,6 +265,8 @@ export const WebChatPage = Html.component({
   name: 'WebChatPage',
   props: Schema.Struct({
     threadId: Schema.optional(Schema.Int),
+    /** The panel its own address opens, as the phone's menu does. */
+    panel: Schema.optional(Schema.Literals(['tasks', 'search'])),
   }),
   model: Schema.Struct({
     olderMessages: Schema.Array(ChatMessage),
@@ -446,6 +449,7 @@ export const WebChatPage = Html.component({
       ),
     // The panel takes the thread's place, so opening it closes the thread.
     ToggledTasks: $ => {
+      if ($.props.panel === 'tasks') return $.run(AppNavigation.Chat.push().pipe(Command.asNoop))
       if ($.model.tasksOpen) return $.evolve({ tasksOpen: false })
       const next = $.evolve({ tasksOpen: true, searchOpen: false })
       return $.props.threadId === undefined
@@ -453,13 +457,19 @@ export const WebChatPage = Html.component({
         : next.run(AppNavigation.Chat.push().pipe(Command.asNoop))
     },
     ToggledSearch: $ => {
+      if ($.props.panel === 'search') return $.run(AppNavigation.Chat.push().pipe(Command.asNoop))
       if ($.model.searchOpen) return $.evolve({ searchOpen: false })
       const next = $.evolve({ searchOpen: true, tasksOpen: false })
       return $.props.threadId === undefined
         ? next
         : next.run(AppNavigation.Chat.push().pipe(Command.asNoop))
     },
-    ClosedSearch: $ => $.evolve({ searchOpen: false }),
+    ClosedSearch: $ => {
+      const next = $.evolve({ searchOpen: false })
+      return $.props.panel === undefined
+        ? next
+        : next.run(AppNavigation.Chat.push().pipe(Command.asNoop))
+    },
     // On a phone the panel covers the chat, so it makes way for what was found.
     OpenedFound: ($, { message }) => {
       const next = $.evolve({
@@ -467,8 +477,12 @@ export const WebChatPage = Html.component({
         sendError: null,
       })
       const threadId = message.threadId ?? null
+      const fetch = FetchFound.make({ id: message.id })
+      if (threadId === null && $.props.panel !== undefined) {
+        return next.run(fetch, AppNavigation.Chat.push().pipe(Command.asNoop))
+      }
       return threadId === null
-        ? next.run(FetchFound.make({ id: message.id }))
+        ? next.run(fetch)
         : next.run(
             AppNavigation.Thread.push({ params: { threadId: String(threadId) } }).pipe(
               Command.asNoop,
@@ -498,7 +512,12 @@ export const WebChatPage = Html.component({
         },
       })
     },
-    ClosedTasks: $ => $.evolve({ tasksOpen: false }),
+    ClosedTasks: $ => {
+      const next = $.evolve({ tasksOpen: false })
+      return $.props.panel === undefined
+        ? next
+        : next.run(AppNavigation.Chat.push().pipe(Command.asNoop))
+    },
     ClosedThread: $ => $.run(AppNavigation.Chat.push().pipe(Command.asNoop)),
     ChangedChatRatio: ($, { ratio }) => $.evolve({ chatRatio: ratio }),
     ChangedResizing: ($, { resizing }) => $.evolve({ resizing }),
@@ -511,14 +530,17 @@ export const WebChatPage = Html.component({
     const threadId = h.props.threadId
     const hasThread = threadId !== undefined
 
-    const tasksOpen = model.tasksOpen && !hasThread
-    const searchOpen = model.searchOpen && !hasThread
+    const { tasksOpen, searchOpen } = openPanels(model, h.props)
     return h.div
       .class(
-        cn('flex min-h-0 min-w-0 flex-1 flex-col md:mr-2 md:mb-2', model.resizing && 'select-none'),
+        cn(
+          'relative flex min-h-0 min-w-0 flex-1 flex-col md:mr-2 md:mb-2',
+          model.resizing && 'select-none',
+        ),
       )
       .children(
-        renderHeader(h, taskCount(page), { tasksOpen, searchOpen, hasThread }),
+        renderHeader(h, taskCount(page), { tasksOpen, searchOpen }),
+        hasThread ? null : renderPhoneHeader(h, page, model.typingNow),
         h.div
           .class(cn('relative flex min-h-0 min-w-0 flex-1', (tasksOpen || searchOpen) && 'gap-2'))
           .children(
@@ -548,6 +570,36 @@ export const WebChatPage = Html.component({
       )
   },
 })
+
+function openPanels(
+  model: { readonly tasksOpen: boolean; readonly searchOpen: boolean },
+  props: {
+    readonly threadId?: number | undefined
+    readonly panel?: 'tasks' | 'search' | undefined
+  },
+) {
+  const hasThread = props.threadId !== undefined
+  return {
+    tasksOpen: !hasThread && (props.panel === 'tasks' || (model.tasksOpen && !props.panel)),
+    searchOpen: !hasThread && (props.panel === 'search' || (model.searchOpen && !props.panel)),
+  }
+}
+
+/** The menu, what Blob-1 is doing or the model that answers, and search. */
+function renderPhoneHeader(h: Html.H<typeof WebChatMessage.Type>, page: ChatPage, now: number) {
+  const typing = (page.typingThreadId ?? null) === null && (page.typingUntil ?? 0) > now
+  return PhoneHeader(h, {
+    floating: true,
+    middle: ModelPicker(h, {
+      key: 'phone-model-picker',
+      props: { phone: true, typing, tasks: taskCount(page) },
+    }),
+    right: h.a
+      .attrs({ href: AppRoute.Search.href(), 'aria-label': 'Search messages' })
+      .class(phoneButtonClass)
+      .children(SearchIcon(h, { className: 'size-[21px]', strokeWidth: 2 })),
+  })
+}
 
 /** What sits beside the chat: a thread behind its resize handle, search, the task list, or nothing. */
 function renderSidePane(
@@ -608,11 +660,7 @@ function renderUnloaded(
 function renderHeader(
   h: Html.H<typeof WebChatMessage.Type>,
   workingTasks: number,
-  {
-    tasksOpen,
-    searchOpen,
-    hasThread,
-  }: { readonly tasksOpen: boolean; readonly searchOpen: boolean; readonly hasThread: boolean },
+  { tasksOpen, searchOpen }: { readonly tasksOpen: boolean; readonly searchOpen: boolean },
 ) {
   return TitleStrip(
     h,
@@ -655,8 +703,8 @@ function renderHeader(
         ),
       ModelPicker(h, { key: 'model-picker', props: {} }),
     ],
-    // A thread on a phone fills the screen with a header of its own.
-    { mobile: !hasThread },
+    // A phone has a header of its own.
+    { mobile: false },
   )
 }
 
@@ -859,7 +907,7 @@ function renderChatTimeline(
         .attrs({ 'aria-label': 'Messages', 'aria-live': 'polite' })
         .class(
           cn(
-            'mx-auto mt-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-6',
+            'mx-auto mt-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-20 md:pt-6',
             floatingComposerPaddingClass(opts.hasReply, opts.hasFiles),
           ),
         )

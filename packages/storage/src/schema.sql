@@ -176,6 +176,7 @@ CREATE TABLE IF NOT EXISTS models (
     id TEXT NOT NULL,
     context_window INTEGER,
     context_limit INTEGER CHECK (context_limit > 0),
+    name TEXT,
     PRIMARY KEY (provider, id)
 ) STRICT;
 

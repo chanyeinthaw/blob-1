@@ -12,16 +12,74 @@
 }
 
 @media (max-width: 767px) {
-  [data-mobile-nav='visible'] {
-    --mobile-nav-clearance: calc(76px + env(safe-area-inset-bottom, 0px));
+  :root {
+    --mobile-nav-clearance: env(safe-area-inset-bottom, 0px);
   }
 
-  [data-keyboard='open'] [data-mobile-nav='visible'] {
+  :root[data-keyboard='open'] {
     --mobile-nav-clearance: 0px;
   }
 
-  [data-keyboard='open'] .mobile-bottom-nav {
+  /* The phone's menu, under the card that holds the page: see `components/layout/Phone.ts`. The card
+     is only transformed while the menu shows, because a transform would move what is `fixed` in it. */
+  .phone-menu {
+    display: flex;
+    width: var(--menu-width, 78vw);
+    visibility: hidden;
+    opacity: calc(0.3 + var(--menu-x, 0) * 0.7);
+    transform: translateX(calc((var(--menu-x, 0) - 1) * 40px));
+  }
+
+  .phone-shade {
     display: none;
+    opacity: calc(var(--menu-x, 0) * 0.4);
+  }
+
+  [data-menu='shown'] .phone-menu {
+    visibility: visible;
+  }
+
+  [data-menu='shown'] .phone-shade {
+    display: block;
+  }
+
+  [data-menu='shown'] .phone-card {
+    overflow: hidden;
+    border-radius: 44px;
+    box-shadow: -6px 0 30px rgba(20, 20, 40, 0.16);
+    transform: translateX(calc(var(--menu-x, 0) * var(--menu-width, 78vw)));
+  }
+
+  [data-menu-ease] :is(.phone-card, .phone-menu, .phone-shade) {
+    transition:
+      transform 0.32s cubic-bezier(0.2, 0.9, 0.25, 1),
+      opacity 0.32s;
+  }
+
+  .phone-menu-button::after {
+    content: var(--menu-badge, none);
+    position: absolute;
+    top: -4px;
+    right: -5px;
+    min-width: 20px;
+    padding: 0 5px;
+    border-radius: 10px;
+    background: var(--destructive);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 20px;
+    text-align: center;
+  }
+
+  [data-keyboard='open'] .phone-sheet {
+    height: calc(100% - 12px);
+  }
+}
+
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  [data-menu-ease] :is(.phone-card, .phone-menu, .phone-shade) {
+    transition-duration: 0.01s;
   }
 }
 

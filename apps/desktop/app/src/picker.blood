@@ -92,7 +92,7 @@ pub fn picker_button(s: App, mut v: ui.View<Msg>) {
     v.row("model", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
         v.on_click(.Picker { m: .Toggle })
         badge(mut v, "b", main.provider, 16.0)
-        line(mut v, "name", main.model, 12.5, MEDIUM, FOREGROUND, 20.0)
+        line(mut v, "name", slot_name(s.models.data, main), 12.5, MEDIUM, FOREGROUND, 20.0)
         line(mut v, "effort", effort_name(effort_of(s.models.data.main)), 12.0, SANS, MUTED_FOREGROUND, 20.0)
         icon(mut v, "chevron", I_CHEVRON_DOWN, 12.0, MUTED_FOREGROUND)
     }
@@ -155,7 +155,7 @@ pub fn picker_popover(s: App, mut v: ui.View<Msg>) {
                     for row in group.models {
                         let id = "${group.id}/${row.id}"
                         if !row.enabled && id != current { continue }
-                        if !needle.is_empty() && !std.text.lower(id).contains(needle) { continue }
+                        if !needle.is_empty() && !std.text.lower("$id ${model_name(row)}").contains(needle) { continue }
                         let starred = s.favorites.contains(id)
                         if s.picker.provider == FAVORITES && !starred { continue }
                         let on = id == current
@@ -163,7 +163,7 @@ pub fn picker_popover(s: App, mut v: ui.View<Msg>) {
                         v.row_ix(ix, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
                             v.on_click(.Picker { m: .Model { provider: group.id.clone(), model: row.id.clone() } })
                             v.col("text", ui.Box { w: .Fill }) { mut v =>
-                                line_fill(mut v, "name", row.id, 13.0, SANS, FOREGROUND, 18.0)
+                                line_fill(mut v, "name", model_name(row), 13.0, SANS, FOREGROUND, 18.0)
                                 line_fill(mut v, "provider", group.id, 11.0, SANS, MUTED_FOREGROUND, 15.0)
                             }
                             if on { icon(mut v, "on", I_CHECK, 13.0, FOREGROUND) }

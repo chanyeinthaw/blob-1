@@ -27,6 +27,7 @@ pub struct Slots {
 pub struct CatalogRow {
     pub provider: str
     pub id: str
+    pub name: Option<str>
     pub context: Option<i64>
     pub limit: Option<i64>
     pub enabled: i64
@@ -56,8 +57,9 @@ pub fn remove_stale(provider: str, kept: str) needs { sql.Db } fails { sql.Error
     let _ = sql"delete from models where provider=$provider and id not in (select value from json_each($kept))".exec()?
 }
 
-pub fn put_model(provider: str, model: str, context: Option<i64>) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"insert into models(provider,id,context_window) values($provider,$model,$context) on conflict(provider,id) do update set context_window=excluded.context_window".exec()?
+/// `name` is what the provider calls the model, when that is more than its id.
+pub fn put_model(provider: str, model: str, context: Option<i64>, name: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into models(provider,id,context_window,name) values($provider,$model,$context,$name) on conflict(provider,id) do update set context_window=excluded.context_window,name=excluded.name".exec()?
 }
 
 pub fn remove_provider(id: str) needs { sql.Db } fails { sql.Error } {
@@ -70,7 +72,7 @@ pub fn slots() -> Option<Slots> needs { sql.Db } fails { sql.Error } {
 
 pub fn catalog() -> Vec<CatalogRow> needs { sql.Db } fails { sql.Error } {
     sql"""
-    select m.provider,m.id,m.context_window context,m.context_limit as "limit",e.model is not null enabled,i.model is not null images from models m left join model_enabled e on e.provider=m.provider and e.model=m.id left join model_images i on i.provider=m.provider and i.model=m.id order by m.id
+    select m.provider,m.id,m.name,m.context_window context,m.context_limit as "limit",e.model is not null enabled,i.model is not null images from models m left join model_enabled e on e.provider=m.provider and e.model=m.id left join model_images i on i.provider=m.provider and i.model=m.id order by m.id
     """.query_as<CatalogRow>()?
 }
 

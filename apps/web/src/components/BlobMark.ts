@@ -20,3 +20,11 @@ export function BlobTile<M>(h: Html.H<M>, className?: string) {
         .children(h.path.attrs({ d: blobPath, fill: 'currentColor' })),
     )
 }
+
+/** The logo's shape alone, in the text's colour. */
+export function BlobMark<M>(h: Html.H<M>, className: string) {
+  return h.svg
+    .attrs({ viewBox: '-74 -74 148 148', 'aria-hidden': 'true' })
+    .class(cn('pointer-events-none', className))
+    .children(h.path.attrs({ d: blobPath, fill: 'currentColor' }))
+}
