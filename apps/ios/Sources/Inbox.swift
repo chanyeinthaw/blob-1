@@ -1,7 +1,7 @@
 import QuickLook
 import SwiftUI
 
-struct InboxTab: View {
+struct InboxPlace: View {
     @Environment(Server.self) private var server
     @Environment(Navigator.self) private var navigator
     @State private var items: [InboxItem] = []
@@ -47,6 +47,7 @@ struct InboxTab: View {
             .navigationSubtitle(server.isOffline ? "Offline" : "")
             .searchable(text: $query)
             .toolbar {
+                MenuButton()
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("Show", systemImage: "line.3.horizontal.decrease") {
                         Picker("Show", selection: $status) {

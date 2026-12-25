@@ -1,33 +1,37 @@
 import PhotosUI
 import SwiftUI
 
-struct ChatTab: View {
+struct ChatPlace: View {
+    let main: Conversation
     @Environment(Server.self) private var server
     @Environment(Navigator.self) private var navigator
-    @State private var main = Conversation()
 
     var body: some View {
         @Bindable var navigator = navigator
         NavigationStack(path: $navigator.chat) {
             ConversationView(chat: main)
                 .navigationTitle("Blob-1")
-                .navigationSubtitle(status)
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Settings", systemImage: "gearshape") { navigator.showsSettings = true }
-                    }
+                    MenuButton()
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Search", systemImage: "magnifyingglass") { navigator.chat = [.search] }
                     }
-                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Tasks", systemImage: "checklist") { navigator.showsTasks = true }.badge(main.tasks)
+                    ToolbarItem(placement: .principal) {
+                        Button { navigator.go(to: .tasks) } label: {
+                            VStack(spacing: 1) {
+                                Text("Blob-1").font(.headline)
+                                if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .allowsHitTesting(main.tasks > 0)
                     }
                 }
                 .navigationDestination(for: Navigator.Page.self) { page in
                     switch page {
                     case .thread(let id): ThreadPage(id: id)
                     case .found(let id): FoundPage(id: id)
+                    case .inbox(let id): InboxDetail(id: id)
                     case .search: SearchList()
                     }
                 }
@@ -37,7 +41,7 @@ struct ChatTab: View {
 
     private var status: String {
         if !server.isConnected { return server.isOffline ? "Offline" : "Connecting…" }
-        return main.tasks == 0 ? "" : "Working · \(main.tasks) task\(main.tasks == 1 ? "" : "s")"
+        return main.tasks == 0 ? "" : "\(main.tasks) task\(main.tasks == 1 ? "" : "s") running"
     }
 }
 
@@ -115,7 +119,7 @@ struct ConversationView: View {
         }
     }
 
-    /// Nothing is read while the app is in the background or on another tab.
+    /// Nothing is read while the app is in the background.
     private func seen() async {
         if isShown, scene == .active { await chat.markRead(server) }
     }
@@ -305,6 +309,12 @@ struct Composer: View {
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 25))
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+        .background {
+            // Messages fade out under the box instead of showing below it.
+            LinearGradient(stops: [.init(color: Color(.systemBackground).opacity(0), location: 0), .init(color: Color(.systemBackground), location: 0.55)], startPoint: .top, endPoint: .bottom)
+                .padding(.top, -14)
+                .ignoresSafeArea()
+        }
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []

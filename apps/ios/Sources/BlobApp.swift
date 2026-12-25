@@ -3,44 +3,54 @@ import SwiftUI
 /// Where the person is in the app. `blob1://` links from the web app's alerts move it.
 @MainActor @Observable
 final class Navigator {
-    enum Tab { case chat, inbox, schedules }
-
-    var tab = Tab.chat
+    enum Place { case chat, inbox, tasks, schedules }
     /// A page over the main chat.
-    enum Page: Hashable { case thread(Int), found(Int), search }
+    enum Page: Hashable { case thread(Int), found(Int), inbox(Int), search }
 
+    private(set) var place = Place.chat
     var chat: [Page] = []
     var inbox: [Int] = []
-    var showsTasks = false
+    var showsMenu = false
     var showsSettings = false
 
+    /// Whether the place's first page is showing, from which a drag opens the menu.
+    var isAtRoot: Bool {
+        switch place {
+        case .chat: chat.isEmpty
+        case .inbox: inbox.isEmpty
+        case .tasks, .schedules: true
+        }
+    }
+
+    func setMenu(_ shows: Bool) { withAnimation(.snappy(duration: 0.32)) { showsMenu = shows } }
+
+    /// Shows a place, with pages open over its first one, and slides it back over the menu.
+    func go(to place: Place, chat: [Page] = [], inbox: [Int] = []) {
+        self.place = place
+        self.chat = chat
+        self.inbox = inbox
+        setMenu(false)
+    }
+
     func openThread(_ id: Int) {
-        tab = .chat
+        place = .chat
         chat.append(.thread(id))
     }
 
     /// Opens `blob1://t/12`, `blob1://inbox/34` or `blob1://chat`: the web app's own paths.
     func open(_ url: URL) {
-        showsTasks = false
         showsSettings = false
         let id = Int(url.lastPathComponent)
         switch url.host() {
-        case "t":
-            tab = .chat
-            chat = id.map { [.thread($0)] } ?? []
-        case "inbox":
-            tab = .inbox
-            inbox = id.map { [$0] } ?? []
-        case "schedules":
-            tab = .schedules
-        default:
-            tab = .chat
-            chat = []
+        case "t": go(to: .chat, chat: id.map { [.thread($0)] } ?? [])
+        case "inbox": go(to: .inbox, inbox: id.map { [$0] } ?? [])
+        case "schedules": go(to: .schedules)
+        default: go(to: .chat)
         }
     }
 }
 
-/// The unread counts behind the tab badges.
+/// The unread counts behind the menu's badges.
 @MainActor @Observable
 final class Badges {
     var chat = 0
@@ -68,7 +78,7 @@ struct BlobApp: App {
                 case .noServer: ServerForm()
                 case .signedOut: PasswordForm()
                 case .elsewhere: LockedNotice()
-                case .signedIn: Tabs().id(server.address)
+                case .signedIn: Shell().id(server.address)
                 }
             }
             .tint(.brand)
@@ -82,35 +92,6 @@ struct BlobApp: App {
                 Task { await server.setActive(now == .active) }
             }
         }
-    }
-}
-
-struct Tabs: View {
-    @Environment(Server.self) private var server
-    @Environment(Navigator.self) private var navigator
-    @Environment(Badges.self) private var badges
-
-    var body: some View {
-        @Bindable var navigator = navigator
-        TabView(selection: $navigator.tab) {
-            Tab(value: .chat) { ChatTab() } label: { icon("bubble.left.and.bubble.right", "Chat") }.badge(badges.chat)
-            Tab(value: .inbox) { InboxTab() } label: { icon("tray", "Inbox") }.badge(badges.inbox)
-            Tab(value: .schedules) { SchedulesTab() } label: { icon("calendar", "Schedules") }
-        }
-        .task(id: server.revision) {
-            guard server.isConnected else { return }
-            await badges.refresh(server)
-            // So that these can be read offline before they were ever opened.
-            _ = try? await server.call("inbox.list", InboxRequest(status: "open"), as: InboxPage.self, keep: "inbox-open")
-            _ = try? await server.call("schedules.get", as: ScheduleState.self, keep: "schedules")
-        }
-        .sheet(isPresented: $navigator.showsTasks) { TasksSheet() }
-        .sheet(isPresented: $navigator.showsSettings) { SettingsSheet() }
-    }
-
-    /// The bar shows no words, so VoiceOver is told them.
-    private func icon(_ symbol: String, _ name: String) -> some View {
-        Image(systemName: symbol).accessibilityLabel(name)
     }
 }
 

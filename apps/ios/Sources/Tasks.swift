@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct TasksSheet: View {
+struct TasksPlace: View {
     @Environment(Server.self) private var server
     @State private var tasks: [RunningTask]?
     @State private var loadedAt = Date.now
@@ -26,9 +26,9 @@ struct TasksSheet: View {
                 }
             }
             .navigationTitle("Tasks")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationSubtitle(server.isOffline ? "Offline" : "")
+            .toolbar { MenuButton() }
         }
-        .presentationDetents([.medium, .large])
         .task {
             // Steps and tokens move without the server saying so.
             while !Task.isCancelled {

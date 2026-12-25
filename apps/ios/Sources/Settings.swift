@@ -32,14 +32,19 @@ final class Loaded<Value: Decodable> {
     private(set) var isBusy = false
     var problem = ""
 
-    init(_ method: String, _ payload: JSON = [:]) {
+    /// The name its reply is kept under, for reading offline.
+    private let keep: String?
+
+    init(_ method: String, _ payload: JSON = [:], keep: String? = nil) {
         self.method = method
         self.payload = payload
+        self.keep = keep
     }
 
     func refresh(_ server: Server) async {
+        if value == nil, let keep { value = server.kept(keep) }
         do {
-            value = try await server.call(method, payload, as: Value.self)
+            value = try await server.call(method, payload, as: Value.self, keep: keep)
             loadProblem = ""
         } catch { loadProblem = error.localizedDescription }
     }

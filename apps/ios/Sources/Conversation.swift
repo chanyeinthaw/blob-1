@@ -73,6 +73,11 @@ final class Conversation {
         do { try await server.run("chat.markRead", ReadRequest(threadId: thread, upToId: last)) } catch { readTo = before }
     }
 
+    /// The threads among the messages loaded, latest reply first.
+    var threads: [Message] {
+        messages.filter { ($0.replyCount ?? 0) > 0 }.sorted { ($0.lastReplyAt ?? 0) > ($1.lastReplyAt ?? 0) }
+    }
+
     var canSend: Bool {
         sending == nil && uploading == 0 && (!images.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }

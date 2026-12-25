@@ -41,6 +41,13 @@ struct Message: Decodable, Identifiable, Hashable {
 
     var date: Date { Date(timeIntervalSince1970: createdAt) }
 
+    /// What a list calls the thread under it.
+    var heading: String {
+        if let threadTitle, !threadTitle.isEmpty { return threadTitle }
+        let plain = String(inline(String(text.prefix(200))).characters).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return plain.isEmpty ? "Thread" : plain
+    }
+
     /// Why the turn failed. Failures stored before the server marked them carry its model client's
     /// name, and only their words say what went wrong.
     var failed: String? {
@@ -127,6 +134,8 @@ struct ScheduleItem: Decodable, Identifiable, Hashable {
     let when: String
     let timezone: String
     let nextDue: Double
+    /// Where the answer goes, when that is not this chat.
+    var target: String?
 }
 
 struct WatchItem: Decodable, Identifiable, Hashable {
@@ -135,11 +144,13 @@ struct WatchItem: Decodable, Identifiable, Hashable {
     var until: Double?
 }
 
-struct Checkin: Decodable, Hashable {
-    let every: Double
-    let days: [String]
-    let startHour: Double
-    let endHour: Double
+struct Checkin: Codable, Hashable {
+    /// In seconds.
+    var every = 1800
+    var days = ["mon", "tue", "wed", "thu", "fri"]
+    var startHour = 9
+    var endHour = 22
+    var discordInbox = true
 }
 
 struct ScheduleState: Decodable {
@@ -198,21 +209,5 @@ struct ReadRequest: Encodable {
         var c = encoder.container(keyedBy: Key.self)
         try c.encode(threadId, forKey: .threadId)
         try c.encode(upToId, forKey: .upToId)
-    }
-}
-
-struct NewSchedule: Encodable {
-    let text: String
-    let kind: String
-    let when: String
-
-    enum Key: CodingKey { case text, kind, when, timezone }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: Key.self)
-        try c.encode(text, forKey: .text)
-        try c.encode(kind, forKey: .kind)
-        try c.encode(when, forKey: .when)
-        try c.encodeNil(forKey: .timezone)
     }
 }

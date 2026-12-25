@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// Finds messages in the chat and its threads.
+/// Finds messages in the chat and its threads, and what the inbox was told.
 struct SearchList: View {
     @Environment(Server.self) private var server
     @Environment(Navigator.self) private var navigator
     @State private var query = ""
     @State private var found: [Message] = []
+    @State private var notices: [InboxItem] = []
     @State private var hasMore = false
     @State private var answered = ""
     @State private var problem = ""
@@ -15,28 +16,43 @@ struct SearchList: View {
 
     var body: some View {
         List {
-            ForEach(found) { message in
-                Button { navigator.chat.append(message.threadId.map { .thread($0) } ?? .found(message.id)) } label: { row(message) }
+            if !notices.isEmpty {
+                Section("Inbox") {
+                    ForEach(notices) { item in
+                        Button { navigator.chat.append(.inbox(item.id)) } label: { row(item.heading, item.date, item.text) }
+                    }
+                }
             }
-            if hasMore { ProgressView().frame(maxWidth: .infinity).task(id: found.last?.id) { await older() } }
+            if !found.isEmpty {
+                Section("Messages") {
+                    ForEach(found) { message in
+                        Button { navigator.chat.append(message.threadId.map { .thread($0) } ?? .found(message.id)) } label: {
+                            row((message.bot ? "Blob-1" : "You") + (message.threadId == nil ? "" : " · \(message.threadTitle ?? "Thread")"), message.date, message.text)
+                        }
+                    }
+                    if hasMore { ProgressView().frame(maxWidth: .infinity).task(id: found.last?.id) { await older() } }
+                }
+            }
         }
         .listStyle(.plain)
         .overlay {
-            if !problem.isEmpty { Waiting(problem: problem) } else if !words.isEmpty, answered == words, found.isEmpty { ContentUnavailableView.search(text: words) }
+            if !problem.isEmpty { Waiting(problem: problem) } else if !words.isEmpty, answered == words, found.isEmpty, notices.isEmpty { ContentUnavailableView.search(text: words) }
         }
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, isPresented: $isSearching, prompt: "Messages")
+        .searchable(text: $query, isPresented: $isSearching, prompt: "Messages and inbox")
         .task(id: words) {
             if words == answered { return }
             problem = ""
-            if words.isEmpty { return (found, hasMore, answered) = ([], false, "") }
+            if words.isEmpty { return (found, notices, hasMore, answered) = ([], [], false, "") }
             try? await Task.sleep(for: .milliseconds(250))
             if Task.isCancelled { return }
             do {
                 let page = try await server.call("chat.search", SearchRequest(query: words), as: SearchPage.self)
-                if !Task.isCancelled { (found, hasMore, answered) = (page.messages, page.hasMore, words) }
-            } catch { if !Task.isCancelled { (found, hasMore, problem) = ([], false, error.localizedDescription) } }
+                // Threads are found by their messages.
+                let inbox = try await server.call("inbox.list", InboxRequest(limit: 20, status: "all", query: words), as: InboxPage.self).items.filter { !$0.isThread }
+                if !Task.isCancelled { (found, notices, hasMore, answered) = (page.messages, inbox, page.hasMore, words) }
+            } catch { if !Task.isCancelled { (found, notices, hasMore, problem) = ([], [], false, error.localizedDescription) } }
         }
     }
 
@@ -48,15 +64,15 @@ struct SearchList: View {
         hasMore = page.hasMore
     }
 
-    private func row(_ message: Message) -> some View {
+    private func row(_ name: String, _ date: Date, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text((message.bot ? "Blob-1" : "You") + (message.threadId == nil ? "" : " · \(message.threadTitle ?? "Thread")")).lineLimit(1)
+                Text(name).lineLimit(1)
                 Spacer()
-                Text(message.date, format: .dateTime.day().month().year(.twoDigits))
+                Text(date, format: .dateTime.day().month().year(.twoDigits))
             }
             .font(.footnote).foregroundStyle(Color.secondary)
-            Text(excerpt(message.text)).lineLimit(3).foregroundStyle(Color.primary)
+            Text(excerpt(text)).lineLimit(3).foregroundStyle(Color.primary)
         }
     }
 
