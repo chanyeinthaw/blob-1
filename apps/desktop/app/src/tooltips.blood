@@ -17,7 +17,6 @@ pub fn tooltip_for(msg: Msg) -> str {
         .Mcp { m: .AskRemove { .. } } => "Remove server",
         .Models { m: .Refresh { .. } } => "Refresh models",
         .Models { m: .OpenKey { .. } } => "API key",
-        .Gpt { m: .Start } => "Sign in again",
         .Models { m: .AskRemove { .. } } => "Remove provider",
         .Secrets { m: .Refresh } => "Refresh secrets",
         .Secrets { m: .AskRemove { .. } } => "Delete secret",

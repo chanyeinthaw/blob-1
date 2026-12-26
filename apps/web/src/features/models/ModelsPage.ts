@@ -33,6 +33,7 @@ import {
 } from '~/components/layout/Page'
 import { PanelNavigation, ToolbarSearch } from '~/components/layout/PanelToolbar'
 import { Picker, type PickerOption } from '~/components/Picker'
+import { ProviderIcon, providerLabel, providerName } from '~/components/ProviderIcon'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { Select } from '~/components/ui/Select'
 import { Switch } from '~/components/ui/Switch'
@@ -193,7 +194,7 @@ const ModelsMessage = UiSchema.TaggedEnum({
   UpdatedLimitDraft: { key: Schema.String, value: Schema.String },
   CommittedLimit: { provider: Schema.String, model: Schema.String, raw: Schema.String },
   SignedIn: {},
-  OpenedPlan: {},
+  OpenedPlan: { provider: Schema.String },
   ClosedPlan: {},
 })
 
@@ -378,8 +379,8 @@ export const ModelsPage = Html.component({
     busy: Schema.Boolean,
     refreshingProviderId: Schema.NullOr(Schema.String),
     addOpen: Schema.Boolean,
-    /** Whether the sign-in with ChatGPT is open again. */
-    planOpen: Schema.Boolean,
+    /** The ChatGPT provider that signs in again. */
+    planProvider: Schema.NullOr(Schema.String),
     addSaving: Schema.Boolean,
     addError: Schema.NullOr(Schema.String),
     providerDraft: Schema.Struct({
@@ -416,7 +417,7 @@ export const ModelsPage = Html.component({
     busy: false,
     refreshingProviderId: null,
     addOpen: false,
-    planOpen: false,
+    planProvider: null,
     addSaving: false,
     addError: null,
     providerDraft: EMPTY_PROVIDER_DRAFT,
@@ -516,9 +517,9 @@ export const ModelsPage = Html.component({
         }),
       )
     },
-    SignedIn: $ => $.evolve({ addOpen: false, planOpen: false }),
-    OpenedPlan: $ => $.evolve({ planOpen: true }),
-    ClosedPlan: $ => $.evolve({ planOpen: false }),
+    SignedIn: $ => $.evolve({ addOpen: false, planProvider: null }),
+    OpenedPlan: ($, { provider }) => $.evolve({ planProvider: provider }),
+    ClosedPlan: $ => $.evolve({ planProvider: null }),
   },
   view: (h, model) => {
     const modelsResult = h.queries.models
@@ -538,7 +539,7 @@ export const ModelsPage = Html.component({
     const tab = model.selectedTab ?? 'models'
     const toolbar = renderModelsToolbar(h, {
       tab,
-      providerIds: models.providers.map(p => p.id),
+      providerIds: models.providers.map(p => ({ id: p.id, label: providerLabel(p) })),
       enabledFilter: model.enabledFilter,
       providerFilter: model.providerFilter,
       search: model.search,
@@ -582,23 +583,21 @@ export const ModelsPage = Html.component({
                       .children(
                         dialog.title(h.h2).class(dialogTitleClass).children('Add provider'),
                       ),
-                    providers.some(provider => provider.account)
-                      ? null
-                      : h.div.class('mb-4 flex flex-col gap-2 border-b pb-4').children(
-                          h.p.class('text-[13px] font-medium').children('Use your ChatGPT plan'),
-                          ChatGptSignIn(h, {
-                            key: 'add-chatgpt',
-                            props: { label: 'Continue with ChatGPT' },
-                            onEmit: { Connected: () => ModelsMessage.SignedIn() },
-                          }),
-                        ),
+                    h.div.class('mb-4 flex flex-col gap-2 border-b pb-4').children(
+                      h.p.class('text-[13px] font-medium').children('ChatGPT subscription'),
+                      ChatGptSignIn(h, {
+                        key: 'add-chatgpt',
+                        props: { label: 'Continue with ChatGPT' },
+                        onEmit: { Connected: () => ModelsMessage.SignedIn() },
+                      }),
+                    ),
                     renderProviderForm(h, model.providerDraft, model.addSaving, model.addError),
                   ),
               ),
           ) ?? h.text(''),
       }),
       Dialog(h, {
-        props: { open: model.planOpen },
+        props: { open: model.planProvider !== null },
         onEmit: {
           RequestedOpen: () => undefined,
           RequestedClose: () => ModelsMessage.ClosedPlan(),
@@ -619,8 +618,11 @@ export const ModelsPage = Html.component({
                       .class(dialogHeaderClass)
                       .children(dialog.title(h.h2).class(dialogTitleClass).children('ChatGPT')),
                     ChatGptSignIn(h, {
-                      key: 'plan-chatgpt',
-                      props: { label: 'Continue with ChatGPT' },
+                      key: `plan-${model.planProvider}`,
+                      props: {
+                        label: 'Continue with ChatGPT',
+                        provider: model.planProvider ?? undefined,
+                      },
                       onEmit: { Connected: () => ModelsMessage.SignedIn() },
                     }),
                   ),
@@ -735,7 +737,7 @@ function renderModelsToolbar(
   h: Html.H<typeof ModelsMessage.Type>,
   opts: {
     readonly tab: ModelsTab
-    readonly providerIds: ReadonlyArray<string>
+    readonly providerIds: ReadonlyArray<{ readonly id: string; readonly label: string }>
     readonly enabledFilter: boolean | null
     readonly providerFilter: string
     readonly search: string
@@ -797,7 +799,7 @@ function renderModelsToolbar(
                   props: {
                     items: [
                       { value: '', label: 'All providers' },
-                      ...providerIds.map(id => ({ value: id, label: id })),
+                      ...providerIds.map(({ id, label }) => ({ value: id, label })),
                     ],
                     value: opts.providerFilter,
                     ariaLabel: 'Filter by provider',
@@ -923,9 +925,26 @@ function renderProviderForm(
     )
 }
 
-function keyLabel(provider: ProviderItem): string {
-  if (provider.apiKey === 'set') return provider.account ? 'Signed in' : 'Set'
-  return provider.account ? 'Sign in' : 'Missing'
+function statusLabel(provider: ProviderItem): string {
+  if (provider.account != null) return provider.apiKey === 'set' ? 'Signed in' : 'Signed out'
+  return provider.apiKey === 'set' ? 'Key saved' : 'No key'
+}
+
+/** Whose account it is, or the address: only its host, with the whole of it on hover. */
+function connectionCell(h: Html.H<typeof ModelsMessage.Type>, provider: ProviderItem) {
+  if (provider.account != null)
+    return h.span.class('truncate text-xs text-muted-foreground').children(provider.account)
+  const host = URL.canParse(provider.baseUrl) ? new URL(provider.baseUrl).host : provider.baseUrl
+  return h.span
+    .class('group/tip relative min-w-0 text-xs text-muted-foreground')
+    .children(
+      h.span.class('block truncate').children(host),
+      h.span
+        .class(
+          'pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden rounded-md bg-foreground px-2 py-1 whitespace-nowrap text-background group-hover/tip:block',
+        )
+        .children(provider.baseUrl),
+    )
 }
 
 function renderProvidersTable(
@@ -945,9 +964,9 @@ function renderProvidersTable(
       )
       .children(
         h.span.children('Provider'),
-        h.span.children('API'),
-        h.span.children('Base URL'),
-        h.span.children('Key'),
+        h.span.children('Type'),
+        h.span.children('Connection'),
+        h.span.children('Status'),
         h.span.class('text-right').children('Models'),
         h.span,
       ),
@@ -964,10 +983,13 @@ function renderProvidersTable(
           )
           .children(
             h.span
-              .class('truncate font-mono text-sm font-medium text-foreground')
-              .children(provider.id),
-            provider.account
-              ? h.span.class('text-xs').children('Your plan')
+              .class('flex min-w-0 items-center gap-2.5 text-sm font-medium text-foreground')
+              .children(
+                ProviderIcon(h, provider, 'size-4'),
+                h.span.class('truncate').children(providerName(provider)),
+              ),
+            provider.account != null
+              ? h.span.class('text-xs').children('Subscription')
               : Select(h, {
                   key: `prov-api-${provider.id}`,
                   props: {
@@ -987,9 +1009,7 @@ function renderProvidersTable(
                         : undefined,
                   },
                 }),
-            h.span
-              .class('truncate font-mono text-xs text-muted-foreground')
-              .children(provider.account || provider.baseUrl),
+            connectionCell(h, provider),
             h.span
               .class('inline-flex items-center gap-1.5 text-xs')
               .children(
@@ -998,7 +1018,7 @@ function renderProvidersTable(
                   .class(
                     cn('size-1.5 rounded-full', provider.apiKey === 'set' ? 'bg-ok' : 'bg-ring'),
                   ),
-                h.span.class('text-muted-foreground').children(keyLabel(provider)),
+                h.span.class('text-muted-foreground').children(statusLabel(provider)),
               ),
             h.span
               .class('text-xs text-muted-foreground tabular-nums @2xl:text-right')
@@ -1026,36 +1046,40 @@ function renderProvidersTable(
                     },
                   })
                 : null,
-              TipButton(h, {
-                key: `prov-key-${provider.id}`,
-                props: {
-                  tip: provider.account ? 'Sign in again' : 'API key',
-                  ariaLabel: `Edit API key for ${provider.id}`,
-                  icon: 'key-round',
-                  variant: 'ghost',
-                  size: 'icon-xs',
-                  disabled: busy,
-                },
-                onEmit: {
-                  Clicked: () =>
-                    provider.account
-                      ? ModelsMessage.OpenedPlan()
-                      : ModelsMessage.OpenedKeyDialog({ provider }),
-                },
-              }),
+              provider.account == null
+                ? TipButton(h, {
+                    key: `prov-key-${provider.id}`,
+                    props: {
+                      tip: 'API key',
+                      ariaLabel: `Edit API key for ${provider.id}`,
+                      icon: 'key-round',
+                      variant: 'ghost',
+                      size: 'icon-xs',
+                      disabled: busy,
+                    },
+                    onEmit: { Clicked: () => ModelsMessage.OpenedKeyDialog({ provider }) },
+                  })
+                : provider.apiKey === 'set'
+                  ? null
+                  : h.button
+                      .attrs({ type: 'button' })
+                      .class(buttonClass({ variant: 'outline', size: 'xs' }))
+                      .on('click', ModelsMessage.OpenedPlan({ provider: provider.id }))
+                      .children('Sign In'),
               ConfirmDialog(h, {
                 key: `prov-rm-${provider.id}`,
                 props: {
-                  title: `Remove ${provider.id}?`,
-                  detail: provider.account
-                    ? 'Blob-1 signs out of ChatGPT and stops using your plan.'
-                    : 'Its stored API key and discovered models will be removed.',
+                  title: `Remove ${providerName(provider)}?`,
+                  detail:
+                    provider.account != null
+                      ? 'Blob-1 signs out and stops using this account.'
+                      : 'Its stored API key and discovered models will be removed.',
                   confirmLabel: 'Remove',
                   triggerAriaLabel: `Remove ${provider.id}`,
                   triggerVariant: 'ghost',
                   triggerSize: 'icon-xs',
                   icon: 'trash-2',
-                  tooltip: 'Remove provider',
+                  tooltip: provider.account == null ? 'Remove provider' : 'Sign out and remove',
                   disabled: busy,
                   triggerClassName:
                     'text-muted-foreground hover:bg-destructive/10 hover:text-destructive',
@@ -1410,14 +1434,24 @@ function renderRolesSection(
     .flatMap(p =>
       p.models
         .filter(m => m.enabled)
-        .map(m => ({ value: `${p.id}/${m.id}`, label: m.name ?? m.id, hint: p.id, group: p.id })),
+        .map(m => ({
+          value: `${p.id}/${m.id}`,
+          label: m.name ?? m.id,
+          hint: providerName(p),
+          group: providerLabel(p),
+        })),
     )
   const decisionModels: ReadonlyArray<PickerOption> = models.providers
     .filter(p => p.api === 'decision')
     .flatMap(p =>
       p.models
         .filter(m => m.enabled)
-        .map(m => ({ value: `${p.id}/${m.id}`, label: m.name ?? m.id, hint: p.id, group: p.id })),
+        .map(m => ({
+          value: `${p.id}/${m.id}`,
+          label: m.name ?? m.id,
+          hint: providerName(p),
+          group: providerLabel(p),
+        })),
     )
   const compactionItems: ReadonlyArray<PickerOption> = [
     { value: NONE_MODEL, label: 'Same as main', hint: null, group: null },

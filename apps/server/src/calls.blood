@@ -101,7 +101,11 @@ priv fn call_shared(name: str, p: std.json.Value) -> str needs { sql.Db, native.
             let _ = shared.zone(zone)?
             storage.settings.set_timezone(zone)?
         },
-        "usage.get" => return std.json.encode(storage.settings.usage(opt_int(p, "days")? ?? 7, shared.now())?),
+        "usage.get" => {
+            let u = storage.settings.usage(opt_int(p, "days")? ?? 7, shared.now())?
+            for m in mut u.by_model { m.provider = llm.known_name(m.provider) }
+            return std.json.encode(u)
+        },
         "schedules.get" => return std.json.encode(automation.calendar()?),
         "schedules.occurrences" => return std.json.encode(automation.occurrences(int(p, "from")?, int(p, "to")?)?),
         "schedules.add" => {
@@ -270,12 +274,12 @@ priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, shared.
         "models.setLimit" => storage.models.set_limit(opt_int(p, "limit")?, text(p, "provider")?, text(p, "model")?)?,
         "models.setEnabled" => if flag(p, "enabled")? { storage.models.enable(text(p, "provider")?, text(p, "model")?)? } else { storage.models.disable(text(p, "provider")?, text(p, "model")?)? },
         "models.setImages" => if flag(p, "images")? { storage.models.enable_images(text(p, "provider")?, text(p, "model")?)? } else { storage.models.disable_images(text(p, "provider")?, text(p, "model")?)? },
-        "providers.list" => return "{\"providers\":${std.json.encode(storage.models.list_providers()?)}}",
+        "providers.list" => return "{\"providers\":${std.json.encode(llm.providers()?)}}",
         "providers.add" => {
             let names = shared.field(p, "models")
             llm.add_provider(text(p, "id")?, check_api(text(p, "api")?)?, text(p, "baseUrl")?, opt_text(p, "apiKey")?, if names.is_null() { [] } else { read<Vec<str>>(names)? })?
         },
-        "providers.startChatgpt" => return "{\"url\":${std.json.encode(llm.start_chatgpt(opt_int(p, "port")?)?)}}",
+        "providers.startChatgpt" => return "{\"url\":${std.json.encode(llm.start_chatgpt(opt_int(p, "port")?, opt_text(p, "id")?)?)}}",
         "providers.finishChatgpt" => llm.finish_chatgpt(text(p, "address")?)?,
         "providers.setApi" => llm.set_api(text(p, "id")?, check_api(text(p, "api")?)?)?,
         "providers.setKey" => llm.set_key(text(p, "id")?, text(p, "apiKey")?)?,

@@ -167,6 +167,7 @@ pub struct App {
     pub favorites: Vec<str> = []
     /// The blob mark, once uploaded.
     pub mark: ui.ImageId = ui.ImageId.none()
+    pub logos: ProviderLogos = ProviderLogos {}
     pub alerts: Alerts = Alerts {}
     pub files: Files = Files {}
     pub selection: Selection = Selection {}
@@ -1030,6 +1031,9 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
             // Twice the 12 pt it is drawn at, for Retina screens.
             let mark = blob_pixels(24)
             let _ = r.with_window(ui.app.MAIN) { mut sh => s.mark = sh.upload_image(mark.view_of(), 24, 24) }
+            let chatgpt = chatgpt_pixels()
+            let opencode = opencode_pixels()
+            let _ = r.with_window(ui.app.MAIN) { mut sh => s.logos = ProviderLogos { chatgpt: sh.upload_image(chatgpt.view_of(), 40, 40), opencode: sh.upload_image(opencode.view_of(), 40, 40) } }
             r.invalidate_all()
             registered = true
         }

@@ -33,6 +33,10 @@ export type ProviderApi = typeof ProviderApi.Type
 
 export const ProviderModels = Schema.Struct({
   id: Schema.String,
+  /** What to call it. Absent on older servers, as is `account`. */
+  name: Schema.optional(Schema.String),
+  /** Who is signed in, for ChatGPT. */
+  account: Schema.optional(Schema.NullOr(Schema.String)),
   api: ProviderApi,
   models: Schema.Array(ModelInfo),
 })
@@ -49,6 +53,7 @@ export type ModelsPayload = typeof ModelsPayload.Type
 
 export const ProviderItem = Schema.Struct({
   id: Schema.String,
+  name: Schema.optional(Schema.String),
   api: ProviderApi,
   baseUrl: Schema.String,
   apiKey: Schema.Literals(['set', 'missing']),
@@ -131,9 +136,15 @@ export const modelRequests = {
     }),
     reply: OkReply,
   },
-  /** Begins a sign-in with ChatGPT. `port` is where a native app listens for the browser. */
+  /**
+   * Begins a sign-in with ChatGPT: again for the account of the provider `id`, or for another one. `port` is where a
+   * native app listens for the browser.
+   */
   'providers.startChatgpt': {
-    request: Schema.Struct({ port: Schema.optional(Schema.Int) }),
+    request: Schema.Struct({
+      port: Schema.optional(Schema.Int),
+      id: Schema.optional(Schema.String),
+    }),
     reply: Schema.Struct({ url: Schema.String }),
   },
   /** Ends it with the whole address the browser came back to. */

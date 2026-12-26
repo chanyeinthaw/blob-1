@@ -78,12 +78,6 @@ pub fn picker_update(mut s: App, m: PickerMsg) needs { Rust, std.sys.Fs, std.sys
 /// A starred star, the amber of the web app's warnings.
 priv const STAR: u32 = 0xd9822b
 
-priv fn badge(mut v: ui.View<Msg>, key: str, provider: str, side: f32) {
-    let st = v.style(ui.Style { radius: 5.0, bg: .Some(rgba(PRIMARY, 0.12)) })
-    let letter = if provider.is_empty() { "?" } else { std.text.upper(provider[0..1]) }
-    v.row(key, ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v => line(mut v, "l", letter, side * 0.6, SEMIBOLD, PRIMARY, side) }
-}
-
 /// The header's button: the model in use and its effort.
 pub fn picker_button(s: App, mut v: ui.View<Msg>) {
     if !(s.models.data.main is .Some(_)) { return }
@@ -91,7 +85,7 @@ pub fn picker_button(s: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { radius: 8.0, bg: if s.picker.open { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
     v.row("model", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
         v.on_click(.Picker { m: .Toggle })
-        badge(mut v, "b", main.provider, 16.0)
+        provider_icon(s, mut v, "b", main.provider, 15.0)
         line(mut v, "name", slot_name(s.models.data, main), 12.5, MEDIUM, FOREGROUND, 20.0)
         line(mut v, "effort", effort_name(effort_of(s.models.data.main)), 12.0, SANS, MUTED_FOREGROUND, 20.0)
         icon(mut v, "chevron", I_CHEVRON_DOWN, 12.0, MUTED_FOREGROUND)
@@ -100,7 +94,7 @@ pub fn picker_button(s: App, mut v: ui.View<Msg>) {
 
 /// One filter in the rail, after T3 Code's: a square tint, and a short bar at its right edge while
 /// it is the one in use. An empty `label` is the favorites star.
-priv fn rail_choice(mut v: ui.View<Msg>, ix: u64, on: bool, id: str, label: str) {
+priv fn rail_choice(s: App, mut v: ui.View<Msg>, ix: u64, on: bool, id: str, label: str) {
     let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(MUTED)) })
     v.stack_at("choice", ix, ui.Box { style: st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
         v.on_click(.Picker { m: .Provider { id: id.clone() } })
@@ -110,7 +104,7 @@ priv fn rail_choice(mut v: ui.View<Msg>, ix: u64, on: bool, id: str, label: str)
             if label.is_empty() {
                 line(mut v, "star", "★", 17.0, SANS, if on { STAR } else { MUTED_FOREGROUND }, 22.0)
             } else {
-                line(mut v, "letter", std.text.upper(label[0..1]), 15.0, SEMIBOLD, PRIMARY, 22.0)
+                provider_icon(s, mut v, "logo", id, 18.0)
             }
         }
         if on {
@@ -133,13 +127,13 @@ pub fn picker_popover(s: App, mut v: ui.View<Msg>) {
         v.key(.Escape, ui.Mods {}, .Picker { m: .Close })
         let tint = v.style(ui.Style { bg: .Some(rgba(MUTED, 0.3)) })
         v.col("providers", ui.Box { style: tint, w: .Fixed { pt: 44.0 }, h: .Fill, gap: 4.0, align: .Center, pad: pad_xy(0.0, 5.0) }) { mut v =>
-            rail_choice(mut v, 0, s.picker.provider == FAVORITES, FAVORITES, "")
+            rail_choice(s, mut v, 0, s.picker.provider == FAVORITES, FAVORITES, "")
             let under = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
             v.rect("under-star", ui.Box { style: under, w: .Fill, h: .Fixed { pt: 1.0 } })
             let n: u64 = 1
             for group in s.models.data.providers {
                 if group.api == "decision" { continue }
-                rail_choice(mut v, n, s.picker.provider == group.id, group.id, group.id)
+                rail_choice(s, mut v, n, s.picker.provider == group.id, group.id, provider_tip(group))
                 n += 1
             }
         }
@@ -155,7 +149,7 @@ pub fn picker_popover(s: App, mut v: ui.View<Msg>) {
                     for row in group.models {
                         let id = "${group.id}/${row.id}"
                         if !row.enabled && id != current { continue }
-                        if !needle.is_empty() && !std.text.lower("$id ${model_name(row)}").contains(needle) { continue }
+                        if !needle.is_empty() && !std.text.lower("$id ${model_name(row)} ${provider_tip(group)}").contains(needle) { continue }
                         let starred = s.favorites.contains(id)
                         if s.picker.provider == FAVORITES && !starred { continue }
                         let on = id == current
@@ -164,7 +158,7 @@ pub fn picker_popover(s: App, mut v: ui.View<Msg>) {
                             v.on_click(.Picker { m: .Model { provider: group.id.clone(), model: row.id.clone() } })
                             v.col("text", ui.Box { w: .Fill }) { mut v =>
                                 line_fill(mut v, "name", model_name(row), 13.0, SANS, FOREGROUND, 18.0)
-                                line_fill(mut v, "provider", group.id, 11.0, SANS, MUTED_FOREGROUND, 15.0)
+                                line_fill(mut v, "provider", provider_tip(group), 11.0, SANS, MUTED_FOREGROUND, 15.0)
                             }
                             if on { icon(mut v, "on", I_CHECK, 13.0, FOREGROUND) }
                             let star = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(SECONDARY)) })

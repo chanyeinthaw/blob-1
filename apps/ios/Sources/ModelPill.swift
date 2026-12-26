@@ -106,7 +106,7 @@ struct ModelSheet: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            Text(!query.trimmed.isEmpty ? "Results" : provider ?? "Favourites")
+                            Text(!query.trimmed.isEmpty ? "Results" : provider.map { data.value?.provider($0) ?? $0 } ?? "Favourites")
                                 .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.bottom, 6)
                             ForEach(listed, id: \.key, content: row)
                             if listed.isEmpty {
@@ -158,7 +158,7 @@ struct ModelSheet: View {
             VStack(spacing: 8) {
                 tile(nil, "Favourites") { Image(systemName: "star.fill").font(.title3) }
                 ForEach(providers) { item in
-                    tile(item.id, item.id) { Text(item.id.prefix(1).uppercased()).font(.title3.weight(.bold)) }
+                    tile(item.id, data.value?.provider(item.id) ?? item.title) { item.icon.frame(width: 24, height: 24) }
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 8)
@@ -187,7 +187,7 @@ struct ModelSheet: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(name(slot)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                         // Under its own provider the name is enough.
-                        if provider == nil || !query.trimmed.isEmpty { Text(slot.provider).font(.caption).foregroundStyle(.secondary) }
+                        if provider == nil || !query.trimmed.isEmpty { Text(data.value?.provider(slot.provider) ?? slot.provider).font(.caption).foregroundStyle(.secondary) }
                     }
                     Spacer(minLength: 4)
                     if isUsed { Image(systemName: "checkmark").fontWeight(.semibold) }

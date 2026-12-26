@@ -20,8 +20,35 @@ struct ModelInfo: Decodable, Identifiable, Hashable {
 
 struct ModelProvider: Decodable, Identifiable, Hashable {
     let id: String
+    /// Older servers send neither of these.
+    var name: String?
+    /// Who is signed in, for ChatGPT.
+    var account: String?
     let api: String
     let models: [ModelInfo]
+
+    var title: String { name ?? id }
+    var icon: ProviderIcon { ProviderIcon(id: id, api: api, isAccount: account != nil) }
+}
+
+/// The logo of ChatGPT or OpenCode, or a plug for any other API. Another ChatGPT account has its number.
+struct ProviderIcon: View {
+    let id: String
+    let api: String
+    let isAccount: Bool
+
+    var body: some View {
+        mark.resizable().scaledToFit()
+            .overlay(alignment: .bottomTrailing) {
+                if isAccount, id.hasPrefix("chatgpt-") {
+                    Text(id.dropFirst(8)).font(.caption2.weight(.bold)).padding(.horizontal, 2)
+                        .background(Color(.systemBackground), in: .rect(cornerRadius: 3)).offset(x: 5, y: 5)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+
+    private var mark: Image { isAccount ? Image("ChatGPT") : api == "opencode-go" ? Image("OpenCode") : Image(systemName: "powerplug") }
 }
 
 struct Models: Decodable {
@@ -36,6 +63,12 @@ struct Models: Decodable {
         providers.first { $0.id == slot.provider }?.models.first { $0.id == slot.model }?.name ?? slot.model
     }
 
+    /// What to call a provider, with whose account it is.
+    func provider(_ id: String) -> String {
+        guard let found = providers.first(where: { $0.id == id }) else { return id }
+        return found.account.map { "\(found.title) · \($0)" } ?? found.title
+    }
+
     /// The enabled models a role can use. Only decision providers serve the decision role.
     func choices(isDecision: Bool) -> [ModelSlot] {
         providers.filter { ($0.api == "decision") == isDecision }
@@ -46,12 +79,21 @@ struct Models: Decodable {
 struct ProviderList: Decodable {
     struct Item: Decodable, Identifiable {
         let id: String
+        var name: String?
         let api: String
         let baseUrl: String
         let apiKey: String
         let modelCount: Int
         /// Who is signed in, for ChatGPT.
         var account: String?
+
+        var title: String { name ?? id }
+        var status: String {
+            if account != nil { return apiKey == "set" ? "Signed in" : "Signed out" }
+            return apiKey == "set" ? "Key saved" : "No key"
+        }
+        /// Whose account it is, or the address.
+        var connection: String { account ?? URL(string: baseUrl)?.host() ?? baseUrl }
     }
 
     let providers: [Item]
@@ -86,8 +128,11 @@ struct ModelSettings: View {
                 ForEach(providers.value?.providers ?? []) { item in
                     NavigationLink { ProviderPage(id: item.id, models: data, providers: providers) } label: {
                         LabeledContent { Text("\(item.modelCount)") } label: {
-                            Text(item.id)
-                            Text(item.account.map { item.apiKey == "set" ? $0 : "Sign in again on a computer" } ?? (item.apiKey == "set" ? label(item.api, in: apis) : "\(label(item.api, in: apis)) · No API key"))
+                            HStack(spacing: 10) {
+                                ProviderIcon(id: item.id, api: item.api, isAccount: item.account != nil).frame(width: 18, height: 18)
+                                Text(item.title)
+                            }
+                            Text("\(item.connection) · \(item.status)").lineLimit(1)
                         }
                     }
                 }
@@ -114,7 +159,7 @@ struct ModelSettings: View {
             if slot == nil || none != nil { Text(none ?? "Not set").tag("") }
             // The one in use may have been turned off since.
             if let slot, !choices.contains(where: { $0.key == slot.key }) { Text(data.value?.name(slot) ?? slot.model).tag(slot.key) }
-            ForEach(choices, id: \.key) { Text("\(data.value?.name($0) ?? $0.model)  \(Text($0.provider).foregroundStyle(.secondary))").tag($0.key) }
+            ForEach(choices, id: \.key) { Text("\(data.value?.name($0) ?? $0.model)  \(Text(data.value?.provider($0.provider) ?? $0.provider).foregroundStyle(.secondary))").tag($0.key) }
         } label: {
             Text(name)
             if let note = roleNotes[name] { Text(note) }
@@ -146,26 +191,32 @@ private struct ProviderPage: View {
     @State private var query = ""
 
     var body: some View {
-        SettingsForm(title: id, data: models) { all in
+        SettingsForm(title: models.value?.providers.first { $0.id == id }?.title ?? id, data: models) { all in
             if let item = providers.value?.providers.first(where: { $0.id == id }), query.isEmpty {
                 Section {
-                    LabeledContent("Base URL", value: item.baseUrl)
-                    Picker("API", selection: .init { item.api } set: { api in change("providers.setApi", ["id": .text(id), "api": .text(api)]) }) {
-                        ForEach(apis, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                    HStack {
-                        PlainField(item.apiKey == "set" ? "Replace API key" : "API key", text: $key, isSecret: true)
-                        if !key.trimmed.isEmpty {
-                            Button("Save") {
-                                Task { if await both("providers.setKey", ["id": .text(id), "apiKey": .text(key.trimmed)]) { key = "" } }
+                    if let account = item.account {
+                        LabeledContent("Type", value: "Subscription")
+                        LabeledContent("Account", value: account)
+                        LabeledContent("Status", value: item.apiKey == "set" ? "Signed in" : "Sign in on a computer")
+                    } else {
+                        LabeledContent("Connection", value: item.baseUrl)
+                        Picker("Type", selection: .init { item.api } set: { api in change("providers.setApi", ["id": .text(id), "api": .text(api)]) }) {
+                            ForEach(apis, id: \.0) { Text($0.1).tag($0.0) }
+                        }
+                        HStack {
+                            PlainField(item.apiKey == "set" ? "Replace API key" : "API key", text: $key, isSecret: true)
+                            if !key.trimmed.isEmpty {
+                                Button("Save") {
+                                    Task { if await both("providers.setKey", ["id": .text(id), "apiKey": .text(key.trimmed)]) { key = "" } }
+                                }
                             }
                         }
+                        if item.apiKey == "set" { ConfirmButton(label: "Remove API Key", question: "Remove the API key of \(id)?") { await both("providers.clearKey", ["id": .text(id)]) } }
                     }
-                    if item.apiKey == "set" { ConfirmButton(label: "Remove API Key", question: "Remove the API key of \(id)?") { await both("providers.clearKey", ["id": .text(id)]) } }
                 }
                 Section {
                     Button("Refresh Models", systemImage: "arrow.clockwise") { change("providers.refresh", ["id": .text(id)], within: 60) }
-                    ConfirmButton(label: "Remove Provider", question: "Remove \(id) and its models?", symbol: "trash") {
+                    ConfirmButton(label: "Remove Provider", question: item.account == nil ? "Remove \(item.title) and its models?" : "Remove \(item.title)? Blob-1 signs out and stops using this account.", symbol: "trash") {
                         if await both("providers.remove", ["id": .text(id)]) { dismiss() }
                     }
                 }

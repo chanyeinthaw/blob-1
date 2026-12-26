@@ -21,13 +21,14 @@ const SignInMessage = UiSchema.TaggedEnum({
 export const ChatGptSignInEvents = UiSchema.TaggedEnum({ Connected: {} })
 
 export class StartChatGpt extends Command.Service<StartChatGpt>()('setup/StartChatGpt', {
+  args: { id: Schema.optional(Schema.String) },
   success: SignInMessage,
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      return () =>
-        api.request('providers.startChatgpt', {}).pipe(
+      return ({ id }) =>
+        api.request('providers.startChatgpt', id === undefined ? {} : { id }).pipe(
           Effect.match({
             onSuccess: ({ url }) => SignInMessage.GotPage({ url }),
             onFailure: err => SignInMessage.Failed({ error: formatApiError(err) }),
@@ -62,7 +63,11 @@ export class FinishChatGpt extends Command.Service<FinishChatGpt>()('setup/Finis
  */
 export const ChatGptSignIn = Html.component({
   name: 'ChatGptSignIn',
-  props: Schema.Struct({ label: Schema.String }),
+  props: Schema.Struct({
+    label: Schema.String,
+    /** The provider to sign in again. Without one, another account signs in. */
+    provider: Schema.optional(Schema.String),
+  }),
   model: Schema.Struct({
     url: Schema.NullOr(Schema.String),
     address: Schema.String,
@@ -74,7 +79,10 @@ export const ChatGptSignIn = Html.component({
 }).make({
   init: () => ({ url: null, address: '', busy: false, error: null }),
   update: {
-    Started: $ => $.evolve({ busy: true, error: null }).run(StartChatGpt.make()),
+    Started: $ =>
+      $.evolve({ busy: true, error: null }).run(
+        StartChatGpt.make($.props.provider === undefined ? {} : { id: $.props.provider }),
+      ),
     GotPage: ($, { url }) => $.evolve({ busy: false, url, address: '' }),
     Typed: ($, { value }) => $.evolve({ address: value, error: null }),
     Submitted: $ =>

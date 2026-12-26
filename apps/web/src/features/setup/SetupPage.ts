@@ -13,6 +13,7 @@ import { Html } from 'effect/ui/html'
 import { BlobTile } from '~/components/BlobMark'
 import { FieldError, focusRingClassName } from '~/components/layout/Page'
 import { Picker, type PickerOption } from '~/components/Picker'
+import { providerLabel, providerName } from '~/components/ProviderIcon'
 import { Select } from '~/components/ui/Select'
 import { buttonClass, inputClass } from '~/components/ui/styles'
 import { ChatGptSignIn } from '~/features/setup/ChatGptSignIn'
@@ -238,8 +239,8 @@ function modelOptions(models: ModelsPayload): ReadonlyArray<PickerOption> {
       provider.models.map(model => ({
         value: `${provider.id}/${model.id}`,
         label: model.name ?? model.id,
-        hint: provider.id,
-        group: provider.id,
+        hint: providerName(provider),
+        group: providerLabel(provider),
       })),
     )
 }

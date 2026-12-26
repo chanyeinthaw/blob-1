@@ -389,11 +389,16 @@ CREATE TABLE IF NOT EXISTS chatgpt (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     host_id TEXT NOT NULL,
     issuer TEXT NOT NULL DEFAULT '',
-    client_id TEXT NOT NULL DEFAULT '',
-    email TEXT NOT NULL DEFAULT '',
+    pending TEXT
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS chatgpt_accounts (
+    provider TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    email TEXT NOT NULL,
     access_token TEXT,
     refresh_token TEXT,
     expires_at INTEGER NOT NULL DEFAULT 0,
-    renewing_at INTEGER NOT NULL DEFAULT 0,
-    pending TEXT
+    renewing_at INTEGER NOT NULL DEFAULT 0
 ) STRICT;

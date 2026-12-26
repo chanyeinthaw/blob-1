@@ -172,10 +172,10 @@ priv fn reported_trouble(code: str, message: str) -> Trouble {
 priv fn out_of_quota(wait: Option<i64>) -> Trouble { Trouble { message: "The limit is reached", kind: .OutOfQuota { wait } } }
 
 /// Tells the owner which provider has reached its limit, and until when.
-priv fn limit_trouble(provider: str, wait: Option<i64>) -> Trouble {
+priv fn limit_trouble(provider: str, is_plan: bool, wait: Option<i64>) -> Trouble {
     let until = match wait { .Some(n) => if n > 0 { " It resets in ${show_seconds(if n > 3600 { n / 60 * 60 } else { n })}." } else { "" }, .None => " Check its plan or credit." }
-    let page = if provider == CHATGPT { " Manage usage: $MANAGE_USAGE" } else { "" }
-    let name = if provider == CHATGPT { "ChatGPT" } else { provider.clone() }
+    let page = if is_plan { " Manage usage: $MANAGE_USAGE" } else { "" }
+    let name = provider_name(provider, is_plan)
     Trouble { message: "$name has reached its limit.$until$page", kind: .OutOfQuota { wait } }
 }
 

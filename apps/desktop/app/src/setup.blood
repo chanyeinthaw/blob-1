@@ -4,6 +4,8 @@ namespace app
 
 /// A sign-in with ChatGPT in the browser, which comes back to a port of this Mac.
 pub struct ChatGpt {
+    /// The provider that signs in again, or "" for another account.
+    pub id: str = ""
     /// Whether the browser is expected.
     pub waiting: bool = false
     priv busy: bool = false
@@ -54,7 +56,8 @@ pub enum SetupMsg {
 }
 
 pub enum GptMsg {
-    Start,
+    /// Signs in the account of a provider again, or another one for "".
+    Start { id: str },
     /// Opens the browser page again.
     Reopen,
     Cancel,
@@ -62,12 +65,12 @@ pub enum GptMsg {
 
 pub fn gpt_update(mut s: App, m: GptMsg) needs { Rust } {
     match m {
-        .Start => {
+        .Start { id } => {
             if s.gpt.busy { return }
-            s.gpt = ChatGpt { busy: true }
+            s.gpt = ChatGpt { busy: true, id: id.clone() }
             match net_callback(mut s.net) {
-                .Ok(port) => net_call(mut s.net, "providers.startChatgpt", "gpt", "{\"port\":$port}"),
-                .Err(why) => s.gpt = ChatGpt { error: why.clone() },
+                .Ok(port) => net_call(mut s.net, "providers.startChatgpt", "gpt", "{\"port\":$port${if id.is_empty() { "" } else { ",\"id\":${std.json.encode(id)}" }}}"),
+                .Err(why) => s.gpt = ChatGpt { error: why.clone(), id: id.clone() },
             }
         },
         .Reopen => { if !s.gpt.url.is_empty() { s.asks.push(.OpenUrl { url: s.gpt.url.clone() }) } },
@@ -82,7 +85,7 @@ pub fn gpt_update(mut s: App, m: GptMsg) needs { Rust } {
 pub fn gpt_returned(mut s: App, ok: bool, body: str) needs { Rust } {
     if !s.gpt.waiting { return }
     if !ok {
-        s.gpt = ChatGpt { error: body.clone() }
+        s.gpt = ChatGpt { error: body.clone(), id: s.gpt.id.clone() }
         return
     }
     s.gpt.waiting = false
@@ -96,12 +99,12 @@ priv struct GptPage { priv url: str = "" }
 pub fn gpt_reply(mut s: App, reply: Reply) needs { Rust } {
     if !reply.ok {
         net_callback_stop(mut s.net)
-        s.gpt = ChatGpt { error: reply.body.clone() }
+        s.gpt = ChatGpt { error: reply.body.clone(), id: s.gpt.id.clone() }
         return
     }
     if reply.method == "providers.startChatgpt" {
         let page = std.json.decode<GptPage>(reply.body) ?? GptPage {}
-        s.gpt = ChatGpt { waiting: true, url: page.url.clone() }
+        s.gpt = ChatGpt { waiting: true, url: page.url.clone(), id: s.gpt.id.clone() }
         s.asks.push(.OpenUrl { url: page.url.clone() })
         return
     }
@@ -121,7 +124,7 @@ pub fn gpt_draw(s: App, mut v: ui.View<Msg>, label: str) {
                 button(mut v, "again", "Open Again", 0, .Outline, true, .Gpt { m: .Reopen })
                 button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Gpt { m: .Cancel })
             } else {
-                button(mut v, "go", if s.gpt.busy { "Connecting…" } else { label }, 0, .Primary, !s.gpt.busy, .Gpt { m: .Start })
+                button(mut v, "go", if s.gpt.busy { "Connecting…" } else { label }, 0, .Primary, !s.gpt.busy, .Gpt { m: .Start { id: s.gpt.id.clone() } })
             }
         }
     }
@@ -227,7 +230,7 @@ priv fn talkers(s: App, none: str) -> Vec<Choice> {
     if !none.is_empty() { out.push(Choice { value: "", label: none.clone() }) }
     for group in s.models.data.providers {
         if group.api == "decision" { continue }
-        for m in group.models { out.push(Choice { value: "${group.id}/${m.id}", label: model_name(m), group: group.id.clone() }) }
+        for m in group.models { out.push(Choice { value: "${group.id}/${m.id}", label: model_name(m), group: provider_tip(group) }) }
     }
     out
 }

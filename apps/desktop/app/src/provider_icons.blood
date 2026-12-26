@@ -1,0 +1,64 @@
+/// How a provider is shown: the logo of ChatGPT or OpenCode, or a plug for any other API.
+namespace app
+
+/// The logos' shapes as 40 by 40 bytes of coverage, twice the size they are drawn at. Made from
+/// `apps/ios/chatgpt.svg` and `apps/ios/opencode.svg`.
+priv const LOGO_SIDE: u64 = 40
+priv const CHATGPT_SHAPE: str = "AAAAAAAAAAAAAAAAAAtksOD++d2lUwUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWrt///////////cSwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACa/////5yais3f////6GAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA7b///F6EwAAAAAkkfv//8HK3c2naBMAAAAAAAAAAAAAAAAAAAAAAHz//90kAAAAAAAAAAuw///////////2iQwAAAAAAAAAAAAAAAAAABz2/+8pAAAAAAAAAV3k////+tW+3v/////WJgAAAAAAAAAAAAAAAACD//9oAAAAAAAANsf////gZw8AAAAQYt///+QhAAAAAAAAAAAADHPG/f/pCQAAAAAaof7///R9CQAAAAAAAAAKqP//ygQAAAAAAAAAVuX/////mwAAAAh58////qQcAAAAAAAAAAAAAAOy//9qAAAAAAAAfP7///r//3UAAAPP////yjkAAAAAADtHAQAAAAAAHPP/2wIAAAAAbf///Ik6//9qAAAk///mXwIAAAAAJrT//8UzAAAAAACG//85AAAALPf/9kcAKP//agAAJv/JDAAAAAAPjPn//////ZsWAAAANP//cAAAALL//10AACj//2oAACb/rgAAAAJl6f/qZyWu////8HEFAAn//5UAACL+/7wAAAAo//9qAAAn/64AAD7O//uPEAAAAEPT////10cC/v+VAABt//9OAAAAKP//agAAJ/+uH6r/////rCEAAAAABGrs////u///hwAAnP/9DwAAACj//2oAACf/6Pb/2EpG1f/3gwsAAAAAEpL7/////1IAALX/7wAAAAAo//9qAAAn///vcQUAAARt7f/jWgEAAAAAK77///9OAACv//IAAAAAKP//agAAJ//NFQAAAAAAABPI///EMwAAAAABfP7/5xYAkf//HAAAACj//2oAACf/rAAAAAAAAAAApP/T//2cFwAAAACU//+TAFz//2oAAAAZ//+hCQAo/6wAAAAAAAAAAKT/KVPf//BqAAAACdn/9w8O9//ZBwAAAGry/+BWKP+sAAAAAAAAAACk/ykACKD//yoAAABy//9bAJH//4sAAAAAGJ79/9X/rQAAAAAAAAAApP8pAABp//89AAAAG///kQAV5v//gQIAAAAANMT//88XAAAAAAAAE8n/KQAAaf//PQAAAADu/64AAEv///+/KwAAAAABWeL/8XUGAAAFbu7//ykAAGn//z0AAAAA6f+yAABR//////uSEgAAAAAKgfb/205G1v/35f8pAABp//89AAAACv3/mQAAh///wv///+xrBAAAAAAeqP7///+tIqT/KQAAaf//PQAAAEr//2oAAJX//wZK2P///9NEAAAAEI77/9FBAACk/ykAAGn//z0AAADC//4fAACU//8OAAVy7////7AmZer/62gDAAAApP8pAABp//89AABY//+wAAAAcP//OAAAABWZ/P/////6jxAAAAAAC8P/KQAAaf//PQBJ9//2KwAAADr//4kAAAAAAC+///+2KAAAAAABXeT//ycAAGn//0d7+P//ZwAAAAAD2//wFgAAAAAAAEI7AAAAAAA3yP///9QFAAB5///4///+cwAAAAAAAGn//7YDAAAAAAAAAAAAABqi/v//9X8KAAAAnv/////fTgAAAAAAAAAEyf//rw0AAAAAAAAACHrz///+px0AAAAAA+f//L1oCAAAAAAAAAAAACHj///kZw8AAAARbN/////MOwAAAAAAAGP//4EAAAAAAAAAAAAAAAAAJdX////82szX/f///+diAgAAAAAAACHr//UaAAAAAAAAAAAAAAAAAAALh/b//////////7QOAAAAAAAAACbZ//94AAAAAAAAAAAAAAAAAAAAAAASZaXK2sm////8kR0AAAAAEnvx//+wAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHr+///+0ayox/v///+qCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARdX//////////+tlAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFTZ/V8PfgrGEJAAAAAAAAAAAAAAAAAA=="
+priv const OPENCODE_SHAPE: str = "AAAAAP//////////////////////////////////////////AAAAAAAAAAD//////////////////////////////////////////wAAAAAAAAAA//////////////////////////////////////////8AAAAAAAAAAP//////////////////////////////////////////AAAAAAAAAAD//////////////////////////////////////////wAAAAAAAAAA//////////////////////////////////////////8AAAAAAAAAAP//////////////////////////////////////////AAAAAAAAAAD//////////////////////////////////////////wAAAAAAAAAA//////////8AAAAAAAAAAAAAAAAAAAAA//////////8AAAAAAAAAAP//////////AAAAAAAAAAAAAAAAAAAAAP//////////AAAAAAAAAAD//////////wAAAAAAAAAAAAAAAAAAAAD//////////wAAAAAAAAAA//////////8AAAAAAAAAAAAAAAAAAAAA//////////8AAAAAAAAAAP//////////AAAAAAAAAAAAAAAAAAAAAP//////////AAAAAAAAAAD//////////wAAAAAAAAAAAAAAAAAAAAD//////////wAAAAAAAAAA//////////8AAAAAAAAAAAAAAAAAAAAA//////////8AAAAAAAAAAP//////////AAAAAAAAAAAAAAAAAAAAAP//////////AAAAAAAAAAD//////////wAAAAAAAAAAAAAAAAAAAAD//////////wAAAAAAAAAA//////////8AAAAAAAAAAAAAAAAAAAAA//////////8AAAAAAAAAAP//////////AAAAAAAAAAAAAAAAAAAAAP//////////AAAAAAAAAAD//////////wAAAAAAAAAAAAAAAAAAAAD//////////wAAAAAAAAAA//////////8AAAAAAAAAAAAAAAAAAAAA//////////8AAAAAAAAAAP//////////AAAAAAAAAAAAAAAAAAAAAP//////////AAAAAAAAAAD//////////wAAAAAAAAAAAAAAAAAAAAD//////////wAAAAAAAAAA//////////8AAAAAAAAAAAAAAAAAAAAA//////////8AAAAAAAAAAP//////////AAAAAAAAAAAAAAAAAAAAAP//////////AAAAAAAAAAD//////////wAAAAAAAAAAAAAAAAAAAAD//////////wAAAAAAAAAA//////////8AAAAAAAAAAAAAAAAAAAAA//////////8AAAAAAAAAAP//////////AAAAAAAAAAAAAAAAAAAAAP//////////AAAAAAAAAAD//////////wAAAAAAAAAAAAAAAAAAAAD//////////wAAAAAAAAAA//////////8AAAAAAAAAAAAAAAAAAAAA//////////8AAAAAAAAAAP//////////AAAAAAAAAAAAAAAAAAAAAP//////////AAAAAAAAAAD//////////wAAAAAAAAAAAAAAAAAAAAD//////////wAAAAAAAAAA//////////////////////////////////////////8AAAAAAAAAAP//////////////////////////////////////////AAAAAAAAAAD//////////////////////////////////////////wAAAAAAAAAA//////////////////////////////////////////8AAAAAAAAAAP//////////////////////////////////////////AAAAAAAAAAD//////////////////////////////////////////wAAAAAAAAAA//////////////////////////////////////////8AAAAAAAAAAP//////////////////////////////////////////AAAAAA=="
+
+pub struct ProviderLogos { pub chatgpt: ui.ImageId = ui.ImageId.none(), pub opencode: ui.ImageId = ui.ImageId.none() }
+
+/// A shape in the text's colour, as the window takes pictures.
+priv fn logo_pixels(shape: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for a in std.enc.base64_decode_vec(shape, .Standard) ?? [] {
+        out.push(27)
+        out.push(27)
+        out.push(27)
+        out.push(a)
+    }
+    out
+}
+
+pub fn chatgpt_pixels() -> Vec<u8> { logo_pixels(CHATGPT_SHAPE) }
+pub fn opencode_pixels() -> Vec<u8> { logo_pixels(OPENCODE_SHAPE) }
+
+/// What to call a provider, by its id.
+pub fn provider_label(data: ModelsData, id: str) -> str {
+    for g in data.providers { if g.id == id { return (g.name ?? g.id).clone() } }
+    id.clone()
+}
+
+/// The provider's name and, for ChatGPT, whose account it is.
+pub fn provider_tip(g: ModelGroup) -> str {
+    let name = (g.name ?? g.id).clone()
+    let who = (g.account ?? "").clone()
+    if who.is_empty() { name } else { "$name · $who" }
+}
+
+/// The provider's icon. Another ChatGPT account has its number at the corner.
+pub fn provider_icon(s: App, mut v: ui.View<Msg>, key: str, id: str, side: f32) {
+    let api = ""
+    let is_account = false
+    for g in s.models.data.providers {
+        if g.id != id { continue }
+        api = g.api.clone()
+        is_account = g.account.is_some()
+    }
+    v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        if is_account {
+            v.image("logo", ui.Size { w: side, h: side }, s.logos.chatgpt)
+            if id.starts_with("chatgpt-") {
+                v.row("at", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+                    let st = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(CARD)) })
+                    v.row("number", ui.Box { style: st, w: .Hug, h: .Fixed { pt: side * 0.55 }, align: .Center, pad: pad_xy(1.0, 0.0) }) { mut v => line(mut v, "n", id[8..].clone(), side * 0.5, SEMIBOLD, FOREGROUND, side * 0.55) }
+                }
+            }
+        } else if api == "opencode-go" {
+            v.image("logo", ui.Size { w: side, h: side }, s.logos.opencode)
+        } else {
+            v.row("plug", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", I_PLUG, side * 0.9, FOREGROUND) }
+        }
+    }
+}

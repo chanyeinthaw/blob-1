@@ -16,7 +16,15 @@ pub struct Slots {
 pub struct ModelInfo { pub id: str, pub name: str, pub context: Option<i64>, pub limit: Option<i64>, pub enabled: bool, pub images: bool }
 
 @derive(std.Json)
-pub struct ProviderModels { pub id: str, pub api: str, pub models: Vec<ModelInfo> }
+pub struct ProviderModels {
+    pub id: str
+    /// What to call it.
+    pub name: str
+    /// Who is signed in, for ChatGPT.
+    pub account: Option<str>
+    pub api: str
+    pub models: Vec<ModelInfo>
+}
 
 @derive(std.Json)
 pub struct Models {
@@ -94,9 +102,14 @@ priv fn readable(id: str) -> str {
 pub fn models() -> Models needs { sql.Db } fails { sql.Error } {
     let rows = storage.models.catalog()?
     let providers: Vec<ProviderModels> = []
+    let accounts = storage.chatgpt.accounts()?
     for p in storage.models.providers()? {
+        let account: Option<str> = .None
+        for a in accounts { if a.provider == p.id { account = .Some(a.email.clone()) } }
         providers.push(ProviderModels {
             id: p.id.clone(),
+            name: provider_name(p.id, account.is_some()),
+            account: account.clone(),
             api: p.api.clone(),
             models: [ModelInfo { id: m.id.clone(), name: m.name.clone() ?? readable(m.id), context: m.context, limit: m.limit, enabled: m.enabled != 0, images: m.images != 0 } for m in rows if m.provider == p.id],
         })
@@ -118,8 +131,8 @@ priv fn credentials(p: storage.models.Provider) -> Credentials needs { native.Cr
 /// `credentials`, or a fresh token for the owner's ChatGPT plan.
 priv fn sign_in(p: storage.models.Provider) -> Credentials needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let c = credentials(p)?
-    if p.id != CHATGPT || !storage.chatgpt.is_known()? { return c }
-    Credentials { key: .Some(chatgpt_token()?), on_plan: true, ..c }
+    if storage.chatgpt.account(p.id)?.is_none() { return c }
+    Credentials { key: .Some(chatgpt_token(p.id)?), on_plan: true, ..c }
 }
 
 priv fn authorization(c: Credentials) -> Vec<(str, str)> {
@@ -145,12 +158,12 @@ priv struct PlanListing { priv models: Vec<PlanModel> }
 
 /// Takes the models of the owner's plan, ready to use, and gives them the roles that nothing has yet: the everyday
 /// model for the main one, and a small one for quick jobs.
-priv fn take_plan(all: Vec<PlanModel>) -> i64 needs { sql.Db } fails { sql.Error } {
+priv fn take_plan(provider: str, all: Vec<PlanModel>) -> i64 needs { sql.Db } fails { sql.Error } {
     let shown = [m.clone() for m in all if m.visibility == "list"]
-    replace_models(CHATGPT, [Listed { id: m.slug.clone(), context_window: m.context_window, display_name: m.display_name.clone() } for m in shown])?
+    replace_models(provider, [Listed { id: m.slug.clone(), context_window: m.context_window, display_name: m.display_name.clone() } for m in shown])?
     for m in shown {
-        storage.models.enable(CHATGPT, m.slug)?
-        if m.input_modalities.contains("image") { storage.models.enable_images(CHATGPT, m.slug)? }
+        storage.models.enable(provider, m.slug)?
+        if m.input_modalities.contains("image") { storage.models.enable_images(provider, m.slug)? }
     }
     if shown.is_empty() || slots()?.main.is_some() { return shown.len().to_i64() }
     let main = shown[0].slug.clone()
@@ -158,8 +171,8 @@ priv fn take_plan(all: Vec<PlanModel>) -> i64 needs { sql.Db } fails { sql.Error
     let small = ""
     for i in 0..shown.len() { if shown[shown.len() - 1 - i].slug.contains("-luna") { small = shown[shown.len() - 1 - i].slug.clone() } }
     storage.models.ensure_slots()?
-    storage.models.set_slot("default", .Some(CHATGPT.clone()), .Some(main), .Some("medium"))?
-    if !small.is_empty() && slots()?.utility.is_none() { storage.models.set_slot("utility", .Some(CHATGPT.clone()), .Some(small), .Some("low"))? }
+    storage.models.set_slot("default", .Some(provider.clone()), .Some(main), .Some("medium"))?
+    if !small.is_empty() && slots()?.utility.is_none() { storage.models.set_slot("utility", .Some(provider.clone()), .Some(small), .Some("low"))? }
     shown.len().to_i64()
 }
 
@@ -187,7 +200,7 @@ pub fn refresh(only: Option<str>) -> i64 needs { sql.Db, native.Http, native.Cry
         if r.status < 200 || r.status > 299 { fail shared.problem("${p.id} answered HTTP ${r.status}") }
         if c.on_plan {
             let plan = std.json.decode<PlanListing>(r.text()) catch { _ => fail shared.problem("OpenAI sent an unexpected model list") }
-            count += sql.tx { tx => provide { sql.InTx(tx.id()) } { take_plan(plan.models)? } }?
+            count += sql.tx { tx => provide { sql.InTx(tx.id()) } { take_plan(p.id, plan.models)? } }?
             continue
         }
         let listing = std.json.decode<Listing>(r.text()) catch { _ => fail shared.problem("${p.id} sent an unexpected model list") }
@@ -233,7 +246,7 @@ pub fn remove_provider(id: str) needs { sql.Db, native.Http, native.Crypto, secr
         // With the last provider gone, the owner sets the models up again.
         storage.models.clear_slots()?
     }
-    if id == CHATGPT { leave_chatgpt()? }
+    leave_chatgpt(id)?
     storage.models.remove_provider(id)?
 }
 
@@ -243,4 +256,12 @@ pub fn set_slot(name: str, provider: Option<str>, model: Option<str>, reasoning:
     storage.models.ensure_slots()?
     storage.models.set_slot(name, provider, model, reasoning)?
     if provider is .Some(p) && model is .Some(m) && !m.is_empty() { storage.models.enable(p, m)? }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ProviderView { pub id: str, pub name: str, pub api: str, pub base_url: str, pub api_key: str, pub model_count: i64, pub account: Option<str> }
+
+pub fn providers() -> Vec<ProviderView> needs { sql.Db } fails { sql.Error } {
+    [ProviderView { id: p.id.clone(), name: provider_name(p.id, p.account.is_some()), api: p.api.clone(), base_url: p.base_url.clone(), api_key: p.api_key.clone(), model_count: p.model_count, account: p.account.clone() } for p in storage.models.list_providers()?]
 }

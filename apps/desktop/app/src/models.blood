@@ -9,7 +9,7 @@ pub struct ModelSlot { pub provider: str = "", pub model: str = "", pub reasonin
 pub struct ModelRow { pub id: str = "", pub name: Option<str> = .None, pub context: Option<u64> = .None, pub limit: Option<u64> = .None, pub images: bool = false, pub enabled: bool = false }
 
 @derive(std.Json)
-pub struct ModelGroup { pub id: str = "", pub api: str = "", pub models: Vec<ModelRow> = [] }
+pub struct ModelGroup { pub id: str = "", pub name: Option<str> = .None, pub account: Option<str> = .None, pub api: str = "", pub models: Vec<ModelRow> = [] }
 
 @derive(std.Json)
 pub struct ModelsData {
@@ -22,7 +22,7 @@ pub struct ModelsData {
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct ProviderRow { pub id: str = "", pub api: str = "", pub base_url: str = "", pub api_key: str = "", pub model_count: u64 = 0, pub account: Option<str> = .None }
+pub struct ProviderRow { pub id: str = "", pub name: Option<str> = .None, pub api: str = "", pub base_url: str = "", pub api_key: str = "", pub model_count: u64 = 0, pub account: Option<str> = .None }
 
 @derive(std.Json)
 pub struct ProvidersData { pub providers: Vec<ProviderRow> = [] }
@@ -367,7 +367,7 @@ priv fn models_toolbar(s: App, mut v: ui.View<Msg>) -> ui.Group {
             let ids: Vec<str> = ["All providers"]
             let chosen: u64 = 0
             for i in 0..s.models.data.providers.len() {
-                ids.push(s.models.data.providers[i].id.clone())
+                ids.push(provider_label(s.models.data, s.models.data.providers[i].id))
                 if s.models.data.providers[i].id == s.models.filter { chosen = i + 1 }
             }
             models_select(mut v, "filter", ids[chosen], ids.view_of(), chosen, 144.0, s.models.menu == "filter", false, true, .Models { m: .Menu { key: "filter" } }, |i| .Models { m: .Filter { provider: if i == 0 { "" } else { ids[i].clone() } } })
@@ -388,14 +388,14 @@ priv fn models_toolbar(s: App, mut v: ui.View<Msg>) -> ui.Group {
 priv fn providers_table(s: App, mut v: ui.View<Msg>, width: f32) {
     if s.models.providers.is_empty() { return empty(mut v, "none", "No providers yet.") }
     // The two text columns share what the fixed ones leave, 0.8 to 1.1.
-    let spare = std.f32.max(width - 382.0 - 60.0, 120.0)
+    let spare = std.f32.max(width - 394.0 - 60.0, 120.0)
     let name_w = spare * 0.42
     let url_w = spare - name_w
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 12.0, pad: pad_xy(6.0, 0.0) }) { mut v =>
         heading(mut v, "provider", "Provider", name_w, false)
-        heading(mut v, "api", "API", 160.0, false)
-        heading(mut v, "url", "Base URL", url_w, false)
-        heading(mut v, "key", "Key", 72.0, false)
+        heading(mut v, "api", "Type", 160.0, false)
+        heading(mut v, "url", "Connection", url_w, false)
+        heading(mut v, "key", "Status", 84.0, false)
         heading(mut v, "count", "Models", 58.0, true)
         heading(mut v, "actions", "", 92.0, false)
     }
@@ -403,25 +403,38 @@ priv fn providers_table(s: App, mut v: ui.View<Msg>, width: f32) {
     for i in 0..s.models.providers.len() {
         let p = s.models.providers[i].clone()
         v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 43.0 }, gap: 12.0, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v =>
-            cell(mut v, "name", name_w, false) { mut v => line_fill(mut v, "n", p.id, 14.0, MONO_BOLD, FOREGROUND, 20.0) }
+            cell(mut v, "name", name_w, false) { mut v =>
+                provider_icon(s, mut v, "logo", p.id, 16.0)
+                space(mut v, "gap", 9.0, 1.0)
+                line_fill(mut v, "n", p.name.clone() ?? p.id, 13.5, MEDIUM, FOREGROUND, 20.0)
+            }
             let is_plan = p.account.is_some()
             let menu = "api:${p.id}"
             let chosen: u64 = 0
             for k in 0..MODEL_APIS.len() { if MODEL_APIS[k] == p.api { chosen = k } }
-            if is_plan { cell(mut v, "api", 160.0, false) { mut v => line(mut v, "t", "Your plan", 13.0, SANS, FOREGROUND, 20.0) } } else {
+            if is_plan { cell(mut v, "api", 160.0, false) { mut v => line(mut v, "t", "Subscription", 13.0, SANS, FOREGROUND, 20.0) } } else {
                 models_select(mut v, "api", MODEL_API_NAMES[chosen], MODEL_API_NAMES, chosen, 160.0, s.models.menu == menu, false, true, .Models { m: .Menu { key: menu.clone() } }, |k| .Models { m: .SetApi { id: p.id.clone(), api: MODEL_APIS[k].clone() } })
             }
-            cell(mut v, "url", url_w, false) { mut v => line_fill(mut v, "u", p.account.clone() ?? p.base_url, 12.0, MONO, MUTED_FOREGROUND, 18.0) }
-            cell(mut v, "key", 72.0, false) { mut v =>
+            cell(mut v, "url", url_w, false) { mut v =>
+                // The whole address is long, so it only shows here.
+                let here = v.scope_id()
+                if !is_plan { tip_left(mut v, here, p.base_url) }
+                line_fill(mut v, "u", p.account.clone() ?? provider_host(p.base_url), 12.5, SANS, MUTED_FOREGROUND, 18.0)
+            }
+            cell(mut v, "key", 84.0, false) { mut v =>
                 let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(if p.api_key == "set" { OK } else { RING })) })
                 v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
                 space(mut v, "gap", 6.0, 1.0)
-                line(mut v, "k", if p.api_key == "set" { if is_plan { "Signed in" } else { "Set" } } else if is_plan { "Sign in" } else { "Missing" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                line(mut v, "k", if p.api_key == "set" { if is_plan { "Signed in" } else { "Key saved" } } else if is_plan { "Signed out" } else { "No key" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
             }
             cell(mut v, "count", 58.0, true) { mut v => line(mut v, "c", "${p.model_count}", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
             cell(mut v, "actions", 92.0, true) { mut v =>
-                if p.api != "decision" { icon_button(mut v, "refresh", I_REFRESH, 28.0, if s.models.refreshing == p.id { SUBTLE } else { MUTED_FOREGROUND }, .Models { m: .Refresh { id: p.id.clone() } }) }
-                icon_button(mut v, "key", I_KEY_ROUND, 28.0, MUTED_FOREGROUND, if is_plan { Msg.Gpt { m: .Start } } else { Msg.Models { m: .OpenKey { id: p.id.clone() } } })
+                if p.api != "decision" && (!is_plan || p.api_key == "set") { icon_button(mut v, "refresh", I_REFRESH, 28.0, if s.models.refreshing == p.id { SUBTLE } else { MUTED_FOREGROUND }, .Models { m: .Refresh { id: p.id.clone() } }) }
+                if !is_plan {
+                    icon_button(mut v, "key", I_KEY_ROUND, 28.0, MUTED_FOREGROUND, .Models { m: .OpenKey { id: p.id.clone() } })
+                } else if p.api_key != "set" {
+                    button(mut v, "sign", "Sign In", 0, .Outline, true, .Gpt { m: .Start { id: p.id.clone() } })
+                }
                 icon_button(mut v, "remove", I_TRASH, 28.0, MUTED_FOREGROUND, .Models { m: .AskRemove { id: p.id.clone() } })
             }
         }
@@ -469,7 +482,7 @@ priv fn catalogue(s: App, mut v: ui.View<Msg>) {
         v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
             v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v =>
                 v.row("model", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v => line_fill(mut v, "n", row.id, 14.0, MONO_BOLD, FOREGROUND, 20.0) }
-                if show { cell(mut v, "provider", 104.0, false) { mut v => line_fill(mut v, "p", provider, 12.0, MONO, MUTED_FOREGROUND, 18.0) } }
+                if show { cell(mut v, "provider", 104.0, false) { mut v => line_fill(mut v, "p", provider_label(s.models.data, provider), 12.0, SANS, MUTED_FOREGROUND, 18.0) } }
                 v.row("context", ui.Box { w: .Fixed { pt: 132.0 }, h: .Fixed { pt: 32.0 } }) { mut v =>
                     if typed.is_some() { v.key(.Enter, ui.Mods {}, .Models { m: .SaveLimit { provider: provider.clone(), model: row.id.clone() } }) }
                     models_input(mut v, "limit", hint, shown, true, |move t| .Models { m: .Limit { key: key.clone(), text: t } })
@@ -490,6 +503,24 @@ priv fn catalogue(s: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// A model with its provider, for a list of all of them.
+priv fn role_choice(s: App, value: str) -> str {
+    let cut = value.find("/") catch { std.NotFound { .. } => return value.clone() }
+    let id = value[0..cut].clone()
+    let model = value[cut + 1..].clone()
+    let name = slot_name(s.models.data, ModelSlot { provider: id.clone(), model })
+    for g in s.models.data.providers { if g.id == id { return "$name · ${provider_tip(g)}" } }
+    "$name · $id"
+}
+
+/// The host and port of an address.
+priv fn provider_host(url: str) -> str {
+    let at = url.find("://") catch { std.NotFound { .. } => return url.clone() }
+    let rest = url[at + 3..].clone()
+    let end = rest.find("/") catch { std.NotFound { .. } => rest.len() }
+    rest[0..end].clone()
+}
+
 priv fn role_row(s: App, mut v: ui.View<Msg>, role: str, label: str, subtitle: str, mono: bool, code: u32, primary: bool, slot: Option<ModelSlot>, choices: Vec<str>, none: str, reasoning_default: str) {
     let allow_none = !none.is_empty()
     let value = match slot { .Some(x) => "${x.provider}/${x.model}", .None => "" }
@@ -501,15 +532,15 @@ priv fn role_row(s: App, mut v: ui.View<Msg>, role: str, label: str, subtitle: s
         names.push(none.clone())
         values.push("")
     }
-    if !value.is_empty() && !choices.contains(value) { values.push(value.clone()); names.push(value.replace("/", " · ")) }
+    if !value.is_empty() && !choices.contains(value) { values.push(value.clone()); names.push(role_choice(s, value)) }
     for c in choices {
         values.push(c.clone())
-        names.push(c.clone())
+        names.push(role_choice(s, c))
     }
     let chosen: u64 = 0
     for i in 0..values.len() { if values[i] == value { chosen = i } }
     let current = match slot {
-        .Some(x) => x.model.clone(),
+        .Some(x) => slot_name(s.models.data, x),
         .None => if allow_none { none.clone() } else { "Choose main model" },
     }
     v.row(role, ui.Box { w: .Fill, h: .Fixed { pt: 60.0 }, gap: 12.0, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v =>
@@ -585,15 +616,11 @@ priv fn models_open_dialog(mut v: ui.View<Msg>, title: str, width: f32) -> (ui.G
 
 priv fn add_dialog(s: App, mut v: ui.View<Msg>) {
     let (outer, down, across, inner) = models_open_dialog(mut v, "Add provider", 448.0)
-    let has_plan = false
-    for p in s.models.providers { if p.account.is_some() { has_plan = true } }
-    if !has_plan {
-        v.row("plan", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            line_fill(mut v, "l", "Use your ChatGPT plan", 13.0, MEDIUM, FOREGROUND, 20.0)
-            button(mut v, "go", "Continue with ChatGPT", 0, .Outline, !s.models.saving, .Gpt { m: .Start })
-        }
-        divider(mut v, "plan-line")
+    v.row("plan", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        line_fill(mut v, "l", "ChatGPT subscription", 13.0, MEDIUM, FOREGROUND, 20.0)
+        button(mut v, "go", "Continue with ChatGPT", 0, .Outline, !s.models.saving, .Gpt { m: .Start { id: "" } })
     }
+    divider(mut v, "plan-line")
     v.col("form", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
         v.key(.Enter, ui.Mods {}, .Models { m: .Add })
         models_field(mut v, "id", "Provider ID") { mut v => models_input(mut v, "i", "openai", s.models.new_id, false, |move t| .Models { m: .NewId { text: t } }) }
@@ -643,11 +670,16 @@ priv fn key_dialog(s: App, mut v: ui.View<Msg>) {
     v.end(move outer)
 }
 
+priv fn is_account(s: App, id: str) -> bool {
+    for g in s.models.data.providers { if g.id == id { return g.account.is_some() } }
+    false
+}
+
 priv fn remove_dialog(s: App, mut v: ui.View<Msg>) {
-    let (outer, down, across, inner) = models_open_dialog(mut v, "Remove ${s.models.removing}?", 384.0)
+    let (outer, down, across, inner) = models_open_dialog(mut v, "Remove ${provider_label(s.models.data, s.models.removing)}?", 384.0)
     // Two lines tall, so the sentence wraps instead of being cut off.
     let wrapped = v.style(ui.Style { font: font(13.0, SANS), color: .Some(rgb(MUTED_FOREGROUND)) })
-    v.text_box("detail", if s.models.removing == "chatgpt" { "Blob-1 signs out of ChatGPT and stops using your plan." } else { "Its stored API key and discovered models will be removed." }, .Fill, .Fixed { pt: 52.0 }, wrapped)
+    v.text_box("detail", if is_account(s, s.models.removing) { "Blob-1 signs out and stops using this account." } else { "Its stored API key and discovered models will be removed." }, .Fill, .Fixed { pt: 52.0 }, wrapped)
     v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
         button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Models { m: .Cancel })
         button(mut v, "remove", "Remove", 0, .Danger, true, .Models { m: .Remove })

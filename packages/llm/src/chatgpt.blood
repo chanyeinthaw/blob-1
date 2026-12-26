@@ -2,8 +2,27 @@
 /// `127.0.0.1` on the computer it runs on: the Mac app hears it there, and on the web the owner pastes the address.
 namespace llm
 
-/// The provider that a sign-in makes.
-pub const CHATGPT: str = "chatgpt"
+/// The provider that the first account makes. The others are `chatgpt-2` and so on.
+priv const CHATGPT: str = "chatgpt"
+
+/// What to call a provider. An account of ChatGPT is not called by its id.
+pub fn provider_name(id: str, is_account: bool) -> str {
+    if !is_account { return id.clone() }
+    let number = if id.starts_with("chatgpt-") { id[8..].clone() } else { "" }
+    if number.is_empty() { "ChatGPT" } else { "ChatGPT $number" }
+}
+
+/// The name of a provider that may be gone, as in what was used.
+pub fn known_name(id: str) -> str { provider_name(id, id == CHATGPT || id.starts_with("$CHATGPT-")) }
+
+/// The first id of that kind that no provider has.
+priv fn new_provider() -> str needs { sql.Db } fails { sql.Error } {
+    let taken = [p.id.clone() for p in storage.models.providers()?]
+    if !taken.contains(CHATGPT) { return CHATGPT }
+    let n: i64 = 2
+    while taken.contains("$CHATGPT-$n") { n += 1 }
+    "$CHATGPT-$n"
+}
 /// The page where the owner sees and limits what Blob-1 uses.
 pub const MANAGE_USAGE: str = "https://chatgpt.com/settings/usage"
 
@@ -12,11 +31,19 @@ priv const NEW_CLIENT: str = "dynamic_agent_client"
 priv const RESOURCE: str = "https://api.openai.com/v1"
 priv const PLAN_SCOPE: str = "chatgpt.tokens.use.direct"
 priv const PORT: i64 = 1455
-priv const SIGN_IN_AGAIN: str = "Sign in to ChatGPT again in Settings → Models."
 
 /// A sign-in that waits for the browser.
 @derive(std.Json)
-priv struct Pending { priv client_id: str, priv state: str, priv nonce: str, priv verifier: str, priv redirect: str, priv started: i64 }
+priv struct Pending {
+    /// The provider to sign in again, or "" for another account.
+    priv provider: str = ""
+    priv client_id: str
+    priv state: str
+    priv nonce: str
+    priv verifier: str
+    priv redirect: str
+    priv started: i64
+}
 
 priv fn base64url(data: [u8]) -> str { std.enc.base64_str(data, .Standard).replace("+", "-").replace("/", "_").replace("=", "") }
 
@@ -37,16 +64,20 @@ priv fn new_host() -> str needs { std.sys.Random } fails { shared.Problem } {
     "urn:uuid:${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..]}"
 }
 
-/// Begins a sign-in and returns the page to open. `port` is where the caller listens, when it does.
-pub fn start_chatgpt(port: Option<i64>) -> str needs { sql.Db, native.Variables, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+/// Begins a sign-in and returns the page to open: again for the account of `provider`, or for another one. `port` is
+/// where the caller listens, when it does.
+pub fn start_chatgpt(port: Option<i64>, provider: Option<str>) -> str needs { sql.Db, native.Variables, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
     let at = port ?? PORT
     if at < 1 || at > 65535 { fail shared.problem("Invalid port") }
     let issuer = native.Variables.get("BLOB_1_CHATGPT_AUTH") ?? "https://auth.openai.com"
-    let saved = storage.chatgpt.get()?
-    let host = match saved { .Some(a) => a.host_id.clone(), .None => new_host()? }
-    // One that OpenAI ended is renewed for the same account.
+    let host = match storage.chatgpt.host()? { .Some(h) => h.host_id.clone(), .None => new_host()? }
+    let saved: Option<storage.chatgpt.Account> = .None
+    if provider is .Some(id) {
+        saved = storage.chatgpt.account(id)?
+        if saved.is_none() { fail shared.problem("That is not a ChatGPT account") }
+    }
     let known = match saved { .Some(a) => a.client_id.clone(), .None => "" }
-    let p = Pending { client_id: known, state: base64url(shared.random(24)?), nonce: base64url(shared.random(24)?), verifier: base64url(shared.random(48)?), redirect: "http://127.0.0.1:$at/auth/callback", started: shared.now() }
+    let p = Pending { provider: provider.clone() ?? "", client_id: known, state: base64url(shared.random(24)?), nonce: base64url(shared.random(24)?), verifier: base64url(shared.random(48)?), redirect: "http://127.0.0.1:$at/auth/callback", started: shared.now() }
     storage.chatgpt.begin(host, issuer, secrets.seal(std.json.encode(p))?)?
     let fields: Vec<(str, str)> = [("client_id", if p.client_id.is_empty() { NEW_CLIENT.clone() } else { p.client_id.clone() }), ("ext_agent_host_id", host), ("response_type", "code"), ("redirect_uri", p.redirect.clone()), ("scope", "openid profile email offline_access resource.invoke $PLAN_SCOPE"), ("resource", RESOURCE.clone()), ("state", p.state.clone()), ("nonce", p.nonce.clone()), ("code_challenge_method", "S256"), ("code_challenge", base64url(shared.sha(std.bytes.of_str(p.verifier))))]
     if p.client_id.is_empty() { fields.push(("agent_name_hint", "Blob-1")) } else if saved is .Some(a) && !a.email.is_empty() { fields.push(("login_hint", a.email.clone())) }
@@ -113,10 +144,10 @@ priv fn sealed_tokens(t: Granted, old_refresh: str) -> storage.chatgpt.Tokens ne
 
 /// Ends a sign-in with the whole address the browser came back to. Adds the provider with its models, and gives them
 /// the roles that nothing has yet.
-pub fn finish_chatgpt(address: str) needs { sql.Db, native.Http, native.Variables, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+pub fn finish_chatgpt(address: str) needs { sql.Db, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let again = shared.problem("That sign-in is over. Start it again.")
-    let .Some(a) = storage.chatgpt.get()? else { fail again }
-    let .Some(sealed) = a.pending.clone() else { fail again }
+    let .Some(host) = storage.chatgpt.host()? else { fail again }
+    let .Some(sealed) = host.pending.clone() else { fail again }
     let p = std.json.decode<Pending>(secrets.open(sealed)?) catch { _ => fail again }
     if shared.now() - p.started > 1800 { fail again }
     let given = address.trim().clone()
@@ -132,64 +163,88 @@ pub fn finish_chatgpt(address: str) needs { sql.Db, native.Http, native.Variable
     let issued: Option<str> = try std.url.query_param(query, "client_id")
     let client = issued ?? p.client_id
     if client.is_empty() || client == NEW_CLIENT { fail shared.problem("OpenAI did not finish the sign-in. Start it again.") }
-    if !p.client_id.is_empty() && client != p.client_id { fail shared.problem("That is another ChatGPT account. Remove the ChatGPT provider first.") }
-    let t = match ask_tokens(a.issuer, [("grant_type", "authorization_code"), ("client_id", client.clone()), ("code", code), ("code_verifier", p.verifier.clone()), ("redirect_uri", p.redirect.clone()), ("resource", RESOURCE.clone())])? {
+    if !p.client_id.is_empty() && client != p.client_id { fail other_account() }
+    let t = match ask_tokens(host.issuer, [("grant_type", "authorization_code"), ("client_id", client.clone()), ("code", code), ("code_verifier", p.verifier.clone()), ("redirect_uri", p.redirect.clone()), ("resource", RESOURCE.clone())])? {
         .Granted { tokens } => tokens.clone(),
         .Refused { code: why, status } => fail shared.problem("OpenAI refused the sign-in (${if why.is_empty() { "$status" } else { why }}). Start it again."),
     }
     if !(t.scope ?? "").split(" ").contains(PLAN_SCOPE) { fail shared.problem("You signed in, but did not allow Blob-1 to use your plan. Start again and allow it.") }
-    let who = verified(t.id_token ?? "", a.issuer, p, client)?
-    storage.chatgpt.finish(client, who.email ?? "", sealed_tokens(t, "")?)?
-    storage.models.put_provider(CHATGPT, "openai-responses", native.Variables.get("BLOB_1_CHATGPT_API") ?? RESOURCE, .None)?
-    let _ = refresh(.Some(CHATGPT.clone()))?
+    let who = verified(t.id_token ?? "", host.issuer, p, client)?
+    let provider = p.provider.clone()
+    let old: Option<storage.chatgpt.Account> = .None
+    for a in storage.chatgpt.accounts()? {
+        // One from before subjects were kept is known by its address.
+        let is_same = if a.subject.is_empty() { a.email == (who.email ?? "") } else { a.subject == who.sub }
+        if a.provider == p.provider && !is_same { fail other_account() }
+        // Signing in with an account that is there renews it.
+        if is_same && (provider.is_empty() || a.provider == provider) {
+            provider = a.provider.clone()
+            old = .Some(a.clone())
+        }
+    }
+    if provider.is_empty() { provider = new_provider()? }
+    let tokens = sealed_tokens(t, "")?
+    storage.models.put_provider(provider, "openai-responses", native.Variables.get("BLOB_1_CHATGPT_API") ?? RESOURCE, .None)?
+    storage.chatgpt.finish(storage.chatgpt.Account { provider: provider.clone(), client_id: client.clone(), subject: who.sub.clone(), email: who.email ?? "", access_token: .Some(tokens.access.clone()), refresh_token: .Some(tokens.refresh.clone()), expires_at: tokens.expires_at })?
+    if old is .Some(a) && a.client_id != client { end_session(host.issuer, a)? }
+    let _ = refresh(.Some(provider))?
 }
+
+priv fn other_account() -> shared.Problem { shared.problem("That is another ChatGPT account. To use it too, add it as a provider.") }
+
+priv fn sign_in_again(provider: str) -> shared.Problem { shared.problem("Sign in to ${provider_name(provider, true)} again in Settings → Models.") }
 
 /// A token that works now, renewed when it is about to end. OpenAI takes each refresh token once, so only one caller
 /// renews and the others wait for it.
-priv fn chatgpt_token() -> str needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn chatgpt_token(provider: str) -> str needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     for _ in 0..200 {
-        let .Some(a) = storage.chatgpt.get()? else { fail shared.problem(SIGN_IN_AGAIN) }
-        let (.Some(access), .Some(refresh)) = (a.access_token.clone(), a.refresh_token.clone()) else { fail shared.problem(SIGN_IN_AGAIN) }
+        let .Some(a) = storage.chatgpt.account(provider)? else { fail sign_in_again(provider) }
+        let (.Some(access), .Some(refresh)) = (a.access_token.clone(), a.refresh_token.clone()) else { fail sign_in_again(provider) }
         if a.expires_at > shared.now() + 120 { return secrets.open(access)? }
-        if storage.chatgpt.claim_renewal(shared.now())? { return renew_chatgpt(a, secrets.open(refresh)?)? }
+        if storage.chatgpt.claim_renewal(provider, shared.now())? { return renew_chatgpt(a, secrets.open(refresh)?)? }
         std.tasks.sleep(std.time.millis(250)) catch { _ => fail shared.problem("Cancelled") }
     }
     fail shared.problem("Cannot renew the ChatGPT sign-in")
 }
 
 priv fn renew_chatgpt(a: storage.chatgpt.Account, refresh: str) -> str needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
-    let answer = ask_tokens(a.issuer, [("grant_type", "refresh_token"), ("client_id", a.client_id.clone()), ("refresh_token", refresh.clone()), ("resource", RESOURCE.clone())]) catch {
+    let issuer = match storage.chatgpt.host()? { .Some(h) => h.issuer.clone(), .None => "" }
+    let answer = ask_tokens(issuer, [("grant_type", "refresh_token"), ("client_id", a.client_id.clone()), ("refresh_token", refresh.clone()), ("resource", RESOURCE.clone())]) catch {
         shared.Problem { message, status } => {
-            storage.chatgpt.renewal_failed()?
+            storage.chatgpt.renewal_failed(a.provider)?
             fail shared.Problem { message, status }
         },
     }
     match answer {
         .Granted { tokens } => {
-            storage.chatgpt.renewed(sealed_tokens(tokens, refresh)?)?
+            storage.chatgpt.renewed(a.provider, sealed_tokens(tokens, refresh)?)?
             tokens.access_token.clone()
         },
         .Refused { code, status } => {
             // A network or server trouble passes; these do not.
             let final: Vec<str> = ["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"]
             if final.contains(code) {
-                storage.chatgpt.expire()?
-                fail shared.problem(SIGN_IN_AGAIN)
+                storage.chatgpt.expire(a.provider)?
+                fail sign_in_again(a.provider)
             }
-            storage.chatgpt.renewal_failed()?
+            storage.chatgpt.renewal_failed(a.provider)?
             fail shared.problem("Cannot renew the ChatGPT sign-in (${if code.is_empty() { "$status" } else { code }})")
         },
     }
 }
 
-/// Signs out at OpenAI as well, when it can be reached, and forgets the account.
-priv fn leave_chatgpt() needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Log } fails { sql.Error, shared.Problem } {
-    let .Some(a) = storage.chatgpt.get()? else { return }
-    if a.refresh_token is .Some(sealed) {
-        let fields: Vec<(str, str)> = [("token", secrets.open(sealed)?), ("token_type_hint", "refresh_token"), ("client_id", a.client_id.clone())]
-        let _ = native.Http.send(native.HttpRequest { method: "POST", url: "${a.issuer}/api/accounts/oauth/revoke", headers: [("content-type", "application/x-www-form-urlencoded")], body: shared.bytes(form(fields)), timeout_ms: 5000 }) catch { native.Failure { message, .. } => { shared.Log.warn("Signed out of ChatGPT here, but not at OpenAI: $message"); native.HttpResponse { status: 0, url: "", headers: [], body: [] } } }
-    }
-    storage.chatgpt.forget()?
+/// Ends an account's sign-in at OpenAI, when it can be reached.
+priv fn end_session(issuer: str, a: storage.chatgpt.Account) needs { native.Http, native.Crypto, secrets.Keyring, shared.Log } fails { shared.Problem } {
+    let .Some(sealed) = a.refresh_token.clone() else { return }
+    let fields: Vec<(str, str)> = [("token", secrets.open(sealed)?), ("token_type_hint", "refresh_token"), ("client_id", a.client_id.clone())]
+    let _ = native.Http.send(native.HttpRequest { method: "POST", url: "$issuer/api/accounts/oauth/revoke", headers: [("content-type", "application/x-www-form-urlencoded")], body: shared.bytes(form(fields)), timeout_ms: 5000 }) catch { native.Failure { message, .. } => return shared.Log.warn("Signed out of ChatGPT here, but not at OpenAI: $message") }
+}
+
+/// Signs an account out and forgets it. Does nothing for other providers.
+priv fn leave_chatgpt(provider: str) needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Log } fails { sql.Error, shared.Problem } {
+    let .Some(a) = storage.chatgpt.account(provider)? else { return }
+    if storage.chatgpt.host()? is .Some(h) { end_session(h.issuer, a)? }
+    storage.chatgpt.forget(provider)?
 }
 
 @derive(std.Json)

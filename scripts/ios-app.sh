@@ -32,6 +32,12 @@ mkdir -p "$assets/AppIcon.appiconset" "$assets/Logo.imageset"
 cp apps/ios/icon.png "$assets/AppIcon.appiconset/icon.png"
 cp apps/ios/icon.png "$assets/Logo.imageset/icon.png"
 echo '{"info":{"author":"xcode","version":1}}' >"$assets/Contents.json"
+# Drawn in the text's colour.
+for logo in ChatGPT:chatgpt OpenCode:opencode; do
+  mkdir -p "$assets/${logo%%:*}.imageset"
+  cp "apps/ios/${logo#*:}.svg" "$assets/${logo%%:*}.imageset/logo.svg"
+  echo '{"images":[{"filename":"logo.svg","idiom":"universal"}],"info":{"author":"xcode","version":1},"properties":{"preserves-vector-representation":true,"template-rendering-intent":"template"}}' >"$assets/${logo%%:*}.imageset/Contents.json"
+done
 echo '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' >"$assets/AppIcon.appiconset/Contents.json"
 echo '{"images":[{"filename":"icon.png","idiom":"universal"}],"info":{"author":"xcode","version":1}}' >"$assets/Logo.imageset/Contents.json"
 xcrun actool "$assets" --compile "$app" --platform $sdk --minimum-deployment-target $min --target-device iphone \

@@ -92,7 +92,7 @@ pub fn ensure_slots() needs { sql.Db } fails { sql.Error } {
 }
 
 pub fn list_providers() -> Vec<ProviderItem> needs { sql.Db } fails { sql.Error } {
-    sql"select p.id,replace(p.api,'openai-','') api,p.base_url,case when p.api_key is null and c.access_token is null then 'missing' else 'set' end api_key,count(m.id) model_count,c.email account from providers p left join chatgpt c on p.id='chatgpt' and c.client_id<>'' left join models m on m.provider=p.id group by p.id order by p.id".query_as<ProviderItem>()?
+    sql"select p.id,replace(p.api,'openai-','') api,p.base_url,case when p.api_key is null and c.access_token is null then 'missing' else 'set' end api_key,count(m.id) model_count,c.email account from providers p left join chatgpt_accounts c on c.provider=p.id left join models m on m.provider=p.id group by p.id order by p.id".query_as<ProviderItem>()?
 }
 
 /// Adds or updates a provider. A missing `secret` keeps the stored key.

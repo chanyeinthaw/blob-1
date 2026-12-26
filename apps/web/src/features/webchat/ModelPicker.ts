@@ -2,11 +2,12 @@ import { Api } from '@blob-1/client/api'
 import { Reasoning, type ModelsPayload } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { KeyValueStore } from 'effect/persistence'
-import { Command, UiSchema } from 'effect/ui'
+import { Command, UiSchema, type View } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { CheckIcon, ChevronDownIcon, SearchIcon } from '~/components/icons'
 import { focusRingClassName } from '~/components/layout/Page'
+import { ProviderIcon, providerLabel, providerName } from '~/components/ProviderIcon'
 import { ModelsQuery, queryValue } from '~/lib/queries'
 import { cn } from '~/lib/utils'
 import { AppRoute } from '~/routes'
@@ -171,7 +172,11 @@ export const ModelPicker = Html.component({
         )
         .on('click', PickerMessage.Toggled())
         .children(
-          badge(h, main.provider),
+          ProviderIcon(
+            h,
+            data.providers.find(provider => provider.id === main.provider),
+            'size-[15px]',
+          ),
           h.span
             .class('truncate text-[13px] font-medium text-foreground')
             .children(modelName(data, main)),
@@ -184,15 +189,6 @@ export const ModelPicker = Html.component({
 })
 
 type H = Html.H<typeof PickerMessage.Type>
-
-function badge(h: H, provider: string) {
-  return h.span
-    .attrs({ 'aria-hidden': 'true' })
-    .class(
-      'grid size-4 shrink-0 place-items-center rounded bg-primary/10 text-[10px] font-semibold text-primary',
-    )
-    .children(provider.slice(0, 1).toUpperCase())
-}
 
 /** What to call the model in use: the provider's name for it, or its id. */
 function modelName(
@@ -214,6 +210,7 @@ function visibleModels(data: ModelsPayload, model: PickerState) {
         .filter(item => item.enabled)
         .map(item => ({
           provider: provider.id,
+          providerLabel: providerLabel(provider),
           model: item.id,
           name: item.name ?? item.id,
           key: `${provider.id}/${item.id}`,
@@ -233,7 +230,11 @@ function popover(h: H, data: ModelsPayload, model: PickerState) {
   const main = data.main
   const providers = chatProviders(data)
   const shown = visibleModels(data, model)
-  const filter = (id: string, label: string, face: string) =>
+  const filter = (
+    id: string,
+    label: string,
+    face: string | View.Content<typeof PickerMessage.Type>,
+  ) =>
     h.button
       .key(id)
       .attrs({ type: 'button', 'aria-label': label })
@@ -271,7 +272,7 @@ function popover(h: H, data: ModelsPayload, model: PickerState) {
             filter(FAVORITES, 'Favorites', '★'),
             h.span.class('h-px w-full bg-border'),
             ...providers.map(provider =>
-              filter(provider.id, provider.id, provider.id.slice(0, 1).toUpperCase()),
+              filter(provider.id, providerLabel(provider), ProviderIcon(h, provider)),
             ),
           ),
         h.div.class('flex min-w-0 flex-1 flex-col gap-1 p-1.5').children(
@@ -314,7 +315,7 @@ function popover(h: H, data: ModelsPayload, model: PickerState) {
                               h.span.class('block truncate text-[13px]').children(row.name),
                               h.span
                                 .class('block truncate text-[11px] text-muted-foreground')
-                                .children(row.provider),
+                                .children(row.providerLabel),
                             ),
                           current ? CheckIcon(h, { className: 'size-3.5 shrink-0' }) : null,
                         ),
@@ -435,7 +436,11 @@ function phonePicker(
 function sheet(h: H, data: ModelsPayload, main: MainSlot, model: PickerState) {
   const searching = model.query.trim() !== ''
   const shown = visibleModels(data, searching ? { ...model, provider: '' } : model)
-  const tile = (id: string, label: string, face: string) => {
+  const tile = (
+    id: string,
+    label: string,
+    face: string | View.Content<typeof PickerMessage.Type>,
+  ) => {
     const active = !searching && model.provider === id
     return h.button
       .key(id)
@@ -450,11 +455,14 @@ function sheet(h: H, data: ModelsPayload, main: MainSlot, model: PickerState) {
       .on('click', PickerMessage.Filtered({ provider: id }))
       .children(face)
   }
+  const headed = data.providers.find(provider => provider.id === model.provider)
   const heading = searching
     ? 'Results'
     : model.provider === FAVORITES
       ? 'Favourites'
-      : model.provider || 'All models'
+      : headed === undefined
+        ? 'All models'
+        : providerName(headed)
   return h.div
     .class(
       'fixed inset-x-0 top-[var(--visual-viewport-offset-top,0px)] z-50 flex h-[var(--visual-viewport-height,100dvh)] items-end font-normal',
@@ -484,7 +492,7 @@ function sheet(h: H, data: ModelsPayload, main: MainSlot, model: PickerState) {
                 ...chatProviders(data)
                   .filter(provider => provider.models.some(item => item.enabled))
                   .map(provider =>
-                    tile(provider.id, provider.id, provider.id.slice(0, 1).toUpperCase()),
+                    tile(provider.id, providerLabel(provider), ProviderIcon(h, provider, 'size-6')),
                   ),
               ),
             h.div.class('flex min-w-0 flex-1 flex-col px-2.5').children(
@@ -586,7 +594,7 @@ function sheetRow(
               searching || model.provider === FAVORITES
                 ? h.span
                     .class('block truncate text-[13px] text-muted-foreground')
-                    .children(row.provider)
+                    .children(row.providerLabel)
                 : null,
             ),
           current ? CheckIcon(h, { className: 'size-[18px] shrink-0', strokeWidth: 2.4 }) : null,

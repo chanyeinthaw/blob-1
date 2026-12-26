@@ -41,12 +41,12 @@ priv fn answer(request: Request, paused: std.sync.Mutex<Map<str, i64>>) -> Gener
 priv fn within_limit(request: Request, slot: storage.sessions.Slot, paused: std.sync.Mutex<Map<str, i64>>) -> Generation needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem, Trouble } {
     let until = paused.with { p => p.get_cloned(slot.provider) ?? 0i64 }
     let left = until - shared.now()
-    if left > 0 && request.kind != "chat" { fail limit_trouble(slot.provider, .Some(left)) }
+    if left > 0 && request.kind != "chat" { fail limit_trouble(slot.provider, storage.chatgpt.account(slot.provider)?.is_some(), .Some(left)) }
     let g = send(request, slot) catch {
         Trouble { kind: .OutOfQuota { wait }, .. } => {
             let end = shared.now() + (wait ?? PAUSE)
             paused.with { p => p.insert(slot.provider.clone(), end) }
-            fail limit_trouble(slot.provider, wait)
+            fail limit_trouble(slot.provider, storage.chatgpt.account(slot.provider)?.is_some(), wait)
         },
         _ => ?,
     }
