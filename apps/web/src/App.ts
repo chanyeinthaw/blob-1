@@ -15,6 +15,7 @@ import { PageError, ReconnectingBanner, focusRingClassName } from '~/components/
 import { AttachPhoneMenu, PhoneMenu } from '~/components/layout/Phone'
 import { AttachViewportShell, DesktopUpdateButton, SignOutButton } from '~/components/layout/Shell'
 import { tooltipPopupClass, topLayerResetClass } from '~/components/ui/styles'
+import { CatchUpPage } from '~/features/inbox/CatchUpPage'
 import { InboxPage } from '~/features/inbox/InboxPage'
 import { ModelsPage } from '~/features/models/ModelsPage'
 import { SchedulesPage } from '~/features/schedules/SchedulesPage'
@@ -631,7 +632,7 @@ function renderAppShell(
   reconnecting: boolean,
 ) {
   // Other pages are opened from one of these, and go back to it.
-  const atRoot = ['Chat', 'Tasks', 'Inbox', 'Schedules', 'Settings'].includes(route._tag)
+  const atRoot = ['Chat', 'Tasks', 'Inbox', 'CatchUp', 'Schedules', 'Settings'].includes(route._tag)
   const badge = inboxUnread + (isChatRoute(route) ? 0 : chatUnread)
   return h.div
     .attrs({
@@ -701,6 +702,16 @@ function parsePositiveInt(raw: string): number | undefined {
   return Number.isInteger(n) && n > 0 ? n : undefined
 }
 
+function renderInboxRoute(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRoute) {
+  if (route._tag === 'CatchUp') return CatchUpPage(h, { key: 'catch-up' })
+  if (route._tag === 'InboxItem') {
+    const selectedId = parsePositiveInt(route.params.id)
+    return InboxPage(h, { key: 'inbox', props: selectedId !== undefined ? { selectedId } : {} })
+  }
+  const filter = route._tag === 'Inbox' ? route.search.filter : undefined
+  return InboxPage(h, { key: 'inbox', props: filter !== undefined ? { filter } : {} })
+}
+
 function renderRouteView(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRoute) {
   if (route._tag === 'Chat') {
     return WebChatPage(h, { key: 'webchat', props: {} })
@@ -716,15 +727,8 @@ function renderRouteView(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRout
       props: threadId !== undefined ? { threadId } : {},
     })
   }
-  if (route._tag === 'Inbox') {
-    return InboxPage(h, { key: 'inbox', props: {} })
-  }
-  if (route._tag === 'InboxItem') {
-    const selectedId = parsePositiveInt(route.params.id)
-    return InboxPage(h, {
-      key: 'inbox',
-      props: selectedId !== undefined ? { selectedId } : {},
-    })
+  if (isInboxRoute(route)) {
+    return renderInboxRoute(h, route)
   }
   if (route._tag === 'Schedules') {
     return SchedulesPage(h, { key: 'schedules' })

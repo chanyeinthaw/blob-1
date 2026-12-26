@@ -3,7 +3,7 @@ namespace automation
 
 @derive(std.Json, Eq)
 @std.Json(rename_all: "camelCase")
-pub struct Checkin { pub every: i64, pub days: Vec<str>, pub start_hour: i64, pub end_hour: i64, pub discord_inbox: bool }
+pub struct Checkin { pub every: i64, pub days: Vec<str>, pub start_hour: i64, pub end_hour: i64 }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -48,7 +48,7 @@ pub fn calendar() -> Calendar needs { sql.Db, std.sys.Clock, std.sys.Fs } fails 
             if !is_weekday(d) { fail shared.problem("Unknown weekday $d") }
             days.push(d.clone())
         }
-        checkin = .Some(Checkin { every: c.every, days, start_hour: c.start_hour, end_hour: c.end_hour, discord_inbox: c.discord_inbox != 0 })
+        checkin = .Some(Checkin { every: c.every, days, start_hour: c.start_hour, end_hour: c.end_hour })
     }
     Calendar {
         timezone: zone,
@@ -83,7 +83,7 @@ pub fn add_watch(text: str, until: Option<str>) needs { sql.Db, std.sys.Fs } fai
 }
 
 pub fn set_checkin(c: Checkin) needs { sql.Db } fails { sql.Error } {
-    storage.automation.set_checkin(storage.automation.Checkin { every: c.every, days: std.text.join(c.days, ","), start_hour: c.start_hour, end_hour: c.end_hour, discord_inbox: if c.discord_inbox { 1 } else { 0 } })?
+    storage.automation.set_checkin(storage.automation.Checkin { every: c.every, days: std.text.join(c.days, ","), start_hour: c.start_hour, end_hour: c.end_hour })?
 }
 
 /// Every run between two times, up to 200 for each schedule.

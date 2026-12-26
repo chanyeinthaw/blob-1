@@ -7,6 +7,7 @@ import { scheduleRequests } from './schedules.ts'
 import { skillRequests } from './skills.ts'
 import { secretRequests } from './secrets.ts'
 import { featureRequests } from './features.ts'
+import { catchUpRequests } from './catchup.ts'
 import { mcpRequests } from './mcp.ts'
 import { modelRequests } from './models.ts'
 import { backupRequests } from './backups.ts'
@@ -64,7 +65,8 @@ export {
   GithubSkillsPreview,
 } from './skills.ts'
 export { SecretItem, SecretsPayload, SecretRequestLink } from './secrets.ts'
-export { DiscordPerson, DiscordStatus, Webhook, SharedItem } from './features.ts'
+export { CatchUpItem, CatchUpOverview, CatchUpMessage } from './catchup.ts'
+export { DiscordPerson, DiscordStatus, DiscordLevel, Webhook, SharedItem } from './features.ts'
 export { McpServerStatus, McpListPayload } from './mcp.ts'
 export {
   Reasoning,
@@ -107,6 +109,7 @@ export const requests = {
   ...skillRequests,
   ...secretRequests,
   ...featureRequests,
+  ...catchUpRequests,
   ...mcpRequests,
   ...modelRequests,
   ...backupRequests,

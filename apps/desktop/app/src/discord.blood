@@ -1,4 +1,5 @@
-/// The Discord settings page: the bot token, your account, where the bot posts and who may use it.
+/// The Discord settings page: the bot token, your account, where the bot posts, who may use it, how
+/// it answers and what it watches.
 namespace app
 
 @derive(std.Json)
@@ -12,8 +13,21 @@ priv struct DiscordWireGuild { priv id: str = "", priv name: str = "" }
 priv struct DiscordWireChannel { priv id: str = "", priv name: str = "", priv guild_id: str = "" }
 
 @derive(std.Json)
+priv struct DiscordLevel { priv id: str = "", priv level: str = "" }
+
+@derive(std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct DiscordWireStatus {
+    priv watch: bool = true
+    priv wake_mentions: bool = true
+    priv wake_important: bool = true
+    priv important: str = ""
+    priv check_ins: bool = false
+    priv answer: str = "auto"
+    priv reply: str = "auto"
+    /// None from a server that has no levels yet.
+    priv server_levels: Option<Vec<DiscordLevel>> = .None
+    priv channel_levels: Vec<DiscordLevel> = []
     priv owner_user_id: Option<str> = .None
     priv home: Option<str> = .None
     priv allowed_user_ids: Vec<str> = []
@@ -44,13 +58,21 @@ pub struct Discord {
     pub home: str = ""
     pub allowed: Vec<str> = []
     pub servers: u64 = 0
+    /// The options and levels as the server has them.
+    priv options: DiscordWireStatus = DiscordWireStatus {}
+    /// What is typed as important, and whether it differs from what is saved.
+    priv important: str = ""
+    priv important_changed: bool = false
+    /// The server whose channels are shown.
+    priv open_server: str = ""
     pub people: Vec<DiscordMember> = []
     pub homes: Vec<Choice> = []
     pub token: str = ""
     pub busy: bool = false
     pub error: str = ""
     pub confirm_remove: bool = false
-    /// The open picker: "owner", "home", "allow" or "".
+    /// The open picker: "owner", "home", "allow", an option's name, `s` or `c` with a server's or
+    /// channel's id, or "".
     pub open: str = ""
     pub query: str = ""
 }
@@ -70,6 +92,13 @@ pub enum DiscordMsg {
     Allow { id: str },
     Disallow { id: str },
     CloseMenus,
+    /// Sets one option to a JSON value.
+    Option { name: str, value: str },
+    Important { text: str },
+    SaveImportant,
+    OpenServer { id: str },
+    /// `level` is "" to follow the server.
+    Level { server: str, channel: str, level: str },
 }
 
 pub fn discord_open(mut s: App) needs { Rust } {
@@ -87,11 +116,26 @@ priv fn allow_list(mut s: App, ids: Vec<str>) needs { Rust } {
     change(mut s, "discord.setAllowlist", "{\"userIds\":${std.json.encode(ids)}}")
 }
 
+priv fn text_or_null(text: str) -> str { if text.is_empty() { "null" } else { std.json.encode(text) } }
+
 pub fn discord_update(mut s: App, m: DiscordMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
     // Doing anything else on the page puts its pickers away.
     if !(m is .Open { .. } | .Query { .. }) { s.discord.open = "" }
     match m {
         .CloseMenus => (),
+        .Option { name, value } => change(mut s, "discord.set", "{\"$name\":$value}"),
+        .Important { text } => {
+            s.discord.important = text.clone()
+            s.discord.important_changed = text != s.discord.options.important
+        },
+        .SaveImportant => {
+            s.discord.important_changed = false
+            change(mut s, "discord.set", "{\"important\":${std.json.encode(s.discord.important)}}")
+        },
+        .OpenServer { id } => s.discord.open_server = if s.discord.open_server == id { "" } else { id.clone() },
+        .Level { server, channel, level } => {
+            change(mut s, "discord.setLevel", "{\"serverId\":${text_or_null(server)},\"channelId\":${text_or_null(channel)},\"level\":${text_or_null(level)}}")
+        },
         .Refresh => {
             if s.discord.busy { return }
             s.discord.busy = true
@@ -176,6 +220,8 @@ pub fn discord_reply(mut s: App, reply: Reply) needs { Rust } {
         std.json.Bad { .. } => return notify(mut s, "Unexpected reply to discord.status"),
     }
     s.discord.loaded = true
+    s.discord.options = status.clone()
+    if !s.discord.important_changed { s.discord.important = status.important.clone() }
     s.discord.connection = status.connection.clone()
     s.discord.bot_name = (status.bot_name ?? "Bot").clone()
     s.discord.connection_error = (status.error ?? "Connection error").clone()
@@ -298,6 +344,114 @@ priv fn account_sections(s: App, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn option_row(mut v: ui.View<Msg>, key: str, label: str) -> ui.Group {
+    let row = v.open_row(key, ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 12.0, align: .Center, pad: pad_xy(16.0, 0.0) })
+    line_fill(mut v, "l", label, 13.0, MEDIUM, FOREGROUND, 20.0)
+    row
+}
+
+priv fn option_toggle(s: App, mut v: ui.View<Msg>, name: str, label: str, on: bool) {
+    let row = option_row(mut v, name, label)
+    toggle(mut v, "on", on, if s.discord.busy { .Ignore } else { .Discord { m: .Option { name: name.clone(), value: "${!on}" } } })
+    v.end(move row)
+}
+
+/// A row that picks one of `values`, shown as `labels`.
+priv fn option_select(s: App, mut v: ui.View<Msg>, name: str, label: str, values: [str], labels: [str], current: str) {
+    let row = option_row(mut v, name, label)
+    let at: u64 = 0
+    for i in 0..values.len() { if values[i] == current { at = i } }
+    select(mut v, "pick", labels, at, 170.0, s.discord.open == name, .Discord { m: .Open { which: name.clone() } }, |i| .Discord { m: .Option { name: name.clone(), value: std.json.encode(values[i]) } })
+    v.end(move row)
+}
+
+priv const LEVELS: [str; 3] = ["wake", "store", "ignore"]
+priv const LEVEL_LABELS: [str; 3] = ["Wake & store", "Store only", "Ignore"]
+
+priv fn level_in(levels: Vec<DiscordLevel>, id: str) -> str {
+    for l in levels { if l.id == id { return l.level.clone() } }
+    ""
+}
+
+priv fn level_index(level: str) -> u64 { if level == "wake" { 0 } else if level == "ignore" { 2 } else { 1 } }
+
+priv fn server_rows(s: App, mut v: ui.View<Msg>, guild: DiscordWireGuild) {
+    let o = s.discord.options
+    let level = level_index(level_in(o.server_levels.clone() ?? [], guild.id))
+    let open = s.discord.open_server == guild.id
+    v.row("server", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 8.0, align: .Center, pad: pad(12.0, 0.0, 16.0, 0.0) }) { mut v =>
+        v.row("name", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.on_click(.Discord { m: .OpenServer { id: guild.id.clone() } })
+            icon(mut v, "i", if open { I_CHEVRON_DOWN } else { I_CHEVRON_RIGHT }, 13.0, MUTED_FOREGROUND)
+            line_fill(mut v, "l", guild.name, 13.0, MEDIUM, FOREGROUND, 20.0)
+        }
+        let key = "s${guild.id}"
+        select(mut v, "level", LEVEL_LABELS, level, 170.0, s.discord.open == key, .Discord { m: .Open { which: key.clone() } }, |i| .Discord { m: .Level { server: guild.id.clone(), channel: "", level: LEVELS[i].clone() } })
+    }
+    if !open { return }
+    let names: Vec<str> = []
+    for c in o.channels { if c.guild_id == guild.id { names.push("${c.name}\n${c.id}") } }
+    names.sort()
+    let labels: [str; 4] = ["Server (${LEVEL_LABELS[level]})", "Wake & store", "Store only", "Ignore"]
+    for i in 0..names.len() {
+        let parts = names[i].split("\n")
+        let id = parts[1].clone()
+        let own = level_in(o.channel_levels, id)
+        let key = "c$id"
+        v.col_at("channel", i, ui.Box { w: .Fill }) { mut v =>
+            divider(mut v, "line")
+            v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad(48.0, 0.0, 16.0, 0.0) }) { mut v =>
+                line_fill(mut v, "l", "#${parts[0]}", 13.0, SANS, FOREGROUND, 20.0)
+                select(mut v, "level", labels, if own.is_empty() { 0 } else { level_index(own) + 1 }, 170.0, s.discord.open == key, .Discord { m: .Open { which: key.clone() } }, |k| .Discord { m: .Level { server: "", channel: id.clone(), level: if k == 0 { "" } else { LEVELS[k - 1].clone() } } })
+            }
+        }
+    }
+}
+
+/// How the bot answers, what it watches, and how much of each server.
+priv fn option_sections(s: App, mut v: ui.View<Msg>) {
+    let o = s.discord.options
+    section(mut v, "replies", "Replies", { mut _v => () }) { mut v =>
+        general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+            option_select(s, mut v, "answer", "Answer without a mention", ["auto", "mention"], ["When it fits", "Never"], o.answer)
+            divider(mut v, "l")
+            option_select(s, mut v, "reply", "Where to reply", ["auto", "thread", "inline"], ["Automatic", "Always a thread", "Always the channel"], o.reply)
+        }
+    }
+    section(mut v, "watching", "Watching", { mut _v => () }) { mut v =>
+        general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+            option_toggle(s, mut v, "watch", "Watch servers for me", o.watch)
+            if o.watch {
+                divider(mut v, "l1")
+                option_toggle(s, mut v, "wakeMentions", "Wake Blob-1 when someone mentions or replies to me", o.wake_mentions)
+                divider(mut v, "l2")
+                option_toggle(s, mut v, "wakeImportant", "Wake Blob-1 for important activity", o.wake_important)
+                if o.wake_important {
+                    divider(mut v, "l3")
+                    v.col("important", ui.Box { w: .Fill, gap: 8.0, pad: pad_xy(16.0, 12.0) }) { mut v =>
+                        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+                            line_fill(mut v, "l", "What is important to me", 13.0, MEDIUM, FOREGROUND, 20.0)
+                            if s.discord.important_changed { button(mut v, "save", "Save", 0, .Primary, !s.discord.busy, .Discord { m: .SaveImportant }) }
+                        }
+                        area(s, mut v, Area { key: "discord-important", hint: "Releases and outages. Questions nobody has answered.", value: s.discord.important.clone(), width: 606.0, height: 72.0 }, .None, |move t| .Discord { m: .Important { text: t } })
+                    }
+                }
+                divider(mut v, "l4")
+                option_toggle(s, mut v, "checkIns", "Include what is stored in check-ins", o.check_ins)
+            }
+        }
+    }
+    if !o.watch || o.guilds.is_empty() { return }
+    section(mut v, "servers", "Servers", { mut _v => () }) { mut v =>
+        general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+            for i in 0..o.guilds.len() {
+                if i > 0 { divider(mut v, "line$i") }
+                v.col_ix(i, ui.Box { w: .Fill }) { mut v => server_rows(s, mut v, o.guilds[i]) }
+            }
+        }
+    }
+}
+
 priv fn status_line(s: App, mut v: ui.View<Msg>) {
     let (color, label) = match s.discord.connection {
         "online" => (OK, "${s.discord.bot_name} · ${s.discord.servers} ${if s.discord.servers == 1 { "server" } else { "servers" }}"),
@@ -320,7 +474,10 @@ pub fn discord_draw(s: App, mut v: ui.View<Msg>) {
                     empty(mut v, "loading", "Loading…")
                 } else {
                     token_section(s, mut v)
-                    if s.discord.has_token { account_sections(s, mut v) }
+                    if s.discord.has_token {
+                        account_sections(s, mut v)
+                        if s.discord.options.server_levels.is_some() { option_sections(s, mut v) }
+                    }
                 }
             }
         }

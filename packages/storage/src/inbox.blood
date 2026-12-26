@@ -1,0 +1,180 @@
+/// What messengers saw that nobody sent to the agent. Messages wait here for their channel, then become
+/// one batch with a summary, which the owner reads in Catch Up and check-ins may tell the agent.
+namespace storage.inbox
+
+/// A message to keep. `for_checkin` lets check-ins tell the agent; `is_seen` is one the owner knows.
+pub struct Message {
+    pub messenger: str
+    pub server_id: str
+    pub server: str
+    pub channel: str
+    pub location: str
+    pub kept: Kept
+    pub for_checkin: bool
+    pub is_seen: bool
+    pub now: i64
+}
+
+/// A message as a batch stores it. Older batches have more fields, and no `url`.
+@derive(std.Json)
+pub struct Kept {
+    pub message_id: str = ""
+    /// JSON with a `name`.
+    pub author: str = ""
+    pub date: str = ""
+    pub text: str = ""
+    pub url: str = ""
+}
+
+@derive(sql.Row)
+pub struct Channel { pub messenger: str, pub channel_id: str, pub for_checkin: i64 }
+
+@derive(sql.Row)
+pub struct Waiting {
+    pub rowid: i64
+    pub guild_id: str
+    pub server: str
+    pub location: str
+    pub message_id: str
+    pub author: str
+    pub date: str
+    pub text: str
+    pub url: str
+    pub seen: i64
+}
+
+pub struct New {
+    pub messenger: str
+    pub server_id: str
+    pub server: str
+    pub channel: str
+    pub location: str
+    pub messages: Vec<Kept>
+    /// Empty until it is written.
+    pub summary: str = ""
+    pub woke: bool = false
+    /// Whether the agent need not hear of it in a check-in.
+    pub is_heard: bool = true
+    pub is_read: bool = false
+    pub now: i64
+}
+
+@derive(sql.Row)
+pub struct Batch {
+    pub id: i64
+    pub messenger: str
+    pub guild_id: str
+    pub server: str
+    pub channel_id: str
+    pub location: str
+    pub url: str
+    pub message_count: i64
+    pub first_date: str
+    pub last_date: str
+    pub summary: str
+    pub woke: i64
+    /// The notification that told the owner.
+    pub told_id: Option<i64>
+    pub read_at: Option<i64>
+    pub created_at: i64
+}
+
+@derive(sql.Row)
+pub struct Place { pub messenger: str, pub guild_id: str, pub server: str, pub channel_id: str, pub location: str, pub unread: i64 }
+
+@derive(sql.Row, Copy)
+pub struct Totals { pub batches: i64, pub messages: i64, pub channels: i64, pub woke: i64, pub since: Option<i64> }
+
+priv fn columns() -> sql.Query { sql.frag("id,messenger,guild_id,server,channel_id,location,url,message_count,first_date,last_date,summary,woke,told_id,read_at,created_at") }
+priv fn bit(on: bool) -> i64 { if on { 1 } else { 0 } }
+
+pub fn push(m: Message) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or ignore into inbox_pending(messenger,guild_id,server,channel_id,location,url,message_id,author,date,text,attachments,for_checkin,seen,created_at) values(${m.messenger},${m.server_id},${m.server},${m.channel},${m.location},${m.kept.url},${m.kept.message_id},${m.kept.author},${m.kept.date},${m.kept.text},'[]',${bit(m.for_checkin)},${bit(m.is_seen)},${m.now})".exec()?
+}
+
+/// Channels whose oldest waiting message is from `before` or earlier.
+pub fn waiting_channels(before: i64) -> Vec<Channel> needs { sql.Db } fails { sql.Error } {
+    sql"select messenger,channel_id,for_checkin from inbox_pending group by messenger,channel_id,for_checkin having min(created_at)<=$before".query_as<Channel>()?
+}
+
+pub fn waiting(c: Channel) -> Vec<Waiting> needs { sql.Db } fails { sql.Error } {
+    sql"select rowid,guild_id,server,location,message_id,author,date,text,url,seen from inbox_pending where messenger=${c.messenger} and channel_id=${c.channel_id} and for_checkin=${c.for_checkin} order by rowid limit 100".query_as<Waiting>()?
+}
+
+/// Removes messages that became a batch, and returns how many were still there.
+pub fn clear(c: Channel, last: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"delete from inbox_pending where messenger=${c.messenger} and channel_id=${c.channel_id} and for_checkin=${c.for_checkin} and rowid<=$last".exec()?
+}
+
+pub fn add(b: New) -> i64 needs { sql.Db } fails { sql.Error } {
+    let first = b.messages[0].clone()
+    let last = b.messages[b.messages.len() - 1].clone()
+    let read: Option<i64> = if b.is_read { .Some(b.now) } else { .None }
+    sql"insert into inbox_batches(messenger,guild_id,server,channel_id,location,url,message_count,first_date,last_date,summary,messages,created_at,woke,heard,read_at) values(${b.messenger},${b.server_id},${b.server},${b.channel},${b.location},${first.url},${b.messages.len().to_i64()},${first.date},${last.date},${b.summary},${std.json.encode(b.messages)},${b.now},${bit(b.woke)},${bit(b.is_heard)},$read) returning id".scalar<i64>()?
+}
+
+/// Batches that still need their summary written.
+pub fn unwritten() -> Vec<Batch> needs { sql.Db } fails { sql.Error } {
+    sql"select ${columns()} from inbox_batches where summary='' order by id limit 20".query_as<Batch>()?
+}
+
+pub fn write_summary(id: i64, summary: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update inbox_batches set summary=$summary where id=$id".exec()?
+}
+
+/// Batches a check-in has not told the agent, without those the owner has read.
+pub fn unheard() -> Vec<Batch> needs { sql.Db } fails { sql.Error } {
+    sql"select ${columns()} from inbox_batches where heard=0 and read_at is null and summary<>'' order by id limit 50".query_as<Batch>()?
+}
+
+pub fn hear(id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update inbox_batches set heard=1 where id=$id".exec()?
+}
+
+pub fn messages(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select messages from inbox_batches where id=$id".scalar_opt<str>()?
+}
+
+/// Batches older than `before`, newest first. An empty `channel` is every one.
+pub fn list(before: i64, channel: str, only_unread: bool, limit: i64) -> Vec<Batch> needs { sql.Db } fails { sql.Error } {
+    sql"select ${columns()} from inbox_batches where id<$before and ($channel='' or channel_id=$channel) and (${bit(only_unread)}=0 or read_at is null) order by id desc limit $limit".query_as<Batch>()?
+}
+
+/// Every channel with batches, and how many are unread.
+pub fn places() -> Vec<Place> needs { sql.Db } fails { sql.Error } {
+    sql"select messenger,guild_id,server,channel_id,location,sum(read_at is null) unread from (select * from inbox_batches order by id desc) group by messenger,channel_id order by server,location".query_as<Place>()?
+}
+
+pub fn totals() -> Totals needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) batches,coalesce(sum(message_count),0) messages,count(distinct channel_id) channels,coalesce(sum(woke),0) woke,min(created_at) since from inbox_batches where read_at is null".query_one<Totals>()?
+}
+
+/// How many the agent told the owner about since `since`.
+pub fn told_since(since: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(distinct told_id) from inbox_batches where told_id is not null and created_at>=$since".scalar<i64>()?
+}
+
+/// Marks batches up to `up_to` as read. An empty `channel` is every one.
+pub fn read(up_to: i64, channel: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update inbox_batches set read_at=$now where read_at is null and id<=$up_to and ($channel='' or channel_id=$channel)".exec()? > 0
+}
+
+pub fn read_one(id: i64, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update inbox_batches set read_at=$now where read_at is null and id=$id".exec()? > 0
+}
+
+/// The owner wrote in a channel, so they know what was there. Returns whether anything was unread.
+pub fn see(messenger: str, channel: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update inbox_pending set seen=1 where messenger=$messenger and channel_id=$channel".exec()?
+    sql"update inbox_batches set read_at=$now where messenger=$messenger and channel_id=$channel and read_at is null".exec()? > 0
+}
+
+/// Notes that the notification `message` told the owner about these batches.
+pub fn tell(ids: Vec<i64>, message: i64, now: i64) needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return }
+    let _ = sql"update inbox_batches set told_id=$message,heard=1,read_at=coalesce(read_at,$now) where id in ${sql.list(ids)}".exec()?
+}
+
+pub fn forget_before(at: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from inbox_batches where created_at<$at".exec()?
+}

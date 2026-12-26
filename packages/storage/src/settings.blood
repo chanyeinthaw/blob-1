@@ -7,7 +7,7 @@ pub struct Instructions { pub text: str, pub is_default: bool }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct General { pub timezone: str, pub instructions: Instructions, pub auto_respond: bool, pub code_mode: bool, pub has_utility_model: bool }
+pub struct General { pub timezone: str, pub instructions: Instructions, pub code_mode: bool, pub has_utility_model: bool }
 
 @derive(sql.Row, std.Json, Copy)
 @std.Json(rename_all: "camelCase")
@@ -58,7 +58,6 @@ pub fn general() -> General needs { sql.Db, native.Assets } fails { sql.Error, n
     General {
         timezone: timezone()?,
         instructions: instructions()?,
-        auto_respond: (sql"select auto_respond from settings".scalar_opt<i64>()? ?? 0) != 0,
         code_mode: code_mode()?,
         has_utility_model: sql"select 1 from bot_models where bot_id='default' and utility_model is not null".scalar_opt<i64>()?.is_some(),
     }
@@ -70,11 +69,6 @@ pub fn set_instructions(text: str) needs { sql.Db } fails { sql.Error } {
 
 pub fn reset_instructions() needs { sql.Db } fails { sql.Error } {
     let _ = sql"delete from instructions".exec()?
-}
-
-pub fn set_auto_respond(enabled: bool) needs { sql.Db } fails { sql.Error } {
-    let value: i64 = if enabled { 1 } else { 0 }
-    let _ = sql"update settings set auto_respond=$value".exec()?
 }
 
 /// Whether tasks work by writing programs, an experiment that is off until the owner turns it on.

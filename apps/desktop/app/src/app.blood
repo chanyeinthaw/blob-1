@@ -167,6 +167,7 @@ pub struct App {
     pub away_thread: bool = false
     pub chat: Chat = Chat {}
     pub inbox: Inbox = Inbox {}
+    pub catchup: CatchUp = CatchUp {}
     pub schedules: Schedules = Schedules {}
     pub local: Local = Local {}
     pub general: General = General {}
@@ -218,6 +219,7 @@ pub enum Msg {
     Retry,
     Chat { m: ChatMsg },
     Inbox { m: InboxMsg },
+    CatchUp { m: CatchUpMsg },
     Schedules { m: SchedulesMsg },
     Local { m: LocalMsg },
     General { m: GeneralMsg },
@@ -240,7 +242,10 @@ pub fn notify(mut s: App, text: str) {
 pub fn open_page(mut s: App) needs { Rust } {
     match s.page {
         .Chat => chat_open(mut s),
-        .Inbox => inbox_open(mut s),
+        .Inbox => {
+            inbox_open(mut s)
+            catchup_open(mut s)
+        }
         .Schedules => schedules_open(mut s),
         .ThisMac => local_open(mut s),
         .General => general_open(mut s),
@@ -259,6 +264,7 @@ pub fn open_page(mut s: App) needs { Rust } {
 fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
     // Its popover says why it failed, and it is asked every second.
     if reply.method == "chat.tasks" { return tasks_reply(mut s, reply) }
+    if reply.ctx == "catchup" || reply.method.starts_with("catchup.") { return catchup_reply(mut s, reply) }
     if reply.method == "chat.search" { return search_reply(mut s, reply) }
     if reply.method == "chat.stopTask" { return tasks_stopped(mut s) }
     if reply.method == "discord.link" { return chips_reply(mut s, reply) }
@@ -373,6 +379,7 @@ pub fn forget_pages(mut s: App) {
     s.page = .Chat
     s.chat = Chat {}
     s.inbox = Inbox {}
+    s.catchup = CatchUp {}
     s.schedules = Schedules {}
     s.general = General {}
     s.models = Models {}
@@ -542,6 +549,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         },
         .Retry => check_session(mut s),
         .Chat { m } => chat_update(mut s, m, mut cmds),
+        .CatchUp { m } => catchup_update(mut s, m),
         .Inbox { m } => inbox_update(mut s, m, mut cmds),
         .Schedules { m } => schedules_update(mut s, m, mut cmds),
         .Local { m } => local_update(mut s, m),

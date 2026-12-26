@@ -33,6 +33,7 @@ import {
 import { SecretRequestForm } from '~/features/webchat/SecretRequestForm'
 import { ThreadPane, uploadChatImage } from '~/features/webchat/ThreadPane'
 import {
+  CatchUpOverviewQuery,
   ChatUnreadQuery,
   InboxFollowUpsQuery,
   InboxItemQuery,
@@ -43,22 +44,14 @@ import {
 } from '~/lib/queries'
 import { formatApiError, type DisplayableError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
-import { AppNavigation, AppRoute } from '~/routes'
+import { AppNavigation, AppRoute, InboxFilter } from '~/routes'
 
 import { InboxAttachments } from './InboxAttachments'
+import { filterOptions, inboxTabClass, inboxTabCountClass, inboxTabsClassName } from './inboxTabs'
 
 /** Holds the card's place under the title strip until the list has its data. */
 const unloadedClassName =
   'linear-canvas flex min-h-0 min-w-0 flex-1 overflow-hidden md:mt-[38px] md:mr-2 md:mb-2'
-
-const InboxFilter = Schema.Literals(['all', 'notify', 'thread'])
-type InboxFilter = typeof InboxFilter.Type
-
-const filterOptions: ReadonlyArray<{ readonly id: InboxFilter; readonly label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'notify', label: 'Notifications' },
-  { id: 'thread', label: 'Threads' },
-]
 
 function itemUiLabel(item: InboxItem): string | null {
   return item.ui ? item.ui.label : null
@@ -286,6 +279,8 @@ export const InboxPage = Html.component({
   name: 'InboxPage',
   props: Schema.Struct({
     selectedId: Schema.optional(Schema.Int),
+    /** The tab to open with. */
+    filter: Schema.optional(InboxFilter),
   }),
   model: Schema.Struct({
     olderItems: Schema.Array(InboxItem),
@@ -305,6 +300,7 @@ export const InboxPage = Html.component({
   }),
   message: InboxMessage,
   queries: {
+    catchUp: { query: CatchUpOverviewQuery, args: () => ({}) },
     followUps: {
       query: InboxFollowUpsQuery,
       args: ({ props }) => (props.selectedId === undefined ? undefined : { id: props.selectedId }),
@@ -358,7 +354,7 @@ export const InboxPage = Html.component({
       optimisticAllDone: false,
       optimisticReopenedIds: [],
       searchQuery: '',
-      filter: 'all' as const,
+      filter: $.props.filter ?? ('all' as const),
       showArchive: false,
       followUpText: '',
       followUpSending: false,
@@ -528,7 +524,12 @@ export const InboxPage = Html.component({
       h.div
         .class('flex min-h-0 min-w-0 flex-1')
         .children(
-          renderInboxSidebar(h, sidebarModel, h.props.selectedId),
+          renderInboxSidebar(
+            h,
+            sidebarModel,
+            h.props.selectedId,
+            queryValue(h.queries.catchUp)?.unread ?? 0,
+          ),
           renderInboxDetailPane(h, { ...detailModel, followUps }, h.props.selectedId, selectedItem),
         ),
     )
@@ -883,6 +884,7 @@ function renderInboxSidebar(
     readonly loadingOlder: boolean
   },
   selectedId: number | undefined,
+  catchUpUnread: number,
 ) {
   const searching = model.searchQuery.trim().length > 0
   const rawItems = searching
@@ -917,11 +919,9 @@ function renderInboxSidebar(
       renderInboxSearchBar(h, model.searchQuery),
       h.div
         .attrs({ role: 'tablist', 'aria-label': 'Filter inbox' })
-        .class(
-          'flex shrink-0 items-center gap-1 border-b border-border/60 px-3 pt-2 pb-2.5 md:border-b-0 md:px-2.5 md:pt-0 md:pb-1.5',
-        )
+        .class(inboxTabsClassName)
         .children(
-          filterOptions.map(option => {
+          ...filterOptions.map(option => {
             const active = model.filter === option.id
             const count = counts[option.id]
             return h.button
@@ -931,30 +931,22 @@ function renderInboxSidebar(
                 role: 'tab',
                 'aria-selected': active ? 'true' : 'false',
               })
-              .class(
-                cn(
-                  'inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors md:h-7 md:rounded-[7px] md:px-2 md:text-xs',
-                  focusRingClassName,
-                  active
-                    ? 'bg-nav-active text-foreground'
-                    : 'text-muted-foreground hover:bg-accent hover:text-foreground',
-                ),
-              )
+              .class(inboxTabClass(active))
               .on('click', InboxMessage.ChangedFilter({ filter: option.id }))
               .children(
                 h.span.children(option.label),
-                count > 0
-                  ? h.span
-                      .class(
-                        cn(
-                          'text-[11px] tabular-nums',
-                          active ? 'text-foreground/75' : 'text-muted-foreground/70',
-                        ),
-                      )
-                      .children(String(count))
-                  : null,
+                count > 0 ? h.span.class(inboxTabCountClass(active)).children(String(count)) : null,
               )
           }),
+          h.a
+            .attrs({ href: AppRoute.CatchUp.href(), role: 'tab', 'aria-selected': 'false' })
+            .class(inboxTabClass(false))
+            .children(
+              h.span.children('Discord'),
+              catchUpUnread > 0
+                ? h.span.class(inboxTabCountClass(false)).children(String(catchUpUnread))
+                : null,
+            ),
         ),
       renderInboxFeed(h, {
         feedLoading,

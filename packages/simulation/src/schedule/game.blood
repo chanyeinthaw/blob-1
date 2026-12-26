@@ -88,13 +88,11 @@ pub fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared.
             .CheckIn { checkin } => {
                 automation.set_checkin(checkin)?
                 w.checkin = .Some(checkin.clone())
-                if !checkin.discord_inbox { w.inbox = [] }
                 "ok: sets check-ins"
             },
             .NoCheckIns => {
                 storage.automation.clear_checkin()?
                 w.checkin = .None
-                w.inbox = []
                 "ok: turns check-ins off"
             },
             .Watch { minutes } => {
@@ -109,14 +107,24 @@ pub fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared.
                 w.watches.retain { x => x.id != id }
                 "ok: stops watching"
             },
-            .Letter => {
-                let text = w.name("Letter")
-                let channel = "c${w.count % 3}"
-                let is_kept = storage.extensions.push_inbox(storage.extensions.Pending { messenger: "discord", channel, location: "#general", token: "m${w.count}", author: "friend", date: "2026-01-05", text: text.clone() })?
-                let wants = match w.checkin { .Some(c) => c.discord_inbox, .None => false }
-                if is_kept != wants { fail simulation.broken("the inbox is kept only when it is wanted", "It was ${if is_kept { "kept" } else { "dropped" }}") }
-                if wants { w.inbox.push(text) }
-                if wants { "ok: writes" } else { "ok: writes to no one" }
+            .Letter { for_checkin } => {
+                let text = w.name(if for_checkin { "Letter" } else { "Private" })
+                let channel = if for_checkin { "c${w.count % 3}" } else { "private" }
+                storage.inbox.push(storage.inbox.Message { messenger: "discord", server_id: "s", server: "Server", channel, location: "#general", kept: storage.inbox.Kept { message_id: "m${w.count}", author: "{\"name\":\"friend\"}", date: "2026-01-05", text: text.clone() }, for_checkin, is_seen: false, now })?
+                if for_checkin { w.inbox.push(text) } else { w.private_inbox.push(text) }
+                if for_checkin { "ok: writes" } else { "ok: writes for Catch Up" }
+            },
+            .Gather { trouble, statement } => {
+                match trouble {
+                    .Model => simulation.Faults.break_model(),
+                    .Database => simulation.Faults.break_database(statement),
+                    _ => (),
+                }
+                let done: Result<bool, sql.Error> = try automation.tend_inbox(0)
+                let is_broken = simulation.Faults.settle()
+                let errors = simulation.Errors.take()
+                if !is_broken && (!(done is .Ok(true)) || !errors.is_empty()) { fail unexpected("Cannot summarize the inbox") }
+                if is_broken { "ok: summarizes with trouble" } else { "ok: summarizes" }
             },
             .Wait { seconds, trouble, statement } => pass(mut w, seconds, trouble, statement)?,
             .Sleep { seconds } => {
@@ -152,7 +160,7 @@ pub fn play(run: simulation.Run) -> simulation.Diary needs { sql.Db, native.Asse
             let outcome = make(mut w, act)?
             diary.ends(outcome)
             check_calendar(w)?
-            check_inbox(w)?
+            check_inbox(w, simulation.Time.now())?
         }
     } catch { e => diary.breaks(e) }
     diary

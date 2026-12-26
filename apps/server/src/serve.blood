@@ -8,7 +8,7 @@ priv const JOB_WORKERS: u64 = 24
 
 /// The parts that run beside each other. Each opens the database for itself.
 @derive(Copy, Eq)
-priv enum Part { Memory, Mcp, Chores, Tasks, Jobs, Schedule, Feed, MemoryHarness, Backups, Discord }
+priv enum Part { Memory, Mcp, Chores, Tasks, Jobs, Schedule, Inbox, Feed, MemoryHarness, Backups, Discord }
 
 priv fn run_part(part: Part, path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.MemoryState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     match part {
@@ -24,6 +24,7 @@ priv fn run_part(part: Part, path: str) needs { native.Ffi, native.Archives, nat
         provide { native.Sqlite(path, false) } {
             match part {
                 .Schedule => automation.run(),
+                .Inbox => automation.run_inbox(),
                 .Feed => harness.run_feed(),
                 .MemoryHarness => harness.run_memory(path),
                 .Backups => backup.run(),
@@ -65,6 +66,8 @@ priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets,
         parts.push_linear(move jobs_part)
         let schedule_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Schedule, path) }
         parts.push_linear(move schedule_part)
+        let inbox_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Inbox, path) }
+        parts.push_linear(move inbox_part)
         let feed_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Feed, path) }
         parts.push_linear(move feed_part)
         let harness_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.MemoryHarness, path) }

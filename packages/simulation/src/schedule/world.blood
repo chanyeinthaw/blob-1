@@ -24,8 +24,9 @@ pub struct World {
     pub reminders: Vec<Reminder> = []
     pub watches: Vec<Watch> = []
     pub checkin: Option<automation.Checkin> = .None
-    /// Inbox messages the agent has not heard of.
+    /// Inbox messages the agent has not heard of, and those it must not hear of.
     pub inbox: Vec<str> = []
+    pub private_inbox: Vec<str> = []
     /// Check-ins up to here happened, or were not due.
     pub checked: i64 = simulation.START
     /// What the scheduler keeps between two beats.

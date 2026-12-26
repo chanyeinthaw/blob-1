@@ -100,7 +100,6 @@ const DEFAULT_CHECKIN: CheckinConfig = {
   days: ['mon', 'tue', 'wed', 'thu', 'fri'],
   startHour: 9,
   endHour: 22,
-  discordInbox: true,
 }
 
 const HOURS_24 = Array.from({ length: 24 }, (_, i) => i)
@@ -1091,26 +1090,6 @@ function renderCheckinSidebar(
                 },
               }),
             ),
-          ),
-          h.div.class('flex items-center justify-between gap-2 pt-1').children(
-            h.span.class('text-xs text-muted-foreground').children('Check Discord inbox'),
-            Switch(h, {
-              key: 'checkin-discord',
-              props: {
-                checked: config.discordInbox,
-                disabled: busy,
-                ariaLabel: 'Check Discord inbox during check-ins',
-              },
-              onEmit: {
-                CheckedChanged: ({ checked }) =>
-                  SchedulesMessage.RunAction({
-                    action: {
-                      kind: 'setCheckin',
-                      config: { ...config, discordInbox: checked },
-                    },
-                  }),
-              },
-            }),
           ),
         ),
   )

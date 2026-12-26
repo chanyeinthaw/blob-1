@@ -20,6 +20,13 @@ import {
   PreviewGithubSkills,
   RunSkillAction,
 } from '~/features/bots/BotSkillsPage'
+import {
+  AskAboutCatchUp,
+  FetchCatchUpMessages,
+  FetchCatchUpOlder,
+  MarkCatchUpRead,
+  WriteBrief,
+} from '~/features/inbox/CatchUpPage'
 import { ChangeDiscord, RefreshDiscord } from '~/features/discord/DiscordPage'
 import { MutateGeneral } from '~/features/general/GeneralPage'
 import {
@@ -92,6 +99,11 @@ const AllCommandsLayer = Layer.mergeAll(
   SendThreadReply.layer,
   MarkChatRead.layer,
   FetchInboxOlder.layer,
+  AskAboutCatchUp.layer,
+  FetchCatchUpMessages.layer,
+  FetchCatchUpOlder.layer,
+  MarkCatchUpRead.layer,
+  WriteBrief.layer,
   MarkInboxRead.layer,
   MarkInboxSeen.layer,
   MarkAllInboxRead.layer,

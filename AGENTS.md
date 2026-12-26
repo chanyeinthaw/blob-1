@@ -33,6 +33,7 @@
 - When an error is dropped on purpose, use `?? value` or name the error, such as `catch { std.NotFound { .. } => return }`. Anything else is logged or passed on.
 - Integer overflow and out-of-range indexes end the program. Check sizes that come from outside.
 - Keep SQL and row types in `packages/storage`, model calls in `packages/llm`, and memory in `packages/memory`.
+- What messengers saw that nobody sent to the agent goes to one inbox (`packages/storage/src/inbox.blood`, `packages/automation/src/inbox.blood`), whichever messenger it came from. It is summarized per channel, shown to the owner as Catch Up (`catchup.*`), and kept for 180 days. A batch that woke the agent is linked to the notification that followed, so the owner is not told twice. How a server is watched is Discord's own setting (`Config` in `packages/discord/src/state.blood`).
 - Built-in features (`discord`, `webhooks`, `share`) plug in through `harness.Features` and `messenger.Peers` in `apps/server/src/features.blood`. Their tools are described in `apps/server/features.json`.
 - Each simulation is a folder in `packages/simulation/src`: `world` works out what should happen without calling the code under test, `moves` chooses, `rules` checks and `game` plays. Shared fakes and faults are in `fakes.blood`. Plant a bug to see a new rule fail before trusting it.
 - Preserve UTF-8 byte accounting in chat memory and UTF-16 token estimates in task checkpoints.

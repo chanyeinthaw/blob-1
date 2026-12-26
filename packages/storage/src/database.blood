@@ -50,6 +50,31 @@ priv fn upgrade_web_messages() needs { sql.Db } fails { sql.Error } {
     ])?
 }
 
+/// Batches from before Catch Up are history: read, and known to the agent. Their place was one text,
+/// `Server / #channel` or `#channel in Server`.
+priv fn upgrade_inbox() needs { sql.Db } fails { sql.Error } {
+    if !names(sql"pragma table_info(inbox_pending)")?.contains("server") {
+        run_all([
+            "alter table inbox_pending add column server TEXT NOT NULL DEFAULT ''",
+            "alter table inbox_pending add column for_checkin INTEGER NOT NULL DEFAULT 0 CHECK (for_checkin IN (0, 1))",
+            "alter table inbox_pending add column seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0, 1))",
+            "alter table inbox_pending add column created_at INTEGER NOT NULL DEFAULT 0",
+        ])?
+    }
+    if names(sql"pragma table_info(inbox_batches)")?.contains("server") { return }
+    run_all([
+        "alter table inbox_batches add column guild_id TEXT NOT NULL DEFAULT ''",
+        "alter table inbox_batches add column server TEXT NOT NULL DEFAULT ''",
+        "alter table inbox_batches add column woke INTEGER NOT NULL DEFAULT 0 CHECK (woke IN (0, 1))",
+        "alter table inbox_batches add column heard INTEGER NOT NULL DEFAULT 1 CHECK (heard IN (0, 1))",
+        "alter table inbox_batches add column told_id INTEGER",
+        "alter table inbox_batches add column read_at INTEGER",
+        "update inbox_batches set read_at=created_at",
+        "update inbox_batches set server=substr(location,1,instr(location,' / ')-1),location=substr(location,instr(location,' / ')+3) where instr(location,' / ')>1",
+        "update inbox_batches set server=substr(location,instr(location,' in ')+4),location=substr(location,1,instr(location,' in ')-1) where server='' and instr(location,' in ')>1",
+    ])?
+}
+
 /// `tables` lists what existed before this start, so each step runs once.
 priv fn upgrade(tables: Set<str>) needs { sql.Db } fails { sql.Error } {
     if tables.contains("identity") {
@@ -85,6 +110,7 @@ priv fn upgrade(tables: Set<str>) needs { sql.Db } fails { sql.Error } {
         "update inbox_pending set messenger=substr(messenger,11) where messenger glob 'extension:*'",
         "update inbox_batches set messenger=substr(messenger,11) where messenger glob 'extension:*'",
     ])?
+    upgrade_inbox()?
     upgrade_web_messages()?
     if !tables.contains("web_reads") {
         run_all([
@@ -107,7 +133,6 @@ priv fn build(schema: str) needs { sql.Db } fails { sql.Error } {
         if !text.is_empty() { let _ = sql.exec(text, [])? }
     }
     upgrade(tables)?
-    storage.automation.discard_disabled_inbox()?
 }
 
 /// Prepares an open database. Everything happens in one transaction, so a failed upgrade changes nothing.

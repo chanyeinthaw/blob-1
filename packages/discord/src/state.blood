@@ -15,6 +15,31 @@ pub struct Config {
     /// A channel id, `dm` for the owner, or nothing.
     pub home: Option<str> = .None
     pub allowed_user_ids: Vec<str> = []
+    /// Whether channels are watched for the owner at all.
+    pub watch: bool = true
+    pub wake_mentions: bool = true
+    pub wake_important: bool = true
+    /// What the owner calls important, in their words.
+    pub important: str = ""
+    /// Whether check-ins tell the agent what was stored.
+    pub check_ins: bool = false
+    /// `auto`, or `mention` to answer only when addressed.
+    pub answer: str = "auto"
+    /// `auto`, `thread` or `inline`.
+    pub reply: str = "auto"
+    /// How servers are watched: `wake`, `store` or `ignore`. One that is not listed is `store`. None in
+    /// settings from before there was a choice, until the servers of that time are listed as `wake`.
+    pub servers: Option<Vec<Level>> = .None
+    /// Channels and threads that differ from their server.
+    pub channels: Vec<Level> = []
+}
+
+@derive(std.Json)
+pub struct Level { pub id: str, pub level: str }
+
+priv fn find_level(levels: Vec<Level>, id: str) -> Option<str> {
+    for l in levels { if l.id == id { return .Some(l.level.clone()) } }
+    .None
 }
 
 @derive(Eq)

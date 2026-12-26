@@ -31,7 +31,6 @@ export const CheckinConfig = Schema.Struct({
   days: Schema.Array(Weekday),
   startHour: Schema.Finite,
   endHour: Schema.Finite,
-  discordInbox: Schema.Boolean,
 })
 export type CheckinConfig = typeof CheckinConfig.Type
 
@@ -92,7 +91,6 @@ export const scheduleRequests = {
       days: Schema.Array(Weekday),
       startHour: Schema.Finite,
       endHour: Schema.Finite,
-      discordInbox: Schema.Boolean,
     }),
     reply: OkReply,
   },

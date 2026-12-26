@@ -21,16 +21,6 @@ pub struct ExtensionRow {
 @derive(sql.Row, std.Json)
 pub struct Entry { pub key: str, pub value: str, pub updated_at: i64 }
 
-pub struct Pending {
-    pub messenger: str
-    pub channel: str
-    pub location: str
-    pub token: str
-    pub author: str
-    pub date: str
-    pub text: str
-}
-
 pub struct New {
     pub id: str
     pub name: str
@@ -73,11 +63,6 @@ pub fn delete_key(id: str, key: str) -> bool needs { sql.Db } fails { sql.Error 
 
 pub fn set(id: str, key: str, value: str, now: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"insert or replace into extension_kv values($id,$key,$value,$now)".exec()?
-}
-
-/// Queues a message for the next check-in. False when check-ins or the Discord inbox are off.
-pub fn push_inbox(p: Pending) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"insert into inbox_pending select ${p.messenger},'',${p.channel},${p.location},'',${p.token},${p.author},${p.date},${p.text},'[]' from checkin where discord_inbox=1".exec()? > 0
 }
 
 pub fn allowed_secrets(id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {

@@ -1,0 +1,349 @@
+/// Catch Up: the Inbox's Discord tab. What channels said that nobody sent to Blob-1, summarized.
+namespace app
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CuWireItem {
+    priv id: i64 = 0
+    priv server: str = ""
+    priv channel: str = ""
+    priv url: str = ""
+    priv count: i64 = 0
+    priv last_date: str = ""
+    priv summary: str = ""
+    priv woke: bool = false
+    priv told_id: Option<i64> = .None
+    priv read: bool = false
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CuWirePage { priv items: Vec<CuWireItem> = [], priv has_more: bool = false }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CuPlace { priv server: str = "", priv channel_id: str = "", priv channel: str = "", priv unread: i64 = 0 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CuOverview {
+    priv places: Vec<CuPlace> = []
+    priv unread: i64 = 0
+    priv messages: i64 = 0
+    priv channels: i64 = 0
+    priv woke: i64 = 0
+    priv told: i64 = 0
+    priv since: Option<i64> = .None
+}
+
+@derive(std.Json)
+priv struct CuMessage { priv author: str = "", priv date: str = "", priv text: str = "" }
+@derive(std.Json)
+priv struct CuWireMessages { priv messages: Vec<CuMessage> = [] }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CuWireBrief { priv text: str = "", priv up_to_id: i64 = 0 }
+
+/// An item whose messages are shown; none while they load.
+priv struct CuOpened { priv id: i64, priv messages: Option<Vec<CuMessage>> }
+
+priv struct CuBrief { priv blocks: Vec<MdBlock>, priv up_to: i64 }
+
+pub struct CatchUp {
+    priv loaded: bool = false
+    priv overview: CuOverview = CuOverview {}
+    priv items: Vec<CuWireItem> = []
+    priv has_more: bool = false
+    priv loading_older: bool = false
+    /// The channel shown, or "" for every one.
+    priv channel: str = ""
+    priv opened: Vec<CuOpened> = []
+    priv briefing: bool = false
+    priv brief: Option<CuBrief> = .None
+    /// The item a question is being written about.
+    priv asking: i64 = 0
+    priv question: str = ""
+    priv sending: bool = false
+    priv error: str = ""
+}
+
+pub enum CatchUpMsg {
+    Channel { id: str },
+    Toggle { id: i64 },
+    Older,
+    Brief,
+    CloseBrief,
+    ReadAll { up_to: i64 },
+    Ask { id: i64 },
+    Question { text: str },
+    SendQuestion,
+    Told { id: i64 },
+}
+
+pub fn catchup_unread(s: App) -> u64 { std.num.max(s.catchup.overview.unread, 0i64).to_u64() }
+
+priv fn cu_list(mut s: App, before: i64) needs { Rust } {
+    let channel = if s.catchup.channel.is_empty() { "null" } else { std.json.encode(s.catchup.channel) }
+    let start = if before > 0 { "\"before\":$before," } else { "" }
+    net_call(mut s.net, "catchup.list", if before > 0 { "older" } else { s.catchup.channel }, "{$start\"limit\":40,\"channelId\":$channel}")
+}
+
+pub fn catchup_open(mut s: App) needs { Rust } {
+    net_call(mut s.net, "catchup.overview", "", "{}")
+    if s.inbox.filter == 3 { cu_list(mut s, 0) }
+}
+
+pub fn catchup_reply(mut s: App, reply: Reply) needs { Rust } {
+    // A server from before Catch Up has none of these.
+    if !reply.ok && reply.method == "catchup.overview" { return }
+    if !reply.ok {
+        s.catchup.error = reply.body.clone()
+        s.catchup.briefing = false
+        s.catchup.sending = false
+        s.catchup.loading_older = false
+        return
+    }
+    let bad = "Unexpected reply to ${reply.method}"
+    match reply.method {
+        "catchup.overview" => s.catchup.overview = std.json.decode<CuOverview>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, bad) },
+        "catchup.list" => {
+            let page = std.json.decode<CuWirePage>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, bad) }
+            if reply.ctx == "older" {
+                s.catchup.loading_older = false
+                for i in page.items { s.catchup.items.push(i.clone()) }
+                s.catchup.has_more = page.has_more
+                return
+            }
+            // One for a channel left meanwhile is of no use.
+            if reply.ctx != s.catchup.channel { return }
+            let last = if page.items.is_empty() { 0i64 } else { page.items[page.items.len() - 1].id }
+            let older = [i.clone() for i in s.catchup.items if i.id < last]
+            if !s.catchup.loaded || older.is_empty() { s.catchup.has_more = page.has_more }
+            s.catchup.items = page.items.clone()
+            for i in older { s.catchup.items.push(i.clone()) }
+            s.catchup.loaded = true
+        },
+        "catchup.messages" => {
+            let found = std.json.decode<CuWireMessages>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, bad) }
+            for i in 0..s.catchup.opened.len() { if "${s.catchup.opened[i].id}" == reply.ctx { s.catchup.opened[i].messages = .Some(found.messages.clone()) } }
+        },
+        "catchup.brief" => {
+            let b = std.json.decode<CuWireBrief>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, bad) }
+            s.catchup.briefing = false
+            s.catchup.brief = .Some(CuBrief { blocks: parse_markdown(if b.text.is_empty() { "Nothing new." } else { b.text }), up_to: b.up_to_id })
+        },
+        "chat.send" => {
+            s.catchup.sending = false
+            s.catchup.asking = 0
+            s.catchup.question = ""
+            s.page = .Chat
+            open_page(mut s)
+        },
+        _ => catchup_open(mut s),
+    }
+}
+
+pub fn catchup_update(mut s: App, m: CatchUpMsg) needs { Rust } {
+    s.catchup.error = ""
+    match m {
+        .Channel { id } => {
+            s.catchup.channel = id.clone()
+            s.catchup.items = []
+            s.catchup.opened = []
+            s.catchup.loaded = false
+            s.catchup.asking = 0
+            cu_list(mut s, 0)
+        },
+        .Toggle { id } => {
+            let was_open = false
+            for o in s.catchup.opened { was_open = was_open || o.id == id }
+            if was_open { s.catchup.opened.retain { o => o.id != id }; return }
+            s.catchup.opened.push(CuOpened { id, messages: .None })
+            net_call(mut s.net, "catchup.messages", "$id", "{\"id\":$id}")
+            for i in 0..s.catchup.items.len() {
+                if s.catchup.items[i].id != id || s.catchup.items[i].read { continue }
+                s.catchup.items[i].read = true
+                net_call(mut s.net, "catchup.markRead", "", "{\"id\":$id}")
+            }
+        },
+        .Older => {
+            let n = s.catchup.items.len()
+            if n == 0 || s.catchup.loading_older { return }
+            s.catchup.loading_older = true
+            let last = s.catchup.items[n - 1].id
+            cu_list(mut s, last)
+        },
+        .Brief => {
+            s.catchup.briefing = true
+            net_call(mut s.net, "catchup.brief", "", "{}")
+        },
+        .CloseBrief => s.catchup.brief = .None,
+        .ReadAll { up_to } => {
+            s.catchup.brief = .None
+            net_call(mut s.net, "catchup.markRead", "", "{\"upToId\":$up_to}")
+        },
+        .Ask { id } => {
+            s.catchup.asking = id
+            s.catchup.question = ""
+            s.asks.push(.FocusLast)
+        },
+        .Question { text } => s.catchup.question = text.clone(),
+        .SendQuestion => {
+            let question = s.catchup.question.trim().clone()
+            if question.is_empty() || s.catchup.sending { return }
+            for i in s.catchup.items {
+                if i.id != s.catchup.asking { continue }
+                s.catchup.sending = true
+                net_call(mut s.net, "chat.send", "catchup", "{\"text\":${std.json.encode("About the Discord messages i${i.id} in ${i.channel}: $question")}}")
+                return
+            }
+        },
+        .Told { id } => {
+            inbox_show(mut s, id)
+        },
+    }
+}
+
+// ---- Drawing ----
+
+priv fn cu_time(s: App, iso: str) -> str {
+    let at = std.time.parse_rfc3339(iso) catch { std.Malformed { .. } => return "" }
+    message_time(s, at.ns / 1_000_000_000)
+}
+
+priv fn cu_count(n: i64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
+
+priv fn cu_place(s: App, mut v: ui.View<Msg>, ix: u64, id: str, label: str, unread: i64) {
+    let on = s.catchup.channel == id
+    let st = v.style(ui.Style { radius: 7.0, bg: if on { .Some(rgb(NAV_ACTIVE)) } else { .None }, hover_bg: .Some(rgb(if on { NAV_ACTIVE } else { ACCENT })) })
+    v.row_at("place", ix, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+        v.on_click(.CatchUp { m: .Channel { id: id.clone() } })
+        line_fill(mut v, "l", label, 12.0, MEDIUM, if on { FOREGROUND } else { MUTED_FOREGROUND }, 18.0)
+        if unread > 0 { line(mut v, "n", "$unread", 11.0, MEDIUM, PRIMARY, 18.0) }
+    }
+}
+
+/// The channels, in the Inbox's list.
+pub fn catchup_places(s: App, mut v: ui.View<Msg>) {
+    v.scroll("places", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("list", ui.Box { w: .Fill, gap: 1.0, pad: pad_xy(8.0, 6.0) }) { mut v =>
+            cu_place(s, mut v, 0, "", "Everything", s.catchup.overview.unread)
+            let server = "\n"
+            for i in 0..s.catchup.overview.places.len() {
+                let p = s.catchup.overview.places[i].clone()
+                if p.server != server {
+                    server = p.server.clone()
+                    v.row_at("server", i, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .End, pad: pad(10.0, 0.0, 10.0, 4.0) }) { mut v => line_fill(mut v, "l", if server.is_empty() { "Discord" } else { server }, 11.0, MEDIUM, SUBTLE, 16.0) }
+                }
+                cu_place(s, mut v, i + 1, p.channel_id, p.channel, p.unread)
+            }
+        }
+    }
+}
+
+priv fn cu_summary(s: App, mut v: ui.View<Msg>, width: f32) {
+    if s.catchup.brief is .Some(b) {
+        general_panel(mut v, "brief", 12.0, pad_xy(16.0, 14.0)) { mut v =>
+            markdown(mut v, "text", b.blocks, width - 32.0, 13.0, FOREGROUND, "")
+            if s.catchup.overview.told > 0 { line(mut v, "told", "Already told you: ${cu_count(s.catchup.overview.told, "thing")}", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+            v.row("acts", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                if b.up_to > 0 { button(mut v, "read", "Mark All Read", 0, .Primary, true, .CatchUp { m: .ReadAll { up_to: b.up_to } }) }
+                button(mut v, "close", "Close", 0, .Outline, true, .CatchUp { m: .CloseBrief })
+            }
+        }
+        return
+    }
+    let o = s.catchup.overview
+    if o.unread == 0 || s.catchup.items.is_empty() { return }
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgba(PRIMARY, 0.08)) })
+    v.row("summary", ui.Box { style: st, w: .Fill, gap: 8.0, align: .Center, pad: pad_xy(16.0, 11.0) }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            line_fill(mut v, "since", "Since ${message_time(s, o.since ?? s.now)}", 13.0, MEDIUM, FOREGROUND, 20.0)
+            let woke = if o.woke > 0 { " · woke Blob-1 ${if o.woke == 1 { "once" } else { "${o.woke} times" }}" } else { "" }
+            line_fill(mut v, "what", "${cu_count(o.messages, "message")} in ${cu_count(o.channels, "channel")}$woke", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        }
+        button(mut v, "brief", if s.catchup.briefing { "Reading…" } else { "Catch Me Up" }, 0, .Primary, !s.catchup.briefing, .CatchUp { m: .Brief })
+        button(mut v, "read", "Mark All Read", 0, .Outline, true, .CatchUp { m: .ReadAll { up_to: s.catchup.items[0].id } })
+    }
+}
+
+priv fn cu_tag(mut v: ui.View<Msg>, item: CuWireItem) {
+    if !item.woke && item.told_id.is_none() { return }
+    let is_told = item.told_id.is_some()
+    let st = v.style(ui.Style { radius: 5.0, bg: .Some(if is_told { rgba(PRIMARY, 0.1) } else { rgb(SECONDARY) }) })
+    v.row("tag", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v =>
+        if item.told_id is .Some(id) { v.on_click(.CatchUp { m: .Told { id } }) }
+        line(mut v, "t", if is_told { "Told you" } else { "Woke Blob-1" }, 11.0, MEDIUM, if is_told { PRIMARY } else { MUTED_FOREGROUND }, 16.0)
+    }
+}
+
+priv fn cu_item(s: App, mut v: ui.View<Msg>, item: CuWireItem, width: f32) {
+    let shown: Option<CuOpened> = .None
+    for o in s.catchup.opened { if o.id == item.id { shown = .Some(o.clone()) } }
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
+        v.on_click(.CatchUp { m: .Toggle { id: item.id } })
+        if !item.read {
+            let dot = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(PRIMARY)) })
+            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+        }
+        line(mut v, "channel", item.channel, 13.0, MEDIUM, FOREGROUND, 20.0)
+        if !item.server.is_empty() { line(mut v, "server", item.server, 12.0, SANS, SUBTLE, 18.0) }
+        line(mut v, "time", cu_time(s, item.last_date), 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        grow(mut v, "grow")
+        cu_tag(mut v, item)
+    }
+    v.col("summary", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        v.on_click(.CatchUp { m: .Toggle { id: item.id } })
+        paragraph(mut v, "t", if item.summary.is_empty() { "Summarizing…" } else { item.summary }, 13.0, SANS, FOREGROUND)
+        line(mut v, "n", if shown.is_some() { "Hide messages" } else { cu_count(item.count, "message") }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+    }
+    let .Some(open) = shown else { return }
+    divider(mut v, "line")
+    v.col("messages", ui.Box { w: .Fill, gap: 9.0 }) { mut v =>
+        match open.messages {
+            .None => line(mut v, "wait", "Loading…", 12.0, SANS, MUTED_FOREGROUND, 18.0),
+            .Some(list) => for i in 0..list.len() {
+                v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
+                    v.row("who", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, gap: 7.0, align: .Center }) { mut v =>
+                        line(mut v, "a", list[i].author, 12.5, MEDIUM, FOREGROUND, 18.0)
+                        line(mut v, "t", cu_time(s, list[i].date), 11.0, SANS, SUBTLE, 16.0)
+                    }
+                    paragraph(mut v, "m", list[i].text, 12.5, SANS, FOREGROUND)
+                }
+            },
+        }
+    }
+    if s.catchup.asking == item.id {
+        v.row("ask", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.key(.Enter, ui.Mods {}, .CatchUp { m: .SendQuestion })
+            v.key(.Escape, ui.Mods {}, .CatchUp { m: .Ask { id: 0 } })
+            input(mut v, "question", "Ask about these messages…", s.catchup.question, .Fill, false, |move t| .CatchUp { m: .Question { text: t } })
+            button(mut v, "send", "Ask", 0, .Primary, !s.catchup.sending && !s.catchup.question.trim().is_empty(), .CatchUp { m: .SendQuestion })
+        }
+        return
+    }
+    v.row("acts", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+        if !item.url.is_empty() { button(mut v, "open", "Open in Discord", 0, .Outline, true, .OpenUrl { url: item.url.clone() }) }
+        button(mut v, "ask", "Ask Blob-1", 0, .Outline, true, .CatchUp { m: .Ask { id: item.id } })
+    }
+}
+
+/// The items, where the Inbox shows what is selected.
+pub fn catchup_feed(s: App, mut v: ui.View<Msg>, width: f32) {
+    let column = std.f32.min(width - 48.0, 640.0)
+    v.scroll("feed", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+            v.col("column", ui.Box { w: .Fixed { pt: column }, gap: 10.0, pad: pad_xy(0.0, 18.0) }) { mut v =>
+                cu_summary(s, mut v, column)
+                if !s.catchup.error.is_empty() { paragraph(mut v, "error", s.catchup.error, 12.5, SANS, DESTRUCTIVE) }
+                if s.catchup.loaded && s.catchup.items.is_empty() { empty(mut v, "none", "Nothing here yet.") }
+                for i in 0..s.catchup.items.len() {
+                    v.col_at("item", i, ui.Box { w: .Fill }) { mut v => general_panel(mut v, "card", 7.0, pad_xy(16.0, 12.0)) { mut v => cu_item(s, mut v, s.catchup.items[i], column - 32.0) } }
+                }
+                if s.catchup.has_more {
+                    v.row("older", ui.Box { w: .Fill, justify: .Center }) { mut v => button(mut v, "b", if s.catchup.loading_older { "Loading…" } else { "Load earlier" }, 0, .Ghost, !s.catchup.loading_older, .CatchUp { m: .Older }) }
+                }
+            }
+        }
+    }
+}

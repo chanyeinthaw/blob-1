@@ -131,7 +131,6 @@ private struct CheckinSection: View {
                 }
                 Picker("From", selection: hours(checkin, start: true)) { ForEach(0..<24, id: \.self) { Text(Self.hour($0)) } }
                 Picker("To", selection: hours(checkin, start: false)) { ForEach(1..<25, id: \.self) { Text(Self.hour($0)) } }
-                Toggle("Check Discord inbox", isOn: change(checkin, \.discordInbox))
             }
         }
     }

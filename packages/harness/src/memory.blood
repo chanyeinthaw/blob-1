@@ -82,12 +82,37 @@ priv fn memory_skill(name: str, offset: i64) -> str needs { sql.Db, shared.Setti
     "${std.text.join(lines.slice(from, to), "\n")}$rest"
 }
 
+/// The number in an inbox id like `i12`.
+priv fn inbox_number(id: str) -> Option<i64> { if id.starts_with("i") { let n: Option<i64> = try std.text.parse_i64(id[1..]); n } else { .None } }
+
+/// The batch a wake is about, from the first line of its text.
+priv fn woken_by(i: messenger.Input) -> Vec<i64> {
+    let .Event { source, .. } = i.meta else { return [] }
+    let mark = "<discord_inbox id=\""
+    if source != "discord" || !i.text.starts_with(mark) { return [] }
+    let rest = i.text[mark.len()..].clone()
+    let id = rest.split("\"")[0].clone()
+    match inbox_number(id) { .Some(n) => [n], .None => [] }
+}
+
+/// Notifies the owner, and notes in their Catch Up what it was about.
+priv fn notify_tool(p: std.json.Value, woken_by: Vec<i64>) -> str needs { sql.Db, native.Crypto, native.Images, secrets.Keyring, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let about = woken_by.clone()
+    for id in shared.texts_field(p, "about")? { if inbox_number(id) is .Some(n) { about.push(n) } }
+    let out = messenger.notify_owner(p)?
+    if about.is_empty() { return out }
+    let message = std.text.parse_i64(out.replace("Notified m", "")) catch { std.Malformed { .. } | std.Overflow { .. } => return out }
+    storage.inbox.tell(about, message, shared.now())?
+    shared.Changes.publish("catchup")
+    out
+}
+
 priv fn memory_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "task" => shown(task_actions(p)?),
         "job" => shown(job_actions(p)?),
         "send" => shown(messenger.send(p)?),
-        "notify" => shown(messenger.notify_owner(p)?),
+        "notify" => shown(notify_tool(p, origin.woken_by)?),
         "pin" => shown(pin_tool(p)?),
         "skill" => shown(memory_skill(shared.text_field(p, "name"), shared.int_field(p, "offset", 1))?),
         "schedule" | "watch" | "settings" => shown(automation.run_tool(name, p.encode()) catch { native.Failure { message, .. } => fail shared.problem(message), _ => ? }),
@@ -206,7 +231,8 @@ priv fn next_pending(mut held: Held, room: Room, zone: str) -> Option<messenger.
 }
 
 /// Answers one input, and whatever else arrives meanwhile.
-priv fn take_turn(i: messenger.Input, origin: Origin, mut held: Held) needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn take_turn(i: messenger.Input, move origin: Origin, mut held: Held) needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    origin.woken_by = woken_by(i)
     // The input is stored even when the agent cannot answer now.
     let room = Room {}
     let view = memory.settle() catch { e => { let _ = admit(i, mut room, .None)?; fail e } }
@@ -244,6 +270,7 @@ priv fn take_turn(i: messenger.Input, origin: Origin, mut held: Held) needs { sq
                 shared.Problem { message, status } => .Err(shared.Problem { message, status }),
                 _ => .Err(shared.problem("Database error")),
             }
+            for id in woken_by(extra) { origin.woken_by.push(id) }
             match shown { .Ok(m) => prompt.push(m), .Err(e) => failure = .Some(e) }
         }
         if failure is .Some(e) { fail e }
@@ -279,7 +306,7 @@ priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, n
     scope {
         let to = if i.meta is .Message { from } && from.messenger != "web" { from.to } else { 0i64 }
         let typing: std.tasks.Task<(), std.tasks.NoError> = fork { if to != 0 { keep_typing(path, to) } }
-        take_turn(i, origin, mut held) catch {
+        take_turn(i, origin.clone(), mut held) catch {
             shared.Problem { message, kind, .. } => failure = .Some(shared.Problem { message, kind }),
             e => failure = .Some(shared.problem("Database error: $e")),
         }

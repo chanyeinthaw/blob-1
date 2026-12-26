@@ -12,7 +12,7 @@ priv const BURST_WORKERS: u64 = 4
 /// Instructions for the memory harness.
 pub const PROMPT: str = "# Discord
 
-Discord is monitored for you: important activity wakes you as a `discord_inbox` event, and the rest appears in the check-in inbox. You don't need watches, schedules or tasks just to monitor Discord channels.
+Discord is monitored for you: important activity wakes you as a `discord_inbox` event. The rest goes to the owner's Catch Up, which they read themselves, and to check-ins when they chose so. You don't need watches, schedules or tasks just to monitor Discord channels.
 
 Before telling the owner about Discord activity:
 - Skip it if they already know: they posted after it (`messages_since=\"0\"`) or were recently active in that conversation (`last_active`).
@@ -37,7 +37,7 @@ priv fn save(c: Config) -> Config needs { sql.Db, State, std.sys.Clock } fails {
 }
 
 priv fn load() needs { sql.Db, State } fails { sql.Error, shared.Problem } {
-    let .Some(text) = storage.extensions.get(ME, CONFIG)? else { return }
+    let .Some(text) = storage.extensions.get(ME, CONFIG)? else { return State.set_config(Config { servers: .Some([]) }) }
     let c = std.json.decode<Config>(text) catch { _ => fail shared.problem("they are damaged") }
     let owner = or_text(c.owner_user_id, "").trim()
     let home = or_text(c.home, "").trim()
@@ -45,6 +45,7 @@ priv fn load() needs { sql.Db, State } fails { sql.Error, shared.Problem } {
         owner_user_id: if is_id(owner) { .Some(owner.clone()) } else { .None },
         home: if is_id(home) || (home == "dm" && is_id(owner)) { .Some(home) } else { .None },
         allowed_user_ids: distinct_ids(c.allowed_user_ids),
+        ..c.clone()
     })
 }
 
@@ -85,7 +86,7 @@ pub fn set_owner(user: Option<str>) -> Config needs { sql.Db, State, std.sys.Clo
     if !id.is_empty() && !is_id(id) { fail shared.problem("Discord user ID must be a 15-22 digit snowflake") }
     let c = State.config()
     let keeps_home = c.home != .Some("dm") || c.owner_user_id == .Some(id.clone())
-    save(Config { owner_user_id: if id.is_empty() { .None } else { .Some(id) }, home: if keeps_home { c.home.clone() } else { .None }, allowed_user_ids: c.allowed_user_ids.clone() })?
+    save(Config { owner_user_id: if id.is_empty() { .None } else { .Some(id) }, home: if keeps_home { c.home.clone() } else { .None }, ..c.clone() })?
 }
 
 /// Chooses where notifications go too: a channel id, `dm`, or nowhere.
@@ -108,6 +109,74 @@ pub fn set_allowlist(users: Vec<str>) -> Config needs { sql.Db, State, std.sys.C
     save(Config { allowed_user_ids: distinct_ids(users), ..State.config() })?
 }
 
+/// The settings a change names. The rest stay.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Patch {
+    priv watch: Option<bool> = .None
+    priv wake_mentions: Option<bool> = .None
+    priv wake_important: Option<bool> = .None
+    priv important: Option<str> = .None
+    priv check_ins: Option<bool> = .None
+    priv answer: Option<str> = .None
+    priv reply: Option<str> = .None
+}
+
+/// Changes how the bot answers and what it watches.
+pub fn change(patch: str) needs { sql.Db, State, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    let p = std.json.decode<Patch>(patch) catch { e => fail shared.bad_arguments(e) }
+    let c = State.config()
+    let next = Config {
+        watch: p.watch ?? c.watch,
+        wake_mentions: p.wake_mentions ?? c.wake_mentions,
+        wake_important: p.wake_important ?? c.wake_important,
+        important: or_text(p.important, c.important).clone(),
+        check_ins: p.check_ins ?? c.check_ins,
+        answer: or_text(p.answer, c.answer).clone(),
+        reply: or_text(p.reply, c.reply).clone(),
+        ..c.clone()
+    }
+    if next.important.len() > 4000 { fail shared.problem("That text is too long") }
+    let is_known = (next.answer == "auto" || next.answer == "mention") && (next.reply == "auto" || next.reply == "thread" || next.reply == "inline")
+    if !is_known { fail shared.problem("Unknown choice") }
+    let _ = save(next)?
+}
+
+priv fn with_level(levels: Vec<Level>, id: str, level: Option<str>) -> Vec<Level> {
+    let out = [l.clone() for l in levels if l.id != id]
+    if level is .Some(x) { out.push(Level { id: id.clone(), level: x.clone() }) }
+    out
+}
+
+/// Sets how a server or a channel is watched. No level goes back to what holds without one.
+pub fn set_level(server: Option<str>, channel: Option<str>, level: Option<str>) needs { sql.Db, State, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    if level is .Some(x) && x != "wake" && x != "store" && x != "ignore" { fail shared.problem("Unknown level") }
+    let c = State.config()
+    if channel is .Some(id) {
+        if !is_id(id) { fail shared.problem("Invalid Discord channel ID") }
+        let _ = save(Config { channels: with_level(c.channels, id, level), ..c.clone() })?
+        return
+    }
+    let id = or_text(server, "")
+    if !is_id(id) { fail shared.problem("Invalid Discord server ID") }
+    let _ = save(Config { servers: .Some(with_level(c.servers.clone() ?? [], id, level)), ..c.clone() })?
+}
+
+/// Lists the servers the bot was in before servers had levels, which it woke for.
+priv fn list_old_servers(d: Directory) needs { sql.Db, State, std.sys.Clock } fails { sql.Error } {
+    let c = State.config()
+    if c.servers.is_some() { return }
+    let _ = save(Config { servers: .Some([Level { id: g.id.clone(), level: "wake" } for g in d.guilds]), ..c.clone() })?
+}
+
+/// How a channel is watched.
+priv fn level_of(c: Config, guild: str, channel: str) -> str needs { State } {
+    if find_level(c.channels, channel) is .Some(l) { return l }
+    if State.channel(channel) is .Some(known) && find_level(c.channels, or_text(known.parent, "")) is .Some(l) { return l }
+    let .Some(servers) = c.servers.clone() else { return "wake" }
+    find_level(servers, guild) ?? "store"
+}
+
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct HomeChoice { pub id: str, pub name: str, pub guild_id: str }
@@ -124,6 +193,16 @@ pub struct Status {
     pub owner_user_id: Option<str>
     pub home: Option<str>
     pub allowed_user_ids: Vec<str>
+    pub watch: bool
+    pub wake_mentions: bool
+    pub wake_important: bool
+    pub important: str
+    pub check_ins: bool
+    pub answer: str
+    pub reply: str
+    /// What is not listed is `store`, and a channel follows its server.
+    pub server_levels: Vec<Level>
+    pub channel_levels: Vec<Level>
     pub guilds: Vec<Guild>
     pub channels: Vec<HomeChoice>
     pub people: Vec<Person>
@@ -132,7 +211,7 @@ pub struct Status {
 /// What the settings page shows. `refresh` reads servers and members again.
 pub fn status(refresh: bool) -> Status needs { sql.Db, State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
     let c = State.config()
-    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: storage.secrets.bot_token(ME)?.is_some(), owner_user_id: c.owner_user_id.clone(), home: c.home.clone(), allowed_user_ids: c.allowed_user_ids.clone(), guilds: [], channels: [], people: [] }
+    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: storage.secrets.bot_token(ME)?.is_some(), owner_user_id: c.owner_user_id.clone(), home: c.home.clone(), allowed_user_ids: c.allowed_user_ids.clone(), watch: c.watch, wake_mentions: c.wake_mentions, wake_important: c.wake_important, important: c.important.clone(), check_ins: c.check_ins, answer: c.answer.clone(), reply: c.reply.clone(), server_levels: c.servers.clone() ?? [], channel_levels: c.channels.clone(), guilds: [], channels: [], people: [] }
     match State.connection() {
         .Off => (),
         .Connecting => out.connection = "connecting",
@@ -288,7 +367,15 @@ priv fn deliver(a: Arrival, addressed: bool, in_line: bool) needs { sql.Db, Stat
 }
 
 priv fn belongs_inline(a: Arrival, text: str) -> bool needs { sql.Db, State, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
-    a.message.guild_id.is_none() || a.is_thread || should_reply_inline(a.bot, a.where_from, a.history.clone() ?? [], author_name(a.message), text)
+    if a.message.guild_id.is_none() || a.is_thread { return true }
+    if a.config.reply != "auto" { return a.config.reply == "inline" }
+    should_reply_inline(a.bot, a.where_from, a.history.clone() ?? [], author_name(a.message), text)
+}
+
+/// Keeps a message for the owner that the agent does not answer.
+priv fn set_aside(a: Arrival) needs { sql.Db, State, Watch, shared.Log, std.sys.Clock } {
+    let is_to_owner = match a.message.referenced_message { .Some(q) => a.config.owner_user_id == .Some(q.author.id.clone()), .None => false }
+    if is_to_owner { observe(a.message.guild_id, a.message.channel_id, shown(a.message)) } else { store(a.message.guild_id, a.message.channel_id, shown(a.message)) }
 }
 
 /// Decides on a burst of messages nobody addressed to the bot.
@@ -298,10 +385,7 @@ priv fn decide_burst(b: Burst) needs { sql.Db, State, Watch, messenger.Inbox, ll
     let first = items[0].clone()
     let messages = [Incoming { author_id: a.message.author.id.clone(), author: author_name(a.message), text: text_of(plain_of(a.message)), attachments: [f.filename.clone() for f in a.message.attachments.clone() ?? []] } for a in items]
     if !should_respond(first.bot, first.where_from, first.config.owner_user_id, first.history.clone() ?? [], messages) {
-        for a in items {
-            let is_to_owner = match a.message.referenced_message { .Some(q) => a.config.owner_user_id == .Some(q.author.id.clone()), .None => false }
-            if is_to_owner { observe(a.message.guild_id, a.message.channel_id, a.where_from, shown(a.message)) } else { store(a.message.channel_id, a.where_from, shown(a.message)) }
-        }
+        for a in items { set_aside(a) }
         return
     }
     let in_line = belongs_inline(first, std.text.join([m.text.clone() for m in messages], "\n"))
@@ -324,7 +408,11 @@ priv fn on_message(raw: Message, bot: Me) needs { sql.Db, State, Watch, Bursts, 
     let text = text_of(plain_of(m))
     if is_own || (text.trim().is_empty() && (m.attachments.clone() ?? []).is_empty()) { return }
     let a = arrival_of(m, bot, c)
-    if !is_allowed(c, m.author.id) { return observe(m.guild_id, m.channel_id, a.where_from, shown(m)) }
+    if !is_allowed(c, m.author.id) { return observe(m.guild_id, m.channel_id, shown(m)) }
+    if c.owner_user_id == .Some(m.author.id.clone()) { owner_wrote(m.channel_id) }
+    // An ignored channel is no conversation to join uninvited.
+    let is_ignored = match m.guild_id { .Some(g) => level_of(c, g, m.channel_id) == "ignore", .None => false }
+    if !is_for_bot(m, bot) && (c.answer == "mention" || is_ignored) { return set_aside(a) }
     let earlier: Result<Vec<contracts.Missed>, Refusal> = try history(m.channel_id, .Some(m.id.clone()), 10, a.is_thread)
     if earlier is .Ok(found) { a.history = .Some(found.clone()) }
     if !is_for_bot(m, bot) { return Bursts.add(a, now_ms()) }
@@ -355,7 +443,10 @@ priv fn do_item(item: Item) needs { sql.Db, native.Assets, native.Http, native.V
             Watch.done(batch.channel)
         },
         .Home { text, mention, files } => forward_home(text, mention, files) catch { r => shared.Log.warn("Cannot copy a notification to Discord: ${r.message}") },
-        .Directory => { let _ = directory(true) catch { r => { shared.Log.warn("Cannot read Discord servers: ${r.message}"); return } } },
+        .Directory => {
+            let d = directory(true) catch { r => { shared.Log.warn("Cannot read Discord servers: ${r.message}"); return } }
+            list_old_servers(d) catch { e => shared.Log.error("Cannot save the Discord servers: $e") }
+        },
     }
 }
 

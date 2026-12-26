@@ -78,6 +78,14 @@ priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
         "discord.setOwner" => std.json.encode(discord.set_owner(opt_text(p, "userId")?)?),
         "discord.setHome" => std.json.encode(discord.set_home(opt_text(p, "home")?)?),
         "discord.setAllowlist" => std.json.encode(discord.set_allowlist(read<Vec<str>>(shared.field(p, "userIds"))?)?),
+        "discord.set" => {
+            discord.change(p.encode())?
+            OK
+        },
+        "discord.setLevel" => {
+            discord.set_level(opt_text(p, "serverId")?, opt_text(p, "channelId")?, opt_text(p, "level")?)?
+            OK
+        },
         "webhooks.list" => "{\"webhooks\":${std.json.encode(webhooks.list()?)}}",
         "webhooks.create" => std.json.encode(webhooks.create(text(p, "name")?)?),
         "webhooks.setEnabled" => std.json.encode(webhooks.set_enabled(text(p, "id")?, flag(p, "enabled")?)?),

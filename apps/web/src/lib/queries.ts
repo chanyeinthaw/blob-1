@@ -10,7 +10,7 @@ import { formatApiError, type DisplayableError } from './runtime'
 
 const STALE_TIME = '10 seconds'
 const IDLE_TTL = '10 minutes'
-const PERSIST_VERSION = '1'
+const PERSIST_VERSION = '2'
 
 const encodeStringArrayJson = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)))
 
@@ -333,7 +333,36 @@ export class InboxFollowUpsQuery extends Query.Service<InboxFollowUpsQuery>()(
   static readonly layer = this.toLayer(apiLayerFor('inbox.followUps'))
 }
 
+export class CatchUpOverviewQuery extends Query.Service<CatchUpOverviewQuery>()(
+  'blob1/catchup.overview',
+  {
+    args: requests['catchup.overview'].request,
+    success: requests['catchup.overview'].reply,
+    error: ApiError,
+    staleTime: STALE_TIME,
+    idleTimeToLive: IDLE_TTL,
+    persist: true,
+    reactivityKeys: () => ['catchup', 'resync'],
+  },
+) {
+  static readonly layer = this.toLayer(apiLayerFor('catchup.overview'))
+}
+
+export class CatchUpListQuery extends Query.Service<CatchUpListQuery>()('blob1/catchup.list', {
+  args: requests['catchup.list'].request,
+  success: requests['catchup.list'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['catchup', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('catchup.list'))
+}
+
 export const AllQueryFetchersLayer = Layer.mergeAll(
+  CatchUpOverviewQuery.layer,
+  CatchUpListQuery.layer,
   TasksQuery.layer,
   InboxFollowUpsQuery.layer,
   ChatHistoryQuery.layer,
@@ -405,6 +434,7 @@ export const prefetchAllQueries = Effect.all(
     ChatHistoryQuery.prefetch({ limit: 60 }),
     ChatUnreadQuery.prefetch({}),
     InboxListQuery.prefetch({ limit: 50 }),
+    CatchUpOverviewQuery.prefetch({}),
     SchedulesQuery.prefetch({}),
     GeneralQuery.prefetch({}),
     PushStatusQuery.prefetch({}),

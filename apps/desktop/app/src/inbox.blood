@@ -319,7 +319,10 @@ pub fn inbox_reply(mut s: App, reply: Reply) needs { Rust } {
 }
 
 /// Selects the entry `id`, as a click on it does.
-pub fn inbox_show(mut s: App, id: i64) needs { Rust } { ib_select_entry(mut s, id) }
+pub fn inbox_show(mut s: App, id: i64) needs { Rust } {
+    s.inbox.filter = 0
+    ib_select_entry(mut s, id)
+}
 
 priv fn ib_select_entry(mut s: App, id: i64) needs { Rust } {
     s.inbox.selected = id
@@ -398,7 +401,10 @@ pub fn inbox_update(mut s: App, m: InboxMsg, mut cmds: ui.Cmds<Msg>) needs { Rus
     match m {
         .Select { id } => ib_select_entry(mut s, id),
         .Close => ib_select_entry(mut s, 0),
-        .Filter { index } => s.inbox.filter = index,
+        .Filter { index } => {
+            s.inbox.filter = index
+            if index == 3 { catchup_open(mut s) }
+        },
         .ToggleArchive => {
             s.inbox.archive = !s.inbox.archive
             if s.inbox.archive { net_call(mut s.net, "inbox.list", "done", "{\"limit\":100,\"status\":\"done\"}") }
@@ -530,13 +536,13 @@ priv fn ib_search_bar(s: App, mut v: ui.View<Msg>) {
 }
 
 priv fn ib_filter_tabs(s: App, mut v: ui.View<Msg>, notify_count: u64, thread_count: u64) {
-    let labels: [str; 3] = ["All", "Notifications", "Threads"]
-    let counts: [u64; 3] = [notify_count + thread_count, notify_count, thread_count]
-    v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 4.0, pad: pad_xy(10.0, 0.0) }) { mut v =>
-        for i in 0..3u64 {
+    let labels: [str; 4] = ["All", "Notifications", "Threads", "Discord"]
+    let counts: [u64; 4] = [notify_count + thread_count, notify_count, thread_count, catchup_unread(s)]
+    v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 2.0, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        for i in 0..4u64 {
             let on = s.inbox.filter == i
             let st = v.style(ui.Style { radius: 7.0, bg: if on { .Some(rgb(NAV_ACTIVE)) } else { .None }, hover_bg: .Some(rgb(if on { NAV_ACTIVE } else { ACCENT })) })
-            v.row_ix(i, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+            v.row_ix(i, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, pad: pad_xy(7.0, 0.0) }) { mut v =>
                 v.on_click(.Inbox { m: .Filter { index: i } })
                 line(mut v, "l", labels[i], 12.0, MEDIUM, if on { FOREGROUND } else { MUTED_FOREGROUND }, 18.0)
                 if counts[i] > 0 { line(mut v, "n", "${counts[i]}", 11.0, MEDIUM, if on { MUTED_FOREGROUND } else { SUBTLE }, 18.0) }
@@ -625,9 +631,11 @@ priv fn ib_sidebar(s: App, mut v: ui.View<Msg>) {
         }
         // With the list's title up in the strip, the search box needs room of its own.
         if title_bar() > 0.0 { space(mut v, "top", 1.0, 10.0) }
-        ib_search_bar(s, mut v)
+        if s.inbox.filter != 3 { ib_search_bar(s, mut v) }
         ib_filter_tabs(s, mut v, notify_count, thread_count)
-        if shown.is_empty() {
+        if s.inbox.filter == 3 {
+            catchup_places(s, mut v)
+        } else if shown.is_empty() {
             let label = if searching { "No matching items" } else if s.inbox.archive { "No archived items" } else if s.inbox.filter == 2 { "No thread updates" } else if s.inbox.filter == 1 { "No notifications" } else { "All caught up" }
             if s.inbox.loaded { ib_centered_note(mut v, "empty", I_INBOX, label) }
         } else {
@@ -712,6 +720,8 @@ priv fn ib_list_head(s: App, mut v: ui.View<Msg>) {
     if title_bar() > 0.0 { space(mut v, "inset", 5.0, 1.0) }
     line(mut v, "title", if s.inbox.archive { "Archived" } else { "Inbox" }, 14.0, MEDIUM, FOREGROUND, 22.0)
     if !(title_bar() > 0.0) { grow(mut v, "grow") } else { space(mut v, "after-title", 8.0, 1.0) }
+    // Those are for what was sent to the owner.
+    if s.inbox.filter == 3 { return }
     ib_head_button(mut v, "archive", I_ARCHIVE, s.inbox.archive, .Inbox { m: .ToggleArchive })
     if !s.inbox.archive && !s.inbox.open.is_empty() { ib_head_button(mut v, "all", I_CHECK_CHECK, false, .Inbox { m: .DoneAll }) }
 }
@@ -808,7 +818,7 @@ pub fn inbox_draw(s: App, mut v: ui.View<Msg>) {
         let row = head_begin(mut v, 4.0, 0.0, head_lead(s))
         ib_list_head(s, mut v)
         grow(mut v, "grow")
-        if ib_selected_entry(s) is .Some(e) { if e.thread { ib_thread_actions(mut v, e) } else { ib_note_actions(mut v, e) } }
+        if s.inbox.filter != 3 && ib_selected_entry(s) is .Some(e) { if e.thread { ib_thread_actions(mut v, e) } else { ib_note_actions(mut v, e) } }
         v.end(move row)
     }
     let card = card_begin(mut v)
@@ -817,7 +827,9 @@ pub fn inbox_draw(s: App, mut v: ui.View<Msg>) {
         let edge = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
         v.rect("edge", ui.Box { style: edge, w: .Fixed { pt: 1.0 }, h: .Fill })
         v.col("detail", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if s.inbox.selected == 0 {
+            if s.inbox.filter == 3 {
+                catchup_feed(s, mut v, width)
+            } else if s.inbox.selected == 0 {
                 if s.inbox.loaded { ib_centered_note(mut v, "none", I_INBOX, "Select an item to read") }
             } else if ib_selected_entry(s) is .Some(e) {
                 if e.thread { ib_thread_detail(s, mut v, e, width) } else { ib_notification(s, mut v, e, width) }

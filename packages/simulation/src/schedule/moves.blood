@@ -15,7 +15,10 @@ priv enum Act {
     NoCheckIns,
     Watch { minutes: i64 },
     Unwatch { id: str },
-    Letter,
+    /// `for_checkin` is whether the owner lets check-ins tell it.
+    Letter { for_checkin: bool },
+    /// Waiting messages are summarized, as happens every few seconds.
+    Gather { trouble: Trouble, statement: u64 },
     /// Time passes. `trouble` happens when the next thing is due.
     Wait { seconds: i64, trouble: Trouble, statement: u64 },
     /// The computer sleeps, so no beats happen meanwhile.
@@ -47,7 +50,7 @@ priv fn checkin_of(mut r: std.rand.Rng) -> automation.Checkin {
     for d in WEEKDAYS { if r.below(4) > 0 { days.push(d.clone()) } }
     if days.is_empty() { days.push("mon") }
     let start = r.below(20).to_i64()
-    automation.Checkin { every: every[r.below(4)], days, start_hour: start, end_hour: start + 1 + r.below(23 - start.to_u64() + 1).to_i64(), discord_inbox: r.below(4) > 0 }
+    automation.Checkin { every: every[r.below(4)], days, start_hour: start, end_hour: start + 1 + r.below(23 - start.to_u64() + 1).to_i64() }
 }
 
 priv fn wait_of(mut r: std.rand.Rng) -> Act {
@@ -60,7 +63,7 @@ pub fn choose(mut r: std.rand.Rng, w: World, now: i64) -> Act {
     let has_reminders: u64 = if w.reminders.is_empty() { 0 } else { 1 }
     let has_watches: u64 = if w.watches.is_empty() { 0 } else { 1 }
     let has_checkin: u64 = if w.checkin.is_none() { 0 } else { 1 }
-    match simulation.weighted(mut r, [3, 3, 1, 2 * has_reminders, 1, 2, has_checkin, 2, has_watches, 3 * has_checkin, 12, 2, 2]) {
+    match simulation.weighted(mut r, [3, 3, 1, 2 * has_reminders, 1, 2, has_checkin, 2, has_watches, 3, 2, 12, 2, 2]) {
         0 => .Remind { at: (now + some_seconds(mut r)) / 60 * 60, zone: zone_of(mut r) },
         1 => .Repeat { pattern: pattern_of(mut r), zone: zone_of(mut r) },
         2 => match r.below(4) {
@@ -75,9 +78,10 @@ pub fn choose(mut r: std.rand.Rng, w: World, now: i64) -> Act {
         6 => .NoCheckIns,
         7 => .Watch { minutes: if r.below(3) == 0 { 0 } else { some_seconds(mut r) / 60 + 1 } },
         8 => .Unwatch { id: w.watches[r.below(w.watches.len())].id.clone() },
-        9 => .Letter,
-        10 => wait_of(mut r),
-        11 => .Sleep { seconds: some_seconds(mut r) },
+        9 => .Letter { for_checkin: r.below(3) > 0 },
+        10 => .Gather { trouble: match r.below(6) { 0 => Trouble.Model, 1 => Trouble.Database, _ => Trouble.None }, statement: 1 + r.below(8) },
+        11 => wait_of(mut r),
+        12 => .Sleep { seconds: some_seconds(mut r) },
         _ => .Restart { seconds: some_seconds(mut r) / 10 + 1 },
     }
 }
@@ -90,11 +94,12 @@ pub fn describe(a: Act) -> simulation.Move {
         .Nonsense { kind, when, zone } => simulation.Move { who: "owner", does: "asks for a reminder with $kind \"$when\" ($zone)" },
         .Forget { id } => simulation.Move { who: "owner", does: "removes reminder $id" },
         .MoveTo { zone } => simulation.Move { who: "owner", does: "moves to $zone" },
-        .CheckIn { checkin } => simulation.Move { who: "owner", does: "wants check-ins every ${checkin.every / 3600} h, ${checkin.start_hour} to ${checkin.end_hour}, ${std.text.join(checkin.days, " ")}${if checkin.discord_inbox { ", with inbox" } else { "" }}" },
+        .CheckIn { checkin } => simulation.Move { who: "owner", does: "wants check-ins every ${checkin.every / 3600} h, ${checkin.start_hour} to ${checkin.end_hour}, ${std.text.join(checkin.days, " ")}" },
         .NoCheckIns => simulation.Move { who: "owner", does: "turns check-ins off" },
         .Watch { minutes } => simulation.Move { who: "owner", does: if minutes == 0 { "watches something" } else { "watches something for $minutes min" } },
         .Unwatch { id } => simulation.Move { who: "owner", does: "stops watching $id" },
-        .Letter => simulation.Move { who: "friend", does: "writes on Discord" },
+        .Letter { for_checkin } => simulation.Move { who: "friend", does: if for_checkin { "writes on Discord" } else { "writes on Discord, for Catch Up only" } },
+        .Gather { trouble, statement } => simulation.Move { who: "server", does: "summarizes the inbox${match trouble { .Model => ", and the model is down", .Database => ", and database statement $statement fails", _ => "" }}" },
         .Wait { seconds, trouble, statement } => simulation.Move { who: "time", does: "passes, ${simulation.length(seconds)}${match trouble {
             .None => "",
             .Model => ", and the model is down",

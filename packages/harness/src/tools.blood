@@ -24,7 +24,7 @@ priv fn zoom_tool(p: std.json.Value) -> environment.Shown needs { sql.Db, shared
     }
     let .Some(id) = given.as_str() else { fail shared.problem("Expected memory ID") }
     let digits = id.strip_prefix("i") ?? ""
-    if !digits.is_empty() && digits.skip_bytes(0, { b => b >= '0' && b <= '9' }) == digits.len() { return shown(storage.events.inbox_batch(digits)?) }
+    if !digits.is_empty() && digits.skip_bytes(0, { b => b >= '0' && b <= '9' }) == digits.len() { return shown(storage.inbox.messages(std.text.parse_i64(digits) ?? 0)? ?? "Unknown inbox batch") }
     shown(task_transcript(id, at)?)
 }
 
@@ -41,9 +41,9 @@ priv fn private_file(p: std.json.Value, task: str) -> str needs { sql.Db, native
     path
 }
 
-/// Whether a chat turn came from the web app, and from which thread.
-@derive(Copy)
-priv struct Origin { priv is_web: bool = false, priv thread: Option<i64> = .None }
+/// Whether a chat turn came from the web app, and from which thread. `woken_by` are the inbox batches
+/// that woke the agent in it.
+priv struct Origin { priv is_web: bool = false, priv thread: Option<i64> = .None, priv woken_by: Vec<i64> = [] }
 
 priv fn secret_tool(p: std.json.Value, task: Option<str>, origin: Origin) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, Board, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     let name = shared.text_field(p, "name")

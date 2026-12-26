@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS web_sessions (hash BLOB PRIMARY KEY, expires INTEGER 
 
 CREATE TABLE IF NOT EXISTS watches (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, to_dest INTEGER, reply TEXT, until INTEGER) STRICT;
 
-CREATE TABLE IF NOT EXISTS checkin (id INTEGER PRIMARY KEY CHECK (id = 1), every INTEGER NOT NULL, days TEXT NOT NULL, start_hour INTEGER NOT NULL, end_hour INTEGER NOT NULL, discord_inbox INTEGER NOT NULL DEFAULT 1 CHECK (discord_inbox IN (0, 1))) STRICT;
+CREATE TABLE IF NOT EXISTS checkin (id INTEGER PRIMARY KEY CHECK (id = 1), every INTEGER NOT NULL, days TEXT NOT NULL, start_hour INTEGER NOT NULL, end_hour INTEGER NOT NULL) STRICT;
 
 CREATE TABLE IF NOT EXISTS inbox_pending (
     messenger TEXT NOT NULL,
@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS inbox_pending (
     date TEXT NOT NULL,
     text TEXT NOT NULL,
     attachments TEXT NOT NULL,
+    server TEXT NOT NULL DEFAULT '',
+    for_checkin INTEGER NOT NULL DEFAULT 0 CHECK (for_checkin IN (0, 1)),
+    seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0, 1)),
+    created_at INTEGER NOT NULL DEFAULT 0,
     UNIQUE (messenger, channel_id, message_id)
 ) STRICT;
 
@@ -31,7 +35,13 @@ CREATE TABLE IF NOT EXISTS inbox_batches (
     last_date TEXT NOT NULL,
     summary TEXT NOT NULL,
     messages TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    guild_id TEXT NOT NULL DEFAULT '',
+    server TEXT NOT NULL DEFAULT '',
+    woke INTEGER NOT NULL DEFAULT 0 CHECK (woke IN (0, 1)),
+    heard INTEGER NOT NULL DEFAULT 1 CHECK (heard IN (0, 1)),
+    told_id INTEGER,
+    read_at INTEGER
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS clock (id INTEGER PRIMARY KEY CHECK (id = 1), timezone TEXT NOT NULL) STRICT;

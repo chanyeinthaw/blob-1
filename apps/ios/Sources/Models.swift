@@ -151,7 +151,6 @@ struct Checkin: Codable, Hashable {
     var days = ["mon", "tue", "wed", "thu", "fri"]
     var startHour = 9
     var endHour = 22
-    var discordInbox = true
 }
 
 struct ScheduleState: Decodable {

@@ -20,10 +20,6 @@ pub fn consume(id: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"delete from pending_events where id=$id".exec()?
 }
 
-pub fn inbox_batch(id: str) -> str needs { sql.Db } fails { sql.Error } {
-    sql"select messages from inbox_batches where id=$id".scalar_opt<str>()? ?? "Unknown inbox batch"
-}
-
 pub fn pin(text: str, until: Option<i64>) -> Pin needs { sql.Db } fails { sql.Error } {
     sql"insert into pinned(text,until) values($text,$until) returning id,text,until".returning_one<Pin>()?
 }

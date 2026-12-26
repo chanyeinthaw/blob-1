@@ -44,6 +44,8 @@ priv fn topic_of(name: str) -> Option<str> {
     let parts = name.split(".")
     match parts[parts.len() - 1] {
         "get" | "list" | "history" | "thread" | "unread" | "status" | "read" | "occurrences" | "githubPreview" | "send" | "markRead" | "tasks" | "followUps" | "link" | "search" => return .None,
+        // It announces what it changed itself.
+        _ if parts[0] == "catchup" => return .None,
         _ => (),
     }
     if name == "general.setTimezone" { return .Some("schedule") }
@@ -59,7 +61,7 @@ priv fn run_call(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi
     let out = match name.split(".")[0] {
         "general" | "usage" | "schedules" | "watches" | "checkin" | "skills" => call_shared(name, p)?,
         "backups" => call_backups(name, p)?,
-        "chat" | "inbox" | "push" => call_messages(name, p)?,
+        "chat" | "inbox" | "push" | "catchup" => call_messages(name, p)?,
         "mcp" => call_mcp(name, p)?,
         "models" | "providers" => call_models(name, p)?,
         "discord" | "webhooks" | "share" => call_features(name, p)?,
@@ -93,7 +95,6 @@ priv fn call_shared(name: str, p: std.json.Value) -> str needs { sql.Db, native.
         },
         "general.setInstructions" => storage.settings.set_instructions(text(p, "text")?)?,
         "general.resetInstructions" => storage.settings.reset_instructions()?,
-        "general.setAutoRespond" => storage.settings.set_auto_respond(flag(p, "enabled")?)?,
         "general.setCodeMode" => storage.settings.set_code_mode(flag(p, "enabled")?)?,
         "general.setTimezone" => {
             let zone = text(p, "timezone")?
@@ -175,6 +176,11 @@ priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
             one_of(status, ["open", "done", "all"])?
             return std.json.encode(messenger.web_inbox(opt_int(p, "before")?, opt_int(p, "limit")?, status, opt_text(p, "query")? ?? "")?)
         },
+        "catchup.list" => return std.json.encode(automation.caught_list(opt_int(p, "before")?, opt_text(p, "channelId")? ?? "", shared.field(p, "unread").as_bool() ?? false, opt_int(p, "limit")?)?),
+        "catchup.overview" => return std.json.encode(automation.caught_overview()?),
+        "catchup.messages" => return "{\"messages\":${std.json.encode(automation.caught_messages(int(p, "id")?)?)}}",
+        "catchup.brief" => return std.json.encode(automation.brief()?),
+        "catchup.markRead" => automation.mark_caught(opt_int(p, "id")?, opt_int(p, "upToId")?, opt_text(p, "channelId")? ?? "")?,
         "inbox.followUps" => return std.json.encode(messenger.web_follow_ups(int(p, "id")?)?),
         "inbox.get" => return "{\"item\":${std.json.encode(messenger.web_inbox_item(int(p, "id")?)?)}}",
         "inbox.seen" => messenger.mark_inbox(int(p, "id")?, .Seen)?,

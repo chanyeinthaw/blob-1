@@ -206,6 +206,21 @@
               }
             ],
             "description": "Relative workspace file paths to attach (max 10 files, 10 MiB each, 25 MiB total)"
+          },
+          "about": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inbox ids like i12 that this tells the owner about, from <discord_inbox> or <inbox>. They then count as told in the owner's Catch Up."
           }
         },
         "required": [
@@ -676,7 +691,7 @@
     },
     {
       "name": "settings",
-      "description": "Show or update bot settings, recurring check-ins, and recent usage status. Actions: show, set_timezone (timezone), set_auto_respond (enabled), checkin_show, checkin_set (every, days, hours, discord_inbox), checkin_off, status (since_hours). Only mutate when requested from a DM, web chat, or the bot home channel.",
+      "description": "Show or update bot settings, recurring check-ins, and recent usage status. Actions: show, set_timezone (timezone), checkin_show, checkin_set (every, days, hours), checkin_off, status (since_hours). Only mutate when requested from a DM, web chat, or the bot home channel.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -685,7 +700,6 @@
             "enum": [
               "show",
               "set_timezone",
-              "set_auto_respond",
               "checkin_show",
               "checkin_set",
               "checkin_off",
@@ -703,17 +717,6 @@
               }
             ],
             "description": "IANA timezone such as Asia/Tokyo or UTC (for set_timezone)"
-          },
-          "enabled": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Whether Auto-respond is enabled (for set_auto_respond)"
           },
           "every": {
             "anyOf": [
@@ -752,17 +755,6 @@
               }
             ],
             "description": "Active local hours as HH-HH, such as 09-22 (for checkin_set)"
-          },
-          "discord_inbox": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Include the Discord inbox (for checkin_set)"
           },
           "since_hours": {
             "anyOf": [

@@ -1,6 +1,9 @@
 import { Schema } from 'effect'
 import { Route, Router } from 'effect/ui'
 
+export const InboxFilter = Schema.Literals(['all', 'notify', 'thread'])
+export type InboxFilter = typeof InboxFilter.Type
+
 export const AppRoute = Route.union({
   Login: Route.make('/login'),
   Chat: Route.make('/'),
@@ -9,7 +12,10 @@ export const AppRoute = Route.union({
   }),
   Tasks: Route.make('/tasks'),
   Search: Route.make('/search'),
-  Inbox: Route.make('/inbox'),
+  Inbox: Route.make('/inbox', {
+    search: { filter: Schema.optional(InboxFilter) },
+  }),
+  CatchUp: Route.make('/inbox/discord'),
   InboxItem: Route.make('/inbox/:id', {
     params: { id: Schema.String },
   }),
@@ -57,7 +63,7 @@ export function isChatRoute(route: AppRoute): boolean {
 }
 
 export function isInboxRoute(route: AppRoute): boolean {
-  return route._tag === 'Inbox' || route._tag === 'InboxItem'
+  return ['Inbox', 'InboxItem', 'CatchUp'].includes(route._tag)
 }
 
 export function isSchedulesRoute(route: AppRoute): boolean {

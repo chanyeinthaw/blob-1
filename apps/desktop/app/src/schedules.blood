@@ -40,7 +40,6 @@ priv struct SchedCheckin {
     priv days: Vec<str> = []
     priv start_hour: u64 = 9
     priv end_hour: u64 = 22
-    priv discord_inbox: bool = true
 }
 
 @derive(std.Json)
@@ -122,7 +121,6 @@ pub enum SchedulesMsg {
     EveryDraft { text: str },
     EveryCustom,
     Day { index: u64 },
-    Discord,
     Add { when: str },
     AddWatch,
     Show { id: str },
@@ -403,13 +401,6 @@ pub fn schedules_update(mut s: App, m: SchedulesMsg, mut cmds: ui.Cmds<Msg>) nee
                 if days.len() == c.days.len() { days.push(DAY_IDS[index].clone()) }
                 if days.is_empty() { return }
                 next.days = days
-                set_checkin(mut s, next)
-            }
-        },
-        .Discord => {
-            if s.schedules.checkin is .Some(c) && !s.schedules.busy {
-                let next = c.clone()
-                next.discord_inbox = !c.discord_inbox
                 set_checkin(mut s, next)
             }
         },
@@ -818,11 +809,6 @@ priv fn checkins(s: App, mut v: ui.View<Msg>) {
                 // As tall as the boxes beside it, so the dash sits level with their digits.
                 v.row("between", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => line(mut v, "dash", "–", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
                 hours_select(mut v, "end", 1, c.end_hour, s.schedules.menu is .End, .Schedules { m: .Open { menu: if s.schedules.menu is .End { .None } else { .End } } }, |i| .Schedules { m: .PickEnd { hour: i + 1 } })
-            }
-            v.row("discord", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
-                line(mut v, "l", "Check Discord inbox", 12.0, SANS, MUTED_FOREGROUND, 18.0)
-                grow(mut v, "g")
-                toggle(mut v, "on", c.discord_inbox, .Schedules { m: .Discord })
             }
         } else {
             line(mut v, "off", "Check-ins are off.", 12.0, SANS, MUTED_FOREGROUND, 20.0)
