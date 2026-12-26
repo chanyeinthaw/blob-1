@@ -374,7 +374,6 @@ CREATE TABLE IF NOT EXISTS slack_workspaces (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     url TEXT NOT NULL,
-    path_key TEXT NOT NULL UNIQUE,
     mode TEXT NOT NULL CHECK (mode IN ('socket', 'webhook')),
     bot_id TEXT NOT NULL,
     bot_user TEXT NOT NULL,

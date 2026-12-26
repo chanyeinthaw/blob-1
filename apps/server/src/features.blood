@@ -99,7 +99,7 @@ priv fn public_feature(q: native.WebRequest, path: str) -> native.Answer needs {
         "slack" => {
             if q.method != "POST" { return empty(405) }
             if q.body.len() > 1048576 { return empty(413) }
-            match slack.receive(id, header(q, "x-slack-request-timestamp"), header(q, "x-slack-signature"), q.body) {
+            match slack.receive(header(q, "x-slack-request-timestamp"), header(q, "x-slack-signature"), q.body) {
                 .Some(text) => native.Answer { status: 200, headers: [("content-type", "text/plain; charset=utf-8"), ("x-content-type-options", "nosniff")], body: shared.bytes(text) },
                 .None => empty(401),
             }
@@ -134,7 +134,7 @@ priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
             OK
         },
         "slack.status" => std.json.encode(slack.status(shared.field(p, "refresh").as_bool() ?? false)?),
-        "slack.prepare" => std.json.encode(slack.prepare(flag(p, "asOwner")?)?),
+        "slack.prepare" => std.json.encode(slack.prepare(flag(p, "asOwner")?)),
         "slack.connect" => {
             slack.connect(p.encode())?
             OK

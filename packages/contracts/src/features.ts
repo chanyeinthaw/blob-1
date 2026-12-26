@@ -97,10 +97,9 @@ export const SlackStatus = Schema.Struct({
 })
 export type SlackStatus = typeof SlackStatus.Type
 
-/** A Slack app to create, for `slack.connect`. */
+/** A Slack app to create. `slack.connect` takes its mode. */
 export const SlackApp = Schema.Struct({
   url: Schema.String,
-  key: Schema.String,
   mode: Schema.Literals(['socket', 'webhook']),
   /** What to send to someone who may install apps. */
   request: Schema.String,
@@ -192,7 +191,6 @@ export const featureRequests = {
   'slack.prepare': { request: Schema.Struct({ asOwner: Schema.Boolean }), reply: SlackApp },
   'slack.connect': {
     request: Schema.Struct({
-      key: Schema.String,
       mode: Schema.String,
       botToken: Schema.String,
       userToken: Schema.NullOr(Schema.String),

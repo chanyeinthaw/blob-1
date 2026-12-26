@@ -38,7 +38,6 @@ priv struct Workspace {
     priv name: str
     /// `https://name.slack.com/`.
     priv url: str
-    priv key: str
     priv mode: str
     priv bot_id: str
     priv bot_user: str

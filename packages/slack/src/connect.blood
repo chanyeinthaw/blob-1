@@ -140,15 +140,17 @@ priv fn is_signed(secret: str, time: str, signature: str, body: [u8], now: i64) 
 @derive(std.Json)
 priv struct Challenge { @std.Json(rename: "type") priv kind: str = "", priv challenge: Option<str> = .None }
 
-/// Takes an event at a workspace's address. Returns the text to answer with, or none for a request that is not Slack's.
-pub fn receive(key: str, time: str, signature: str, body: Vec<u8>) -> Option<str> needs { State, std.sys.Clock } {
+/// Takes a request at the address all workspaces share: its signature proves which one sent it. Returns the text to
+/// answer with, or none for a request that is not Slack's.
+pub fn receive(time: str, signature: str, body: Vec<u8>) -> Option<str> needs { State, std.sys.Clock } {
     let text = std.text.from_utf8_lossy(body)
     let c = std.json.decode<Challenge>(text) catch { std.json.Bad { .. } => return .None }
     // Slack asks this while the app is created, before there is a secret to check it with. It only gets its own word back.
     if c.kind == "url_verification" { return .Some(shared.clip_bytes(or_text(c.challenge, ""), 200)) }
+    // The team it names is not always the app's, as in a channel shared with another company.
+    let now = now_ms() / 1000
     for w in State.workspaces() {
-        if w.key != key || w.mode != "webhook" { continue }
-        if !is_signed(w.secret, time, signature, body, now_ms() / 1000) { return .None }
+        if w.mode != "webhook" || !is_signed(w.secret, time, signature, body, now) { continue }
         if c.kind == "event_callback" { State.push(w.id, text) }
         return .Some("")
     }

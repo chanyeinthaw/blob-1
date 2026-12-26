@@ -137,7 +137,6 @@ private struct WorkspaceSettings: View {
 /// An app to create in Slack.
 private struct SlackApp: Decodable {
     let url: String
-    let key: String
     let mode: String
     let request: String
 }
@@ -159,7 +158,7 @@ private struct AddWorkspace: View {
         AddSheet(title: "Add Workspace", button: "Connect", canAdd: canAdd) {
             guard let app else { return }
             try await server.run("slack.connect", JSON.object([
-                "key": .text(app.key), "mode": .text(app.mode), "botToken": .text(botToken.trimmed),
+                "mode": .text(app.mode), "botToken": .text(botToken.trimmed),
                 "userToken": asOwner ? .text(userToken.trimmed) : .null, "secret": .text(secret.trimmed),
             ]))
             await data.refresh(server)

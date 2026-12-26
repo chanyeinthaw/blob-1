@@ -657,12 +657,12 @@ export const SlackPage = Html.component({
     Submitted: $ => {
       const { adding } = $.model
       if (adding === null || adding.app === null) return $.model
-      const { key, mode } = adding.app
+      const { mode } = adding.app
       const { botToken, secret } = adding
       const userToken = adding.asOwner ? adding.userToken : null
       return $.evolve({ busy: true, error: null }).run(
         ChangeSlack.make({
-          change: { kind: 'connect', app: { key, mode, botToken, userToken, secret } },
+          change: { kind: 'connect', app: { mode, botToken, userToken, secret } },
         }),
       )
     },

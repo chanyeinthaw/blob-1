@@ -34,7 +34,6 @@ priv struct SlackWireStatus {
 @derive(std.Json)
 priv struct SlackApp {
     priv url: str = ""
-    priv key: str = ""
     priv mode: str = ""
     /// What to send to someone who may install apps.
     priv request: str = ""
@@ -150,7 +149,7 @@ pub fn slack_update(mut s: App, m: SlackMsg) needs { Rust } {
             if !can_connect(s) { return }
             let .Some(app) = s.slack.app.clone() else { return }
             let own = if s.slack.as_owner { std.json.encode(s.slack.user_token) } else { "null" }
-            slack_change(mut s, "slack.connect", "{\"key\":${std.json.encode(app.key)},\"mode\":${std.json.encode(app.mode)},\"botToken\":${std.json.encode(s.slack.bot_token)},\"userToken\":$own,\"secret\":${std.json.encode(s.slack.secret)}}")
+            slack_change(mut s, "slack.connect", "{\"mode\":${std.json.encode(app.mode)},\"botToken\":${std.json.encode(s.slack.bot_token)},\"userToken\":$own,\"secret\":${std.json.encode(s.slack.secret)}}")
         },
         .AskRemove { id } => s.slack.removing = id.clone(),
         .CloseRemove => s.slack.removing = "",
