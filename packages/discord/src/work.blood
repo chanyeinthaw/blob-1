@@ -13,13 +13,12 @@ priv struct Arrival {
     /// Earlier messages, or nothing when they could not be read.
     priv history: Option<Vec<contracts.Missed>>
     priv config: Config
-    priv bot: Me
+    priv bot: attention.Me
 }
 
 priv enum Item {
-    Message { message: Message, bot: Me },
+    Message { message: Message, bot: attention.Me },
     Title { parent: str, thread: str, source: str },
-    Batch { batch: Batch },
     /// A copy of an inbox notification for the home channel.
     Home { text: str, mention: Vec<str>, files: str },
     /// Reads servers, channels and members.
@@ -32,9 +31,9 @@ pub shareable service Work {
     fn next() -> Option<Item>
     fn try_next() -> Option<Item>
     /// Reserves a message's channel, before the message is added. In a busy channel it waits for `release` instead.
-    fn claim(message: Message, bot: Me) -> bool
+    fn claim(message: Message, bot: attention.Me) -> bool
     /// Ends work on a channel's message and returns the next one, if any waits.
-    fn release(channel: str) -> Option<(Message, Me)>
+    fn release(channel: str) -> Option<(Message, attention.Me)>
     fn close()
 }
 
@@ -44,13 +43,13 @@ priv fn close_items(move c: std.sync.Channel<Item>) { std.sync.Channel.release<I
 pub layer Work.Live: Work {
     let items: std.sync.Channel<Item> = open_items()
     /// Channels being worked on, with the messages that came meanwhile. Each channel stays in order.
-    let busy: std.sync.Mutex<Map<str, Vec<(Message, Me)>>> = std.sync.Mutex.new(Map.new<str, Vec<(Message, Me)>>())
+    let busy: std.sync.Mutex<Map<str, Vec<(Message, attention.Me)>>> = std.sync.Mutex.new(Map.new<str, Vec<(Message, attention.Me)>>())
     defer close_items(move items)
 
     fn add(move item: Item) { let _ = items.try_send(move item) }
     fn next() -> Option<Item> { let item = items.recv() catch { std.sync.ChannelClosed { .. } => return .None }; .Some(item) }
     fn try_next() -> Option<Item> { match items.try_recv() { .Ok(item) => .Some(item), .Err(_) => .None } }
-    fn claim(message: Message, bot: Me) -> bool {
+    fn claim(message: Message, bot: attention.Me) -> bool {
         busy.with { b =>
             let is_busy = b.contains(message.channel_id)
             let waiting = b.get_cloned(message.channel_id) ?? []
@@ -59,12 +58,12 @@ pub layer Work.Live: Work {
             !is_busy
         }
     }
-    fn release(channel: str) -> Option<(Message, Me)> {
+    fn release(channel: str) -> Option<(Message, attention.Me)> {
         busy.with { b =>
             let waiting = b.get_cloned(channel) ?? []
             if waiting.is_empty() {
                 let _ = b.remove(channel)
-                return Option<(Message, Me)>.None
+                return Option<(Message, attention.Me)>.None
             }
             b.insert(channel.clone(), waiting.slice(1, waiting.len()))
             Option.Some(waiting[0].clone())

@@ -29,7 +29,7 @@ layer Browsers.Live: Browsers {
 }
 
 /// Handles what arrives until the server stops. Each worker opens the database at `path` for itself.
-priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, slack.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try {
         provide { native.Sqlite(path, false) } {
             while serve_one() {}
@@ -38,7 +38,7 @@ priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets,
 }
 
 /// Finish this call and release the request body before waiting for another arrival.
-priv fn serve_one() -> bool needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn serve_one() -> bool needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, slack.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     match native.Server.next() {
         .Request { request } => native.Server.answer(request.id, answer_request(request)),
         .Message { id, text } => handle_frame(id, text),
@@ -90,7 +90,7 @@ priv fn redirect(to: str) -> native.Answer { native.Answer { status: 302, header
 /// The desktop app loads its pages from its own address.
 priv fn is_desktop(origin: str) -> bool { origin == "blob1://app" || origin == "blob1-dev://app" }
 
-priv fn answer_request(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, shared.Log } {
+priv fn answer_request(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, slack.State, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, shared.Log } {
     let origin = header(q, "origin")
     let out = if q.method == "OPTIONS" && is_desktop(origin) {
         empty(204)
@@ -112,7 +112,7 @@ priv fn answer_request(q: native.WebRequest) -> native.Answer needs { sql.Db, na
     out
 }
 
-priv fn route(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+priv fn route(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, slack.State, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     let at = place_of(q.url)
     let session = session_of(q)
     match "${q.method} ${at.path}" {
@@ -273,7 +273,7 @@ priv fn secret_page(q: native.WebRequest, id: str, reveal: bool) -> native.Answe
 priv fn reply_error(id: str, message: str) -> str { "{\"id\":${std.json.encode(id)},\"ok\":false,\"error\":${std.json.encode(message)}}" }
 
 /// Handles one message from a browser: a sign of life, or a call.
-priv fn handle_frame(socket: u64, message: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn handle_frame(socket: u64, message: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.State, slack.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let f = std.json.Value.parse(message) catch { std.json.Bad { .. } => return }
     let kind = shared.text_field(f, "type")
     if kind == "presence" {

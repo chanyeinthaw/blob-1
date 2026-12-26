@@ -72,6 +72,65 @@
       }
     },
     {
+      "name": "slack",
+      "description": "Act on Slack as the bot. Actions: react adds or removes your reaction to a message (target, emoji, remove), delete_message deletes one of your own messages (target, message).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "react",
+              "delete_message"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "description": "An m-token, or a d-token with message"
+          },
+          "emoji": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Emoji name such as thumbsup (for react)"
+          },
+          "remove": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Remove the reaction instead (for react)"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slack message ID from history, when target is a d-token"
+          }
+        },
+        "required": [
+          "action",
+          "target"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
       "name": "webhook",
       "description": "Manage persistent POST URLs that wake chat. Only change hooks at the owner’s request. Keep URLs private.",
       "parameters": {

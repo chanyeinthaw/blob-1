@@ -57,7 +57,6 @@ priv fn conversation_scope(a: LookupArgs) -> Scope needs { sql.Db, Peers } fails
 priv fn default_messenger() -> str needs { Peers } fails { shared.Problem } {
     let ids = Peers.ids()
     if ids.is_empty() { return "web" }
-    if ids.contains("discord") { return "discord" }
     if ids.len() == 1 { return ids[0].clone() }
     fail shared.problem("Specify messenger: web, ${std.text.join(ids, ", ")}")
 }

@@ -130,6 +130,12 @@ export const CalendarClockIcon = icon([
   ['circle', { cx: '17', cy: '17', r: '5' }],
 ])
 export const CheckIcon = icon([['path', { d: 'M20 6 9 17l-5-5' }]])
+export const HashIcon = icon([
+  ['path', { d: 'M4 9h16' }],
+  ['path', { d: 'M4 15h16' }],
+  ['path', { d: 'M10 3 8 21' }],
+  ['path', { d: 'M16 3l-2 18' }],
+])
 export const ListChecksIcon = icon([
   ['path', { d: 'm3 17 2 2 4-4' }],
   ['path', { d: 'm3 7 2 2 4-4' }],

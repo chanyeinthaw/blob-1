@@ -1,0 +1,17 @@
+/// Sorts what a messenger sees but nobody sent to the agent: wake it, store it for the owner, or ignore
+/// it. Knows no messenger: each one hands over its messages in one shape, and tells what is asked of it.
+Package {
+    name: "attention"
+    src: "src"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    ffi: Ffi { symbols: ["blob_*"] }
+    deps: [
+        Dep { name: "contracts" }
+        Dep { name: "llm", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "native", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "secrets", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "storage", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+    ]
+}

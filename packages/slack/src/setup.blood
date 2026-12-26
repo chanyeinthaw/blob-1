@@ -1,0 +1,228 @@
+/// Adding a workspace, and the Slack settings page.
+namespace slack
+
+priv fn load() needs { sql.Db, State, native.Crypto, secrets.Keyring } fails { sql.Error, shared.Problem } {
+    if storage.extensions.get(ME, OPTIONS)? is .Some(text) { State.set_options(std.json.decode<Options>(text) catch { _ => fail shared.problem("they are damaged") }) }
+    for r in storage.slack.list()? { State.put(opened(r)?) }
+}
+
+priv fn opened(r: storage.slack.Row) -> Workspace needs { native.Crypto, secrets.Keyring } fails { shared.Problem } {
+    let config = std.json.decode<Config>(r.config) catch { _ => fail shared.problem("the settings of ${r.name} are damaged") }
+    Workspace { id: r.id.clone(), name: r.name.clone(), url: r.url.clone(), key: r.path_key.clone(), mode: r.mode.clone(), bot_id: r.bot_id.clone(), bot_user: r.bot_user.clone(), config, bot_token: secrets.open(r.bot_token)?, user_token: match r.user_token { .Some(t) => secrets.open(t)?, .None => "" }, secret: secrets.open(r.secret)?, stamp: r.created_at, last_at: r.last_at }
+}
+
+/// Whether Slack can reach this server. An address in a tailnet usually is private, and a socket works there too.
+priv fn public_base() -> Option<str> needs { shared.Settings } {
+    let .Some(url) = shared.Settings.public_url() else { return .None }
+    let u = std.url.parse(url) catch { std.Malformed { .. } => return .None }
+    if !url.starts_with("https://") || u.host.ends_with(".ts.net") || !u.host.contains(".") { .None } else { .Some(url) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Prepared {
+    /// Opens Slack with the app filled in.
+    pub url: str
+    /// To give back to `connect`.
+    pub key: str
+    /// `webhook` or `socket`.
+    pub mode: str
+    /// What to send to someone who may install apps.
+    pub request: str
+}
+
+priv fn list_json(items: [str]) -> str { "[${std.text.join([std.json.encode(x) for x in items], ",")}]" }
+
+/// Describes the app to create. With `as_owner` it also reads what the owner sees.
+pub fn prepare(as_owner: bool) -> Prepared needs { shared.Settings, std.sys.Random } fails { shared.Problem } {
+    let key = std.enc.hex_str(shared.random(16)?)
+    let base = public_base()
+    let events = "\"bot_events\":${list_json(["app_mention", "message.channels", "message.groups", "message.im"])}${if as_owner { ",\"user_events\":${list_json(["message.channels", "message.groups"])}" } else { "" }}"
+    let address = match base { .Some(url) => "\"request_url\":${std.json.encode("$url/e/slack/$key")},", .None => "" }
+    let bot = list_json(["app_mentions:read", "channels:history", "channels:read", "chat:write", "files:write", "groups:history", "groups:read", "im:history", "im:read", "im:write", "reactions:write", "usergroups:read", "users:read"])
+    let user = if as_owner { ",\"user\":${list_json(["channels:history", "channels:read", "groups:history", "groups:read", "users:read"])}" } else { "" }
+    let manifest = "{\"display_information\":{\"name\":\"Blob-1\",\"description\":\"Your assistant\",\"background_color\":\"#5e6ad2\"},\"features\":{\"app_home\":{\"home_tab_enabled\":false,\"messages_tab_enabled\":true,\"messages_tab_read_only_enabled\":false},\"bot_user\":{\"display_name\":\"Blob-1\",\"always_online\":true}},\"oauth_config\":{\"scopes\":{\"bot\":$bot$user}},\"settings\":{\"event_subscriptions\":{$address$events},\"org_deploy_enabled\":false,\"socket_mode_enabled\":${base.is_none()},\"token_rotation_enabled\":false}}"
+    let url = "https://api.slack.com/apps?new_app=1&manifest_json=${shared.percent_encode(manifest)}"
+    let reads = if as_owner { "It can read the channels I am in, and only as me. It never reads direct messages between people." } else { "It can only read channels it is invited to." }
+    Prepared {
+        key,
+        mode: if base.is_some() { "webhook" } else { "socket" },
+        request: "Hi! I'd like to use Blob-1, an assistant I run myself, in our Slack. It is a private app for this workspace and is not in the Slack Marketplace. $reads It writes only as its own bot. Messages go to my own server and to the AI model I use there.\n\nCould you create it from this link, and then add me under Collaborators so that I can install it for my account?\n$url",
+        url,
+    }
+}
+
+/// The parts of `auth.test` that matter here.
+@derive(std.Json)
+priv struct Identity { priv url: str = "", priv team: str = "", priv team_id: str = "", priv user: str = "", priv user_id: str = "", priv bot_id: Option<str> = .None }
+
+priv fn identity(token: str) -> Identity needs { native.Http, native.Variables, std.tasks.Tasks } fails { shared.Problem } {
+    let answer = call(token, "auth.test", []) catch { r => fail as_problem(r) }
+    read<Identity>(answer) catch { r => fail as_problem(r) }
+}
+
+priv fn expect(token: str, start: str, what: str) fails { shared.Problem } { if !token.starts_with(start) { fail shared.problem("$what starts with $start") } }
+
+/// What the pages of a new app show, and what `prepare` said about it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct NewApp { priv key: str, priv mode: str, priv bot_token: str, priv user_token: Option<str> = .None, priv secret: str }
+
+/// Connects a workspace with `app`, the JSON of a `NewApp`, or replaces the app of one that is there. Everything is tried first.
+pub fn connect(app: str) needs { sql.Db, State, native.Http, native.Variables, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let NewApp { key, mode, bot_token, user_token, secret } = std.json.decode<NewApp>(app) catch { e => fail shared.bad_arguments(e) }
+    let bot = bot_token.trim().clone()
+    let own = or_text(user_token, "").trim().clone()
+    let hidden = secret.trim().clone()
+    expect(bot, "xoxb-", "The bot token")?
+    if !own.is_empty() { expect(own, "xoxp-", "Your token")? }
+    if mode != "socket" && mode != "webhook" { fail shared.problem("Unknown mode") }
+    if key.len() != 32 { fail shared.problem("Start again from Add Workspace") }
+    let b = identity(bot)?
+    if b.bot_id.is_none() { fail shared.problem("That is not a bot's token") }
+    let owner: Option<str> = .None
+    if !own.is_empty() {
+        let o = identity(own)?
+        if o.team_id != b.team_id { fail shared.problem("Your token is from ${o.team}, and the bot's from ${b.team}") }
+        owner = .Some(o.user_id.clone())
+    }
+    if mode == "socket" {
+        expect(hidden, "xapp-", "The app token")?
+        let _ = call(hidden, "apps.connections.open", []) catch { r => fail as_problem(r) }
+    } else if hidden.len() < 16 { fail shared.problem("Paste the signing secret from the app's Basic Information page") }
+    let before = State.workspace(b.team_id)
+    let config = match before { .Some(w) => w.config.clone(), .None => Config {} }
+    config.reads_as_owner = !own.is_empty()
+    if owner.is_some() { config.owner_user_id = owner }
+    let now = now_ms()
+    let row = storage.slack.Row { id: b.team_id.clone(), name: b.team.clone(), url: if b.url.ends_with("/") { b.url.clone() } else { "${b.url}/" }, path_key: key.clone(), mode: mode.clone(), bot_id: or_text(b.bot_id, ""), bot_user: b.user_id.clone(), config: std.json.encode(config), bot_token: secrets.seal(bot)?, user_token: if own.is_empty() { .None } else { .Some(secrets.seal(own)?) }, secret: secrets.seal(hidden)?, last_at: match before { .Some(w) => w.last_at, .None => 0i64 }, created_at: now }
+    storage.slack.put(row)?
+    State.put(opened(row)?)
+}
+
+pub fn remove(id: str) needs { sql.Db, State } fails { sql.Error } {
+    storage.slack.remove(id)?
+    State.remove(id)
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Patch { priv answer: Option<str> = .None, priv reply: Option<str> = .None }
+
+/// Changes what holds for every workspace.
+pub fn change(patch: str) needs { sql.Db, State, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    let p = std.json.decode<Patch>(patch) catch { e => fail shared.bad_arguments(e) }
+    let o = State.options()
+    let next = Options { answer: or_text(p.answer, o.answer), reply: or_text(p.reply, o.reply) }
+    let is_known = (next.answer == "auto" || next.answer == "mention") && (next.reply == "auto" || next.reply == "thread" || next.reply == "inline")
+    if !is_known { fail shared.problem("Unknown choice") }
+    storage.extensions.set(ME, OPTIONS, std.json.encode(next), shared.now())?
+    State.set_options(next)
+}
+
+/// One workspace's changes. A field that is missing stays; `home` and `ownerUserId` take "" for none.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WorkspacePatch { priv id: str, priv level: Option<str> = .None, priv replies: Option<bool> = .None, priv home: Option<str> = .None, priv owner_user_id: Option<str> = .None, priv allowed_user_ids: Option<Vec<str>> = .None }
+
+priv fn save(w: Workspace, config: Config) needs { sql.Db, State } fails { sql.Error } {
+    storage.slack.set_config(w.id, std.json.encode(config))?
+    State.put(Workspace { config: config.clone(), ..w.clone() })
+}
+
+priv fn known(id: str) -> Workspace needs { State } fails { shared.Problem } {
+    let .Some(w) = State.workspace(id) else { fail shared.problem("Unknown workspace") }
+    w
+}
+
+pub fn change_workspace(patch: str) needs { sql.Db, State } fails { sql.Error, shared.Problem } {
+    let p = std.json.decode<WorkspacePatch>(patch) catch { e => fail shared.bad_arguments(e) }
+    let w = known(p.id)?
+    let c = w.config.clone()
+    if p.level is .Some(l) {
+        if !attention.is_level(l) { fail shared.problem("Unknown level") }
+        c.level = l.clone()
+    }
+    if p.replies is .Some(on) { c.replies = on }
+    if p.owner_user_id is .Some(user) {
+        // Its token says who the owner is.
+        if c.reads_as_owner { fail shared.problem("Blob-1 reads as you here. Connect the app again to change that.") }
+        c.owner_user_id = if user.is_empty() { .None } else { .Some(user.clone()) }
+    }
+    if p.home is .Some(to) { c.home = if to.is_empty() { .None } else { .Some(to.clone()) } }
+    if c.home == .Some("dm") && c.owner_user_id.is_none() { c.home = .None }
+    if p.allowed_user_ids is .Some(users) { c.allowed_user_ids = users.clone() }
+    save(w, c)?
+}
+
+/// Sets how a channel is watched. No level follows the workspace.
+pub fn set_level(id: str, channel: str, level: Option<str>) needs { sql.Db, State } fails { sql.Error, shared.Problem } {
+    if level is .Some(l) && !attention.is_level(l) { fail shared.problem("Unknown level") }
+    let w = known(id)?
+    save(w, Config { channels: attention.with_level(w.config.channels, channel, level), ..w.config.clone() })?
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct WorkspaceStatus {
+    pub id: str
+    pub name: str
+    pub mode: str
+    /// `connecting`, `online` or `error`.
+    pub connection: str
+    pub error: Option<str>
+    pub reads_as_owner: bool
+    pub owner_user_id: Option<str>
+    pub allowed_user_ids: Vec<str>
+    pub home: Option<str>
+    pub replies: bool
+    pub level: str
+    pub channel_levels: Vec<attention.Level>
+    pub channels: Vec<Named>
+    pub people: Vec<Person>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Status {
+    pub answer: str
+    pub reply: str
+    pub workspaces: Vec<WorkspaceStatus>
+}
+
+/// What the settings page shows. `refresh` reads people and channels again.
+pub fn status(refresh: bool) -> Status needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { shared.Problem } {
+    let o = State.options()
+    let list: Vec<WorkspaceStatus> = []
+    let all = State.workspaces()
+    all.sort_by { a, b => a.name.cmp(b.name) }
+    for w in all {
+        if refresh { read_directory(w) catch { r => fail as_problem(r) } }
+        let (connection, error) = match State.connection(w.id) { .Connecting => ("connecting", Option<str>.None), .Online => ("online", Option<str>.None), .Failed { message } => ("error", Option.Some(message.clone())) }
+        list.push(WorkspaceStatus { id: w.id.clone(), name: w.name.clone(), mode: w.mode.clone(), connection: connection.clone(), error, reads_as_owner: w.config.reads_as_owner, owner_user_id: w.config.owner_user_id.clone(), allowed_user_ids: w.config.allowed_user_ids.clone(), home: w.config.home.clone(), replies: w.config.replies, level: w.config.level.clone(), channel_levels: w.config.channels.clone(), channels: State.channels(w.id), people: State.people(w.id) })
+    }
+    Status { answer: o.answer.clone(), reply: o.reply.clone(), workspaces: list }
+}
+
+// ---- The agent's tool ----
+
+/// Runs the `slack` tool with JSON arguments: `react` and `delete_message`.
+pub fn run_tool(args: str) -> str needs { sql.Db, State, native.Http, native.Variables, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let p = std.json.Value.parse(args) catch { _ => fail shared.problem("Invalid arguments: not JSON") }
+    let token = shared.text_field(p, "target")
+    let t = messenger.resolve_target(std.json.Value.parse("{\"${if token.starts_with("m") { "reply" } else { "to" }}\":${std.json.encode(token)}}") catch { _ => fail shared.problem("Unknown conversation") })?
+    let w = known(team_of(t.messenger)) catch { _ => fail shared.problem("Expected a Slack conversation") }
+    let ts = match t.original { .Some(o) => or_text(o.message, shared.text_field(p, "message")), .None => shared.text_field(p, "message") }
+    if ts.is_empty() { fail shared.problem("Expected a message") }
+    match shared.text_field(p, "action") {
+        "react" => {
+            let name = shared.text_field(p, "emoji").replace(":", "")
+            if name.is_empty() { fail shared.problem("Supply an emoji name such as thumbsup") }
+            let method = if shared.field(p, "remove").as_bool() == .Some(true) { "reactions.remove" } else { "reactions.add" }
+            let _ = call(w.bot_token, method, [("channel", t.place.channel.clone()), ("timestamp", ts), ("name", name)]) catch { r => fail as_problem(r) }
+        },
+        "delete_message" => { let _ = call(w.bot_token, "chat.delete", [("channel", t.place.channel.clone()), ("ts", ts)]) catch { r => fail as_problem(r) } },
+        _ => fail shared.problem("Unsupported action"),
+    }
+    "ok"
+}

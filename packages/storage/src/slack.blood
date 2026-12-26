@@ -1,0 +1,45 @@
+/// The Slack workspaces Blob-1 has an app in. Tokens are sealed.
+namespace storage.slack
+
+@derive(sql.Row)
+pub struct Row {
+    pub id: str
+    pub name: str
+    pub url: str
+    /// The last part of its webhook address.
+    pub path_key: str
+    /// `socket` or `webhook`.
+    pub mode: str
+    pub bot_id: str
+    pub bot_user: str
+    pub config: str
+    pub bot_token: str
+    /// The owner's own token, when Blob-1 reads as them.
+    pub user_token: Option<str>
+    /// The app token of a socket, or the signing secret of a webhook.
+    pub secret: str
+    /// When the last event came, in seconds.
+    pub last_at: i64
+    pub created_at: i64
+}
+
+pub fn list() -> Vec<Row> needs { sql.Db } fails { sql.Error } {
+    sql"select id,name,url,path_key,mode,bot_id,bot_user,config,bot_token,user_token,secret,last_at,created_at from slack_workspaces order by name".query_as<Row>()?
+}
+
+/// Adds a workspace, or replaces its app. What was configured stays.
+pub fn put(r: Row) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into slack_workspaces values(${r.id},${r.name},${r.url},${r.path_key},${r.mode},${r.bot_id},${r.bot_user},${r.config},${r.bot_token},${r.user_token},${r.secret},${r.last_at},${r.created_at}) on conflict(id) do update set name=excluded.name,url=excluded.url,path_key=excluded.path_key,mode=excluded.mode,bot_id=excluded.bot_id,bot_user=excluded.bot_user,config=excluded.config,bot_token=excluded.bot_token,user_token=excluded.user_token,secret=excluded.secret,created_at=excluded.created_at".exec()?
+}
+
+pub fn set_config(id: str, config: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update slack_workspaces set config=$config where id=$id".exec()?
+}
+
+pub fn set_last(id: str, at: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update slack_workspaces set last_at=$at where id=$id".exec()?
+}
+
+pub fn remove(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from slack_workspaces where id=$id".exec()?
+}

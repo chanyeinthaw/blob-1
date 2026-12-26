@@ -5,6 +5,8 @@ import {
   ChevronLeftIcon,
   CpuIcon,
   HardDriveIcon,
+  EyeIcon,
+  HashIcon,
   KeyRoundIcon,
   Link2Icon,
   MessageSquareIcon,
@@ -19,7 +21,9 @@ import { SignOutButton } from '~/components/layout/Shell'
 import { SplitGroupLabel, SplitItem } from '~/components/layout/SplitPage'
 import { BackupsPage } from '~/features/backups/BackupsPage'
 import { SkillsPage } from '~/features/bots/BotSkillsPage'
+import { AttentionPage } from '~/features/attention/AttentionPage'
 import { DiscordPage } from '~/features/discord/DiscordPage'
+import { SlackPage } from '~/features/slack/SlackPage'
 import { GeneralPage } from '~/features/general/GeneralPage'
 import { McpPage } from '~/features/mcp/McpPage'
 import { ModelsPage } from '~/features/models/ModelsPage'
@@ -34,7 +38,9 @@ export const SettingsSection = Schema.Literals([
   'general',
   'models',
   'providers',
+  'attention',
   'discord',
+  'slack',
   'webhooks',
   'sharing',
   'skills',
@@ -49,7 +55,9 @@ const SECTION_TITLES = {
   general: 'General',
   models: 'Models',
   providers: 'Providers',
+  attention: 'Attention',
   discord: 'Discord',
+  slack: 'Slack',
   webhooks: 'Webhooks',
   sharing: 'Sharing',
   skills: 'Skills',
@@ -89,7 +97,9 @@ function renderSettingsContent(
     secrets: () => SecretsPage(h, { key: 'settings-secrets' }),
     mcp: () => McpPage(h, { key: 'settings-mcp' }),
     backups: () => BackupsPage(h, { key: 'settings-backups' }),
+    attention: () => AttentionPage(h, { key: 'settings-attention' }),
     discord: () => DiscordPage(h, { key: 'settings-discord' }),
+    slack: () => SlackPage(h, { key: 'settings-slack' }),
     webhooks: () => WebhooksPage(h, { key: 'settings-webhooks' }),
     sharing: () => SharingPage(h, { key: 'settings-sharing' }),
   }
@@ -158,6 +168,13 @@ export const SettingsLayout = Html.component({
               icon: SparklesIcon(h, { className: iconCls, strokeWidth: 1.75 }),
               isActive: section === 'skills',
             }),
+            SplitItem(h, {
+              key: 'nav-attention',
+              href: AppRoute.SettingsAttention.href(),
+              label: 'Attention',
+              icon: EyeIcon(h, { className: iconCls, strokeWidth: 1.75 }),
+              isActive: section === 'attention',
+            }),
             SplitGroupLabel(h, 'Integrations'),
             SplitItem(h, {
               key: 'nav-discord',
@@ -165,6 +182,13 @@ export const SettingsLayout = Html.component({
               label: 'Discord',
               icon: MessageSquareIcon(h, { className: iconCls, strokeWidth: 1.75 }),
               isActive: section === 'discord',
+            }),
+            SplitItem(h, {
+              key: 'nav-slack',
+              href: AppRoute.SettingsSlack.href(),
+              label: 'Slack',
+              icon: HashIcon(h, { className: iconCls, strokeWidth: 1.75 }),
+              isActive: section === 'slack',
             }),
             SplitItem(h, {
               key: 'nav-webhooks',

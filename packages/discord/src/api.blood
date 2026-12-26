@@ -149,6 +149,9 @@ priv fn directory(force: bool) -> Directory needs { State, native.Http, native.V
     let channels: Vec<Listed> = []
     let people: Vec<Person> = []
     let places: Map<str, u64> = Map.new()
+    let owner = or_text(State.config().owner_user_id, "")
+    let owner_roles: Vec<str> = []
+    let role_names: Map<str, str> = Map.new()
     for g in guilds {
         State.remember_guild(g.id, g.name)
         // Discord may refuse one of these lists, and the rest is still useful.
@@ -160,6 +163,12 @@ priv fn directory(force: bool) -> Directory needs { State, native.Http, native.V
             remember(c, .Some(g.id.clone()))
             let in_thread = is_thread(c.kind)
             channels.push(Listed { kind: c.kind, id: c.id.clone(), name: match c.name { .Some(n) => n.clone(), .None => c.id.clone() }, server: g.name.clone(), guild: g.id.clone(), parent: if in_thread { c.parent_id.clone() } else { .None }, is_thread: in_thread })
+        }
+        for r in get<Vec<Role>>("/guilds/${g.id}/roles") ?? Vec.new<Role>() { role_names.insert(r.id.clone(), r.name.clone()) }
+        // Asked by name, because a large server lists only its first members.
+        if !owner.is_empty() {
+            let own = get<Member>("/guilds/${g.id}/members/$owner") ?? Member { user: .None, nick: .None }
+            for id in own.roles ?? [] { owner_roles.push(id.clone()) }
         }
         for m in get<Vec<Member>>("/guilds/${g.id}/members?limit=1000") ?? Vec.new<Member>() {
             let .Some(u) = m.user else { continue }
@@ -173,7 +182,7 @@ priv fn directory(force: bool) -> Directory needs { State, native.Http, native.V
             }
         }
     }
-    let d = Directory { at: now, guilds, channels, people }
+    let d = Directory { at: now, guilds, channels, people, role_names, owner_roles }
     State.set_directory(d)
     d
 }

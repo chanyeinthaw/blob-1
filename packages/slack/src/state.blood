@@ -1,0 +1,269 @@
+/// What the workspaces look like now, shared by every worker.
+namespace slack
+
+priv const RECENT_MESSAGES: u64 = 40
+priv const RECENT_CHANNELS: u64 = 256
+priv const CLAIMS: u64 = 2048
+
+/// What the owner chose for one workspace.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Config {
+    priv owner_user_id: Option<str> = .None
+    /// Whether Blob-1 reads with the owner's token.
+    priv reads_as_owner: bool = false
+    /// Who else can give Blob-1 work.
+    priv allowed_user_ids: Vec<str> = []
+    /// Where notifications are copied to: a channel id, `dm`, or nowhere.
+    priv home: Option<str> = .None
+    /// Whether the bot answers here at all.
+    priv replies: bool = true
+    /// `wake`, `store` or `ignore`.
+    priv level: str = "store"
+    priv channels: Vec<attention.Level> = []
+}
+
+/// What holds for every workspace.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Options {
+    /// `auto`, or `mention` to answer only when addressed.
+    priv answer: str = "auto"
+    /// `auto`, `thread` or `inline`.
+    priv reply: str = "auto"
+}
+
+priv struct Workspace {
+    priv id: str
+    priv name: str
+    /// `https://name.slack.com/`.
+    priv url: str
+    priv key: str
+    priv mode: str
+    priv bot_id: str
+    priv bot_user: str
+    priv config: Config
+    priv bot_token: str
+    priv user_token: str
+    priv secret: str
+    /// Changes when the app is connected anew, which ends the old worker.
+    priv stamp: i64
+    priv last_at: i64
+}
+
+/// The messenger a workspace is to the rest of Blob-1.
+priv fn messenger_of(id: str) -> str { "slack:$id" }
+
+/// The token that reads a channel. Only the bot sees its own private chats.
+priv fn reader(w: Workspace, channel: str) -> str { if w.user_token.is_empty() || channel.starts_with("D") { w.bot_token.clone() } else { w.user_token.clone() } }
+
+@derive(Eq)
+priv enum Connection { Connecting, Online, Failed { message: str } }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Person { pub id: str, pub name: str, pub username: str, pub bot: bool }
+
+/// A team that a mention can name, and who is in it.
+@derive(std.Json)
+priv struct Team { priv id: str, priv handle: str = "", priv users: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct Named { pub id: str, pub name: str }
+
+pub shareable service State {
+    fn options() -> Options
+    fn set_options(options: Options)
+    fn workspaces() -> Vec<Workspace>
+    fn workspace(id: str) -> Option<Workspace>
+    /// Adds a workspace or replaces it.
+    fn put(workspace: Workspace)
+    fn remove(id: str)
+    fn connection(id: str) -> Connection
+    fn set_connection(id: str, connection: Connection)
+    fn people(id: str) -> Vec<Person>
+    fn channels(id: str) -> Vec<Named>
+    fn set_directory(id: str, people: Vec<Person>, channels: Vec<Named>, teams: Vec<Team>)
+    /// The teams someone is in.
+    fn teams_of(workspace: str, user: str) -> Vec<str>
+    /// The name of a user or a channel.
+    fn name(workspace: str, id: str) -> Option<str>
+    fn remember(workspace: str, id: str, name: str)
+    /// Notes a message for later context. False when it is known, as when both the bot and the owner see it.
+    fn record(workspace: str, channel: str, message: contracts.Missed) -> bool
+    fn recent(workspace: str, channel: str) -> Vec<contracts.Missed>
+    /// Queues an event for a workspace's worker.
+    fn push(workspace: str, event: str)
+    fn take(workspace: str) -> Option<str>
+}
+
+priv struct Memory {
+    priv options: Options
+    priv workspaces: Vec<Workspace>
+    priv connections: Map<str, Connection>
+    priv people: Map<str, Vec<Person>>
+    priv channels: Map<str, Vec<Named>>
+    priv teams: Map<str, Vec<Team>>
+    priv names: Map<str, str>
+    priv recent: Map<str, Vec<contracts.Missed>>
+    /// Keys of `recent`, the longest unused first.
+    priv order: Vec<str>
+    priv claims: Vec<str>
+    priv events: Map<str, Vec<str>>
+}
+
+pub layer State.Live: State {
+    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory { options: Options {}, workspaces: [], connections: Map.new(), people: Map.new(), channels: Map.new(), teams: Map.new(), names: Map.new(), recent: Map.new(), order: [], claims: [], events: Map.new() })
+
+    fn options() -> Options { held.with { m => m.options.clone() } }
+    fn set_options(options: Options) { held.with { m => m.options = options.clone() } }
+    fn workspaces() -> Vec<Workspace> { held.with { m => m.workspaces.clone() } }
+    fn workspace(id: str) -> Option<Workspace> {
+        held.with { m =>
+            for w in m.workspaces { if w.id == id { return Option.Some(w.clone()) } }
+            Option<Workspace>.None
+        }
+    }
+    fn put(workspace: Workspace) {
+        held.with { m =>
+            let next = [w.clone() for w in m.workspaces if w.id != workspace.id]
+            next.push(workspace.clone())
+            m.workspaces = next
+        }
+    }
+    fn remove(id: str) {
+        held.with { m =>
+            m.workspaces.retain { w => w.id != id }
+            let _ = m.connections.remove(id)
+            let _ = m.people.remove(id)
+            let _ = m.channels.remove(id)
+            let _ = m.teams.remove(id)
+            let _ = m.events.remove(id)
+        }
+    }
+    fn connection(id: str) -> Connection { held.with { m => m.connections.get_cloned(id) ?? Connection.Connecting } }
+    fn set_connection(id: str, connection: Connection) { held.with { m => m.connections.insert(id.clone(), connection.clone()) } }
+    fn people(id: str) -> Vec<Person> { held.with { m => m.people.get_cloned(id) ?? Vec.new<Person>() } }
+    fn channels(id: str) -> Vec<Named> { held.with { m => m.channels.get_cloned(id) ?? Vec.new<Named>() } }
+    fn teams_of(workspace: str, user: str) -> Vec<str> { held.with { m => [t.id.clone() for t in m.teams.get_cloned(workspace) ?? Vec.new<Team>() if t.users.contains(user)] } }
+    fn set_directory(id: str, people: Vec<Person>, channels: Vec<Named>, teams: Vec<Team>) {
+        held.with { m =>
+            for p in people { m.names.insert("$id ${p.id}", p.name.clone()) }
+            for c in channels { m.names.insert("$id ${c.id}", c.name.clone()) }
+            for t in teams { m.names.insert("$id ${t.id}", t.handle.clone()) }
+            m.teams.insert(id.clone(), teams.clone())
+            m.people.insert(id.clone(), people.clone())
+            m.channels.insert(id.clone(), channels.clone())
+        }
+    }
+    fn name(workspace: str, id: str) -> Option<str> { held.with { m => m.names.get_cloned("$workspace $id") } }
+    fn remember(workspace: str, id: str, name: str) { held.with { m => m.names.insert("$workspace $id", name.clone()) } }
+    fn record(workspace: str, channel: str, message: contracts.Missed) -> bool {
+        held.with { m =>
+            let key = "$workspace $channel"
+            let claim = "$key ${message.message}"
+            if m.claims.contains(claim) { return false }
+            m.claims.push(claim)
+            if m.claims.len() > CLAIMS { m.claims = m.claims.slice(CLAIMS / 2, m.claims.len()) }
+            let list = m.recent.get_cloned(key) ?? Vec.new<contracts.Missed>()
+            list.push(message.clone())
+            if list.len() > RECENT_MESSAGES { list = list.slice(list.len() - RECENT_MESSAGES, list.len()) }
+            m.recent.insert(key.clone(), list)
+            m.order.retain { k => k != key }
+            m.order.push(key)
+            if m.order.len() > RECENT_CHANNELS {
+                let oldest = m.order[0].clone()
+                let _ = m.recent.remove(oldest)
+                m.order = m.order.slice(1, m.order.len())
+            }
+            true
+        }
+    }
+    fn recent(workspace: str, channel: str) -> Vec<contracts.Missed> { held.with { m => m.recent.get_cloned("$workspace $channel") ?? Vec.new<contracts.Missed>() } }
+    fn push(workspace: str, event: str) {
+        held.with { m =>
+            let list = m.events.get_cloned(workspace) ?? Vec.new<str>()
+            list.push(event.clone())
+            m.events.insert(workspace.clone(), list)
+        }
+    }
+    fn take(workspace: str) -> Option<str> {
+        held.with { m =>
+            let list = m.events.get_cloned(workspace) ?? Vec.new<str>()
+            if list.is_empty() { return Option<str>.None }
+            let first = list[0].clone()
+            m.events.insert(workspace.clone(), list.slice(1, list.len()))
+            Option.Some(first)
+        }
+    }
+}
+
+/// Slack's marks in a text as people read them: `<@U1>` and `<#C1|general>` as names, `<https://x|x>` as
+/// the address. `keep_ids` leaves the original after a person's name, for the agent.
+priv fn readable(workspace: str, text: str, keep_ids: bool) -> str needs { State } {
+    let out = ""
+    let rest = text.clone()
+    loop {
+        let at = rest.find("<") catch { std.NotFound { .. } => break }
+        out.push(rest[0..at])
+        rest = rest[at..].clone()
+        let end = rest.find(">") catch { std.NotFound { .. } => break }
+        let raw = rest[0..end + 1].clone()
+        let inner = raw[1..end].clone()
+        let parts = inner.split("|")
+        let mark = parts[0].clone()
+        let label = if parts.len() > 1 { parts[1].clone() } else { "" }
+        if mark.starts_with("@") || mark.starts_with("#") {
+            let id = mark[1..].clone()
+            let name = State.name(workspace, id) ?? (if label.is_empty() { id.clone() } else { label.clone() })
+            out.push("${mark[0..1]}$name${if keep_ids && mark.starts_with("@") { " <@$id>" } else { "" }}")
+        } else if mark.starts_with("!") {
+            let plain = mark[1..].clone()
+            // `!subteam^S1` is a team; `!here` and the like stand for themselves.
+            let words = plain.split("^")
+            let known = if words.len() > 1 { State.name(workspace, words[1]) ?? words[0].clone() } else { words[0].clone() }
+            out.push("@${if label.is_empty() { known } else { label.replace("@", "") }}")
+        } else {
+            out.push(if label.is_empty() || mark.ends_with(label) { mark } else { "$label ($mark)" })
+        }
+        rest = rest[end + 1..].clone()
+    }
+    out.push(rest)
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// Markdown as Slack writes it.
+priv fn to_slack(text: str) -> str {
+    let out = ""
+    let rest = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("**", "*").replace("~~", "~")
+    loop {
+        // [words](address)
+        let middle = rest.find("](") catch { std.NotFound { .. } => break }
+        let open = rest[0..middle].rfind("[") catch { std.NotFound { .. } => { out.push(rest[0..middle + 2]); rest = rest[middle + 2..].clone(); continue } }
+        let tail = rest[middle + 2..].clone()
+        let close = tail.find(")") catch { std.NotFound { .. } => break }
+        out.push(rest[0..open])
+        out.push("<${tail[0..close]}|${rest[open + 1..middle]}>")
+        rest = tail[close + 1..].clone()
+    }
+    out.push(rest)
+    out
+}
+
+/// A message as other parts of Blob-1 read it, with Slack's marks still in its text.
+priv fn shown(w: Workspace, m: Message) -> contracts.Missed needs { State } {
+    let is_bot = m.bot_id.is_some() || m.subtype == .Some("bot_message")
+    let id = or_text(m.user, or_text(m.bot_id, ""))
+    let files = [contracts.Attachment { name: or_text(f.name, "file"), content_type: f.mimetype.clone(), size: f.size, url: or_text(f.permalink, "") } for f in m.files.clone() ?? []]
+    contracts.Missed {
+        author: contracts.Person { id: id.clone(), name: State.name(w.id, id) ?? or_text(m.username, id), bot: if is_bot { .Some(true) } else { .None } },
+        message: m.ts.clone(),
+        text: text_of(m),
+        attachments: files,
+        date: date_of(m.ts),
+        reply_to: thread_of(m),
+    }
+}
+
+/// A message with names in place of ids.
+priv fn named(workspace: str, m: contracts.Missed, keep_ids: bool) -> contracts.Missed needs { State } { contracts.Missed { text: readable(workspace, m.text, keep_ids), ..m.clone() } }

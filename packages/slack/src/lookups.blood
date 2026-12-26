@@ -1,0 +1,102 @@
+/// Reading Slack for the agent's `messenger` tool.
+namespace slack
+
+@derive(std.Json)
+priv struct LookupRequest {
+    priv link: Option<str>
+    /// A place, or an address as text.
+    priv place: Option<std.json.Value>
+    priv message: Option<str>
+    priv before: Option<str>
+    priv query: Option<str>
+    priv server: Option<str>
+    priv limit: Option<i64>
+}
+
+priv struct Where { priv channel: str, priv thread: Option<str> }
+
+priv fn where_of(q: LookupRequest) -> Option<Where> fails { Refusal } {
+    let .Some(v) = q.place else { return .None }
+    if v.is_null() { return .None }
+    if v.as_str() is .Some(link) {
+        let .Some(l) = parse_link(link) else { fail Refusal { message: "Invalid Slack URL: $link" } }
+        return .Some(Where { channel: l.channel.clone(), thread: l.thread.clone() })
+    }
+    let p = read<contracts.Place>(v)?
+    .Some(Where { channel: p.channel.clone(), thread: p.thread.clone() })
+}
+
+priv fn needed(q: LookupRequest) -> Where fails { Refusal } {
+    let .Some(w) = where_of(q)? else { fail Refusal { message: "Name a conversation" } }
+    w
+}
+
+priv fn shown_all(w: Workspace, list: Vec<Message>) -> Vec<contracts.Missed> needs { State } { [named(w.id, shown(w, m), true) for m in list if !m.ts.is_empty()] }
+
+/// One message. A reply is only found through its thread.
+priv fn one_message(w: Workspace, channel: str, thread: Option<str>, ts: str) -> contracts.Missed needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let fields: Vec<(str, str)> = [("channel", channel.clone()), ("latest", ts.clone()), ("oldest", ts.clone()), ("inclusive", "true"), ("limit", "1")]
+    if thread is .Some(parent) { fields.push(("ts", parent.clone())) }
+    let found = read<Vec<Message>>(shared.field(call(reader(w, channel), if thread.is_some() { "conversations.replies" } else { "conversations.history" }, fields)?, "messages"))?
+    for m in found { if m.ts == ts { return named(w.id, shown(w, m), true) } }
+    fail Refusal { message: "Message not found" }
+}
+
+/// Searches the latest 200 messages of a channel, or of the first twelve.
+priv fn search(w: Workspace, at: Option<Where>, query: str, limit: u64) -> Vec<contracts.Missed> needs { State, native.Http, native.Variables, std.tasks.Tasks } {
+    let places: Vec<Where> = match at { .Some(p) => [p.clone()], .None => {
+        let all = State.channels(w.id)
+        [Where { channel: c.id.clone(), thread: .None } for c in all.slice(0, std.num.min(12u64, all.len()))]
+    } }
+    let out: Vec<contracts.Missed> = []
+    for p in places {
+        for m in shown_all(w, history(w, p.channel, p.thread, .None, .None, if at.is_some() { 200 } else { 50 }) ?? Vec.new<Message>()) {
+            if std.text.lower(m.text).contains(query) { out.push(m.clone()) }
+            if out.len() >= limit { return out }
+        }
+    }
+    out
+}
+
+priv fn look_up(w: Workspace, method: str, frame: std.json.Value) -> str needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let q = read<LookupRequest>(frame)?
+    let limit = std.num.max(q.limit ?? 20, 1i64).to_u64()
+    let query = std.text.lower(or_text(q.query, "")).trim().clone()
+    match method {
+        "message" => {
+            if q.link is .Some(link) {
+                if parse_link(link) is .Some(l) && l.message is .Some(ts) { return std.json.encode(one_message(w, l.channel, l.thread, ts)?) }
+                fail Refusal { message: "Expected a Slack message link" }
+            }
+            let at = needed(q)?
+            std.json.encode(one_message(w, at.channel, at.thread, or_text(q.message, ""))?)
+        },
+        "history" => {
+            let at = needed(q)?
+            std.json.encode(shown_all(w, history(w, at.channel, at.thread, q.before, .None, limit)?))
+        },
+        "search" => std.json.encode(search(w, where_of(q)?, query, limit)),
+        "participants" => {
+            let out: Vec<contracts.Person> = []
+            for p in State.people(w.id) {
+                if !query.is_empty() && !std.text.lower("${p.name} ${p.username}").contains(query) && std.text.lower(p.id) != query { continue }
+                out.push(contracts.Person { id: p.id.clone(), name: p.name.clone(), bot: if p.bot { .Some(true) } else { .None } })
+                if out.len() == 100 { break }
+            }
+            std.json.encode(out)
+        },
+        "channels" => {
+            let server = std.text.lower(or_text(q.server, "")).trim().clone()
+            let out: Vec<contracts.Channel> = []
+            if server.is_empty() || std.text.lower(w.name).contains(server) || std.text.lower(w.id) == server {
+                for c in State.channels(w.id) {
+                    if !query.is_empty() && !std.text.lower(c.name).contains(query) && std.text.lower(c.id) != query { continue }
+                    out.push(contracts.Channel { id: c.id.clone(), name: c.name.clone(), server: w.name.clone(), guild_id: w.id.clone(), thread: false, url: "${w.url}archives/${c.id}", place: .Some(contracts.Place { channel: c.id.clone(), thread: .None, dm: false }) })
+                    if out.len() == 100 { break }
+                }
+            }
+            std.json.encode(out)
+        },
+        _ => fail Refusal { message: "Unknown request messenger.$method" },
+    }
+}

@@ -21,15 +21,6 @@ struct Discord: Decodable {
         let guildId: String
     }
 
-    /// How a server or a channel is watched.
-    struct Level: Decodable {
-        let id: String
-        let level: String
-    }
-
-    static let levels = [("wake", "Wake & store"), ("store", "Store only"), ("ignore", "Ignore")]
-    static func label(_ level: String) -> String { levels.first { $0.0 == level }?.1 ?? level }
-
     var ownerUserId: String?
     var home: String?
     let allowedUserIds: [String]
@@ -37,14 +28,10 @@ struct Discord: Decodable {
     var botName: String?
     var error: String?
     let hasToken: Bool
-    let watch: Bool
-    let wakeMentions: Bool
-    let wakeImportant: Bool
-    let important: String
     let answer: String
     let reply: String
-    let serverLevels: [Level]
-    let channelLevels: [Level]
+    let serverLevels: [WatchLevel]
+    let channelLevels: [WatchLevel]
     let guilds: [Guild]
     let channels: [Channel]
     let people: [Person]
@@ -112,29 +99,11 @@ struct DiscordSettings: View {
                         }
                     }
                 }
-                Section("Replies") {
-                    Picker("Answer without a mention", selection: choice("answer", discord.answer)) {
-                        Text("When it fits").tag("auto")
-                        Text("Never").tag("mention")
-                    }
-                    Picker("Where to reply", selection: choice("reply", discord.reply)) {
-                        Text("Automatic").tag("auto")
-                        Text("Always a thread").tag("thread")
-                        Text("Always the channel").tag("inline")
-                    }
-                }
-                Section("Watching") {
-                    Toggle("Watch servers for me", isOn: flag("watch", discord.watch))
-                    if discord.watch {
-                        Toggle("Wake Blob-1 when someone mentions or replies to me", isOn: flag("wakeMentions", discord.wakeMentions))
-                        Toggle("Wake Blob-1 for important activity", isOn: flag("wakeImportant", discord.wakeImportant))
-                        if discord.wakeImportant { NavigationLink("What is important to me") { ImportantEditor(data: data, text: discord.important) } }
-                    }
-                }
-                if discord.watch, !discord.guilds.isEmpty {
+                ReplyChoices(answer: discord.answer, reply: discord.reply) { patch in await data.run(server, "discord.set", patch) }
+                if !discord.guilds.isEmpty {
                     Section("Servers") {
                         ForEach(discord.guilds) { guild in
-                            NavigationLink { ServerLevels(guild: guild, data: data) } label: { LabeledContent(guild.name, value: Discord.label(discord.level(server: guild.id))) }
+                            NavigationLink { ServerLevels(guild: guild, data: data) } label: { LabeledContent(guild.name, value: WatchLevel.label(discord.level(server: guild.id))) }
                         }
                     }
                 }
@@ -143,36 +112,7 @@ struct DiscordSettings: View {
         }
     }
 
-    private func flag(_ name: String, _ on: Bool) -> Binding<Bool> {
-        .init { on } set: { value in Task { await data.run(server, "discord.set", .object([name: .flag(value)])) } }
-    }
-
-    private func choice(_ name: String, _ current: String) -> Binding<String> {
-        .init { current } set: { value in Task { await data.run(server, "discord.set", .object([name: .text(value)])) } }
-    }
-
     private func allow(_ ids: [String]) { Task { await data.run(server, "discord.setAllowlist", ["userIds": .list(ids)]) } }
-}
-
-private struct ImportantEditor: View {
-    let data: Loaded<Discord>
-    @State var text: String
-    @Environment(Server.self) private var server
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        Form {
-            TextField("Releases and outages. Questions nobody has answered.", text: $text, axis: .vertical).lineLimit(6...)
-        }
-        .navigationTitle("What Is Important")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Save", systemImage: "checkmark") { Task { if await data.run(server, "discord.set", ["important": .text(text)]) { dismiss() } } }
-                    .disabled(data.isBusy || text == data.value?.important)
-            }
-        }
-    }
 }
 
 /// How one server is watched, and the channels that differ from it.
@@ -185,27 +125,25 @@ private struct ServerLevels: View {
         SettingsForm(title: guild.name, data: data) { discord in
             let level = discord.level(server: guild.id)
             Section {
-                Picker("Server", selection: .init { level } set: { set(["serverId": .text(guild.id), "channelId": nil, "level": .text($0)]) }) { levels }
+                Picker("Server", selection: .init { level } set: { set(["serverId": .text(guild.id), "channelId": nil, "level": .text($0)]) }) { WatchLevel.choices }
             }
             Section("Channels") {
                 ForEach(discord.channels.filter { $0.guildId == guild.id }.sorted { $0.name < $1.name }) { channel in
                     Picker("#\(channel.name)", selection: .init { discord.level(channel: channel.id) } set: {
                         set(["serverId": nil, "channelId": .text(channel.id), "level": $0.isEmpty ? nil : .text($0)])
                     }) {
-                        Text("Server (\(Discord.label(level)))").tag("")
-                        levels
+                        Text("Server (\(WatchLevel.label(level)))").tag("")
+                        WatchLevel.choices
                     }
                 }
             }
         }
     }
 
-    private var levels: some View { ForEach(Discord.levels, id: \.0) { Text($0.1).tag($0.0) } }
-
     private func set(_ level: JSON) { Task { await data.run(server, "discord.setLevel", level) } }
 }
 
-private struct PersonList: View {
+struct PersonList: View {
     let title: String
     let people: [Discord.Person]
     let choose: (String) async -> Bool

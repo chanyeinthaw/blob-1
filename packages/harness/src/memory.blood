@@ -87,9 +87,9 @@ priv fn inbox_number(id: str) -> Option<i64> { if id.starts_with("i") { let n: O
 
 /// The batch a wake is about, from the first line of its text.
 priv fn woken_by(i: messenger.Input) -> Vec<i64> {
-    let .Event { source, .. } = i.meta else { return [] }
-    let mark = "<discord_inbox id=\""
-    if source != "discord" || !i.text.starts_with(mark) { return [] }
+    if !(i.meta is .Event { .. }) { return [] }
+    let mark = "<channel_inbox id=\""
+    if !i.text.starts_with(mark) { return [] }
     let rest = i.text[mark.len()..].clone()
     let id = rest.split("\"")[0].clone()
     match inbox_number(id) { .Some(n) => [n], .None => [] }

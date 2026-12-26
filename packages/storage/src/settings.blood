@@ -97,3 +97,10 @@ pub fn usage(window: i64, now: i64) -> UsageSummary needs { sql.Db } fails { sql
         daily: sql"select date(ts,'unixepoch') day,$sum group by day order by day".query_as<DayBucket>()?,
     }
 }
+
+/// How messages nobody sent to the agent are sorted, as `attention` keeps it: JSON, or "" before it was ever saved.
+pub fn attention() -> str needs { sql.Db } fails { sql.Error } { sql"select attention from settings".scalar_opt<str>()? ?? "" }
+
+pub fn set_attention(json: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update settings set attention=$json".exec()?
+}

@@ -15,7 +15,7 @@ struct InboxPlace: View {
     /// The kept list that `items` is.
     @State private var shown: String?
 
-    private enum Filter { case all, notices, threads, discord }
+    private enum Filter { case all, notices, threads, catchUp }
 
     private var listed: [InboxItem] { filter == .all ? items : items.filter { $0.isThread == (filter == .threads) } }
 
@@ -28,7 +28,7 @@ struct InboxPlace: View {
     var body: some View {
         @Bindable var navigator = navigator
         NavigationStack(path: $navigator.inbox) {
-            Group { if filter == .discord { CatchUpList(overview: overview) } else { mail } }
+            Group { if filter == .catchUp { CatchUpList(overview: overview) } else { mail } }
             .navigationTitle("Inbox")
             .navigationSubtitle(server.isOffline ? "Offline" : "")
             .safeAreaBar(edge: .top) { tabs }
@@ -98,7 +98,7 @@ struct InboxPlace: View {
                 tab("All", .all, items.count)
                 tab("Notifications", .notices, items.count - threads)
                 tab("Threads", .threads, threads)
-                tab("Discord", .discord, overview?.unread ?? 0)
+                tab("Catch Up", .catchUp, overview?.unread ?? 0)
             }
             .padding(.horizontal, 16)
         }
@@ -128,7 +128,7 @@ struct InboxPlace: View {
         return switch filter {
         case .all: "All Caught Up"
         case .notices: "No Notifications"
-        case .threads, .discord: "No Thread Updates"
+        case .threads, .catchUp: "No Thread Updates"
         }
     }
 

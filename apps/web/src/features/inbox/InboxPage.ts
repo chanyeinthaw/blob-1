@@ -942,7 +942,7 @@ function renderInboxSidebar(
             .attrs({ href: AppRoute.CatchUp.href(), role: 'tab', 'aria-selected': 'false' })
             .class(inboxTabClass(false))
             .children(
-              h.span.children('Discord'),
+              h.span.children('Catch Up'),
               catchUpUnread > 0
                 ? h.span.class(inboxTabCountClass(false)).children(String(catchUpUnread))
                 : null,

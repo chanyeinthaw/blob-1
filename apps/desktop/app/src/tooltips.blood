@@ -26,6 +26,7 @@ pub fn tooltip_for(msg: Msg) -> str {
         .Webhooks { m: .AskRemove { .. } } => "Remove webhook",
         .Discord { m: .AskRemoveToken } => "Remove token",
         .Discord { m: .Refresh } => "Refresh",
+        .Slack { m: .Refresh } => "Refresh",
         .Schedules { m: .AskDrop { .. } } => "Delete job",
         .Schedules { m: .AskDropWatch { .. } } => "Remove watch",
         .General { m: .AskReset } => "Reset to default",

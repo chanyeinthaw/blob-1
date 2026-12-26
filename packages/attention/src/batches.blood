@@ -1,0 +1,84 @@
+/// Messages wait here until their room goes quiet, and are decided on together.
+namespace attention
+
+priv const BATCHES: u64 = 128
+
+/// A message as a messenger hands it over, with names in place of ids.
+pub struct Seen {
+    pub room: Room
+    pub message: contracts.Missed
+    pub url: str
+    /// Someone mentioned the owner or answered them.
+    pub is_pinged: bool = false
+}
+
+priv struct Batch {
+    priv room: Room
+    priv first_at: i64
+    priv last_at: i64
+    priv is_pinged: bool
+    priv messages: Vec<Seen>
+}
+
+pub shareable service Batches {
+    /// Adds a message to its room's batch. False when there is no space.
+    fn add(seen: Seen, s: Settings, now: i64) -> bool
+    fn is_empty() -> bool
+    /// Takes a batch that has waited long enough. It needs `done`.
+    fn take_due(s: Settings, now: i64) -> Option<Batch>
+    /// Ends work on a room's batch. One that `woke` the agent starts the room's cooldown.
+    fn done(room: Room, woke: bool, now: i64)
+}
+
+/// `woke` is when each room last woke the agent.
+priv struct Waiting { priv batches: Map<str, Batch>, priv in_flight: Set<str>, priv woke: Map<str, i64> }
+
+priv fn key_of(r: Room) -> str { "${r.messenger} ${r.id}" }
+
+pub layer Batches.Live: Batches {
+    let held: std.sync.Mutex<Waiting> = std.sync.Mutex.new(Waiting { batches: Map.new(), in_flight: Set.new(), woke: Map.new() })
+
+    fn add(seen: Seen, s: Settings, now: i64) -> bool {
+        held.with { w =>
+            let key = key_of(seen.room)
+            let .Some(old) = w.batches.get_cloned(key) else {
+                if w.batches.len() + w.in_flight.len() >= BATCHES { return false }
+                w.batches.insert(key, Batch { room: seen.room.clone(), first_at: now, last_at: now, is_pinged: seen.is_pinged, messages: [seen.clone()] })
+                return true
+            }
+            if old.messages.len().to_i64() >= s.messages { return false }
+            let next = old.clone()
+            next.last_at = now
+            next.is_pinged = old.is_pinged || seen.is_pinged
+            next.messages.push(seen.clone())
+            w.batches.insert(key, next)
+            true
+        }
+    }
+    fn is_empty() -> bool { held.with { w => w.batches.len() == 0 } }
+    fn take_due(s: Settings, now: i64) -> Option<Batch> {
+        held.with { w =>
+            let due: Option<Batch> = .None
+            for b in w.batches.values() {
+                let key = key_of(b.room)
+                if due.is_some() || w.in_flight.contains(key) { continue }
+                let quiet = if b.is_pinged { s.mention_pause } else { s.pause }
+                let is_settled = now - b.last_at >= quiet * 1000 || now - b.first_at >= s.longest_wait * 1000
+                let is_cooling = match w.woke.get_cloned(key) { .Some(at) => now - at < s.cooldown * 1000, .None => false }
+                if is_settled && !is_cooling || b.messages.len().to_i64() >= s.messages { due = .Some(b.clone()) }
+            }
+            if due is .Some(b) {
+                let _ = w.batches.remove(key_of(b.room))
+                let _ = w.in_flight.insert(key_of(b.room))
+            }
+            due
+        }
+    }
+    fn done(room: Room, woke: bool, now: i64) {
+        held.with { w =>
+            let key = key_of(room)
+            let _ = w.in_flight.remove(key)
+            if woke { w.woke.insert(key, now) }
+        }
+    }
+}

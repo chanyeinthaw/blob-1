@@ -1,0 +1,147 @@
+/// The Attention settings page: what wakes Blob-1 in the channels it watches, and how soon.
+namespace app
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AttentionWire {
+    priv watch: bool = true
+    priv wake_mentions: bool = true
+    priv wake_important: bool = true
+    priv important: str = ""
+    priv mention_pause: i64 = 15
+    priv pause: i64 = 120
+    priv longest_wait: i64 = 300
+    priv cooldown: i64 = 300
+    priv messages: i64 = 25
+}
+
+pub struct Attention {
+    priv loaded: bool = false
+    priv saved: AttentionWire = AttentionWire {}
+    /// What is typed as important, and whether it differs from what is saved.
+    priv important: str = ""
+    priv is_changed: bool = false
+    /// The name of the open dropdown's setting, or "".
+    pub open: str = ""
+    priv busy: bool = false
+    priv error: str = ""
+}
+
+pub enum AttentionMsg {
+    Open { which: str },
+    CloseMenus,
+    /// Sets one setting to a JSON value.
+    Set { name: str, value: str },
+    Important { text: str },
+    SaveImportant,
+}
+
+pub fn attention_open(mut s: App) needs { Rust } { net_call(mut s.net, "attention.get", "", "{}") }
+
+priv fn attention_set(mut s: App, name: str, value: str) needs { Rust } {
+    s.attention.busy = true
+    s.attention.error = ""
+    net_call(mut s.net, "attention.set", "", "{\"$name\":$value}")
+}
+
+pub fn attention_update(mut s: App, m: AttentionMsg) needs { Rust } {
+    if !(m is .Open { .. }) { s.attention.open = "" }
+    match m {
+        .Open { which } => s.attention.open = if s.attention.open == which { "" } else { which.clone() },
+        .CloseMenus => (),
+        .Set { name, value } => attention_set(mut s, name, value),
+        .Important { text } => {
+            s.attention.important = text.clone()
+            s.attention.is_changed = text != s.attention.saved.important
+        },
+        .SaveImportant => {
+            s.attention.is_changed = false
+            attention_set(mut s, "important", std.json.encode(s.attention.important))
+        },
+    }
+}
+
+pub fn attention_reply(mut s: App, reply: Reply) needs { Rust } {
+    s.attention.busy = false
+    if !reply.ok {
+        s.attention.error = reply.body.clone()
+        return
+    }
+    if reply.method != "attention.get" { return attention_open(mut s) }
+    let found = std.json.decode<AttentionWire>(reply.body) catch {
+        std.json.Bad { .. } => return notify(mut s, "Unexpected reply to attention.get"),
+    }
+    s.attention.loaded = true
+    if !s.attention.is_changed { s.attention.important = found.important.clone() }
+    s.attention.saved = found
+}
+
+priv fn attention_toggle(s: App, mut v: ui.View<Msg>, name: str, label: str, on: bool) {
+    let row = option_row(mut v, name, label)
+    toggle(mut v, "on", on, if s.attention.busy { .Ignore } else { .Attention { m: .Set { name: name.clone(), value: "${!on}" } } })
+    v.end(move row)
+}
+
+priv fn length_label(seconds: i64) -> str {
+    if seconds == 0 { "Off" } else if seconds < 60 { "$seconds seconds" } else if seconds == 60 { "1 minute" } else { "${seconds / 60} minutes" }
+}
+
+priv fn attention_choice(s: App, mut v: ui.View<Msg>, name: str, label: str, choices: [i64], current: i64) {
+    let labels: Vec<str> = []
+    let at: u64 = 0
+    for i in 0..choices.len() {
+        if choices[i] == current { at = i }
+        labels.push(if name == "messages" { "${choices[i]} messages" } else { length_label(choices[i]) })
+    }
+    option_select(s, mut v, name, label, labels, at, s.attention.open == name, .Attention { m: .Open { which: name.clone() } }, |i| .Attention { m: .Set { name: name.clone(), value: "${choices[i]}" } })
+}
+
+priv fn attention_sections(s: App, mut v: ui.View<Msg>) {
+    let a = s.attention.saved
+    section(mut v, "waking", "What wakes Blob-1", { mut _v => () }) { mut v =>
+        general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+            attention_toggle(s, mut v, "watch", "Watch channels for me", a.watch)
+            if a.watch {
+                divider(mut v, "l1")
+                attention_toggle(s, mut v, "wakeMentions", "When someone mentions me, my roles or teams, or replies to me", a.wake_mentions)
+                divider(mut v, "l2")
+                attention_toggle(s, mut v, "wakeImportant", "When something important happens", a.wake_important)
+            }
+            divider(mut v, "l3")
+            v.col("important", ui.Box { w: .Fill, gap: 8.0, pad: pad_xy(16.0, 12.0) }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+                    line_fill(mut v, "l", "What is important to me", 13.0, MEDIUM, FOREGROUND, 20.0)
+                    if s.attention.is_changed { button(mut v, "save", "Save", 0, .Primary, !s.attention.busy, .Attention { m: .SaveImportant }) }
+                }
+                area(s, mut v, Area { key: "attention-important", hint: "Releases and outages. Questions nobody has answered.", value: s.attention.important.clone(), width: 606.0, height: 96.0 }, .None, |move t| .Attention { m: .Important { text: t } })
+            }
+        }
+    }
+    if !a.watch { return }
+    section(mut v, "timing", "Timing", { mut _v => () }) { mut v =>
+        general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+            attention_choice(s, mut v, "mentionPause", "Quiet time after a mention", [5, 15, 30, 60], a.mention_pause)
+            divider(mut v, "l1")
+            attention_choice(s, mut v, "pause", "Quiet time after other messages", [30, 60, 120, 300], a.pause)
+            divider(mut v, "l2")
+            attention_choice(s, mut v, "longestWait", "Longest wait in a busy channel", [60, 120, 300, 600], a.longest_wait)
+            divider(mut v, "l3")
+            attention_choice(s, mut v, "cooldown", "Wait between wakes", [0, 120, 300, 600], a.cooldown)
+            divider(mut v, "l4")
+            attention_choice(s, mut v, "messages", "Don’t wait after", [10, 25, 50, 100], a.messages)
+        }
+    }
+}
+
+pub fn attention_draw(s: App, mut v: ui.View<Msg>) {
+    v.stack("attention", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            settings_page(mut v, "Attention", 688.0, { mut _v => () }) { mut v =>
+                if !s.attention.error.is_empty() { line_fill(mut v, "error", s.attention.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
+                if s.attention.loaded { attention_sections(s, mut v) } else { empty(mut v, "loading", "Loading…") }
+            }
+        }
+        close_on_outside(mut v, !s.attention.open.is_empty(), .Attention { m: .CloseMenus })
+        if !s.attention.open.is_empty() { v.key(.Escape, ui.Mods {}, .Attention { m: .CloseMenus }) }
+    }
+}

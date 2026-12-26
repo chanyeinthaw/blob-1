@@ -292,6 +292,7 @@ CREATE TABLE IF NOT EXISTS settings (
     compaction_model TEXT,
     compaction_reasoning TEXT CHECK (compaction_reasoning IN ('off', 'low', 'medium', 'high', 'xhigh', 'max')),
     auto_respond INTEGER NOT NULL DEFAULT 1 CHECK (auto_respond IN (0, 1)),
+    attention TEXT NOT NULL DEFAULT '',
     code_mode INTEGER NOT NULL DEFAULT 0 CHECK (code_mode IN (0, 1)),
     FOREIGN KEY (default_provider, default_model) REFERENCES models (provider, id) ON DELETE SET NULL,
     FOREIGN KEY (compaction_provider, compaction_model) REFERENCES models (provider, id) ON DELETE SET NULL
@@ -368,3 +369,19 @@ CREATE TABLE IF NOT EXISTS push_settings (
 ) STRICT;
 
 INSERT OR IGNORE INTO push_settings (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS slack_workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    path_key TEXT NOT NULL UNIQUE,
+    mode TEXT NOT NULL CHECK (mode IN ('socket', 'webhook')),
+    bot_id TEXT NOT NULL,
+    bot_user TEXT NOT NULL,
+    config TEXT NOT NULL,
+    bot_token TEXT NOT NULL,
+    user_token TEXT,
+    secret TEXT NOT NULL,
+    last_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+) STRICT;

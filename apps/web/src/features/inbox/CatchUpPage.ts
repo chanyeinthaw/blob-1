@@ -171,7 +171,7 @@ function tabs(h: H, unread: number) {
         .attrs({ role: 'tab', 'aria-selected': 'true' })
         .class(inboxTabClass(true))
         .children(
-          h.span.children('Discord'),
+          h.span.children('Catch Up'),
           unread > 0 ? h.span.class(inboxTabCountClass(true)).children(String(unread)) : null,
         ),
     )
@@ -423,7 +423,9 @@ function itemRow(
                     : h.a
                         .attrs({ href: item.url, target: '_blank', rel: 'noreferrer' })
                         .class(buttonClass({ variant: 'outline', size: 'sm' }))
-                        .children('Open in Discord'),
+                        .children(
+                          item.url.includes('.slack.com/') ? 'Open in Slack' : 'Open in Discord',
+                        ),
                   h.button
                     .attrs({ type: 'button' })
                     .class(buttonClass({ variant: 'outline', size: 'sm' }))
@@ -466,7 +468,7 @@ function listError(h: H, result: AsyncResult.AsyncResult<unknown, DisplayableErr
   if (!AsyncResult.isFailure(result)) return null
   return PageError(
     h,
-    queryErrorMessage(result, 'Failed to load Discord'),
+    queryErrorMessage(result, 'Failed to load Catch Up'),
     CatchUpMessages.RetryRequested(),
   )
 }
@@ -558,7 +560,7 @@ export const CatchUpPage = Html.component({
       const listed = [...(queryValue($.queries.list)?.items ?? []), ...$.model.older]
       const item = listed.find(other => other.id === id)
       if (question === '' || item === undefined || $.model.sending) return $.model
-      const text = `About the Discord messages i${item.id} in ${item.channel}: ${question}`
+      const text = `About the messages i${item.id} in ${item.channel}: ${question}`
       return $.evolve({ sending: true, error: null }).run(AskAboutCatchUp.make({ text }))
     },
     AskSent: $ =>

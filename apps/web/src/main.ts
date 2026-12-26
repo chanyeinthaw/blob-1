@@ -27,6 +27,7 @@ import {
   MarkCatchUpRead,
   WriteBrief,
 } from '~/features/inbox/CatchUpPage'
+import { ChangeAttention } from '~/features/attention/AttentionPage'
 import { ChangeDiscord, RefreshDiscord } from '~/features/discord/DiscordPage'
 import { MutateGeneral } from '~/features/general/GeneralPage'
 import {
@@ -59,6 +60,12 @@ import {
   SubmitUnlock,
 } from '~/features/session/SignInScreen'
 import { CopySharedLink, RemoveSharedItem } from '~/features/sharing/SharingPage'
+import {
+  ChangeSlack,
+  CopySlackRequest,
+  PrepareSlack,
+  RefreshSlack,
+} from '~/features/slack/SlackPage'
 import { LookUpDiscordLink } from '~/components/ui/DiscordLink'
 import { RetryReply } from '~/features/webchat/FailedReply'
 import { LoadFavorites, SaveFavorites, SetMainModel } from '~/features/webchat/ModelPicker'
@@ -130,8 +137,13 @@ const AllCommandsLayer = Layer.mergeAll(
   MutateModels.layer,
   AddProvider.layer,
   UpdateProviderKey.layer,
+  ChangeAttention.layer,
   ChangeDiscord.layer,
   RefreshDiscord.layer,
+  ChangeSlack.layer,
+  RefreshSlack.layer,
+  PrepareSlack.layer,
+  CopySlackRequest.layer,
   ChangeWebhook.layer,
   CopyWebhookUrl.layer,
   RemoveSharedItem.layer,

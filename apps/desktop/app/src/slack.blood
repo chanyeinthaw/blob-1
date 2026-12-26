@@ -1,0 +1,381 @@
+/// The Slack settings page: the workspaces, how each is watched and answered in, and adding one.
+namespace app
+
+@derive(std.Json)
+priv struct SlackChannel { priv id: str = "", priv name: str = "" }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SlackWorkspace {
+    priv id: str = ""
+    priv name: str = ""
+    priv mode: str = ""
+    priv connection: str = ""
+    priv error: Option<str> = .None
+    priv reads_as_owner: bool = false
+    priv owner_user_id: Option<str> = .None
+    priv allowed_user_ids: Vec<str> = []
+    priv home: Option<str> = .None
+    priv replies: bool = true
+    priv level: str = "store"
+    priv channel_levels: Vec<DiscordLevel> = []
+    priv channels: Vec<SlackChannel> = []
+    priv people: Vec<DiscordWirePerson> = []
+}
+
+@derive(std.Json)
+priv struct SlackWireStatus {
+    priv answer: str = "auto"
+    priv reply: str = "auto"
+    priv workspaces: Vec<SlackWorkspace> = []
+}
+
+/// An app to create in Slack.
+@derive(std.Json)
+priv struct SlackApp {
+    priv url: str = ""
+    priv key: str = ""
+    priv mode: str = ""
+    /// What to send to someone who may install apps.
+    priv request: str = ""
+}
+
+pub struct Slack {
+    priv loaded: bool = false
+    priv status: SlackWireStatus = SlackWireStatus {}
+    /// The workspace whose settings are shown.
+    priv shown: str = ""
+    /// The open dropdown: "answer", "reply", "owner", "home", "allow", `w` or `c` with a workspace's or channel's
+    /// id, or "".
+    pub open: str = ""
+    priv query: str = ""
+    pub adding: bool = false
+    priv as_owner: bool = true
+    /// None until the server prepared it.
+    priv app: Option<SlackApp> = .None
+    priv bot_token: str = ""
+    priv user_token: str = ""
+    priv secret: str = ""
+    priv copied: bool = false
+    /// The workspace to remove, once confirmed.
+    pub removing: str = ""
+    priv busy: bool = false
+    priv error: str = ""
+}
+
+pub enum SlackMsg {
+    Refresh,
+    Open { which: str },
+    CloseMenus,
+    Query { text: str },
+    Show { id: str },
+    /// Sets how the bot answers everywhere; `value` is JSON.
+    Option { name: str, value: str },
+    /// Sets something of one workspace; `value` is JSON.
+    Workspace { id: str, name: str, value: str },
+    /// `level` is "" to follow the workspace.
+    Level { id: str, channel: str, level: str },
+    Add,
+    CloseAdd,
+    AsOwner { on: bool },
+    BotToken { text: str },
+    UserToken { text: str },
+    Secret { text: str },
+    CopyRequest,
+    Connect,
+    AskRemove { id: str },
+    CloseRemove,
+    Remove,
+}
+
+pub fn slack_open(mut s: App) needs { Rust } { net_call(mut s.net, "slack.status", "", "{}") }
+
+priv fn slack_change(mut s: App, method: str, payload: str) needs { Rust } {
+    s.slack.busy = true
+    s.slack.error = ""
+    net_call(mut s.net, method, "", payload)
+}
+
+priv fn slack_prepare(mut s: App) needs { Rust } {
+    s.slack.app = .None
+    s.slack.copied = false
+    s.slack.error = ""
+    net_call(mut s.net, "slack.prepare", if s.slack.as_owner { "owner" } else { "bot" }, "{\"asOwner\":${s.slack.as_owner}}")
+}
+
+priv fn can_connect(s: App) -> bool {
+    s.slack.app.is_some() && !s.slack.busy && !s.slack.bot_token.trim().is_empty() && !s.slack.secret.trim().is_empty() && (!s.slack.as_owner || !s.slack.user_token.trim().is_empty())
+}
+
+pub fn slack_update(mut s: App, m: SlackMsg) needs { Rust } {
+    if !(m is .Open { .. } | .Query { .. }) { s.slack.open = "" }
+    match m {
+        .Refresh => { if !s.slack.busy { slack_change(mut s, "slack.status", "{\"refresh\":true}") } },
+        .Open { which } => {
+            s.slack.open = if s.slack.open == which { "" } else { which.clone() }
+            s.slack.query = ""
+        },
+        .CloseMenus => (),
+        .Query { text } => s.slack.query = text.clone(),
+        .Show { id } => s.slack.shown = if s.slack.shown == id { "" } else { id.clone() },
+        .Option { name, value } => slack_change(mut s, "slack.set", "{\"$name\":$value}"),
+        .Workspace { id, name, value } => slack_change(mut s, "slack.setWorkspace", "{\"id\":${std.json.encode(id)},\"$name\":$value}"),
+        .Level { id, channel, level } => slack_change(mut s, "slack.setLevel", "{\"id\":${std.json.encode(id)},\"channelId\":${std.json.encode(channel)},\"level\":${text_or_null(level)}}"),
+        .Add => {
+            s.slack.adding = true
+            s.slack.as_owner = true
+            s.slack.bot_token = ""
+            s.slack.user_token = ""
+            s.slack.secret = ""
+            slack_prepare(mut s)
+        },
+        .CloseAdd => {
+            s.slack.adding = false
+            s.slack.error = ""
+        },
+        .AsOwner { on } => {
+            if s.slack.as_owner == on { return }
+            s.slack.as_owner = on
+            slack_prepare(mut s)
+        },
+        .BotToken { text } => s.slack.bot_token = text.clone(),
+        .UserToken { text } => s.slack.user_token = text.clone(),
+        .Secret { text } => s.slack.secret = text.clone(),
+        .CopyRequest => {
+            let .Some(app) = s.slack.app.clone() else { return }
+            s.slack.copied = true
+            s.asks.push(.Copy { text: app.request.clone() })
+        },
+        .Connect => {
+            if !can_connect(s) { return }
+            let .Some(app) = s.slack.app.clone() else { return }
+            let own = if s.slack.as_owner { std.json.encode(s.slack.user_token) } else { "null" }
+            slack_change(mut s, "slack.connect", "{\"key\":${std.json.encode(app.key)},\"mode\":${std.json.encode(app.mode)},\"botToken\":${std.json.encode(s.slack.bot_token)},\"userToken\":$own,\"secret\":${std.json.encode(s.slack.secret)}}")
+        },
+        .AskRemove { id } => s.slack.removing = id.clone(),
+        .CloseRemove => s.slack.removing = "",
+        .Remove => {
+            slack_change(mut s, "slack.remove", "{\"id\":${std.json.encode(s.slack.removing)}}")
+            s.slack.removing = ""
+        },
+    }
+}
+
+pub fn slack_reply(mut s: App, reply: Reply) needs { Rust } {
+    if reply.method == "slack.prepare" {
+        // An answer to an earlier choice is of no use.
+        if reply.ctx != (if s.slack.as_owner { "owner" } else { "bot" }) { return }
+        if !reply.ok {
+            s.slack.error = reply.body.clone()
+            return
+        }
+        s.slack.app = .Some(std.json.decode<SlackApp>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to slack.prepare") })
+        return
+    }
+    s.slack.busy = false
+    if !reply.ok {
+        s.slack.error = reply.body.clone()
+        return
+    }
+    if reply.method != "slack.status" {
+        if reply.method == "slack.connect" {
+            s.slack.adding = false
+            s.slack.bot_token = ""
+            s.slack.user_token = ""
+            s.slack.secret = ""
+        }
+        return slack_open(mut s)
+    }
+    s.slack.status = std.json.decode<SlackWireStatus>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to slack.status") }
+    s.slack.loaded = true
+}
+
+priv fn slack_person(w: SlackWorkspace, id: str) -> str {
+    for p in w.people { if p.id == id { return p.name.clone() } }
+    id.clone()
+}
+
+/// People to choose from, without bots and those in `except`.
+priv fn slack_people(w: SlackWorkspace, except: Vec<str>) -> Vec<Choice> {
+    [Choice { value: p.id.clone(), label: p.name.clone(), hint: "@${p.username}" } for p in w.people if !p.bot && !except.contains(p.id)]
+}
+
+/// A row with a searchable dropdown.
+priv fn slack_picker(s: App, mut v: ui.View<Msg>, key: str, label: str, shown: str, dim: bool, choices: Vec<Choice>, current: str, pick: |str| -> Msg) {
+    let row = option_row(mut v, key, label)
+    let open = s.slack.open == key
+    picker(mut v, "pick", shown, dim, false, if open { choices.clone() } else { [] }, current, .Fixed { pt: 240.0 }, open, s.slack.query, 50, .Slack { m: .Open { which: key.clone() } }, |move t| .Slack { m: .Query { text: t } }, pick)
+    v.end(move row)
+}
+
+priv fn workspace_details(s: App, mut v: ui.View<Msg>, w: SlackWorkspace) {
+    let id = w.id.clone()
+    let owner = w.owner_user_id.clone() ?? ""
+    divider(mut v, "d1")
+    if w.reads_as_owner {
+        let row = option_row(mut v, "you", "You")
+        line(mut v, "name", slack_person(w, owner), 13.0, SANS, MUTED_FOREGROUND, 20.0)
+        v.end(move row)
+    } else {
+        slack_picker(s, mut v, "owner", "You", if owner.is_empty() { "Choose your account" } else { slack_person(w, owner) }, owner.is_empty(), slack_people(w, []), owner, |user| .Slack { m: .Workspace { id: id.clone(), name: "ownerUserId", value: std.json.encode(user) } })
+    }
+    divider(mut v, "d2")
+    let replies = option_row(mut v, "replies", "Let the bot reply here")
+    toggle(mut v, "on", w.replies, if s.slack.busy { .Ignore } else { .Slack { m: .Workspace { id: id.clone(), name: "replies", value: "${!w.replies}" } } })
+    v.end(move replies)
+    divider(mut v, "d3")
+    let homes: Vec<Choice> = [Choice { value: "", label: "Off" }]
+    if !owner.is_empty() { homes.push(Choice { value: "dm", label: "Direct message to you" }) }
+    for c in w.channels { homes.push(Choice { value: c.id.clone(), label: "#${c.name}" }) }
+    let home = w.home.clone() ?? ""
+    let home_label = home.clone()
+    for c in homes { if c.value == home { home_label = c.label.clone() } }
+    slack_picker(s, mut v, "home", "Copy notifications to", home_label, false, homes, home, |to| .Slack { m: .Workspace { id: id.clone(), name: "home", value: std.json.encode(to) } })
+    if w.replies {
+        divider(mut v, "d4")
+        let except = w.allowed_user_ids.clone()
+        except.push(owner.clone())
+        slack_picker(s, mut v, "allow", "Who else can give Blob-1 work", "Add someone", true, slack_people(w, except), "", |user| {
+            let next = w.allowed_user_ids.clone()
+            next.push(user.clone())
+            Msg.Slack { m: .Workspace { id: id.clone(), name: "allowedUserIds", value: std.json.encode(next) } }
+        })
+        for i in 0..w.allowed_user_ids.len() {
+            let user = w.allowed_user_ids[i].clone()
+            let rest = [u.clone() for u in w.allowed_user_ids if u != user]
+            v.row_at("allowed", i, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: pad(32.0, 0.0, 16.0, 0.0) }) { mut v =>
+                line_fill(mut v, "l", slack_person(w, user), 13.0, SANS, FOREGROUND, 20.0)
+                button(mut v, "drop", "Remove", 0, .Ghost, !s.slack.busy, .Slack { m: .Workspace { id: id.clone(), name: "allowedUserIds", value: std.json.encode(rest) } })
+            }
+        }
+    }
+    let labels: [str; 4] = ["Default (${LEVEL_LABELS[level_index(w.level)]})", "Wake & store", "Store only", "Ignore"]
+    for i in 0..w.channels.len() {
+        let c = w.channels[i].clone()
+        let own = level_in(w.channel_levels, c.id)
+        let key = "c${c.id}"
+        v.col_at("channel", i, ui.Box { w: .Fill }) { mut v =>
+            divider(mut v, "line")
+            v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad(32.0, 0.0, 16.0, 0.0) }) { mut v =>
+                line_fill(mut v, "l", "#${c.name}", 13.0, SANS, FOREGROUND, 20.0)
+                select(s, mut v, "level", labels, if own.is_empty() { 0 } else { level_index(own) + 1 }, 170.0, s.slack.open == key, .Slack { m: .Open { which: key.clone() } }, |k| .Slack { m: .Level { id: id.clone(), channel: c.id.clone(), level: if k == 0 { "" } else { LEVELS[k - 1].clone() } } })
+            }
+        }
+    }
+    divider(mut v, "d5")
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v => button(mut v, "remove", "Remove Workspace", 0, .Danger, !s.slack.busy, .Slack { m: .AskRemove { id: id.clone() } }) }
+}
+
+priv fn workspace_row(s: App, mut v: ui.View<Msg>, w: SlackWorkspace) {
+    let is_shown = s.slack.shown == w.id
+    let (color, label) = match w.connection {
+        "online" => (OK, if w.mode == "webhook" { "Connected · webhook" } else { "Connected · socket" }),
+        "error" => (DESTRUCTIVE, w.error.clone() ?? "Connection error"),
+        _ => (RING, "Connecting…"),
+    }
+    v.row("workspace", ui.Box { w: .Fill, h: .Fixed { pt: 54.0 }, gap: 8.0, align: .Center, pad: pad(12.0, 0.0, 16.0, 0.0) }) { mut v =>
+        v.row("name", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.on_click(.Slack { m: .Show { id: w.id.clone() } })
+            icon(mut v, "i", if is_shown { I_CHEVRON_DOWN } else { I_CHEVRON_RIGHT }, 13.0, MUTED_FOREGROUND)
+            v.col("words", ui.Box { w: .Fill }) { mut v =>
+                line_fill(mut v, "l", w.name, 13.0, MEDIUM, FOREGROUND, 18.0)
+                v.row("status", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(color)) })
+                    v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                    line_fill(mut v, "l", label, 12.0, SANS, MUTED_FOREGROUND, 17.0)
+                }
+            }
+        }
+        let key = "w${w.id}"
+        select(s, mut v, "level", LEVEL_LABELS, level_index(w.level), 170.0, s.slack.open == key, .Slack { m: .Open { which: key.clone() } }, |i| .Slack { m: .Workspace { id: w.id.clone(), name: "level", value: std.json.encode(LEVELS[i]) } })
+    }
+    if is_shown { workspace_details(s, mut v, w) }
+}
+
+priv fn step(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, gap: 8.0, pad: pad(0.0, 4.0, 0.0, 4.0) }) { mut v =>
+        line_fill(mut v, "title", title, 13.0, MEDIUM, FOREGROUND, 20.0)
+        body(mut v)
+    }
+}
+
+priv fn token_box(mut v: ui.View<Msg>, key: str, label: str, hint: str, value: str, change: |move str| -> Msg) {
+    v.col(key, ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        line_fill(mut v, "label", label, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        token_field(mut v, "box", hint, value, change)
+    }
+}
+
+priv fn slack_add_form(s: App, mut v: ui.View<Msg>) {
+    v.key(.Enter, ui.Mods {}, .Slack { m: .Connect })
+    step(mut v, "read", "1. What should Blob-1 read?") { mut v =>
+        tabs(mut v, "who", ["The channels I am in", "Only channels it is invited to"], if s.slack.as_owner { 0 } else { 1 }, |i| .Slack { m: .AsOwner { on: i == 0 } })
+        line_fill(mut v, "note", if s.slack.as_owner { "It reads as you, without direct messages. Replies come from the bot." } else { "You invite the bot to each channel." }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+    }
+    step(mut v, "create", "2. Create the app in Slack, then install it") { mut v =>
+        v.row("buttons", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            let url = match s.slack.app { .Some(a) => a.url.clone(), .None => "" }
+            button(mut v, "open", "Open Slack", 0, .Primary, !url.is_empty(), .OpenUrl { url: url.clone() })
+            button(mut v, "ask", if s.slack.copied { "Copied, send it to an admin" } else { "I Can’t Install Apps Here" }, 0, .Ghost, !url.is_empty(), .Slack { m: .CopyRequest })
+        }
+    }
+    step(mut v, "paste", "3. Paste what the app’s pages show") { mut v =>
+        token_box(mut v, "bot", "OAuth & Permissions → Bot User OAuth Token", "xoxb-…", s.slack.bot_token, |move t| .Slack { m: .BotToken { text: t } })
+        if s.slack.as_owner { token_box(mut v, "user", "OAuth & Permissions → User OAuth Token", "xoxp-…", s.slack.user_token, |move t| .Slack { m: .UserToken { text: t } }) }
+        let is_webhook = match s.slack.app { .Some(a) => a.mode == "webhook", .None => false }
+        token_box(mut v, "secret", if is_webhook { "Basic Information → Signing Secret" } else { "Basic Information → App-Level Tokens, with connections:write" }, if is_webhook { "Signing secret" } else { "xapp-…" }, s.slack.secret, |move t| .Slack { m: .Secret { text: t } })
+    }
+    if !s.slack.error.is_empty() { line_fill(mut v, "error", s.slack.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
+    v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Slack { m: .CloseAdd })
+        button(mut v, "connect", if s.slack.busy { "Connecting…" } else { "Connect" }, 0, .Primary, can_connect(s), .Slack { m: .Connect })
+    }
+}
+
+pub fn slack_draw(s: App, mut v: ui.View<Msg>) {
+    let all = s.slack.status.workspaces
+    v.stack("slack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            settings_page(mut v, "Slack", 688.0, { mut v => if s.slack.loaded { icon_button(mut v, "refresh", I_REFRESH, 26.0, MUTED_FOREGROUND, .Slack { m: .Refresh }) } }) { mut v =>
+                if !s.slack.error.is_empty() && !s.slack.adding { line_fill(mut v, "error", s.slack.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
+                if !s.slack.loaded {
+                    empty(mut v, "loading", "Loading…")
+                } else {
+                    section(mut v, "workspaces", "Workspaces", { mut v => button(mut v, "add", "Add Workspace", 0, .Primary, !s.slack.busy, .Slack { m: .Add }) }) { mut v =>
+                        if all.is_empty() {
+                            empty(mut v, "none", "No workspaces yet.")
+                        } else {
+                            general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+                                for i in 0..all.len() {
+                                    if i > 0 { divider(mut v, "line$i") }
+                                    v.col_ix(i, ui.Box { w: .Fill }) { mut v => workspace_row(s, mut v, all[i]) }
+                                }
+                            }
+                        }
+                    }
+                    if !all.is_empty() {
+                        reply_section(s, mut v, s.slack.status.answer, s.slack.status.reply, s.slack.open, |which| .Slack { m: .Open { which: which.clone() } }, |name, value| .Slack { m: .Option { name: name.clone(), value: value.clone() } })
+                    }
+                }
+            }
+        }
+        close_on_outside(mut v, !s.slack.open.is_empty(), .Slack { m: .CloseMenus })
+        if !s.slack.open.is_empty() { v.key(.Escape, ui.Mods {}, .Slack { m: .CloseMenus }) }
+        if s.slack.adding {
+            v.key(.Escape, ui.Mods {}, .Slack { m: .CloseAdd })
+            modal(mut v, "Add a Slack workspace", 480.0, .Slack { m: .CloseAdd }) { mut v => slack_add_form(s, mut v) }
+        }
+        if !s.slack.removing.is_empty() {
+            let name = ""
+            for w in all { if w.id == s.slack.removing { name = w.name.clone() } }
+            v.key(.Escape, ui.Mods {}, .Slack { m: .CloseRemove })
+            modal(mut v, "Remove $name?", 420.0, .Slack { m: .CloseRemove }) { mut v =>
+                line_fill(mut v, "detail", "What Blob-1 stored stays in Catch Up.", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+                v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                    button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Slack { m: .CloseRemove })
+                    button(mut v, "confirm", "Remove", 0, .Danger, true, .Slack { m: .Remove })
+                }
+            }
+        }
+    }
+}

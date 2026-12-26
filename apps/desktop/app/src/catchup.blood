@@ -1,4 +1,4 @@
-/// Catch Up: the Inbox's Discord tab. What channels said that nobody sent to Blob-1, summarized.
+/// Catch Up: the Inbox's last tab. What channels said that nobody sent to Blob-1, summarized.
 namespace app
 
 @derive(std.Json)
@@ -194,7 +194,7 @@ pub fn catchup_update(mut s: App, m: CatchUpMsg) needs { Rust } {
             for i in s.catchup.items {
                 if i.id != s.catchup.asking { continue }
                 s.catchup.sending = true
-                net_call(mut s.net, "chat.send", "catchup", "{\"text\":${std.json.encode("About the Discord messages i${i.id} in ${i.channel}: $question")}}")
+                net_call(mut s.net, "chat.send", "catchup", "{\"text\":${std.json.encode("About the messages i${i.id} in ${i.channel}: $question")}}")
                 return
             }
         },
@@ -323,7 +323,7 @@ priv fn cu_item(s: App, mut v: ui.View<Msg>, item: CuWireItem, width: f32) {
         return
     }
     v.row("acts", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
-        if !item.url.is_empty() { button(mut v, "open", "Open in Discord", 0, .Outline, true, .OpenUrl { url: item.url.clone() }) }
+        if !item.url.is_empty() { button(mut v, "open", if item.url.contains(".slack.com/") { "Open in Slack" } else { "Open in Discord" }, 0, .Outline, true, .OpenUrl { url: item.url.clone() }) }
         button(mut v, "ask", "Ask Blob-1", 0, .Outline, true, .CatchUp { m: .Ask { id: item.id } })
     }
 }

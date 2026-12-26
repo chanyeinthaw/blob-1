@@ -8,11 +8,13 @@ priv const JOB_WORKERS: u64 = 24
 
 /// The parts that run beside each other. Each opens the database for itself.
 @derive(Copy, Eq)
-priv enum Part { Memory, Mcp, Chores, Tasks, Jobs, Schedule, Inbox, Feed, MemoryHarness, Backups, Discord }
+priv enum Part { Memory, Mcp, Chores, Tasks, Jobs, Schedule, Inbox, Feed, MemoryHarness, Backups, Discord, Slack, Attention }
 
-priv fn run_part(part: Part, path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.MemoryState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn run_part(part: Part, path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, slack.State, discord.Work, attention.Batches, attention.Sources, environment.Environment, harness.Board, harness.MemoryState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     match part {
         .Discord => return discord.run(path),
+        .Slack => return slack.run(path),
+        .Attention => return attention.run(path, 4),
         .Memory => return memory.run(path, memory.WORKERS),
         .Mcp => return mcp.run(path, 8),
         .Chores => return messenger.run(path, 4),
@@ -35,7 +37,7 @@ priv fn run_part(part: Part, path: str) needs { native.Ffi, native.Archives, nat
 }
 
 /// Waits for the vault to open, then runs the agent until cancelled.
-priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.MemoryState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, slack.State, discord.Work, attention.Batches, attention.Sources, environment.Environment, harness.Board, harness.MemoryState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     while secrets.Keyring.get().is_none() { std.tasks.sleep(std.time.millis(100)) catch { std.tasks.Cancelled { .. } => return } }
     try {
         provide { native.Sqlite(path, false) } {
@@ -76,6 +78,10 @@ priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets,
         parts.push_linear(move backups_part)
         let discord_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Discord, path) }
         parts.push_linear(move discord_part)
+        let slack_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Slack, path) }
+        parts.push_linear(move slack_part)
+        let attention_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Attention, path) }
+        parts.push_linear(move attention_part)
         loop { std.tasks.sleep(std.time.seconds(3600)) catch { std.tasks.Cancelled { .. } => break } }
         memory.Memory.close()
         messenger.Inbox.close()
@@ -89,7 +95,7 @@ priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets,
 }
 
 /// `keychain` names the keychain item with the encryption key, for the Mac app's own server.
-priv fn serve(path: str, address: str, keychain: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, discord.Watch, discord.Work, environment.Environment, harness.Board, harness.MemoryState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+priv fn serve(path: str, address: str, keychain: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, discord.Bursts, discord.Pulse, discord.State, slack.State, discord.Work, attention.Batches, attention.Sources, environment.Environment, harness.Board, harness.MemoryState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
     storage.database.init()?
     let key = native.Variables.get("BLOB_1_APP_KEY") ?? ""
     if key.is_empty() && !keychain.is_empty() {

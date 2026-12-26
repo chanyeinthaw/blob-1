@@ -1,0 +1,108 @@
+/// Slack's Web API.
+namespace slack
+
+/// A refused request. `code` is Slack's own word for the reason.
+priv struct Refusal { priv message: str, priv code: str = "" }
+
+priv fn as_problem(r: Refusal) -> shared.Problem { shared.problem(r.message) }
+
+priv fn api_base() -> str needs { native.Variables } { or_text(native.Variables.get("BLOB_1_SLACK_API"), "https://slack.com/api") }
+
+/// What a person can do about a refusal, for those that setting up meets.
+priv fn explain(code: str) -> str {
+    match code {
+        "invalid_auth" | "not_authed" | "token_revoked" | "token_expired" | "account_inactive" => "Slack does not accept this token",
+        "missing_scope" => "The Slack app lacks a permission it needs. Create it again from the link",
+        "not_in_channel" => "The bot is not in this channel. Invite it there first",
+        "channel_not_found" => "Slack does not know this channel, or it is private",
+        "not_allowed_token_type" => "That is another kind of token than this box asks for",
+        _ => "Slack refused: $code",
+    }
+}
+
+/// Calls a method, waiting out rate limits up to three times.
+priv fn call(token: str, method: str, fields: Vec<(str, str)>) -> std.json.Value needs { native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let body = std.text.join(["${f.0}=${shared.percent_encode(f.1)}" for f in fields], "&")
+    let attempt: i64 = 0
+    loop {
+        let r = native.Http.send(native.HttpRequest { method: "POST", url: "${api_base()}/$method", headers: [("authorization", "Bearer $token"), ("content-type", "application/x-www-form-urlencoded")], body: shared.bytes(body), timeout_ms: 60000 }) catch { e => fail Refusal { message: e.message } }
+        if r.status == 429 && attempt < 3 {
+            attempt += 1
+            let wait = std.num.clamp(std.text.parse_i64(or_text(r.header("retry-after"), "1")) ?? 1, 1i64, 30i64)
+            std.tasks.sleep(std.time.seconds(wait)) catch { _ => fail Refusal { message: "Cancelled" } }
+            continue
+        }
+        let answer = std.json.Value.parse(r.text()) catch { _ => fail Refusal { message: "Slack sent an unexpected answer (${r.status})" } }
+        if shared.field(answer, "ok").as_bool() != .Some(true) {
+            let code = shared.text_field(answer, "error")
+            fail Refusal { message: explain(code), code }
+        }
+        return answer
+    }
+}
+
+priv fn read<T: std.Json>(v: std.json.Value) -> T fails { Refusal } {
+    std.json.decode<T>(v.encode()) catch { _ => fail Refusal { message: "Slack sent an unexpected answer" } }
+}
+
+/// Every page of a list, up to `pages`.
+priv fn pages<T: std.Json + std.Clone>(token: str, method: str, key: str, fields: Vec<(str, str)>, pages: i64) -> Vec<T> needs { native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let out: Vec<T> = Vec.new<T>()
+    let cursor = ""
+    for _ in 0..pages {
+        let with_cursor = fields.clone()
+        if !cursor.is_empty() { with_cursor.push(("cursor", cursor.clone())) }
+        let answer = call(token, method, with_cursor)?
+        for x in read<Vec<T>>(shared.field(answer, key))? { out.push(x.clone()) }
+        cursor = shared.text_field(shared.field(answer, "response_metadata"), "next_cursor")
+        if cursor.is_empty() { break }
+    }
+    out
+}
+
+/// Reads who is in a workspace and which channels Blob-1 sees there.
+priv fn read_directory(w: Workspace) needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let people: Vec<Person> = []
+    for u in pages<User>(w.bot_token, "users.list", "members", [("limit", "200")], 10)? {
+        if u.deleted == .Some(true) { continue }
+        people.push(Person { id: u.id.clone(), name: name_of(u), username: or_text(u.name, u.id), bot: u.is_bot == .Some(true) || u.id == "USLACKBOT" })
+    }
+    let channels: Vec<Named> = []
+    for c in pages<Channel>(reader(w, "C"), "users.conversations", "channels", [("types", "public_channel,private_channel"), ("exclude_archived", "true"), ("limit", "200")], 10)? {
+        channels.push(Named { id: c.id.clone(), name: or_text(c.name, c.id) })
+    }
+    // A free workspace has no teams, and an app made before this may not ask.
+    let found = call(w.bot_token, "usergroups.list", [("include_users", "true")]) ?? std.json.Value.Null
+    let teams = std.json.decode<Vec<Team>>(shared.field(found, "usergroups").encode()) ?? Vec.new<Team>()
+    channels.sort_by { a, b => a.name.cmp(b.name) }
+    people.sort_by { a, b => a.name.cmp(b.name) }
+    State.set_directory(w.id, people, channels, teams)
+}
+
+/// Learns the names of a channel and of someone who joined after the directory was read.
+priv fn learn_names(w: Workspace, channel: str, user: str) needs { State, native.Http, native.Variables, std.tasks.Tasks } {
+    if !user.is_empty() && State.name(w.id, user).is_none() {
+        let found = call(w.bot_token, "users.info", [("user", user.clone())]) catch { Refusal { .. } => return State.remember(w.id, user, user) }
+        let u: Option<User> = try std.json.decode<User>(shared.field(found, "user").encode())
+        State.remember(w.id, user, match u { .Some(x) => name_of(x), .None => user.clone() })
+    }
+    if !channel.is_empty() && !channel.starts_with("D") && State.name(w.id, channel).is_none() {
+        let found = call(reader(w, channel), "conversations.info", [("channel", channel.clone())]) catch { Refusal { .. } => return State.remember(w.id, channel, channel) }
+        State.remember(w.id, channel, shared.text_field(shared.field(found, "channel"), "name"))
+    }
+}
+
+/// Messages of a channel, or of a thread in it, oldest first. `before` and `after` are messages.
+priv fn history(w: Workspace, channel: str, thread: Option<str>, before: Option<str>, after: Option<str>, limit: u64) -> Vec<Message> needs { native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let fields: Vec<(str, str)> = [("channel", channel.clone()), ("limit", "$limit")]
+    if before is .Some(ts) { fields.push(("latest", ts.clone())) }
+    if after is .Some(ts) { fields.push(("oldest", ts.clone())) }
+    if thread is .Some(ts) {
+        fields.push(("ts", ts.clone()))
+        return read<Vec<Message>>(shared.field(call(reader(w, channel), "conversations.replies", fields)?, "messages"))?
+    }
+    let found = read<Vec<Message>>(shared.field(call(reader(w, channel), "conversations.history", fields)?, "messages"))?
+    let out: Vec<Message> = []
+    for i in 0..found.len() { out.push(found[found.len() - 1 - i].clone()) }
+    out
+}

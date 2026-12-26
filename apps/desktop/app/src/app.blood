@@ -20,7 +20,9 @@ pub enum Page {
     General,
     Models,
     Skills,
+    Attention,
     Discord,
+    Slack,
     Webhooks,
     Sharing,
     Mcp,
@@ -37,7 +39,9 @@ pub fn page_name(p: Page) -> str {
         .General => "general",
         .Models => "models",
         .Skills => "skills",
+        .Attention => "attention",
         .Discord => "discord",
+        .Slack => "slack",
         .Webhooks => "webhooks",
         .Sharing => "sharing",
         .Mcp => "mcp",
@@ -54,7 +58,9 @@ fn page_named(name: str) -> Page {
         "general" => .General,
         "models" => .Models,
         "skills" => .Skills,
+        "attention" => .Attention,
         "discord" => .Discord,
+        "slack" => .Slack,
         "webhooks" => .Webhooks,
         "sharing" => .Sharing,
         "mcp" => .Mcp,
@@ -175,7 +181,9 @@ pub struct App {
     pub general: General = General {}
     pub models: Models = Models {}
     pub skills: Skills = Skills {}
+    pub attention: Attention = Attention {}
     pub discord: Discord = Discord {}
+    pub slack: Slack = Slack {}
     pub webhooks: Webhooks = Webhooks {}
     pub sharing: Sharing = Sharing {}
     pub mcp: Mcp = Mcp {}
@@ -228,7 +236,9 @@ pub enum Msg {
     General { m: GeneralMsg },
     Models { m: ModelsMsg },
     Skills { m: SkillsMsg },
+    Attention { m: AttentionMsg },
     Discord { m: DiscordMsg },
+    Slack { m: SlackMsg },
     Webhooks { m: WebhooksMsg },
     Sharing { m: SharingMsg },
     Mcp { m: McpMsg },
@@ -254,7 +264,9 @@ pub fn open_page(mut s: App) needs { Rust } {
         .General => general_open(mut s),
         .Models => models_open(mut s),
         .Skills => skills_open(mut s),
+        .Attention => attention_open(mut s),
         .Discord => discord_open(mut s),
+        .Slack => slack_open(mut s),
         .Webhooks => webhooks_open(mut s),
         .Sharing => sharing_open(mut s),
         .Mcp => mcp_open(mut s),
@@ -287,7 +299,9 @@ fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
         "general" | "usage" | "push" => general_reply(mut s, reply),
         "models" | "providers" => models_reply(mut s, reply),
         "skills" => skills_reply(mut s, reply),
+        "attention" => attention_reply(mut s, reply),
         "discord" => discord_reply(mut s, reply),
+        "slack" => slack_reply(mut s, reply),
         "webhooks" => webhooks_reply(mut s, reply),
         "share" => sharing_reply(mut s, reply),
         "mcp" => mcp_reply(mut s, reply),
@@ -387,7 +401,9 @@ pub fn forget_pages(mut s: App) {
     s.general = General {}
     s.models = Models {}
     s.skills = Skills {}
+    s.attention = Attention {}
     s.discord = Discord {}
+    s.slack = Slack {}
     s.webhooks = Webhooks {}
     s.sharing = Sharing {}
     s.mcp = Mcp {}
@@ -560,7 +576,9 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .General { m } => general_update(mut s, m, mut cmds),
         .Models { m } => models_update(mut s, m, mut cmds),
         .Skills { m } => skills_update(mut s, m, mut cmds),
+        .Attention { m } => attention_update(mut s, m),
         .Discord { m } => discord_update(mut s, m, mut cmds),
+        .Slack { m } => slack_update(mut s, m),
         .Webhooks { m } => webhooks_update(mut s, m, mut cmds),
         .Sharing { m } => sharing_update(mut s, m, mut cmds),
         .Mcp { m } => mcp_update(mut s, m, mut cmds),
@@ -690,8 +708,10 @@ fn settings_nav(s: App, mut v: ui.View<Msg>) {
         settings_item(mut v, s.page, .General, I_SLIDERS, "General")
         settings_item(mut v, s.page, .Models, I_CPU, "Models")
         settings_item(mut v, s.page, .Skills, I_SPARKLES, "Skills")
+        settings_item(mut v, s.page, .Attention, I_EYE, "Attention")
         v.row("group", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .End, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", "Integrations", 12.0, MEDIUM, MUTED_FOREGROUND, 24.0) }
         settings_item(mut v, s.page, .Discord, I_CHAT, "Discord")
+        settings_item(mut v, s.page, .Slack, I_HASH, "Slack")
         settings_item(mut v, s.page, .Webhooks, I_SEND, "Webhooks")
         settings_item(mut v, s.page, .Sharing, I_LINK, "Sharing")
         settings_item(mut v, s.page, .Mcp, I_PLUG, "MCP")
@@ -785,7 +805,9 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                                 .General => general_draw(s, mut v),
                                 .Models => models_draw(s, mut v),
                                 .Skills => skills_draw(s, mut v),
+                                .Attention => attention_draw(s, mut v),
                                 .Discord => discord_draw(s, mut v),
+                                .Slack => slack_draw(s, mut v),
                                 .Webhooks => webhooks_draw(s, mut v),
                                 .Sharing => sharing_draw(s, mut v),
                                 .Mcp => mcp_draw(s, mut v),

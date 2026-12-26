@@ -1,0 +1,98 @@
+/// What Slack's API and events send, and how the rest of Blob-1 sees it.
+namespace slack
+
+@derive(std.Json)
+priv struct File { priv name: Option<str> = .None, priv mimetype: Option<str> = .None, priv size: Option<i64> = .None, priv permalink: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Block { priv title: Option<str> = .None, priv text: Option<str> = .None, priv fallback: Option<str> = .None }
+
+/// A message, from an event or from a channel's history.
+@derive(std.Json)
+priv struct Message {
+    @std.Json(rename: "type") priv kind: str = ""
+    priv subtype: Option<str> = .None
+    priv channel: Option<str> = .None
+    priv channel_type: Option<str> = .None
+    priv user: Option<str> = .None
+    priv bot_id: Option<str> = .None
+    priv username: Option<str> = .None
+    priv text: Option<str> = .None
+    priv ts: str = ""
+    priv thread_ts: Option<str> = .None
+    priv parent_user_id: Option<str> = .None
+    priv files: Option<Vec<File>> = .None
+    /// What bots often write in instead of `text`.
+    priv attachments: Option<Vec<Block>> = .None
+}
+
+@derive(std.Json)
+priv struct Payload {
+    @std.Json(rename: "type") priv kind: str = ""
+    priv team_id: Option<str> = .None
+    priv event: Option<Message> = .None
+}
+
+@derive(std.Json)
+priv struct Profile { priv display_name: Option<str> = .None, priv real_name: Option<str> = .None }
+@derive(std.Json)
+priv struct User { priv id: str, priv name: Option<str> = .None, priv deleted: Option<bool> = .None, priv is_bot: Option<bool> = .None, priv profile: Option<Profile> = .None }
+
+@derive(std.Json)
+priv struct Channel { priv id: str, priv name: Option<str> = .None, priv is_im: Option<bool> = .None, priv is_archived: Option<bool> = .None }
+
+priv fn or_text(first: Option<str>, second: str) -> str {
+    match first { .Some(given) => if given.is_empty() { second.clone() } else { given.clone() }, .None => second.clone() }
+}
+
+priv fn name_of(u: User) -> str {
+    match u.profile { .Some(p) => or_text(p.display_name, or_text(p.real_name, or_text(u.name, u.id))), .None => or_text(u.name, u.id) }
+}
+
+/// Messages people wrote, and none of Slack's own notes about joining or renaming.
+priv fn is_conversation(m: Message) -> bool {
+    if m.kind != "message" && m.kind != "app_mention" { return false }
+    match m.subtype { .None => true, .Some(s) => s.is_empty() || s == "file_share" || s == "thread_broadcast" || s == "bot_message" || s == "me_message" }
+}
+
+priv fn thread_of(m: Message) -> Option<str> { match m.thread_ts { .Some(t) => if t.is_empty() || t == m.ts { .None } else { .Some(t.clone()) }, .None => .None } }
+
+/// A message's number, `1700000000.123456`, as seconds.
+priv fn seconds_of(ts: str) -> i64 { std.text.parse_i64(ts.split(".")[0]) ?? 0 }
+
+priv fn date_of(ts: str) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: seconds_of(ts) * 1_000_000_000 }) }
+
+priv fn text_of(m: Message) -> str {
+    let out: Vec<str> = [or_text(m.text, "")]
+    if out[0].is_empty() {
+        for b in m.attachments.clone() ?? [] {
+            out.push(or_text(b.title, ""))
+            out.push(or_text(b.text, or_text(b.fallback, "")))
+        }
+    }
+    std.text.join([x.clone() for x in out if !x.is_empty()], "\n")
+}
+
+/// A message's address in Slack.
+priv fn link_to(url: str, channel: str, m: Message) -> str {
+    let thread = match thread_of(m) { .Some(t) => "?thread_ts=$t&cid=$channel", .None => "" }
+    "${url}archives/$channel/p${m.ts.replace(".", "")}$thread"
+}
+
+priv struct Link { priv channel: str, priv message: Option<str>, priv thread: Option<str> }
+
+/// The channel and message in a Slack address.
+priv fn parse_link(raw: str) -> Option<Link> {
+    let u = std.url.parse(raw) catch { std.Malformed { .. } => return .None }
+    if !u.host.ends_with(".slack.com") { return .None }
+    let parts = [p.clone() for p in u.path.split("/") if !p.is_empty()]
+    if parts.len() < 2 || parts[0] != "archives" { return .None }
+    let message: Option<str> = .None
+    if parts.len() > 2 && parts[2].starts_with("p") && parts[2].len() > 7 {
+        let digits = parts[2][1..].clone()
+        message = .Some("${digits[0..digits.len() - 6]}.${digits[digits.len() - 6..]}")
+    }
+    let query = raw.find("?") catch { std.NotFound { .. } => return .Some(Link { channel: parts[1].clone(), message, thread: .None }) }
+    let thread: Option<str> = try std.url.query_param(raw[query + 1..], "thread_ts")
+    .Some(Link { channel: parts[1].clone(), message, thread })
+}

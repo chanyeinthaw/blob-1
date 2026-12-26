@@ -66,7 +66,17 @@ export {
 } from './skills.ts'
 export { SecretItem, SecretsPayload, SecretRequestLink } from './secrets.ts'
 export { CatchUpItem, CatchUpOverview, CatchUpMessage } from './catchup.ts'
-export { DiscordPerson, DiscordStatus, DiscordLevel, Webhook, SharedItem } from './features.ts'
+export {
+  DiscordPerson,
+  DiscordStatus,
+  SlackApp,
+  SlackStatus,
+  SlackWorkspace,
+  AttentionSettings,
+  WatchLevel,
+  Webhook,
+  SharedItem,
+} from './features.ts'
 export { McpServerStatus, McpListPayload } from './mcp.ts'
 export {
   Reasoning,

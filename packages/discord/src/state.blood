@@ -15,29 +15,15 @@ pub struct Config {
     /// A channel id, `dm` for the owner, or nothing.
     pub home: Option<str> = .None
     pub allowed_user_ids: Vec<str> = []
-    /// Whether channels are watched for the owner at all.
-    pub watch: bool = true
-    pub wake_mentions: bool = true
-    pub wake_important: bool = true
-    /// What the owner calls important, in their words.
-    pub important: str = ""
     /// `auto`, or `mention` to answer only when addressed.
     pub answer: str = "auto"
     /// `auto`, `thread` or `inline`.
     pub reply: str = "auto"
     /// How servers are watched: `wake`, `store` or `ignore`. One that is not listed is `store`. None in
     /// settings from before there was a choice, until the servers of that time are listed as `wake`.
-    pub servers: Option<Vec<Level>> = .None
+    pub servers: Option<Vec<attention.Level>> = .None
     /// Channels and threads that differ from their server.
-    pub channels: Vec<Level> = []
-}
-
-@derive(std.Json)
-pub struct Level { pub id: str, pub level: str }
-
-priv fn find_level(levels: Vec<Level>, id: str) -> Option<str> {
-    for l in levels { if l.id == id { return .Some(l.level.clone()) } }
-    .None
+    pub channels: Vec<attention.Level> = []
 }
 
 @derive(Eq)
@@ -57,7 +43,15 @@ pub struct Person { pub id: str, pub name: str, pub username: str, pub bot: bool
 priv struct Listed { priv kind: i64, priv id: str, priv name: str, priv server: str, priv guild: str, priv parent: Option<str>, priv is_thread: bool }
 
 /// Every server, channel and member the bot can see.
-priv struct Directory { priv at: i64, priv guilds: Vec<Guild>, priv channels: Vec<Listed>, priv people: Vec<Person> }
+priv struct Directory {
+    priv at: i64
+    priv guilds: Vec<Guild>
+    priv channels: Vec<Listed>
+    priv people: Vec<Person>
+    priv role_names: Map<str, str>
+    /// The owner's roles in every server.
+    priv owner_roles: Vec<str>
+}
 
 /// A channel's latest messages, oldest first.
 priv struct Recent { priv messages: Vec<contracts.Missed>, priv expires: i64, priv ttl: i64, priv is_complete: bool }
@@ -104,6 +98,8 @@ pub shareable service State {
     fn forget(channel: str)
     /// Forgets messages and the directory, after a gap in the connection.
     fn reset()
+    fn role_name(id: str) -> Option<str>
+    fn owner_roles() -> Vec<str>
     fn directory(now: i64) -> Option<Directory>
     fn set_directory(directory: Directory)
 }
@@ -237,6 +233,8 @@ pub layer State.Live: State {
             m.directory = .None
         }
     }
+    fn role_name(id: str) -> Option<str> { held.with { m => if m.directory is .Some(d) { d.role_names.get_cloned(id) } else { Option<str>.None } } }
+    fn owner_roles() -> Vec<str> { held.with { m => if m.directory is .Some(d) { d.owner_roles.clone() } else { Vec.new<str>() } } }
     fn directory(now: i64) -> Option<Directory> {
         held.with { m => if m.directory is .Some(d) && now - d.at < DIRECTORY_TTL { Option.Some(d.clone()) } else { Option<Directory>.None } }
     }
@@ -267,7 +265,7 @@ priv fn remember_thread(parent: str, thread: str) needs { State } {
     State.remember_channel(Known { id: thread.clone(), name: match old { .Some(c) => c.name.clone(), .None => thread.clone() }, guild, parent: .Some(parent.clone()), is_thread: true })
 }
 
-/// Replaces `<@id>` and `<#id>` with names. `keep_ids` leaves the original after each.
+/// Replaces `<@id>`, `<@&id>` and `<#id>` with names. `keep_ids` leaves the original after each.
 priv fn name_mentions(text: str, keep_ids: bool, bot: Option<(str, str)>) -> str needs { State } {
     let out = ""
     let rest = text.clone()
@@ -279,11 +277,12 @@ priv fn name_mentions(text: str, keep_ids: bool, bot: Option<(str, str)>) -> str
         let raw = rest[0..end + 1].clone()
         let inner = raw[1..end].clone()
         let is_channel = inner.starts_with("#")
-        let id = if inner.starts_with("@!") { inner[2..].clone() } else if inner.starts_with("@") || is_channel { inner[1..].clone() } else { "" }
+        let is_role = inner.starts_with("@&")
+        let id = if inner.starts_with("@!") || is_role { inner[2..].clone() } else if inner.starts_with("@") || is_channel { inner[1..].clone() } else { "" }
         let name: Option<str> = .None
         if is_digits(id) {
-            name = if is_channel { match State.channel(id) { .Some(c) => .Some(c.name.clone()), .None => Option<str>.None } } else { State.user_label(id) }
-            if !is_channel && bot is .Some(me) {
+            name = if is_role { State.role_name(id) } else if is_channel { match State.channel(id) { .Some(c) => .Some(c.name.clone()), .None => Option<str>.None } } else { State.user_label(id) }
+            if !is_channel && !is_role && bot is .Some(me) {
                 let (bot_id, bot_name) = me
                 if bot_id == id { name = .Some(bot_name.clone()) }
             }

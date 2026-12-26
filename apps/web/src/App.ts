@@ -265,6 +265,8 @@ const SIMPLE_SETTINGS_SECTION = new Map<AppRoute['_tag'], SettingsSection>([
   ['SettingsMcp', 'mcp'],
   ['SettingsBackups', 'backups'],
   ['SettingsDiscord', 'discord'],
+  ['SettingsAttention', 'attention'],
+  ['SettingsSlack', 'slack'],
   ['SettingsWebhooks', 'webhooks'],
   ['SettingsSharing', 'sharing'],
 ])

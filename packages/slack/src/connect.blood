@@ -1,0 +1,156 @@
+/// Keeping each workspace connected: over a socket that Slack hands out, or by webhook.
+namespace slack
+
+@derive(std.Json)
+priv struct Envelope {
+    @std.Json(rename: "type") priv kind: str = ""
+    priv envelope_id: Option<str> = .None
+    priv payload: Option<std.json.Value> = .None
+}
+
+/// Whether this worker's app is still the one that is connected.
+priv fn is_current(w: Workspace) -> bool needs { State } { match State.workspace(w.id) { .Some(x) => x.stamp == w.stamp, .None => false } }
+
+priv fn show(w: Workspace, c: Connection) needs { State, shared.Changes } {
+    if State.connection(w.id) == c { return }
+    State.set_connection(w.id, c)
+    shared.Changes.publish("slack")
+}
+
+/// Listens on one socket until it closes. Slack replaces each after some hours.
+priv fn listen(w: Workspace, link: u64) needs { State, native.Links, shared.Changes } {
+    loop {
+        let heard = native.Links.read(link) catch { native.Failure { .. } => return }
+        let .Text { text } = heard else { return }
+        let e = std.json.decode<Envelope>(text) catch { std.json.Bad { .. } => continue }
+        // Slack wants to hear within seconds, so this comes before the work.
+        if e.envelope_id is .Some(id) { native.Links.send(link, "{\"envelope_id\":${std.json.encode(id)}}") ?? () }
+        match e.kind {
+            "hello" => show(w, .Online),
+            "disconnect" => return,
+            "events_api" => if e.payload is .Some(p) { State.push(w.id, p.encode()) },
+            _ => (),
+        }
+        if !is_current(w) { return }
+    }
+}
+
+/// The workspace whose app was connected at `stamp`, by which its tasks know it.
+priv fn of_stamp(stamp: i64) -> Option<Workspace> needs { State } {
+    for w in State.workspaces() { if w.stamp == stamp { return .Some(w.clone()) } }
+    .None
+}
+
+priv fn keep_socket(stamp: i64) needs { State, native.Http, native.Links, native.Variables, shared.Changes, shared.Log, std.tasks.Tasks } {
+    let .Some(w) = of_stamp(stamp) else { return }
+    let wait: i64 = 1
+    while is_current(w) {
+        let opened: Result<std.json.Value, Refusal> = try call(w.secret, "apps.connections.open", [])
+        match opened {
+            .Ok(answer) => {
+                let link: Option<u64> = try native.Links.open(shared.text_field(answer, "url"))
+                if link is .Some(l) {
+                    listen(w, l)
+                    native.Links.close(l, 1000)
+                    if State.connection(w.id) == .Online { wait = 1 }
+                }
+            },
+            .Err(r) => if !r.code.is_empty() {
+                show(w, .Failed { message: r.message.clone() })
+                shared.Log.error("Slack refused the socket of ${w.name}: ${r.message}")
+                wait = 60
+            },
+        }
+        if !(State.connection(w.id) is .Failed { .. }) { show(w, .Connecting) }
+        std.tasks.sleep(std.time.seconds(wait)) catch { std.tasks.Cancelled { .. } => return }
+        wait = std.num.min(60i64, wait * 2)
+    }
+}
+
+/// Handles a workspace's events in order, until its app is replaced or removed.
+priv fn tend(stamp: i64, path: str) needs { native.Ffi, State, attention.Batches, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(w) = of_stamp(stamp) else { return }
+    try {
+        provide { native.Sqlite(path, false) } {
+            let desk = Desk { bursts: [], saved_at: 0, read_at: 0, has_recovered: false }
+            while is_current(w) {
+                // Its settings may have changed since.
+                let .Some(now_is) = State.workspace(w.id) else { return }
+                if now_ms() >= desk.read_at { look_around(now_is, mut desk, now_ms()) }
+                if State.take(w.id) is .Some(text) {
+                    let p = std.json.decode<Payload>(text) catch { std.json.Bad { .. } => { shared.Log.warn("Cannot read an event from Slack"); continue } }
+                    if p.event is .Some(m) { on_message(now_is, mut desk, m, false) }
+                    continue
+                }
+                let now = now_ms()
+                settle_bursts(now_is, mut desk, "", now)
+                // So that a pause is known afterwards.
+                if now - desk.saved_at > 20_000 && State.connection(w.id) == .Online {
+                    desk.saved_at = now
+                    storage.slack.set_last(w.id, now / 1000) catch { e => shared.Log.warn("Cannot note Slack's time: $e") }
+                }
+                std.tasks.sleep(std.time.millis(100)) catch { std.tasks.Cancelled { .. } => return }
+            }
+        }
+    } catch { e => shared.Log.error("Slack cannot open the database: $e") }
+}
+
+/// Connects every workspace and those added later, until cancelled. `path` is the database.
+pub fn run(path: str) needs { native.Ffi, State, attention.Batches, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Links, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    try { provide { native.Sqlite(path, false) } { load()? } } catch {
+        shared.Problem { message, .. } => shared.Log.error("Cannot read the Slack settings: $message"),
+        e => shared.Log.error("Cannot read the Slack settings: $e"),
+    }
+    scope {
+        let token = std.tasks.scope_token()
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let started: Map<str, i64> = Map.new()
+        loop {
+            for w in State.workspaces() {
+                if started.get_cloned(w.id) == .Some(w.stamp) { continue }
+                started.insert(w.id.clone(), w.stamp)
+                let stamp = w.stamp
+                if w.mode == "webhook" { show(w, .Online) }
+                let desk: std.tasks.Task<(), std.tasks.NoError> = fork { tend(stamp, path) }
+                tasks.push_linear(move desk)
+                if w.mode == "socket" {
+                    let line: std.tasks.Task<(), std.tasks.NoError> = fork { keep_socket(stamp) }
+                    tasks.push_linear(move line)
+                }
+            }
+            std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => break }
+        }
+        token.cancel()
+        for t in move tasks { std.tasks.Task.join_ok<()>(move t) }
+    }
+}
+
+// ---- Webhook ----
+
+/// Whether Slack signed this request within the last five minutes.
+priv fn is_signed(secret: str, time: str, signature: str, body: [u8], now: i64) -> bool {
+    let at = std.text.parse_i64(time) ?? 0
+    if now - at > 300 || at - now > 300 { return false }
+    let signed = shared.bytes("v0:$time:")
+    signed.push_bytes(body)
+    let tag = std.crypto.hmac_sha256(std.bytes.of_str(secret), signed)
+    std.crypto.ct_eq(std.bytes.of_str("v0=${std.enc.hex_str(tag)}"), std.bytes.of_str(signature))
+}
+
+@derive(std.Json)
+priv struct Challenge { @std.Json(rename: "type") priv kind: str = "", priv challenge: Option<str> = .None }
+
+/// Takes an event at a workspace's address. Returns the text to answer with, or none for a request that is not Slack's.
+pub fn receive(key: str, time: str, signature: str, body: Vec<u8>) -> Option<str> needs { State, std.sys.Clock } {
+    let text = std.text.from_utf8_lossy(body)
+    let c = std.json.decode<Challenge>(text) catch { std.json.Bad { .. } => return .None }
+    // Slack asks this while the app is created, before there is a secret to check it with. It only gets its own word back.
+    if c.kind == "url_verification" { return .Some(shared.clip_bytes(or_text(c.challenge, ""), 200)) }
+    for w in State.workspaces() {
+        if w.key != key || w.mode != "webhook" { continue }
+        if !is_signed(w.secret, time, signature, body, now_ms() / 1000) { return .None }
+        if c.kind == "event_callback" { State.push(w.id, text) }
+        return .Some("")
+    }
+    .None
+}

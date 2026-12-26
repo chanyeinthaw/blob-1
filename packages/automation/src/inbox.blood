@@ -199,7 +199,9 @@ pub fn brief() -> Brief needs { sql.Db, llm.Language, shared.Changes, shared.Log
         let b = rows[rows.len() - 1 - i].clone()
         if !b.summary.is_empty() { lines.push("[${full_place(b.server, b.location)}, ${b.message_count} messages, ${b.last_date}] ${b.summary}") }
     }
-    let reply = llm.Language.generate(llm.ask("utility", BRIEF_PROMPT, std.text.join(lines, "\n\n"), .None)) catch { e => fail shared.problem("Cannot write the brief: ${e.message}") }
+    let own = attention.settings()?.important.trim()
+    let prompt = if own.is_empty() { BRIEF_PROMPT.clone() } else { "$BRIEF_PROMPT\n\nWhat the owner calls important, which comes first:\n$own" }
+    let reply = llm.Language.generate(llm.ask("utility", prompt, std.text.join(lines, "\n\n"), .None)) catch { e => fail shared.problem("Cannot write the brief: ${e.message}") }
     Brief { text: reply.text().trim().clone(), up_to_id: rows[0].id }
 }
 

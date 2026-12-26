@@ -15,7 +15,7 @@ export const AppRoute = Route.union({
   Inbox: Route.make('/inbox', {
     search: { filter: Schema.optional(InboxFilter) },
   }),
-  CatchUp: Route.make('/inbox/discord'),
+  CatchUp: Route.make('/inbox/catch-up'),
   InboxItem: Route.make('/inbox/:id', {
     params: { id: Schema.String },
   }),
@@ -33,6 +33,8 @@ export const AppRoute = Route.union({
   SettingsMcp: Route.make('/settings/mcp'),
   SettingsBackups: Route.make('/settings/backups'),
   SettingsDiscord: Route.make('/settings/discord'),
+  SettingsAttention: Route.make('/settings/attention'),
+  SettingsSlack: Route.make('/settings/slack'),
   SettingsWebhooks: Route.make('/settings/webhooks'),
   SettingsSharing: Route.make('/settings/sharing'),
   NotFound: Route.make('/*'),
@@ -43,19 +45,7 @@ export type AppRoute = typeof AppRoute.Type
 export const AppNavigation = Router.navigable(AppRoute)
 
 export function isSettingsRoute(route: AppRoute): boolean {
-  return (
-    route._tag === 'Settings' ||
-    route._tag === 'SettingsGeneral' ||
-    route._tag === 'SettingsModels' ||
-    route._tag === 'SettingsProviders' ||
-    route._tag === 'SettingsSkills' ||
-    route._tag === 'SettingsSecrets' ||
-    route._tag === 'SettingsMcp' ||
-    route._tag === 'SettingsBackups' ||
-    route._tag === 'SettingsDiscord' ||
-    route._tag === 'SettingsWebhooks' ||
-    route._tag === 'SettingsSharing'
-  )
+  return route._tag.startsWith('Settings')
 }
 
 export function isChatRoute(route: AppRoute): boolean {

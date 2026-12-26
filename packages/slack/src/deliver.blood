@@ -1,0 +1,64 @@
+/// Sending: replies, files and home notifications.
+namespace slack
+
+@derive(std.Json)
+priv struct OutFile { priv name: str, priv data_base64: str }
+
+@derive(std.Json)
+priv struct SendRequest {
+    priv place: contracts.Place
+    priv text: str
+    priv reply: Option<str>
+    priv r#inline: bool
+    priv mention: Option<Vec<str>>
+    priv thread: Option<bool>
+    priv files: Option<Vec<OutFile>>
+}
+
+priv fn with_mentions(mentions: Vec<str>, text: str) -> str {
+    let prefix = std.text.join(["<@$id>" for id in mentions], " ")
+    let body = to_slack(text)
+    if prefix.is_empty() { body } else if body.is_empty() { prefix } else { "$prefix $body" }
+}
+
+/// Uploads files and posts them with `text`. Slack wants each in three steps.
+priv fn post_files(w: Workspace, channel: str, thread: Option<str>, text: str, files: Vec<OutFile>) needs { native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let entries: Vec<str> = []
+    for f in files {
+        let data = std.enc.base64_decode_vec(f.data_base64, .Standard) catch { _ => fail Refusal { message: "Invalid file data" } }
+        let place = call(w.bot_token, "files.getUploadURLExternal", [("filename", f.name.clone()), ("length", "${data.len()}")])?
+        let r = native.Http.send(native.HttpRequest { method: "POST", url: shared.text_field(place, "upload_url"), headers: [("content-type", "application/octet-stream")], body: data, timeout_ms: 120000 }) catch { e => fail Refusal { message: e.message } }
+        if r.status < 200 || r.status > 299 { fail Refusal { message: "Slack did not take ${f.name}" } }
+        entries.push("{\"id\":${std.json.encode(shared.text_field(place, "file_id"))},\"title\":${std.json.encode(f.name)}}")
+    }
+    let fields: Vec<(str, str)> = [("files", "[${std.text.join(entries, ",")}]"), ("channel_id", channel.clone())]
+    if !text.is_empty() { fields.push(("initial_comment", text.clone())) }
+    if thread is .Some(ts) { fields.push(("thread_ts", ts.clone())) }
+    let _ = call(w.bot_token, "files.completeUploadExternal", fields)?
+}
+
+priv fn post(w: Workspace, channel: str, thread: Option<str>, text: str, files: Vec<OutFile>) needs { native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    if !files.is_empty() { return post_files(w, channel, thread, text, files)? }
+    let fields: Vec<(str, str)> = [("channel", channel.clone()), ("text", text.clone()), ("unfurl_links", "false")]
+    if thread is .Some(ts) { fields.push(("thread_ts", ts.clone())) }
+    let _ = call(w.bot_token, "chat.postMessage", fields)?
+}
+
+/// Sends a reply. In a channel it goes to a thread on the original message, unless it is meant inline.
+priv fn send(w: Workspace, q: SendRequest) needs { native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let reply = or_text(q.reply, "")
+    let is_threading = !reply.is_empty() && !q.place.dm && ((q.thread ?? false) || !q.r#inline)
+    let thread = if q.place.thread.is_some() { q.place.thread.clone() } else if is_threading { Option.Some(reply) } else { Option<str>.None }
+    post(w, q.place.channel, thread, with_mentions(q.mention.clone() ?? [], q.text), q.files.clone() ?? [])?
+}
+
+/// Copies an inbox notification to a workspace's home, when it has one.
+priv fn forward_home(w: Workspace, text: str, files: Vec<OutFile>) needs { native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let .Some(home) = w.config.home.clone() else { return }
+    let to = home
+    if to == "dm" {
+        let .Some(owner) = w.config.owner_user_id.clone() else { return }
+        to = shared.text_field(shared.field(call(w.bot_token, "conversations.open", [("users", owner)])?, "channel"), "id")
+    }
+    post(w, to, .None, to_slack(text), files)?
+}

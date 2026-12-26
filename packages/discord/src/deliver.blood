@@ -89,7 +89,7 @@ priv fn name_thread(parent: str, thread: str, source: str) needs { sql.Db, State
     let text = source.trim()
     if text.is_empty() { text = content_of(parent, thread).trim() }
     if text.is_empty() { return }
-    let title = clean_title(write_short("Write a short title (max 6 words) for a chat thread that starts with this message. Reply with the title only.", name_mentions(text, false, .None), false))
+    let title = clean_title(attention.write_short("Write a short title (max 6 words) for a chat thread that starts with this message. Reply with the title only.", name_mentions(text, false, .None), false))
     if !title.is_empty() { rename_channel(thread, title) catch { r => shared.Log.warn("Cannot name a Discord thread: ${r.message}") } }
 }
 

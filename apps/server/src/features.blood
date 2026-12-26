@@ -1,20 +1,23 @@
-/// The built-in features: Discord, webhooks and sharing.
+/// The built-in features: Discord, Slack, webhooks and sharing.
 namespace server
 
 @derive(std.Json)
 priv struct FeatureTools { priv chat: Vec<harness.ToolSpec>, priv task: Vec<harness.ToolSpec> }
 
-/// The tools an agent has. Discord's needs a connected bot.
-priv fn tools_of(kind: str) -> Vec<harness.ToolSpec> needs { native.Assets, discord.State } fails { shared.Problem } {
+/// The tools an agent has. A messenger's needs a connected bot.
+priv fn tools_of(kind: str) -> Vec<harness.ToolSpec> needs { native.Assets, discord.State, slack.State } fails { shared.Problem } {
     let text = native.Assets.text("features.json") catch { e => fail shared.problem(e.message) }
     let all = std.json.decode<FeatureTools>(text) catch { _ => fail shared.problem("features.json is invalid") }
-    let is_on = discord.is_on()
-    [t.clone() for t in if kind == "chat" { all.chat } else { all.task } if t.name != "discord" || is_on]
+    let off: Vec<str> = []
+    if !discord.is_on() { off.push("discord") }
+    if !slack.is_on() { off.push("slack") }
+    [t.clone() for t in if kind == "chat" { all.chat } else { all.task } if !off.contains(t.name)]
 }
 
-priv fn run_feature_tool(name: str, args: str) -> str needs { sql.Db, native.Http, native.Variables, discord.State, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn run_feature_tool(name: str, args: str) -> str needs { sql.Db, native.Http, native.Variables, discord.State, slack.State, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let (feature, out) = match name {
         "discord" => return discord.run_tool(args)?,
+        "slack" => return slack.run_tool(args)?,
         "webhook" | "callback" => ("webhooks", webhooks.run_tool(name, args)?),
         "publish" => ("share", share.run_tool(args)?),
         _ => fail shared.problem("Unknown tool $name"),
@@ -23,8 +26,25 @@ priv fn run_feature_tool(name: str, args: str) -> str needs { sql.Db, native.Htt
     out
 }
 
-layer BuiltIn(path: str): harness.Features needs { native.Ffi, native.Assets, native.Http, native.Variables, discord.State, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
-    fn prompts(kind: str) -> Vec<str> { if kind == "chat" && discord.is_on() { [discord.PROMPT.clone()] } else { [] } }
+/// What the agent is told about the owner's priorities, or "".
+priv fn own_words(path: str) -> str needs { native.Ffi } fails { shared.Problem } {
+    try { provide { native.Sqlite(path, false) } { attention.important_prompt(attention.settings_or_problem()?) } } catch {
+        shared.Problem { message, status } => fail shared.Problem { message, status },
+        _ => fail shared.problem("the database cannot be opened"),
+    }
+}
+
+layer BuiltIn(path: str): harness.Features needs { shared.Log, native.Ffi, native.Assets, native.Http, native.Variables, discord.State, slack.State, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    fn prompts(kind: str) -> Vec<str> {
+        let out: Vec<str> = []
+        if kind == "chat" && discord.is_on() { out.push(discord.PROMPT.clone()) }
+        if kind == "chat" && slack.is_on() { out.push(slack.PROMPT.clone()) }
+        if kind == "chat" {
+            let own = own_words(path) catch { shared.Problem { message, .. } => { shared.Log.warn("The agent goes without what is important: $message"); "" } }
+            if !own.is_empty() { out.push(own) }
+        }
+        out
+    }
     fn tools(kind: str) -> Vec<harness.ToolSpec> fails { shared.Problem } { tools_of(kind)? }
     fn run(name: str, args: str) -> str fails { shared.Problem } {
         try { provide { native.Sqlite(path, false) } { run_feature_tool(name, args)? } } catch {
@@ -34,24 +54,38 @@ layer BuiltIn(path: str): harness.Features needs { native.Ffi, native.Assets, na
     }
 }
 
-/// Discord is the only messenger besides the web chat.
-layer Messengers: messenger.Peers needs { native.Http, native.Variables, discord.State, discord.Work, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    fn ids() -> Vec<str> { if discord.is_on() { ["discord"] } else { [] } }
-    fn origins(_id: str) -> Vec<str> { discord.origins() }
-    fn request(_id: str, frame: str) -> str fails { shared.Problem } { discord.request(frame)? }
-    fn notify_home(_message: i64, text: str, mention: Vec<str>, files: str) { discord.notify_home(text, mention, files) }
+/// The messengers besides the web chat. Each Slack workspace is one.
+layer Messengers: messenger.Peers needs { native.Http, native.Variables, discord.State, discord.Work, slack.State, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    fn ids() -> Vec<str> {
+        let out = slack.ids()
+        if discord.is_on() { out.push("discord") }
+        out
+    }
+    fn origins(id: str) -> Vec<str> { if id == "discord" { discord.origins() } else { slack.origins(id) } }
+    fn request(id: str, frame: str) -> str fails { shared.Problem } { if id == "discord" { discord.request(frame)? } else { slack.request(id, frame)? } }
+    fn notify_home(_message: i64, text: str, mention: Vec<str>, files: str) {
+        discord.notify_home(text, mention, files)
+        slack.notify_home(text, files)
+    }
+}
+
+/// What `attention` asks of each messenger.
+layer Rooms: attention.Sources needs { discord.State, slack.State, std.sys.Clock } {
+    fn rules(messenger: str) -> Option<attention.Rules> { if messenger == "discord" { .Some(discord.rules()) } else { slack.rules(messenger) } }
+    fn context(room: attention.Room, except: Vec<str>) -> Vec<contracts.Missed> { if room.messenger == "discord" { discord.context(room, except) } else { slack.context(room, except) } }
+    fn activity(room: attention.Room) -> Option<attention.Activity> { if room.messenger == "discord" { discord.activity(room) } else { slack.activity(room) } }
 }
 
 /// The features keep their data under an extension's name, which has to exist.
 priv fn prepare_features() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    for f in [("discord", "Discord"), ("webhooks", "Webhooks"), ("share", "Share")] {
+    for f in [("discord", "Discord"), ("slack", "Slack"), ("webhooks", "Webhooks"), ("share", "Share")] {
         let (id, name) = f
         if storage.extensions.by_id(id)?.is_none() { storage.extensions.insert_builtin(id, name, shared.now())? }
     }
 }
 
 /// Answers `/e/webhooks/<id>` and `/e/share/<id>`, which need no sign-in.
-priv fn public_feature(q: native.WebRequest, path: str) -> native.Answer needs { sql.Db, secrets.Keyring, webhooks.Arrivals, shared.Changes, std.sys.Clock } fails { sql.Error, shared.Problem } {
+priv fn public_feature(q: native.WebRequest, path: str) -> native.Answer needs { sql.Db, slack.State, secrets.Keyring, webhooks.Arrivals, shared.Changes, std.sys.Clock } fails { sql.Error, shared.Problem } {
     if secrets.Keyring.get().is_none() { fail shared.Problem { message: "Server is sealed", status: 423 } }
     let parts = path.split("/")
     let id = std.text.join(parts.slice(std.num.min(3u64, parts.len()), parts.len()), "/")
@@ -62,12 +96,20 @@ priv fn public_feature(q: native.WebRequest, path: str) -> native.Answer needs {
             shared.Changes.publish("webhooks")
             native.Answer { status, headers: if status == 405 { [("allow", "POST")] } else { [] } }
         },
+        "slack" => {
+            if q.method != "POST" { return empty(405) }
+            if q.body.len() > 1048576 { return empty(413) }
+            match slack.receive(id, header(q, "x-slack-request-timestamp"), header(q, "x-slack-signature"), q.body) {
+                .Some(text) => native.Answer { status: 200, headers: [("content-type", "text/plain; charset=utf-8"), ("x-content-type-options", "nosniff")], body: shared.bytes(text) },
+                .None => empty(401),
+            }
+        },
         "share" => share.show(q.method, id)?,
         _ => empty(404),
     }
 }
 
-priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, native.Crypto, native.Http, native.Variables, discord.State, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, native.Crypto, native.Http, native.Variables, discord.State, slack.State, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "discord.status" => std.json.encode(discord.status(shared.field(p, "refresh").as_bool() ?? false)?),
         "discord.link" => match discord.linked(text(p, "guildId")?, text(p, "channelId")?) { .Some(l) => std.json.encode(l), .None => "{}" },
@@ -84,6 +126,33 @@ priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
         },
         "discord.setLevel" => {
             discord.set_level(opt_text(p, "serverId")?, opt_text(p, "channelId")?, opt_text(p, "level")?)?
+            OK
+        },
+        "attention.get" => std.json.encode(attention.settings()?),
+        "attention.set" => {
+            attention.change(p.encode())?
+            OK
+        },
+        "slack.status" => std.json.encode(slack.status(shared.field(p, "refresh").as_bool() ?? false)?),
+        "slack.prepare" => std.json.encode(slack.prepare(flag(p, "asOwner")?)?),
+        "slack.connect" => {
+            slack.connect(p.encode())?
+            OK
+        },
+        "slack.remove" => {
+            slack.remove(text(p, "id")?)?
+            OK
+        },
+        "slack.set" => {
+            slack.change(p.encode())?
+            OK
+        },
+        "slack.setWorkspace" => {
+            slack.change_workspace(p.encode())?
+            OK
+        },
+        "slack.setLevel" => {
+            slack.set_level(text(p, "id")?, text(p, "channelId")?, opt_text(p, "level")?)?
             OK
         },
         "webhooks.list" => "{\"webhooks\":${std.json.encode(webhooks.list()?)}}",

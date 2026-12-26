@@ -1,14 +1,14 @@
 import { Api, type ApiError } from '@blob-1/client/api'
 import {
-  DiscordLevel,
   type DiscordPerson,
   type DiscordStatus,
   type RequestPayload,
+  WatchLevel,
   requests,
 } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
-import { Command, UiSchema, type View } from 'effect/ui'
+import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import {
@@ -19,11 +19,18 @@ import {
   Section,
   focusRingClassName,
 } from '~/components/layout/Page'
+import {
+  FOLLOW_LEVEL,
+  isLevel,
+  levelLabel,
+  levelOptions,
+  optionListClass,
+  optionSelect,
+  repliesSection,
+} from '~/components/MessengerOptions'
 import { Picker, type PickerOption } from '~/components/Picker'
 import { ChevronDownIcon, ChevronRightIcon } from '~/components/icons'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
-import { Select, type SelectOption } from '~/components/ui/Select'
-import { Switch } from '~/components/ui/Switch'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass, inputClass } from '~/components/ui/styles'
 import { DiscordQuery, queryErrorMessage, queryValue } from '~/lib/queries'
@@ -43,7 +50,7 @@ const Change = Schema.Union([
     kind: Schema.Literal('level'),
     serverId: Schema.NullOr(Schema.String),
     channelId: Schema.NullOr(Schema.String),
-    level: Schema.NullOr(DiscordLevel),
+    level: Schema.NullOr(WatchLevel),
   }),
 ])
 
@@ -52,8 +59,6 @@ const DiscordMessage = UiSchema.TaggedEnum({
   TypedToken: { value: Schema.String },
   SubmittedToken: {},
   Changed: { change: Change },
-  TypedImportant: { value: Schema.String },
-  LeftImportant: {},
   ToggledServer: { id: Schema.String },
   Done: { error: Schema.NullOr(Schema.String) },
 })
@@ -254,190 +259,19 @@ function tokenSection(
 
 const setOptions = (options: RequestPayload<'discord.set'>) => changed({ kind: 'options', options })
 
-const LEVELS: ReadonlyArray<{ readonly value: DiscordLevel; readonly label: string }> = [
-  { value: 'wake', label: 'Wake & store' },
-  { value: 'store', label: 'Store only' },
-  { value: 'ignore', label: 'Ignore' },
-]
-const FOLLOW_SERVER = 'server'
-
-const levelLabel = (level: DiscordLevel) => LEVELS.find(entry => entry.value === level)?.label
-
-const isLevel = Schema.is(DiscordLevel)
-
-function optionRow(
-  h: Html.H<typeof DiscordMessage.Type>,
-  label: string,
-  control: View.Content<typeof DiscordMessage.Type>,
-) {
-  return h.div
-    .class('flex min-h-12 items-center justify-between gap-4 px-4 py-2')
-    .children(h.span.class('text-[15px] md:text-[13px]').children(label), control)
-}
-
-function optionSwitch(
-  h: Html.H<typeof DiscordMessage.Type>,
-  options: {
-    readonly label: string
-    readonly checked: boolean
-    readonly disabled: boolean
-    readonly set: (checked: boolean) => RequestPayload<'discord.set'>
-  },
-) {
-  return optionRow(
-    h,
-    options.label,
-    Switch(h, {
-      key: options.label,
-      props: {
-        checked: options.checked,
-        disabled: options.disabled,
-        ariaLabel: options.label,
-      },
-      onEmit: { CheckedChanged: ({ checked }) => setOptions(options.set(checked)) },
-    }),
-  )
-}
-
-function optionSelect(
-  h: Html.H<typeof DiscordMessage.Type>,
-  options: {
-    readonly key: string
-    readonly label: string
-    readonly value: string
-    readonly items: ReadonlyArray<SelectOption>
-    readonly disabled: boolean
-    readonly pick: (value: string) => typeof DiscordMessage.Type
-  },
-) {
-  return h.div.class('w-[168px] shrink-0').children(
-    Select(h, {
-      key: options.key,
-      props: {
-        value: options.value,
-        items: options.items,
-        disabled: options.disabled,
-        ariaLabel: options.label,
-        size: 'sm',
-        triggerClassName: 'w-full',
-      },
-      onEmit: { Changed: ({ value }) => options.pick(value) },
-    }),
-  )
-}
-
-function repliesSection(
-  h: Html.H<typeof DiscordMessage.Type>,
-  status: DiscordStatus,
-  busy: boolean,
-) {
-  return Section(
-    h,
-    'Replies',
-    h.div.class(listClassName).children(
-      optionRow(
-        h,
-        'Answer without a mention',
-        optionSelect(h, {
-          key: 'answer',
-          label: 'Answer without a mention',
-          value: status.answer,
-          items: [
-            { value: 'auto', label: 'When it fits' },
-            { value: 'mention', label: 'Never' },
-          ],
-          disabled: busy,
-          pick: value => setOptions({ answer: value === 'mention' ? 'mention' : 'auto' }),
-        }),
-      ),
-      optionRow(
-        h,
-        'Where to reply',
-        optionSelect(h, {
-          key: 'reply',
-          label: 'Where to reply',
-          value: status.reply,
-          items: [
-            { value: 'auto', label: 'Automatic' },
-            { value: 'thread', label: 'Always a thread' },
-            { value: 'inline', label: 'Always the channel' },
-          ],
-          disabled: busy,
-          pick: value =>
-            setOptions({
-              reply: value === 'thread' ? 'thread' : value === 'inline' ? 'inline' : 'auto',
-            }),
-        }),
-      ),
-    ),
-  )
-}
-
-function watchingSection(
-  h: Html.H<typeof DiscordMessage.Type>,
-  status: DiscordStatus,
-  options: { readonly busy: boolean; readonly important: string },
-) {
-  const { busy, important } = options
-  return Section(
-    h,
-    'Watching',
-    h.div.class(listClassName).children(
-      optionSwitch(h, {
-        label: 'Watch servers for me',
-        checked: status.watch,
-        disabled: busy,
-        set: watch => ({ watch }),
-      }),
-      status.watch
-        ? optionSwitch(h, {
-            label: 'Wake Blob-1 when someone mentions or replies to me',
-            checked: status.wakeMentions,
-            disabled: busy,
-            set: wakeMentions => ({ wakeMentions }),
-          })
-        : null,
-      status.watch
-        ? optionSwitch(h, {
-            label: 'Wake Blob-1 for important activity',
-            checked: status.wakeImportant,
-            disabled: busy,
-            set: wakeImportant => ({ wakeImportant }),
-          })
-        : null,
-      status.watch && status.wakeImportant
-        ? h.label.class('block px-4 py-3').children(
-            h.span
-              .class('mb-2 block text-[15px] md:text-[13px]')
-              .children('What is important to me'),
-            h.textarea
-              .attrs({
-                rows: '3',
-                placeholder: 'Releases and outages. Questions nobody has answered.',
-              })
-              .value(important)
-              .class(cn(inputClass(), 'h-auto min-h-20 w-full resize-y py-2 leading-relaxed'))
-              .on('input', ({ value }) => DiscordMessage.TypedImportant({ value }))
-              .on('blur', DiscordMessage.LeftImportant()),
-          )
-        : null,
-    ),
-  )
-}
-
 function serversSection(
   h: Html.H<typeof DiscordMessage.Type>,
   status: DiscordStatus,
   options: { readonly busy: boolean; readonly openServer: string | null },
 ) {
-  if (!status.watch || status.guilds.length === 0) return null
+  if (status.guilds.length === 0) return null
   const { busy, openServer } = options
   const serverLevel = (id: string) =>
     status.serverLevels.find(entry => entry.id === id)?.level ?? 'store'
   return Section(
     h,
     'Servers',
-    h.ul.class(listClassName).children(
+    h.ul.class(optionListClass).children(
       status.guilds.map(guild => {
         const open = openServer === guild.id
         const level = serverLevel(guild.id)
@@ -467,7 +301,7 @@ function serversSection(
               key: `server-${guild.id}`,
               label: guild.name,
               value: level,
-              items: LEVELS,
+              items: levelOptions,
               disabled: busy,
               pick: value =>
                 changed({
@@ -493,10 +327,10 @@ function serversSection(
                         label: channel.name,
                         value:
                           status.channelLevels.find(entry => entry.id === channel.id)?.level ??
-                          FOLLOW_SERVER,
+                          FOLLOW_LEVEL,
                         items: [
-                          { value: FOLLOW_SERVER, label: `Server (${levelLabel(level)})` },
-                          ...LEVELS,
+                          { value: FOLLOW_LEVEL, label: `Server (${levelLabel(level)})` },
+                          ...levelOptions,
                         ],
                         disabled: busy,
                         pick: value =>
@@ -517,17 +351,12 @@ function serversSection(
   )
 }
 
-const listClassName =
-  'mb-2 divide-y divide-border rounded-[10px] border border-border bg-card shadow-[var(--shadow-card)]'
-
 export const DiscordPage = Html.component({
   name: 'DiscordPage',
   model: Schema.Struct({
     busy: Schema.Boolean,
     token: Schema.String,
     error: Schema.NullOr(Schema.String),
-    /** What is typed as important, until it is saved. */
-    important: Schema.NullOr(Schema.String),
     openServer: Schema.NullOr(Schema.String),
   }),
   message: DiscordMessage,
@@ -538,18 +367,9 @@ export const DiscordPage = Html.component({
     },
   },
 }).make({
-  init: () => ({ busy: false, token: '', error: null, important: null, openServer: null }),
+  init: () => ({ busy: false, token: '', error: null, openServer: null }),
   update: {
     RefreshRequested: $ => $.evolve({ busy: true, error: null }).run(RefreshDiscord.make()),
-    TypedImportant: ($, { value }) => $.evolve({ important: value }),
-    LeftImportant: $ => {
-      const { important } = $.model
-      if (important === null || important === queryValue($.queries.discord)?.important)
-        return $.model
-      return $.evolve({ busy: true, error: null }).run(
-        ChangeDiscord.make({ change: { kind: 'options', options: { important } } }),
-      )
-    },
     ToggledServer: ($, { id }) => $.evolve({ openServer: $.model.openServer === id ? null : id }),
     TypedToken: ($, { value }) => $.evolve({ token: value, error: null }),
     SubmittedToken: $ => {
@@ -622,7 +442,7 @@ export const DiscordPage = Html.component({
           'Your account',
           h.div.children(
             status.ownerUserId !== null
-              ? h.ul.class(listClassName).children(
+              ? h.ul.class(optionListClass).children(
                   personRow(h, {
                     id: status.ownerUserId,
                     person: people.get(status.ownerUserId),
@@ -678,7 +498,7 @@ export const DiscordPage = Html.component({
           'Allowed users',
           h.div.children(
             status.allowedUserIds.length > 0
-              ? h.ul.class(listClassName).children(
+              ? h.ul.class(optionListClass).children(
                   status.allowedUserIds.map(id =>
                     personRow(h, {
                       id,
@@ -719,11 +539,7 @@ export const DiscordPage = Html.component({
             }),
           ),
         ),
-        repliesSection(h, status, model.busy),
-        watchingSection(h, status, {
-          busy: model.busy,
-          important: model.important ?? status.important,
-        }),
+        repliesSection(h, { status, disabled: model.busy, change: setOptions }),
         serversSection(h, status, { busy: model.busy, openServer: model.openServer }),
       ),
     )

@@ -1,0 +1,256 @@
+/// What each workspace's worker does with its messages, and what the rest of Blob-1 asks of Slack.
+namespace slack
+
+/// Its data's name among the features.
+priv const ME: str = "slack"
+priv const OPTIONS: str = "slack:options"
+priv const BURST_QUIET_MS: i64 = 1500
+priv const BURST_LONGEST_MS: i64 = 5000
+/// Older messages than this are not fetched after a pause.
+priv const LONGEST_GAP: i64 = 3 * 86400
+
+/// Instructions for the memory harness.
+pub const PROMPT: str = "# Slack
+
+Each Slack workspace is a messenger of its own, such as `slack:T0123`. You answer as the bot. Where the owner let you read as them, you also see channels the bot is not in, and cannot write there: notify the owner instead.
+
+Slack is monitored for you like other messengers: important activity wakes you as a `channel_inbox` event, and the rest goes to the owner's Catch Up and your next check-in. You don't need watches, schedules or tasks just to monitor channels. Before telling the owner about activity, skip what they already know (`last_active`, `messages_since=\"0\"`), report only what is new and involves them, and say who, what and what's needed, with the message link."
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn team_of(messenger: str) -> str { if messenger.starts_with("slack:") { messenger[6..].clone() } else { "" } }
+
+// ---- What others ask ----
+
+/// The connected workspaces, as messengers.
+pub fn ids() -> Vec<str> needs { State } { [messenger_of(w.id) for w in State.workspaces()] }
+
+pub fn is_on() -> bool needs { State } { !State.workspaces().is_empty() }
+
+pub fn origins(messenger: str) -> Vec<str> needs { State } {
+    let .Some(w) = State.workspace(team_of(messenger)) else { return [] }
+    [if w.url.ends_with("/") { w.url[0..w.url.len() - 1].clone() } else { w.url.clone() }]
+}
+
+/// Answers a `messenger.*` frame: a send, a typing sign or a lookup.
+pub fn request(messenger: str, frame: str) -> str needs { State, native.Http, native.Variables, std.tasks.Tasks } fails { shared.Problem } {
+    let .Some(w) = State.workspace(team_of(messenger)) else { fail shared.problem("Messenger unavailable: $messenger") }
+    let v = std.json.Value.parse(frame) catch { _ => fail shared.problem("Invalid request") }
+    match shared.text_field(v, "type").replace("messenger.", "") {
+        "send" => {
+            if !w.config.replies { fail shared.problem("The owner turned replies off in this workspace. Use notify instead.") }
+            let q = std.json.decode<SendRequest>(frame) catch { e => fail shared.bad_arguments(e) }
+            send(w, q) catch { r => fail as_problem(r) }
+            "null"
+        },
+        // Slack shows no typing sign for bots.
+        "typing" => "null",
+        method => look_up(w, method, v) catch { r => fail as_problem(r) },
+    }
+}
+
+/// Copies an inbox notification to every workspace that wants it.
+pub fn notify_home(text: str, files: str) needs { State, native.Http, native.Variables, shared.Log, std.tasks.Tasks } {
+    let sent = std.json.decode<Vec<OutFile>>(files) ?? Vec.new<OutFile>()
+    for w in State.workspaces() { forward_home(w, text, sent) catch { r => shared.Log.warn("Cannot copy a notification to ${w.name}: ${r.message}") } }
+}
+
+pub fn rules(messenger: str) -> Option<attention.Rules> needs { State } {
+    let .Some(w) = State.workspace(team_of(messenger)) else { return .None }
+    let owner: Option<contracts.Person> = match w.config.owner_user_id { .Some(id) => .Some(contracts.Person { id: id.clone(), name: State.name(w.id, id) ?? id.clone() }), .None => Option<contracts.Person>.None }
+    .Some(attention.Rules { owner, servers: .Some([attention.Level { id: w.id.clone(), level: w.config.level.clone() }]), channels: w.config.channels.clone() })
+}
+
+pub fn context(room: attention.Room, except: Vec<str>) -> Vec<contracts.Missed> needs { State } {
+    let found = [named(room.server_id, m, true) for m in State.recent(room.server_id, room.id) if !except.contains(m.message)]
+    found.slice(found.len() - std.num.min(25u64, found.len()), found.len())
+}
+
+pub fn activity(room: attention.Room) -> Option<attention.Activity> needs { State } {
+    let .Some(w) = State.workspace(room.server_id) else { return .None }
+    let .Some(owner) = w.config.owner_user_id.clone() else { return .None }
+    let at = ""
+    let since: i64 = 0
+    for m in State.recent(room.server_id, room.id) {
+        if m.author.id == owner {
+            at = m.date.clone()
+            since = 0
+        } else { since += 1 }
+    }
+    if at.is_empty() { .None } else { .Some(attention.Activity { at, since }) }
+}
+
+// ---- One workspace's messages ----
+
+/// Messages nobody addressed to the bot, which one decision covers.
+priv struct Burst { priv channel: str, priv first_at: i64, priv due_at: i64, priv items: Vec<Message> }
+
+/// What a worker holds between events.
+priv struct Desk {
+    priv bursts: Vec<Burst>
+    priv saved_at: i64
+    /// When to read who and what is in the workspace again.
+    priv read_at: i64
+    priv has_recovered: bool
+}
+
+/// Reads the directory every hour, and sooner after a failure. The first time it also catches up on a pause.
+priv fn look_around(w: Workspace, mut desk: Desk, now: i64) needs { sql.Db, State, attention.Batches, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    desk.read_at = now + 3_600_000
+    read_directory(w) catch { r => {
+        shared.Log.warn("Cannot read ${w.name}: ${r.message}")
+        desk.read_at = now + 30_000
+        return
+    } }
+    if desk.has_recovered { return }
+    desk.has_recovered = true
+    shared.Changes.publish("slack")
+    recover(w, mut desk, now / 1000)
+}
+
+priv fn room_of(w: Workspace, channel: str) -> attention.Room needs { State } {
+    attention.Room { messenger: messenger_of(w.id), server_id: w.id.clone(), server: w.name.clone(), id: channel.clone(), name: State.name(w.id, channel) ?? channel.clone() }
+}
+
+priv fn seen_of(w: Workspace, channel: str, m: Message) -> attention.Seen needs { State } {
+    let owner = or_text(w.config.owner_user_id, "")
+    let is_mine = or_text(m.user, "") == owner
+    let answers_owner = thread_of(m).is_some() && m.parent_user_id == .Some(owner.clone())
+    let text = or_text(m.text, "")
+    let is_named = text.contains("<@$owner") || answers_owner
+    for team in State.teams_of(w.id, owner) { if text.contains("<!subteam^$team") { is_named = true } }
+    attention.Seen { room: room_of(w, channel), message: named(w.id, shown(w, m), true), url: link_to(w.url, channel, m), is_pinged: !owner.is_empty() && !is_mine && is_named }
+}
+
+priv fn is_private(channel: str, m: Message) -> bool { channel.starts_with("D") || m.channel_type == .Some("im") }
+
+priv fn is_for_bot(w: Workspace, channel: str, m: Message) -> bool { is_private(channel, m) || or_text(m.text, "").contains("<@${w.bot_user}") || (thread_of(m).is_some() && m.parent_user_id == .Some(w.bot_user.clone())) }
+
+priv fn is_allowed(w: Workspace, user: str) -> bool { w.config.owner_user_id == .Some(user.clone()) || w.config.allowed_user_ids.contains(user) }
+
+priv fn where_from(w: Workspace, channel: str, m: Message) -> str needs { State } {
+    if is_private(channel, m) { "DM with ${shown(w, m).author.name}" } else { "#${State.name(w.id, channel) ?? channel} in ${w.name}" }
+}
+
+/// Earlier messages of the conversation, or nothing when they cannot be read.
+priv fn earlier(w: Workspace, channel: str, m: Message) -> Option<Vec<contracts.Missed>> needs { State, native.Http, native.Variables, std.tasks.Tasks } {
+    let found = history(w, channel, thread_of(m), .Some(m.ts.clone()), .None, 10) catch { Refusal { .. } => return .None }
+    .Some([shown(w, x) for x in found if x.ts != m.ts && is_conversation(Message { kind: "message", ..x.clone() })])
+}
+
+/// Hands a message to the agent, with the earlier ones it may have missed.
+priv fn deliver(w: Workspace, channel: str, m: Message, past: Option<Vec<contracts.Missed>>, addressed: bool, in_line: bool) needs { sql.Db, State, messenger.Inbox, shared.Log } {
+    let x = named(w.id, shown(w, m), true)
+    let missed: Option<Vec<contracts.Missed>> = match past {
+        .Some(h) => .Some([named(w.id, y, true) for y in h if y.author.id != w.bot_user && is_allowed(w, y.author.id)]),
+        .None => .None,
+    }
+    let inbound = contracts.Inbound {
+        author: x.author.clone(),
+        r#where: where_from(w, channel, m),
+        r#inline: .Some(in_line),
+        unaddressed: .Some(!addressed),
+        attachments: .Some(x.attachments.clone()),
+        ordered: if missed.is_some() { .Some(true) } else { .None },
+        missed,
+        place: contracts.Place { channel: channel.clone(), thread: thread_of(m), dm: is_private(channel, m) },
+        message: m.ts.clone(),
+        text: x.text.clone(),
+    }
+    let _ = messenger.receive(messenger_of(w.id), inbound) catch {
+        shared.Problem { message, .. } => return shared.Log.warn("Slack message dropped: $message"),
+        e => return shared.Log.warn("Slack message dropped: database error: $e"),
+    }
+}
+
+priv fn me_in(w: Workspace) -> attention.Me needs { State } { attention.Me { id: w.bot_user.clone(), name: State.name(w.id, w.bot_user) ?? "Blob-1" } }
+
+priv fn belongs_inline(w: Workspace, channel: str, m: Message, past: Vec<contracts.Missed>, text: str) -> bool needs { sql.Db, State, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
+    if is_private(channel, m) || thread_of(m).is_some() { return true }
+    let reply = State.options().reply
+    if reply != "auto" { return reply == "inline" }
+    attention.should_reply_inline(me_in(w), where_from(w, channel, m), [named(w.id, x, false) for x in past], shown(w, m).author.name, text)
+}
+
+/// Decides on a burst of messages nobody addressed to the bot.
+priv fn decide(w: Workspace, b: Burst) needs { sql.Db, State, attention.Batches, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    let first = b.items[0].clone()
+    let past = earlier(w, b.channel, first)
+    let known = past.clone() ?? Vec.new<contracts.Missed>()
+    let messages: Vec<attention.Incoming> = []
+    for m in b.items {
+        let x = named(w.id, shown(w, m), false)
+        messages.push(attention.Incoming { author_id: x.author.id.clone(), author: x.author.name.clone(), text: x.text.clone(), attachments: [f.name.clone() for f in x.attachments] })
+    }
+    if !attention.should_respond(me_in(w), where_from(w, b.channel, first), w.config.owner_user_id, [named(w.id, x, false) for x in known], messages) {
+        for m in b.items { set_aside(w, b.channel, m) }
+        return
+    }
+    let in_line = belongs_inline(w, b.channel, first, known, std.text.join([m.text.clone() for m in messages], "\n"))
+    for m in b.items { deliver(w, b.channel, m, past, false, in_line) }
+}
+
+/// Keeps a message of someone the agent answers, but did not.
+priv fn set_aside(w: Workspace, channel: str, m: Message) needs { sql.Db, State, attention.Batches, attention.Sources, shared.Log, std.sys.Clock } {
+    let seen = seen_of(w, channel, m)
+    if seen.is_pinged { attention.triage(seen) } else { attention.store(seen) }
+}
+
+/// Takes a message. `is_late` is one from a pause, which nobody waits for an answer to unless it names the bot.
+priv fn on_message(w: Workspace, mut desk: Desk, m: Message, is_late: bool) needs { sql.Db, State, attention.Batches, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    let channel = or_text(m.channel, "")
+    if channel.is_empty() || m.ts.is_empty() || !is_conversation(m) { return }
+    learn_names(w, channel, or_text(m.user, ""))
+    let is_new = State.record(w.id, channel, shown(w, m))
+    let is_own = m.user == .Some(w.bot_user.clone()) || m.bot_id == .Some(w.bot_id.clone())
+    if !is_new || is_own || (text_of(m).trim().is_empty() && (m.files.clone() ?? []).is_empty()) { return }
+    let author = or_text(m.user, "")
+    let is_addressed = is_for_bot(w, channel, m)
+    // Strangers may not give the bot work, not even privately.
+    if author.is_empty() || !is_allowed(w, author) {
+        if !is_private(channel, m) { attention.triage(seen_of(w, channel, m)) }
+        return
+    }
+    if w.config.owner_user_id == .Some(author.clone()) { attention.owner_wrote(messenger_of(w.id), channel) }
+    if !w.config.replies { return if !is_private(channel, m) { set_aside(w, channel, m) } }
+    if !is_addressed {
+        let is_ignored = match rules(messenger_of(w.id)) { .Some(r) => attention.level_of(r, room_of(w, channel)) == "ignore", .None => true }
+        if is_late || is_ignored || State.options().answer == "mention" { return set_aside(w, channel, m) }
+        let now = now_ms()
+        for i in 0..desk.bursts.len() {
+            if desk.bursts[i].channel != channel { continue }
+            desk.bursts[i].items.push(m.clone())
+            desk.bursts[i].due_at = std.num.min(now + BURST_QUIET_MS, desk.bursts[i].first_at + BURST_LONGEST_MS)
+            return
+        }
+        desk.bursts.push(Burst { channel, first_at: now, due_at: now + BURST_QUIET_MS, items: [m.clone()] })
+        return
+    }
+    // What came just before is decided first, so the agent reads messages in order.
+    settle_bursts(w, mut desk, channel, now_ms())
+    let past = earlier(w, channel, m)
+    let in_line = belongs_inline(w, channel, m, past.clone() ?? Vec.new<contracts.Missed>(), named(w.id, shown(w, m), false).text)
+    deliver(w, channel, m, past, true, in_line)
+}
+
+/// Decides on the bursts that went quiet, and on the one of `channel` in any case.
+priv fn settle_bursts(w: Workspace, mut desk: Desk, channel: str, now: i64) needs { sql.Db, State, attention.Batches, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    let due = [b.clone() for b in desk.bursts if b.channel == channel || b.due_at <= now]
+    if due.is_empty() { return }
+    desk.bursts.retain { b => !(b.channel == channel || b.due_at <= now) }
+    for b in due { decide(w, b) }
+}
+
+/// Reads what channels said while Blob-1 was away. Replies in threads are not among it.
+priv fn recover(w: Workspace, mut desk: Desk, now: i64) needs { sql.Db, State, attention.Batches, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    if w.last_at == 0 || now - w.last_at < 30 { return }
+    let after = "${std.num.max(w.last_at, now - LONGEST_GAP)}.000000"
+    let count: i64 = 0
+    for c in State.channels(w.id) {
+        for m in history(w, c.id, .None, .None, .Some(after.clone()), 100) catch { Refusal { .. } => continue } {
+            on_message(w, mut desk, Message { kind: "message", channel: .Some(c.id.clone()), ..m.clone() }, true)
+            count += 1
+        }
+    }
+    shared.Log.info("Slack: read $count messages of ${w.name} from the last ${(now - w.last_at) / 60} minutes")
+}

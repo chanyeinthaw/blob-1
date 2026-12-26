@@ -10,7 +10,7 @@ import { formatApiError, type DisplayableError } from './runtime'
 
 const STALE_TIME = '10 seconds'
 const IDLE_TTL = '10 minutes'
-const PERSIST_VERSION = '2'
+const PERSIST_VERSION = '3'
 
 const encodeStringArrayJson = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)))
 
@@ -284,6 +284,30 @@ export class DiscordQuery extends Query.Service<DiscordQuery>()('blob1/discord.s
   static readonly layer = this.toLayer(apiLayerFor('discord.status'))
 }
 
+export class SlackQuery extends Query.Service<SlackQuery>()('blob1/slack.status', {
+  args: requests['slack.status'].request,
+  success: requests['slack.status'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['slack', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('slack.status'))
+}
+
+export class AttentionQuery extends Query.Service<AttentionQuery>()('blob1/attention.get', {
+  args: requests['attention.get'].request,
+  success: requests['attention.get'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['attention', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('attention.get'))
+}
+
 export class WebhooksQuery extends Query.Service<WebhooksQuery>()('blob1/webhooks.list', {
   args: requests['webhooks.list'].request,
   success: requests['webhooks.list'].reply,
@@ -385,6 +409,8 @@ export const AllQueryFetchersLayer = Layer.mergeAll(
   BackupsQuery.layer,
   BackupRemoteListQuery.layer,
   DiscordQuery.layer,
+  SlackQuery.layer,
+  AttentionQuery.layer,
   WebhooksQuery.layer,
   SharedItemsQuery.layer,
 )
@@ -446,6 +472,8 @@ export const prefetchAllQueries = Effect.all(
     McpQuery.prefetch({}),
     BackupsQuery.prefetch({}),
     DiscordQuery.prefetch({}),
+    SlackQuery.prefetch({}),
+    AttentionQuery.prefetch({}),
     WebhooksQuery.prefetch({}),
     SharedItemsQuery.prefetch({}),
   ],

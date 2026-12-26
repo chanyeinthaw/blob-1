@@ -69,7 +69,7 @@ private func short(_ date: Date) -> String {
     Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.day().month().hour().minute())
 }
 
-/// The Inbox's Discord tab.
+/// The Inbox's last tab.
 struct CatchUpList: View {
     let overview: CatchUpOverview?
     @Environment(Server.self) private var server
@@ -229,7 +229,7 @@ struct CatchUpList: View {
         guard !words.isEmpty else { return }
         Task {
             do {
-                try await server.run("chat.send", ["text": .text("About the Discord messages i\(item.id) in \(item.channel): \(words)")] as JSON)
+                try await server.run("chat.send", ["text": .text("About the messages i\(item.id) in \(item.channel): \(words)")] as JSON)
                 navigator.go(to: .chat)
             } catch { problem = error.localizedDescription }
         }
@@ -295,7 +295,7 @@ private struct CatchUpRow: View {
             Text(problem).font(.footnote).foregroundStyle(.red)
         }
         HStack {
-            if let url = URL(string: item.url), !item.url.isEmpty { Button("Open in Discord") { openURL(url) } }
+            if let url = URL(string: item.url), !item.url.isEmpty { Button(url.host()?.hasSuffix("slack.com") == true ? "Open in Slack" : "Open in Discord") { openURL(url) } }
             Button("Ask Blob-1", action: ask)
         }
         .buttonStyle(.bordered).controlSize(.small).padding(.top, 2)

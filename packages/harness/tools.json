@@ -220,7 +220,7 @@
                 "type": "null"
               }
             ],
-            "description": "Inbox ids like i12 that this tells the owner about, from <discord_inbox> or <inbox>. They then count as told in the owner's Catch Up."
+            "description": "Inbox ids like i12 that this tells the owner about, from <channel_inbox> or <inbox>. They then count as told in the owner's Catch Up."
           }
         },
         "required": [

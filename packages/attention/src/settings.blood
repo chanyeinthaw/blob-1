@@ -1,0 +1,150 @@
+/// How the owner has channels watched, and what a messenger tells about its channels.
+namespace attention
+
+/// What holds for every messenger. Times are in seconds.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Settings {
+    /// Whether channels are watched for the owner at all.
+    pub watch: bool = true
+    pub wake_mentions: bool = true
+    pub wake_important: bool = true
+    /// What the owner calls important, in their words.
+    pub important: str = ""
+    /// How long a room has to be quiet before its messages are decided on, after the owner was mentioned and otherwise.
+    pub mention_pause: i64 = 15
+    pub pause: i64 = 120
+    /// A room that never goes quiet is decided on after this.
+    pub longest_wait: i64 = 300
+    /// How long a room that woke the agent gathers messages before it may again.
+    pub cooldown: i64 = 300
+    /// This many messages wait for none of the above.
+    pub messages: i64 = 25
+}
+
+pub fn settings() -> Settings needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let text = storage.settings.attention()?
+    if text.is_empty() { return Settings {} }
+    std.json.decode<Settings>(text) catch { _ => fail shared.problem("The attention settings are damaged") }
+}
+
+/// The settings for work that goes on without them.
+priv fn settings_or_usual() -> Settings needs { sql.Db, shared.Log } {
+    let found: Result<Settings, shared.Problem> = try settings_or_problem()
+    match found { .Ok(s) => s, .Err(p) => { shared.Log.error("The usual attention settings hold: ${p.message}"); Settings {} } }
+}
+
+/// `settings`, with one kind of failure.
+pub fn settings_or_problem() -> Settings needs { sql.Db } fails { shared.Problem } {
+    settings() catch { shared.Problem { message, status } => fail shared.Problem { message, status }, _ => fail shared.problem("the database failed") }
+}
+
+pub fn save(s: Settings) needs { sql.Db } fails { sql.Error } { storage.settings.set_attention(std.json.encode(s))? }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Patch {
+    priv watch: Option<bool> = .None
+    priv wake_mentions: Option<bool> = .None
+    priv wake_important: Option<bool> = .None
+    priv important: Option<str> = .None
+    priv mention_pause: Option<i64> = .None
+    priv pause: Option<i64> = .None
+    priv longest_wait: Option<i64> = .None
+    priv cooldown: Option<i64> = .None
+    priv messages: Option<i64> = .None
+}
+
+/// `given` when it is one of `choices`, or `old` when nothing is given.
+priv fn chosen(given: Option<i64>, old: i64, choices: [i64]) -> i64 fails { shared.Problem } {
+    let .Some(n) = given else { return old }
+    for c in choices { if c == n { return n } }
+    fail shared.problem("Unknown choice: $n")
+}
+
+/// Changes what `patch`, JSON, names.
+pub fn change(patch: str) needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let p = std.json.decode<Patch>(patch) catch { e => fail shared.bad_arguments(e) }
+    let s = settings()?
+    let important = p.important.clone() ?? s.important.clone()
+    if important.len() > 4000 { fail shared.problem("That text is too long") }
+    save(Settings {
+        watch: p.watch ?? s.watch,
+        wake_mentions: p.wake_mentions ?? s.wake_mentions,
+        wake_important: p.wake_important ?? s.wake_important,
+        important,
+        mention_pause: chosen(p.mention_pause, s.mention_pause, [5, 15, 30, 60])?,
+        pause: chosen(p.pause, s.pause, [30, 60, 120, 300])?,
+        longest_wait: chosen(p.longest_wait, s.longest_wait, [60, 120, 300, 600])?,
+        cooldown: chosen(p.cooldown, s.cooldown, [0, 120, 300, 600])?,
+        messages: chosen(p.messages, s.messages, [10, 25, 50, 100])?,
+    })?
+}
+
+/// What the agent is told about the owner's priorities, or "".
+pub fn important_prompt(s: Settings) -> str {
+    let own = s.important.trim()
+    if own.is_empty() { "" } else { "# What the owner calls important\n\nWeigh this when you decide whether to notify them, and what to tell them first.\n\n$own" }
+}
+
+/// How a server or a channel is watched: `wake`, `store` or `ignore`.
+@derive(std.Json, Eq)
+pub struct Level { pub id: str, pub level: str }
+
+pub fn is_level(text: str) -> bool { text == "wake" || text == "store" || text == "ignore" }
+
+pub fn find_level(levels: Vec<Level>, id: str) -> Option<str> {
+    for l in levels { if l.id == id { return .Some(l.level.clone()) } }
+    .None
+}
+
+/// `levels` with `id` at `level`, or without it.
+pub fn with_level(levels: Vec<Level>, id: str, level: Option<str>) -> Vec<Level> {
+    let out = [l.clone() for l in levels if l.id != id]
+    if level is .Some(x) { out.push(Level { id: id.clone(), level: x.clone() }) }
+    out
+}
+
+/// What one messenger's owner chose for it.
+pub struct Rules {
+    pub owner: Option<contracts.Person>
+    /// A server that is not listed is `store`. None is `wake` for all, until the servers are known.
+    pub servers: Option<Vec<Level>>
+    /// Channels and threads that differ from their server.
+    pub channels: Vec<Level>
+}
+
+/// A channel or a thread of a messenger's server.
+@derive(Eq)
+pub struct Room {
+    pub messenger: str
+    pub server_id: str
+    pub server: str
+    pub id: str
+    pub name: str
+    /// The channel a thread belongs to, or "".
+    pub parent_id: str = ""
+    pub parent: str = ""
+}
+
+/// How Catch Up lists it.
+pub fn Room.location(r: Room) -> str { if r.parent_id.is_empty() { "#${r.name}" } else { "#${r.parent} › ${r.name}" } }
+
+pub fn level_of(rules: Rules, room: Room) -> str {
+    if find_level(rules.channels, room.id) is .Some(l) { return l }
+    if find_level(rules.channels, room.parent_id) is .Some(l) { return l }
+    let .Some(servers) = rules.servers.clone() else { return "wake" }
+    find_level(servers, room.server_id) ?? "store"
+}
+
+/// When the owner last wrote in a room, and how many messages came after.
+pub struct Activity { pub at: str, pub since: i64 }
+
+/// What a messenger is asked while a batch is decided on. Names stand in place of ids in every text.
+pub shareable service Sources {
+    /// None for a messenger that is not set up.
+    fn rules(messenger: str) -> Option<Rules>
+    /// The latest messages of a room, oldest first, without those in `except`.
+    fn context(room: Room, except: Vec<str>) -> Vec<contracts.Missed>
+    fn activity(room: Room) -> Option<Activity>
+}

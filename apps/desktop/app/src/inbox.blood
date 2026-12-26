@@ -536,7 +536,7 @@ priv fn ib_search_bar(s: App, mut v: ui.View<Msg>) {
 }
 
 priv fn ib_filter_tabs(s: App, mut v: ui.View<Msg>, notify_count: u64, thread_count: u64) {
-    let labels: [str; 4] = ["All", "Notifications", "Threads", "Discord"]
+    let labels: [str; 4] = ["All", "Notifications", "Threads", "Catch Up"]
     let counts: [u64; 4] = [notify_count + thread_count, notify_count, thread_count, catchup_unread(s)]
     v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 2.0, pad: pad_xy(8.0, 0.0) }) { mut v =>
         for i in 0..4u64 {

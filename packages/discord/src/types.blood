@@ -59,7 +59,10 @@ priv struct Channel {
 pub struct Guild { pub id: str, pub name: str, pub icon: Option<str> = .None }
 
 @derive(std.Json)
-priv struct Member { priv user: Option<User>, priv nick: Option<str> }
+priv struct Member { priv user: Option<User>, priv nick: Option<str>, priv roles: Option<Vec<str>> = .None }
+
+@derive(std.Json)
+priv struct Role { priv id: str, priv name: str }
 
 priv fn is_thread(kind: i64) -> bool { kind >= 10 && kind <= 12 }
 priv fn is_text(kind: i64) -> bool { kind == 0 || kind == 5 || kind == 15 || is_thread(kind) }

@@ -186,9 +186,11 @@ struct SettingsSheet: View {
                     NavigationLink { GeneralSettings() } label: { Label("General", systemImage: "slider.horizontal.3") }
                     NavigationLink { ModelSettings() } label: { Label("Models", systemImage: "cpu") }
                     NavigationLink { SkillSettings() } label: { Label("Skills", systemImage: "sparkles") }
+                    NavigationLink { AttentionSettings() } label: { Label("Attention", systemImage: "eye") }
                 }
                 Section("Integrations") {
                     NavigationLink { DiscordSettings() } label: { Label("Discord", systemImage: "message") }
+                    NavigationLink { SlackSettings() } label: { Label("Slack", systemImage: "number") }
                     NavigationLink { WebhookSettings() } label: { Label("Webhooks", systemImage: "paperplane") }
                     NavigationLink { SharingSettings() } label: { Label("Sharing", systemImage: "link") }
                     NavigationLink { McpSettings() } label: { Label("MCP", systemImage: "powerplug") }

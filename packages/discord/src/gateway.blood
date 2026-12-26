@@ -7,7 +7,7 @@ priv const INTENTS: i64 = 37377
 priv fn gateway_url() -> str needs { native.Variables } { or_text(native.Variables.get("BLOB_1_DISCORD_GATEWAY"), "wss://gateway.discord.gg/?v=10&encoding=json") }
 
 /// What a new connection needs to continue an old one.
-priv struct Session { priv bot: Option<Me> = .None, priv id: str = "", priv resume_url: str = "", priv seq: Option<i64> = .None }
+priv struct Session { priv bot: Option<attention.Me> = .None, priv id: str = "", priv resume_url: str = "", priv seq: Option<i64> = .None }
 
 /// The heartbeat's side of a connection.
 pub shareable service Pulse {
@@ -77,7 +77,7 @@ priv fn handle(kind: str, data: str, mut s: Session) needs { State, Work, shared
     match kind {
         "READY" => {
             let r = std.json.decode<Ready>(data)?
-            let me = Me { id: r.user.id.clone(), name: display_name(r.user) }
+            let me = attention.Me { id: r.user.id.clone(), name: display_name(r.user) }
             s.id = r.session_id.clone()
             s.resume_url = or_text(r.resume_gateway_url, "")
             s.bot = .Some(me.clone())

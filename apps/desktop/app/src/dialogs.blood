@@ -9,12 +9,13 @@ pub fn dialog_open(s: App) -> bool {
         .Models => s.models.adding || !s.models.key_for.is_empty() || !s.models.removing.is_empty(),
         .Skills => !s.skills.open.is_empty() || s.skills.importing || !s.skills.removing.is_empty(),
         .Discord => s.discord.confirm_remove,
+        .Slack => s.slack.adding || !s.slack.removing.is_empty(),
         .Webhooks => s.webhooks.adding || !s.webhooks.removing.is_empty(),
         .Sharing => !s.sharing.removing.is_empty(),
         .Mcp => s.mcp.adding || !s.mcp.removing.is_empty(),
         .Secrets => s.secrets.adding || !s.secrets.removing.is_empty(),
         .Backups => s.backups.clearing,
-        .Chat | .Inbox | .Schedules => false,
+        .Chat | .Inbox | .Schedules | .Attention => false,
     }
 }
 
@@ -51,6 +52,8 @@ pub fn close_dialogs(mut s: App) {
     s.skills.importing = false
     s.skills.removing = ""
     s.discord.confirm_remove = false
+    s.slack.adding = false
+    s.slack.removing = ""
     s.webhooks.adding = false
     s.webhooks.removing = ""
     s.sharing.removing = ""
