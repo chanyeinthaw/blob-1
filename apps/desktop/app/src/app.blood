@@ -118,6 +118,8 @@ pub struct App {
     pub changing: bool = false
     /// The menu on the sign-out button.
     pub server_menu: bool = false
+    /// Whether the dropdown under the pointer has to open upwards.
+    pub menu_up: bool = false
     /// The servers signed in to, the current one among them.
     pub sessions: Vec<ServerSession> = []
     pub auth_error: str = ""
@@ -195,6 +197,7 @@ pub enum Msg {
     /// The corner of the text area `key` was taken, pulled or dropped with the pointer at `y`.
     Corner { key: str, y: f32, height: f32, step: CornerStep },
     OverCorner { on: bool },
+    MenuUp { on: bool },
     Paste,
     Zoom { path: str },
     CloseDialogs,
@@ -517,6 +520,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
             for m in then { update(mut s, m.clone(), mut cmds) }
         },
         .Corner { key, y, height, step } => corner_moved(mut s, key, y, height, step),
+        .MenuUp { on } => s.menu_up = on,
         .OverCorner { on } => s.over_corner = on || s.corner.is_some(),
         .Paste => s.asks.push(.Paste),
         .Zoom { path } => s.zoom = path.clone(),

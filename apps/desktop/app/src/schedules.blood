@@ -762,10 +762,10 @@ priv fn section_head(mut v: ui.View<Msg>, title: str, move add: Msg) {
     }
 }
 
-priv fn hours_select(mut v: ui.View<Msg>, key: str, from: u64, value: u64, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
+priv fn hours_select(s: App, mut v: ui.View<Msg>, key: str, from: u64, value: u64, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
     let options: Vec<str> = []
     for h in from..(from + 24) { options.push("${pad2(h)}:00") }
-    select_mono(mut v, key, options, value - from, 80.0, open, toggle.clone(), pick)
+    select_mono(s, mut v, key, options, value - from, 80.0, open, toggle.clone(), pick)
 }
 
 priv fn checkins(s: App, mut v: ui.View<Msg>) {
@@ -805,10 +805,10 @@ priv fn checkins(s: App, mut v: ui.View<Msg>) {
             }
             line(mut v, "hours-label", "Active hours", 12.0, SANS, MUTED_FOREGROUND, 18.0)
             v.row("hours", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
-                hours_select(mut v, "start", 0, c.start_hour, s.schedules.menu is .Start, .Schedules { m: .Open { menu: if s.schedules.menu is .Start { .None } else { .Start } } }, |i| .Schedules { m: .PickStart { hour: i } })
+                hours_select(s, mut v, "start", 0, c.start_hour, s.schedules.menu is .Start, .Schedules { m: .Open { menu: if s.schedules.menu is .Start { .None } else { .Start } } }, |i| .Schedules { m: .PickStart { hour: i } })
                 // As tall as the boxes beside it, so the dash sits level with their digits.
                 v.row("between", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => line(mut v, "dash", "–", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
-                hours_select(mut v, "end", 1, c.end_hour, s.schedules.menu is .End, .Schedules { m: .Open { menu: if s.schedules.menu is .End { .None } else { .End } } }, |i| .Schedules { m: .PickEnd { hour: i + 1 } })
+                hours_select(s, mut v, "end", 1, c.end_hour, s.schedules.menu is .End, .Schedules { m: .Open { menu: if s.schedules.menu is .End { .None } else { .End } } }, |i| .Schedules { m: .PickEnd { hour: i + 1 } })
             }
         } else {
             line(mut v, "off", "Check-ins are off.", 12.0, SANS, MUTED_FOREGROUND, 20.0)

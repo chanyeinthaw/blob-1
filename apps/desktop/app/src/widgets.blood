@@ -124,37 +124,59 @@ pub fn tabs(mut v: ui.View<Msg>, key: str, labels: [str], current: u64, pick: |u
 
 /// A dropdown: a bordered button showing `options[current]`, and below it, while `open`, the list
 /// to choose from. `toggle` opens and closes it; `pick` sends the chosen index.
-pub fn select(mut v: ui.View<Msg>, key: str, options: [str], current: u64, width: f32, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
-    select_in(mut v, key, options, current, width, SANS, open, toggle.clone(), pick)
+pub fn select(s: App, mut v: ui.View<Msg>, key: str, options: [str], current: u64, width: f32, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
+    select_in(s, mut v, key, options, current, width, SANS, open, toggle.clone(), pick)
 }
 
 /// `select` in the monospace face.
-pub fn select_mono(mut v: ui.View<Msg>, key: str, options: [str], current: u64, width: f32, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
-    select_in(mut v, key, options, current, width, MONO, open, toggle.clone(), pick)
+pub fn select_mono(s: App, mut v: ui.View<Msg>, key: str, options: [str], current: u64, width: f32, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
+    select_in(s, mut v, key, options, current, width, MONO, open, toggle.clone(), pick)
 }
 
-priv fn select_in(mut v: ui.View<Msg>, key: str, options: [str], current: u64, width: f32, face: u8, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
+priv fn select_in(s: App, mut v: ui.View<Msg>, key: str, options: [str], current: u64, width: f32, face: u8, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
+    let tall = std.f32.min(options.len().to_f64().to_f32() * 28.0 + 8.0, 220.0)
     // No gap: the floating list's anchor would take one and push down what follows.
     v.col(key, ui.Box { w: .Fixed { pt: width } }) { mut v =>
+        if open && s.menu_up {
+            // No height, and its content ending there, so the list lies wholly above the button.
+            v.col("up-at", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 }, justify: .End }) { mut v =>
+                let top = v.style(ui.Style { overlay: true })
+                v.col("float", ui.Box { style: top, w: .Fill, h: .Fixed { pt: tall + 4.0 }, min_h: tall + 4.0, pad: pad(0.0, 0.0, 0.0, 4.0) }) { mut v => select_menu(mut v, options, current, face, tall, pick) }
+            }
+        }
         let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(MUTED)), border: .Some(rgb(INPUT)), border_w: 1.0 })
         v.row("button", ui.Box { style: frame, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 6.0, pad: pad_xy(10.0, 0.0) }) { mut v =>
             v.on_click(toggle.clone())
             line_fill(mut v, "value", if current < options.len() { options[current] } else { "" }, 12.5, face, FOREGROUND, 20.0)
             icon(mut v, "chevron", I_CHEVRON_DOWN, 12.0, MUTED_FOREGROUND)
         }
-        if open {
-            let menu = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.1, clip_children: true })
-            let floated = float_below(mut v)
-            v.scroll("menu", ui.Box { style: menu, w: .Fill, max_h: 220.0, pad: pad_xy(4.0, 4.0) }) { mut v =>
-                for i in 0..options.len() {
-                    let st = v.style(ui.Style { radius: 6.0, bg: if i == current { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
-                    v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
-                        v.on_click(pick(i))
-                        line_fill(mut v, "l", options[i], 12.5, face, FOREGROUND, 20.0)
-                    }
-                }
+        // Known before the press that opens it: whether the list fits between the button and the card's foot.
+        let foot = s.height - 8.0
+        let up = s.menu_up
+        v.on_input() { move event =>
+            let needs_up = event.rect.y + event.rect.h + tall + 8.0 > foot
+            match event.kind {
+                .Move => if open || needs_up == up { .Pass } else { .Send(.MenuUp { on: needs_up }) },
+                _ => .Pass,
             }
+        }
+        if open && !s.menu_up {
+            let floated = float_below(mut v)
+            select_menu(mut v, options, current, face, tall, pick)
             float_end(mut v, move floated)
+        }
+    }
+}
+
+priv fn select_menu(mut v: ui.View<Msg>, options: [str], current: u64, face: u8, tall: f32, pick: |u64| -> Msg) {
+    let menu = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.1, clip_children: true })
+    v.scroll("menu", ui.Box { style: menu, w: .Fill, h: .Fixed { pt: tall }, pad: pad_xy(4.0, 4.0) }) { mut v =>
+        for i in 0..options.len() {
+            let st = v.style(ui.Style { radius: 6.0, bg: if i == current { .Some(rgb(MUTED)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+            v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                v.on_click(pick(i))
+                line_fill(mut v, "l", options[i], 12.5, face, FOREGROUND, 20.0)
+            }
         }
     }
 }

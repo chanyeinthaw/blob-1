@@ -360,7 +360,7 @@ priv fn option_select(s: App, mut v: ui.View<Msg>, name: str, label: str, values
     let row = option_row(mut v, name, label)
     let at: u64 = 0
     for i in 0..values.len() { if values[i] == current { at = i } }
-    select(mut v, "pick", labels, at, 170.0, s.discord.open == name, .Discord { m: .Open { which: name.clone() } }, |i| .Discord { m: .Option { name: name.clone(), value: std.json.encode(values[i]) } })
+    select(s, mut v, "pick", labels, at, 170.0, s.discord.open == name, .Discord { m: .Open { which: name.clone() } }, |i| .Discord { m: .Option { name: name.clone(), value: std.json.encode(values[i]) } })
     v.end(move row)
 }
 
@@ -385,7 +385,7 @@ priv fn server_rows(s: App, mut v: ui.View<Msg>, guild: DiscordWireGuild) {
             line_fill(mut v, "l", guild.name, 13.0, MEDIUM, FOREGROUND, 20.0)
         }
         let key = "s${guild.id}"
-        select(mut v, "level", LEVEL_LABELS, level, 170.0, s.discord.open == key, .Discord { m: .Open { which: key.clone() } }, |i| .Discord { m: .Level { server: guild.id.clone(), channel: "", level: LEVELS[i].clone() } })
+        select(s, mut v, "level", LEVEL_LABELS, level, 170.0, s.discord.open == key, .Discord { m: .Open { which: key.clone() } }, |i| .Discord { m: .Level { server: guild.id.clone(), channel: "", level: LEVELS[i].clone() } })
     }
     if !open { return }
     let names: Vec<str> = []
@@ -401,7 +401,7 @@ priv fn server_rows(s: App, mut v: ui.View<Msg>, guild: DiscordWireGuild) {
             divider(mut v, "line")
             v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad(48.0, 0.0, 16.0, 0.0) }) { mut v =>
                 line_fill(mut v, "l", "#${parts[0]}", 13.0, SANS, FOREGROUND, 20.0)
-                select(mut v, "level", labels, if own.is_empty() { 0 } else { level_index(own) + 1 }, 170.0, s.discord.open == key, .Discord { m: .Open { which: key.clone() } }, |k| .Discord { m: .Level { server: "", channel: id.clone(), level: if k == 0 { "" } else { LEVELS[k - 1].clone() } } })
+                select(s, mut v, "level", labels, if own.is_empty() { 0 } else { level_index(own) + 1 }, 170.0, s.discord.open == key, .Discord { m: .Open { which: key.clone() } }, |k| .Discord { m: .Level { server: "", channel: id.clone(), level: if k == 0 { "" } else { LEVELS[k - 1].clone() } } })
             }
         }
     }

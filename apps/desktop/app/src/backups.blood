@@ -482,7 +482,7 @@ priv fn s3_form(s: App, mut v: ui.View<Msg>) {
         let current: u64 = 4
         for i in 0..4 { if INTERVALS[i] == s.backups.every { current = i } }
         if current == 4 { options.push(interval_label(s.backups.every)) }
-        select(mut v, "pick", options.view_of(), current, 192.0, s.backups.choosing, .Backups { m: .ChooseInterval }, |i| .Backups { m: .Interval { index: i } })
+        select(s, mut v, "pick", options.view_of(), current, 192.0, s.backups.choosing, .Backups { m: .ChooseInterval }, |i| .Backups { m: .Interval { index: i } })
     }
     v.row("keep", ui.Box { w: .Fill, gap: 16.0, pad: pad_xy(0.0, 6.0) }) { mut v =>
         form_label(mut v, "Keep snapshots")
