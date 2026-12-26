@@ -13,6 +13,7 @@ Commands:
   update [VERSION] [--channel latest|stable] [--allow-downgrade] [--no-restart]
                                              Install a release
   service install|restart|uninstall          Run at login through systemd or launchd
+  local ACTION [--profile dev]               What the Mac app runs its own server with
 
   --version                                  Show the version"
 
@@ -126,8 +127,8 @@ priv fn run_server(w: Words, f: Folders) needs { native.Ffi, native.Variables, s
     let guard = hold_lock("${f.data}/agent.db.lock")?
     defer std.sys.Fs.close_quiet(move guard)
     let path = "${f.data}/agent.db"
-    provide { FileLog("${f.data}/logs/server.ndjson"), shared.Settings.Fixed(f.data, f.workspace, f.skills, if url.is_empty() { .None } else { .Some(url) }), shared.Topics.Live, shared.Changes.Live, native.Archives.Live, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, native.Images.Live, native.Links.Live, native.Process.Live, native.PushCrypto.Live, native.Rpc.Live, native.Server.Live, secrets.Keyring.Memory, backup.Turnstile.Live, environment.Environment.Local("/tmp"), harness.Board.Live, harness.MemoryState.Live, harness.Jobs.Live, discord.Bursts.Live, discord.Pulse.Live, discord.State.Live, discord.Watch.Live, discord.Work.Live, webhooks.Arrivals.Live, BuiltIn(path), Messengers, llm.Language.Live, mcp.Links.Live, memory.Memory.Live, messenger.Chores.Live, messenger.Inbox.Live, messenger.Presence.Live, messenger.Turn.Live, Browsers.Live, AgentActions(path) } {
-        provide { native.Sqlite(path, false) } { serve(path, address)? }
+    provide { FileLog("${f.data}/logs/server.ndjson"), shared.Settings.Fixed(f.data, f.workspace, f.skills, if url.is_empty() { .None } else { .Some(url) }), shared.Topics.Live, shared.Changes.Live, native.Archives.Live, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, native.Images.Live, native.Links.Live, native.Process.Live, native.PushCrypto.Live, native.Rpc.Live, native.Server.Live, secrets.Keyring.Memory, backup.Turnstile.Live, environment.Environment.Local("/tmp"), harness.Board.Live, harness.MemoryState.Live, harness.Jobs.Live, discord.Bursts.Live, discord.Pulse.Live, discord.State.Live, discord.Watch.Live, discord.Work.Live, webhooks.Arrivals.Live, BuiltIn(path), Messengers, llm.Language.Live, mcp.Links.Live, memory.Memory.Live, messenger.Chores.Live, messenger.Inbox.Live, messenger.Presence.Live, messenger.Turn.Live, Browsers.Live, Instance.Of(std.enc.hex_str(shared.random(12)?)), AgentActions(path) } {
+        provide { native.Sqlite(path, false) } { serve(path, address, option(w, "--keychain"))? }
     }
 }
 
@@ -182,6 +183,7 @@ priv fn run(args: Vec<str>) needs { native.Ffi, std.os.Libc, std.sys.Host, std.s
             "rekey" => run_rekey(w, f)?,
             "launcher" => provide { native.Process.Live } { run_launcher(launch_of(w, f))? },
             "update" => provide { native.Assets.Embedded, native.Process.Live } { run_update(w, f)? },
+            "local" => provide { native.Http.Live, native.Process.Live, native.Server.Live } { run_local(w)? },
             "service" => {
                 let action = if w.rest.len() > 1 { w.rest[1].clone() } else { "" }
                 if action != "install" && action != "restart" && action != "uninstall" { fail shared.problem("Use service install, restart or uninstall") }
@@ -192,16 +194,20 @@ priv fn run(args: Vec<str>) needs { native.Ffi, std.os.Libc, std.sys.Host, std.s
     }
 }
 
+/// Runs the command line with `args` and returns its exit code. The Mac app calls it too: it holds the
+/// server, so that one program is both.
+pub fn command(args: Vec<str>) -> u8 needs { native.Ffi, std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.Tasks } {
+    // These end their children, or finish what they do, before they end.
+    if args.contains("serve") || args.contains("launcher") || args.contains("update") { native.hold_signals() }
+    run(args) catch {
+        shared.Problem { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }
+        native.Failure { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }
+        e => { std.sys.Stdio.eprintln("Database error: $e"); return 1 }
+    }
+    0
+}
+
 pub fn main() -> u8 {
     let args = provide { std.sys.SystemEnv } { std.os.args() }
-    // These end their children, or finish what they do, before they end.
-    if args.contains("serve") || args.contains("launcher") || args.contains("update") { provide { std.sys.ProcSys } { native.hold_signals() } }
-    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, native.Ffi } {
-        run(args) catch {
-            shared.Problem { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }
-            native.Failure { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }
-            e => { std.sys.Stdio.eprintln("Database error: $e"); return 1 }
-        }
-        0
-    }
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, native.Ffi } { command(args) }
 }

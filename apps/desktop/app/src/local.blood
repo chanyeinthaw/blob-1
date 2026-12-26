@@ -1,0 +1,721 @@
+/// The server this Mac runs itself: the questions of the first launch, and the This Mac page. All of
+/// the work is done by this program started again with the server's `local` command, whose settings and
+/// answers these types repeat.
+namespace app
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalConfig {
+    /// `mac`, `network`, `tailnet`, `funnel` or `domain`; "" while not chosen yet.
+    pub reach: str = ""
+    pub domain: str = ""
+    pub workspace: str = ""
+    pub at_login: bool = true
+    pub tailscale_port: i64 = 0
+    /// The version last started.
+    pub version: str = ""
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct TailscaleState { pub state: str = "missing", pub address: str = "" }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LocalStatus {
+    pub installed: bool = false
+    pub running: bool = false
+    pub port: i64 = 0
+    pub config: LocalConfig = LocalConfig {}
+    pub address: str = ""
+    pub lan: str = ""
+    pub version: str = ""
+    pub tailscale: TailscaleState = TailscaleState {}
+}
+
+@derive(std.Json)
+priv struct Checked { priv ok: bool = false, priv why: str = "" }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Creation { priv password: str, priv key: str, priv config: LocalConfig }
+
+/// The screens of the first launch.
+@derive(Eq, Copy)
+pub enum Step { Off, Where, Reach, Address, Warnings, Protect }
+
+/// What waits for a yes because it cuts running tasks off.
+@derive(Eq, Copy)
+pub enum Restart { Nothing, Apply, Stop }
+
+pub struct Local {
+    /// This program, which is the server too; "" outside an app bundle, as on Linux.
+    pub program: str = ""
+    /// `dev` for the app kept apart for development.
+    pub profile: str = ""
+    /// Whether `status` has arrived.
+    pub known: bool = false
+    pub status: LocalStatus = LocalStatus {}
+    pub step: Step = .Off
+    /// Whether the first launch's card "On this Mac" is the chosen one.
+    pub here: bool = true
+    /// The settings being chosen.
+    pub draft: LocalConfig = LocalConfig {}
+    pub understood: bool = false
+    pub key: str = ""
+    pub own_key: bool = false
+    /// The action at work: `create`, `apply`, `start`, `stop` or "".
+    pub busy: str = ""
+    pub asking: bool = false
+    pub checking: bool = false
+    /// The last address checked, and what was wrong with it.
+    pub checked: str = ""
+    pub check_error: str = ""
+    pub confirm: Restart = .Nothing
+    pub error: str = ""
+    /// Quit was chosen in the menu bar; the app ends once the server has.
+    pub quitting: bool = false
+    pub gone: bool = false
+}
+
+pub enum LocalMsg {
+    Here { on: bool },
+    Begin,
+    Back,
+    Next,
+    Reach { reach: str },
+    Domain { text: str },
+    Check,
+    Understand,
+    OwnKey,
+    Key { text: str },
+    SaveKey,
+    PickFolder,
+    AtLogin { on: bool },
+    /// Take the address typed on the page.
+    UseDomain,
+    Start,
+    Stop,
+    Confirm,
+    CloseConfirm,
+}
+
+pub fn local_url(s: App) -> str { if s.local.profile == "dev" { "http://127.0.0.1:7879" } else { "http://127.0.0.1:7878" } }
+
+/// Whether the app talks to the server this Mac runs.
+pub fn on_this_mac(s: App) -> bool { !s.local.program.is_empty() && s.net.server == local_url(s) }
+
+/// What a server is called in the app.
+pub fn server_name(s: App, url: str) -> str { if !s.local.program.is_empty() && url == local_url(s) { "This Mac" } else { host_of(url) } }
+
+/// Whether links to the server work on other devices, which webhooks and shared files need. A
+/// Tailscale address does for one's own. A home network's has no name to keep, so links would break.
+/// True for servers elsewhere, which say themselves what they lack.
+pub fn has_address(s: App) -> bool { !on_this_mac(s) || !s.local.known || !(s.local.status.config.reach == "mac" || s.local.status.config.reach == "network") }
+
+priv fn local_run(mut s: App, action: str, input: str) needs { Rust } {
+    let args: Vec<str> = ["local", action.clone()]
+    if !s.local.profile.is_empty() {
+        args.push("--profile")
+        args.push(s.local.profile.clone())
+    }
+    if net_program(mut s.net, s.local.program, args, "$input\n", action) is .Some(why) { s.local.error = why }
+}
+
+/// Starts an action that ends with the new status.
+priv fn local_act(mut s: App, action: str, input: str) needs { Rust } {
+    if !s.local.busy.is_empty() { return }
+    s.local.busy = action.clone()
+    s.local.error = ""
+    s.local.checked = ""
+    s.local.check_error = ""
+    local_run(mut s, action, input)
+}
+
+pub fn local_open(mut s: App) needs { Rust } {
+    if s.local.program.is_empty() { return }
+    if !s.local.asking {
+        s.local.asking = true
+        local_run(mut s, "status", "")
+    }
+    count_tasks(mut s)
+}
+
+/// Asks what is at work, which the menu bar shows and a restart would cut off.
+pub fn count_tasks(mut s: App) needs { Rust } { if on_this_mac(s) && s.connected { net_call(mut s.net, "chat.tasks", "", "{}") } }
+
+/// Keeps the encryption key this Mac opens its server with.
+pub fn local_keep_key(mut s: App, key: str) needs { Rust } { local_run(mut s, "save-key", key) }
+
+priv fn local_check(mut s: App, url: str) needs { Rust } {
+    if s.local.checking || url.is_empty() { return }
+    s.local.checking = true
+    s.local.checked = url.clone()
+    s.local.check_error = ""
+    local_run(mut s, "check", url)
+}
+
+/// The settings in force, to change one of.
+priv fn draft_of(s: App) -> LocalConfig { s.local.status.config.clone() }
+
+/// Starts the questions; from the first launch, or for a second server beside one elsewhere.
+priv fn local_begin(mut s: App) {
+    s.local.draft = LocalConfig { workspace: s.local.status.config.workspace.clone() }
+    s.local.error = ""
+    s.local.checked = ""
+    s.local.check_error = ""
+    s.local.understood = false
+    s.local.own_key = false
+    s.password = ""
+    s.local.step = .Reach
+    s.server_menu = false
+    choose_default(mut s)
+}
+
+priv fn choose_default(mut s: App) {
+    if s.local.known && s.local.draft.reach.is_empty() { s.local.draft.reach = if s.local.status.tailscale.state == "ready" { "tailnet" } else { "mac" } }
+    if s.local.draft.workspace.is_empty() { s.local.draft.workspace = s.local.status.config.workspace.clone() }
+}
+
+/// Connects to the server this Mac runs already.
+pub fn local_connect(mut s: App) needs { Rust, std.sys.Fs, std.sys.Stdio } {
+    s.local.step = .Off
+    if !on_this_mac(s) { switch_server(mut s, local_url(s)) }
+    if s.local.known && !s.local.status.running { local_act(mut s, "start", "") } else { check_session(mut s) }
+}
+
+/// Does what restarts or stops the server, after asking when tasks would be cut off.
+priv fn local_restart(mut s: App, what: Restart) needs { Rust } {
+    if tasks_at_work(s) > 0 && on_this_mac(s) && s.local.confirm == .Nothing {
+        s.local.confirm = what
+        return
+    }
+    s.local.confirm = .Nothing
+    match what {
+        .Apply => local_act(mut s, "apply", std.json.encode(s.local.draft)),
+        .Stop => local_act(mut s, "stop", ""),
+        .Nothing => (),
+    }
+}
+
+pub fn local_update(mut s: App, m: LocalMsg) needs { Rust, std.sys.Fs, std.sys.Stdio } {
+    match m {
+        .Here { on } => s.local.here = on,
+        .Begin => local_begin(mut s),
+        .Back => {
+            s.local.error = ""
+            s.local.step = match s.local.step {
+                .Protect => .Warnings,
+                .Warnings => if is_internet(s.local.draft.reach) { .Address } else { .Reach },
+                .Address => .Reach,
+                _ => if s.net.server.is_empty() { .Where } else { .Off },
+            }
+            // Left without finishing: back to the server there was.
+            if s.local.step is .Off && !(s.auth is .SignedIn) { check_session(mut s) }
+        },
+        .Next => local_next(mut s),
+        .Reach { reach } => {
+            if !s.local.busy.is_empty() { return }
+            if !(s.local.step is .Off) {
+                s.local.draft.reach = reach.clone()
+                return
+            }
+            if s.local.draft.reach == reach && reach == s.local.status.config.reach { return }
+            let domain = s.local.draft.domain.clone()
+            s.local.draft = draft_of(s)
+            s.local.draft.reach = reach.clone()
+            if !domain.is_empty() { s.local.draft.domain = domain }
+            // `domain` waits for its address, and `internet` for one of the two under it.
+            if reach != "internet" && reach != "domain" { local_restart(mut s, .Apply) }
+        },
+        .Domain { text } => {
+            s.local.draft.domain = text.trim().clone()
+            s.local.checked = ""
+            s.local.check_error = ""
+        },
+        .Check => local_check(mut s, if s.local.step is .Off { s.local.status.address.clone() } else { with_scheme(s.local.draft.domain) }),
+        .Understand => s.local.understood = !s.local.understood,
+        .OwnKey => {
+            s.local.own_key = true
+            s.local.key = ""
+            s.asks.push(.FocusLast)
+        },
+        .Key { text } => s.local.key = text.clone(),
+        .SaveKey => s.asks.push(.SaveText { name: "Blob-1 encryption key.txt", text: "${s.local.key}\n" }),
+        .PickFolder => s.asks.push(.PickFolder),
+        .AtLogin { on } => {
+            s.local.draft = draft_of(s)
+            s.local.draft.at_login = on
+            local_act(mut s, "apply", std.json.encode(s.local.draft))
+        },
+        .UseDomain => {
+            s.local.draft.domain = with_scheme(s.local.draft.domain)
+            local_restart(mut s, .Apply)
+        },
+        .Start => local_act(mut s, "start", ""),
+        .Stop => local_restart(mut s, .Stop),
+        .Confirm => {
+            let what = s.local.confirm
+            local_restart(mut s, what)
+        },
+        .CloseConfirm => {
+            s.local.confirm = .Nothing
+            s.local.draft = draft_of(s)
+        },
+    }
+}
+
+priv fn is_internet(reach: str) -> bool { reach == "internet" || reach == "funnel" || reach == "domain" }
+
+priv fn with_scheme(text: str) -> str { if text.is_empty() || text.contains("://") { text.clone() } else { "https://$text" } }
+
+/// Whether the screen's button goes on.
+priv fn can_go(s: App) -> bool {
+    if !s.local.busy.is_empty() { return false }
+    match s.local.step {
+        .Reach => s.local.known && !s.local.draft.reach.is_empty(),
+        .Address => s.local.draft.reach == "funnel" || s.local.draft.reach == "domain" && is_checked(s),
+        .Warnings => s.local.understood,
+        .Protect => !s.password.is_empty() && !s.local.key.is_empty(),
+        _ => true,
+    }
+}
+
+priv fn is_checked(s: App) -> bool { !s.local.checking && s.local.check_error.is_empty() && !s.local.checked.is_empty() && s.local.checked == with_scheme(s.local.draft.domain) }
+
+priv fn local_next(mut s: App) needs { Rust, std.sys.Fs, std.sys.Stdio } {
+    if !can_go(s) { return }
+    match s.local.step {
+        .Where => {
+            if !s.local.here { s.local.step = .Off } else if s.local.status.installed { local_connect(mut s) } else { local_begin(mut s) }
+        },
+        .Reach => {
+            s.local.step = if is_internet(s.local.draft.reach) { .Address } else { .Warnings }
+            if s.local.draft.reach == "internet" { s.local.draft.reach = if s.local.status.tailscale.state == "ready" { "funnel" } else { "domain" } }
+        },
+        .Address => s.local.step = .Warnings,
+        .Warnings => {
+            s.local.step = .Protect
+            if s.local.key.is_empty() && !s.local.own_key { s.local.key = grouped_key() }
+        },
+        .Protect => {
+            s.local.draft.domain = with_scheme(s.local.draft.domain)
+            local_act(mut s, "create", std.json.encode(Creation { password: s.password.clone(), key: s.local.key.clone(), config: s.local.draft.clone() }))
+        },
+        .Off => (),
+    }
+}
+
+/// Six groups of five, without the letters and digits that look alike.
+priv fn grouped_key() -> str needs { std.sys.Fs } {
+    let letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    let out = ""
+    let n: u64 = 0
+    for b in random_bytes(30) {
+        if n > 0 && n % 5 == 0 { out.push("-") }
+        out.push_char(std.text.Char(letters.byte((b & 31).to_u64()).to_u32()))
+        n += 1
+    }
+    out
+}
+
+/// The folder chosen for the agent to work in.
+pub fn local_folder(mut s: App, path: str) needs { Rust } {
+    if s.local.step is .Off { s.local.draft = draft_of(s) }
+    s.local.draft.workspace = path.clone()
+    if s.local.step is .Off { local_restart(mut s, .Apply) }
+}
+
+/// The server's command ended.
+pub fn local_arrived(mut s: App, what: str, ok: bool, body: str) needs { Rust, std.sys.Fs, std.sys.Stdio } {
+    if what == "check" {
+        s.local.checking = false
+        let result = if ok { std.json.decode<Checked>(body) catch { std.json.Bad { .. } => Checked { why: "Unexpected answer" } } } else { Checked { why: body.clone() } }
+        s.local.check_error = if result.ok { "" } else if s.local.status.config.reach == "funnel" && result.why.starts_with("Nothing") { "Nothing answers yet. A new Funnel address can take ten minutes." } else { result.why.clone() }
+        return
+    }
+    if what == "save-key" {
+        if !ok { notify(mut s, body) }
+        return
+    }
+    if what == "status" { s.local.asking = false } else { s.local.busy = "" }
+    if s.local.quitting && what == "stop" {
+        s.local.gone = true
+        return
+    }
+    if !ok {
+        s.local.error = body.clone()
+        s.local.draft = if s.local.step is .Off { draft_of(s) } else { s.local.draft.clone() }
+        // What failed may still have changed something.
+        if what != "status" && s.local.step is .Off { local_open(mut s) }
+        return
+    }
+    let status = std.json.decode<LocalStatus>(body) catch { std.json.Bad { .. } => { s.local.error = "Unexpected answer from the server's command"; return } }
+    let first = !s.local.known
+    s.local.known = true
+    s.local.status = status
+    if !(s.local.step is .Off) && what != "create" { return choose_default(mut s) }
+    if first || what != "status" { s.local.draft = draft_of(s) }
+    // A newer app brings a newer server.
+    if what == "status" && s.local.status.running && s.local.status.config.version != s.local.status.version { local_act(mut s, "start", "") }
+    if what == "create" {
+        s.local.step = .Off
+        s.local.key = ""
+        let password = s.password.clone()
+        switch_server(mut s, local_url(s))
+        s.password = password
+        s.auth = .SignedOut
+        // The one thing left before it can answer.
+        s.page = .Models
+        s.models.tab = 0
+        submit(mut s)
+    } else if (what == "start" || what == "apply") && on_this_mac(s) && !(s.auth is .SignedIn) {
+        check_session(mut s)
+    }
+    if s.page is .ThisMac && s.local.checked.is_empty() && s.local.status.running && s.local.status.address.starts_with("https://") { local_check(mut s, s.local.status.address.clone()) }
+}
+
+/// What the menu bar's icon shows: see `Rust.menu`.
+pub fn menu_text(s: App) -> str {
+    if !s.local.status.installed { return "" }
+    let n = tasks_at_work(s)
+    if !s.local.busy.is_empty() { return "${if s.local.busy == "stop" { "Stopping…" } else { "Starting…" }}\nStop Server" }
+    if !s.local.status.running { return "Stopped\nStart Server" }
+    let tasks = if n == 0 || !on_this_mac(s) { "" } else if n == 1 { " · 1 task" } else { " · $n tasks" }
+    "Running$tasks\nStop Server"
+}
+
+/// The menu bar's icon was opened, or its action chosen.
+pub fn menu_chosen(mut s: App, what: u32) needs { Rust } {
+    if what == 1 { return local_open(mut s) }
+    if what == 3 {
+        s.local.quitting = true
+        if s.local.status.running { return local_act(mut s, "stop", "") }
+        s.local.gone = true
+        return
+    }
+    if s.local.status.running { local_act(mut s, "stop", "") } else { local_act(mut s, "start", "") }
+}
+
+// ---- Drawing ----
+
+/// Text that wraps in its container.
+priv fn paragraph(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, color: u32) {
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(rgb(color)) })
+    v.text_box(key, s, .Fill, .Hug, st)
+}
+
+priv fn local_progress(mut v: ui.View<Msg>, at: u64) {
+    v.row("progress", ui.Box { w: .Hug, h: .Fixed { pt: 4.0 }, gap: 6.0 }) { mut v =>
+        for i in 0..4u64 {
+            let st = v.style(ui.Style { radius: 2.0, bg: .Some(rgb(if i == at { PRIMARY } else if i < at { PRIMARY_FAINT } else { INPUT })) })
+            v.row_ix(i, ui.Box { style: st, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 4.0 } }) { mut _v => () }
+        }
+    }
+}
+
+/// One of several answers, with a mark at its left: `note` under its `title`, `tag` beside it, and
+/// `more` under both. One that is not `able` is faded.
+@inline
+priv fn local_choice(mut v: ui.View<Msg>, key: str, title: str, note: str, tag: str, good: bool, on: bool, able: bool, move msg: Msg, more: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(if on { 0xf4f5fd } else { CARD })), border: .Some(rgb(if on { PRIMARY } else { BORDER })), border_w: 1.0 })
+    v.row(key, ui.Box { style: st, w: .Fill, gap: 11.0, align: .Start, pad: pad_xy(13.0, 10.0) }) { mut v =>
+        if able { v.on_click(msg.clone()) }
+        v.col("mark", ui.Box { w: .Fixed { pt: 16.0 }, pad: pad(0.0, 2.0, 0.0, 0.0) }) { mut v =>
+            let ring = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(if on { PRIMARY } else { CARD })), border: .Some(rgb(if on { PRIMARY } else { INPUT })), border_w: 1.5 })
+            v.row("ring", ui.Box { style: ring, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+                let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(CARD)) })
+                if on { v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } }) }
+            }
+        }
+        v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
+                line(mut v, "t", title, 13.0, MEDIUM, if able { FOREGROUND } else { SUBTLE }, 20.0)
+                if !tag.is_empty() {
+                    let pill = v.style(ui.Style { radius: 5.0, bg: .Some(rgb(if good { 0xe3f5e7 } else { 0xe6e8f8 })) })
+                    v.row("tag", ui.Box { style: pill, w: .Hug, h: .Fixed { pt: 17.0 }, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v => line(mut v, "t", tag, 11.0, MEDIUM, if good { 0x1f7a35 } else { PRIMARY_HOVER }, 16.0) }
+                }
+            }
+            if !note.is_empty() { paragraph(mut v, "note", note, 12.0, SANS, if able { MUTED_FOREGROUND } else { SUBTLE }) }
+            more(mut v)
+        }
+    }
+}
+
+priv fn no_tailscale(s: App) -> str {
+    match s.local.status.tailscale.state {
+        "ready" => "",
+        "off" => "Open Tailscale on this Mac and sign in to use this.",
+        _ => "Install Tailscale on this Mac and your iPhone to use this.",
+    }
+}
+
+/// The two ways to a public address, under the choice of one or as a screen of their own.
+priv fn address_choices(s: App, mut v: ui.View<Msg>) {
+    let off = no_tailscale(s)
+    let draft = s.local.draft
+    local_choice(mut v, "funnel", "Tailscale Funnel", if off.is_empty() { "Free, and nothing else to set up. Tailscale gives you the address." } else { off }, "", false, draft.reach == "funnel", off.is_empty(), .Local { m: .Reach { reach: "funnel" } }) { mut _v => () }
+    let port = local_url(s)[17..].clone()
+    local_choice(mut v, "domain", "My own domain", "For when you already run a reverse proxy or a tunnel. Send the domain to this Mac on port $port, with HTTPS.", "", false, draft.reach == "domain", true, .Local { m: .Reach { reach: "domain" } }) { mut v =>
+        if draft.reach == "domain" {
+            space(mut v, "s", 1.0, 7.0)
+            v.row("address", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                input(mut v, "domain", "https://blob.example.com", draft.domain, .Fill, false, |move t| .Local { m: .Domain { text: t } })
+                if s.local.step is .Off {
+                    let changed = with_scheme(draft.domain) != s.local.status.config.domain || s.local.status.config.reach != "domain"
+                    if changed { button(mut v, "use", "Use Address", 0, .Primary, !draft.domain.is_empty() && s.local.busy.is_empty(), .Local { m: .UseDomain }) }
+                } else {
+                    button(mut v, "check", if s.local.checked.is_empty() { "Check" } else { "Check Again" }, 0, .Outline, !draft.domain.is_empty() && !s.local.checking, .Local { m: .Check })
+                }
+            }
+            if !(s.local.step is .Off) { check_line(s, mut v) }
+        }
+    }
+}
+
+/// How the last check of the address went.
+priv fn check_line(s: App, mut v: ui.View<Msg>) {
+    if s.local.checked.is_empty() { return }
+    let (words, color) = if s.local.checking { ("Checking…".clone(), MUTED_FOREGROUND) } else if s.local.check_error.is_empty() { ("✓ The address leads to this Mac".clone(), 0x1f7a35u32) } else { (s.local.check_error.clone(), DESTRUCTIVE) }
+    v.col("result", ui.Box { w: .Fill, pad: pad(0.0, 6.0, 0.0, 2.0) }) { mut v => paragraph(mut v, "t", words, 12.0, SANS, color) }
+}
+
+priv fn local_failure(s: App, mut v: ui.View<Msg>) {
+    if s.local.error.is_empty() { return }
+    v.col("failure", ui.Box { w: .Fill, gap: 8.0, align: .Start }) { mut v =>
+        paragraph(mut v, "t", s.local.error, 12.5, SANS, DESTRUCTIVE)
+        let link = tailscale_link(s.local.error)
+        if !link.is_empty() { button(mut v, "open", "Open Tailscale", I_EXTERNAL, .Outline, true, .OpenUrl { url: link }) }
+    }
+}
+
+/// The page where Tailscale lets its owner switch on what it refused.
+priv fn tailscale_link(error: str) -> str {
+    for word in error.split(" ") {
+        if word.starts_with("https://login.tailscale.com") { return if word.ends_with(",") { word[0..word.len() - 1].clone() } else { word.clone() } }
+    }
+    ""
+}
+
+/// The first launch, one screen at a time.
+pub fn local_setup(s: App, mut v: ui.View<Msg>) {
+    let step = s.local.step
+    v.col("setup", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: pad(20.0, title_bar(), 20.0, 8.0) }) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Local { m: .Next })
+        v.col("column", ui.Box { w: .Fixed { pt: 480.0 }, gap: 14.0, align: .Center }) { mut v =>
+            let (at, title, note) = match step {
+                .Reach => (0u64, "Who can reach it?", "You can change this at any time in Settings."),
+                .Address => (0u64, "Choose a public address", "Other services will use this address to reach your Mac."),
+                .Warnings => (1u64, "Before you start", "Blob-1 will work on this Mac as if it were you."),
+                .Protect => (2u64, "Protect it", ""),
+                _ => (0u64, "Where should Blob-1 run?", ""),
+            }
+            if step is .Where { logo(s, mut v, 44.0) } else { local_progress(mut v, at) }
+            v.col("title", ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+                line(mut v, "t", title, 19.0, SEMIBOLD, FOREGROUND, 28.0)
+                if !note.is_empty() { line(mut v, "n", note, 13.0, SANS, MUTED_FOREGROUND, 20.0) }
+            }
+            match step {
+                .Where => where_cards(s, mut v),
+                .Reach => {
+                    if s.local.known { v.col("choices", ui.Box { w: .Fill, gap: 8.0 }) { mut v => reach_choices(s, mut v) } } else if s.local.error.is_empty() { line(mut v, "wait", "Looking at this Mac…", 13.0, SANS, MUTED_FOREGROUND, 24.0) }
+                },
+                .Address => v.col("choices", ui.Box { w: .Fill, gap: 8.0 }) { mut v => address_choices(s, mut v) },
+                .Warnings => local_warnings(s, mut v),
+                .Protect => local_protection(s, mut v),
+                .Off => (),
+            }
+            local_failure(s, mut v)
+            v.row("foot", ui.Box { w: .Hug, gap: 9.0, align: .Center }) { mut v =>
+                if !(step is .Where) { button(mut v, "back", "Back", 0, .Outline, s.local.busy.is_empty(), .Local { m: .Back }) }
+                let label = if s.local.busy == "create" { "Starting…" } else if step is .Protect { "Start Blob-1" } else { "Continue" }
+                button(mut v, "next", label, 0, .Primary, can_go(s), .Local { m: .Next })
+            }
+        }
+    }
+}
+
+priv fn where_cards(s: App, mut v: ui.View<Msg>) {
+    v.col("where", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        local_choice(mut v, "here", "On this Mac", "Private to you and quick to set up. It works while this Mac is awake.", "", false, s.local.here, true, .Local { m: .Here { on: true } }) { mut _v => () }
+        local_choice(mut v, "there", "On another server", "Connect to a Blob-1 that is already running somewhere.", "", false, !s.local.here, true, .Local { m: .Here { on: false } }) { mut _v => () }
+    }
+}
+
+/// Who can reach the server, both in the first launch and on the page, which shows the addresses too.
+priv fn reach_choices(s: App, mut v: ui.View<Msg>) {
+    let page = s.local.step is .Off
+    let reach = s.local.draft.reach.clone()
+    let now = if page && s.local.busy.is_empty() { s.local.status.config.reach.clone() } else { "" }
+    let applying = page && !s.local.busy.is_empty()
+    let tag = if applying { "Applying…" } else if reach != s.local.status.config.reach { "" } else if s.local.checking { "Checking…" } else if s.local.check_error.is_empty() && !s.local.checked.is_empty() { "✓ Working" } else { "" }
+    local_choice(mut v, "mac", "Only this Mac", if page { "Nothing else can connect." } else { "Nothing else can connect. No setup needed." }, if applying && reach == "mac" { tag } else { "" }, false, reach == "mac", true, .Local { m: .Reach { reach: "mac" } }) { mut _v => () }
+    let lan = s.local.status.lan.clone()
+    let wifi = if lan.is_empty() { "This Mac is not on a network now." } else { "Your iPhone can use it at home. Anyone on this Wi-Fi sees the sign-in page, and there is no HTTPS, so not for shared Wi-Fi." }
+    local_choice(mut v, "network", "Devices on my home network", wifi, if applying && reach == "network" { tag } else { "" }, false, reach == "network", true, .Local { m: .Reach { reach: "network" } }) { mut v => if now == "network" { address_line(s, mut v) } }
+    let off = no_tailscale(s)
+    let found = if !page && off.is_empty() { "Tailscale found" } else if page && reach == "tailnet" { tag } else { "" }
+    local_choice(mut v, "tailnet", "My Tailscale devices", if off.is_empty() { "Your iPhone can use it anywhere, with alerts. Only devices signed in to your Tailscale can connect." } else { off }, found, tag == "✓ Working" && page, reach == "tailnet", off.is_empty() || reach == "tailnet", .Local { m: .Reach { reach: "tailnet" } }) { mut v =>
+        if now == "tailnet" { address_line(s, mut v) } else if !page && reach == "tailnet" { address_text(mut v, s.local.status.tailscale.address) }
+    }
+    let open = is_internet(reach)
+    local_choice(mut v, "internet", "Anyone on the internet", "Lets other services call your webhooks and other people open files you share. Everything else stays behind your password.", if page && open && reach != "internet" { tag } else { "" }, tag == "✓ Working", open, true, .Local { m: .Reach { reach: if page && open { reach } else { "internet" } } }) { mut v =>
+        if now == "funnel" || now == "domain" { address_line(s, mut v) }
+        if page && open {
+            space(mut v, "s", 1.0, 8.0)
+            v.col("ways", ui.Box { w: .Fill, gap: 8.0 }) { mut v => address_choices(s, mut v) }
+        }
+    }
+}
+
+priv fn address_text(mut v: ui.View<Msg>, address: str) {
+    v.col("address", ui.Box { w: .Fill, pad: pad(0.0, 4.0, 0.0, 0.0) }) { mut v => line_fill(mut v, "a", address, 12.0, MONO, FOREGROUND, 18.0) }
+}
+
+/// The address in use, to copy, and what is wrong with it.
+priv fn address_line(s: App, mut v: ui.View<Msg>) {
+    if s.local.status.address.is_empty() { return }
+    v.row("address", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center }) { mut v =>
+        line(mut v, "a", s.local.status.address, 12.0, MONO, FOREGROUND, 18.0)
+        icon_button(mut v, "copy", I_COPY, 24.0, MUTED_FOREGROUND, .Copy { text: s.local.status.address.clone() })
+    }
+    if !s.local.check_error.is_empty() && !s.local.checking {
+        paragraph(mut v, "wrong", s.local.check_error, 12.0, SANS, DESTRUCTIVE)
+        space(mut v, "s", 1.0, 5.0)
+        button(mut v, "check", "Check Again", 0, .Outline, true, .Local { m: .Check })
+    }
+}
+
+priv fn local_warnings(s: App, mut v: ui.View<Msg>) {
+    let points: [(str, str); 3] = [
+        ("It can run commands and change your files", "The work folder is only where it starts. It can open anything your Mac account can."),
+        ("What it reads goes to your model provider", "That includes files and messages it opens for a task."),
+        ("It stops while this Mac sleeps", "Schedules that come due run after it wakes."),
+    ]
+    general_panel(mut v, "warnings", 0.0, pad(14.0, 4.0, 14.0, 12.0)) { mut v =>
+        for i in 0..3u64 {
+            let (title, note) = points[i]
+            if i > 0 { divider(mut v, "line$i") }
+            v.row_ix(i, ui.Box { w: .Fill, gap: 11.0, align: .Start, pad: pad_xy(0.0, 11.0) }) { mut v =>
+                let st = v.style(ui.Style { radius: 11.0, bg: .Some(rgb(0xfdf0dc)) })
+                v.row("i", ui.Box { style: st, w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center }) { mut v => line(mut v, "t", "!", 13.0, BOLD, 0xb86a12, 18.0) }
+                v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    line_fill(mut v, "t", title, 13.0, MEDIUM, FOREGROUND, 20.0)
+                    paragraph(mut v, "n", note, 12.0, SANS, MUTED_FOREGROUND)
+                }
+            }
+        }
+        let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0xf4f5fd)) })
+        v.row("agree", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 36.0 }, gap: 9.0, align: .Center, pad: pad_xy(11.0, 0.0) }) { mut v =>
+            v.on_click(.Local { m: .Understand })
+            let on = s.local.understood
+            let box = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(if on { PRIMARY } else { CARD })), border: .Some(rgb(if on { PRIMARY } else { INPUT })), border_w: 1.0 })
+            v.row("box", ui.Box { style: box, w: .Fixed { pt: 17.0 }, h: .Fixed { pt: 17.0 }, align: .Center, justify: .Center }) { mut v => if on { icon(mut v, "i", I_CHECK, 11.0, WHITE) } }
+            line(mut v, "t", "I understand it can act on this Mac", 13.0, MEDIUM, FOREGROUND, 20.0)
+        }
+    }
+}
+
+priv fn local_protection(s: App, mut v: ui.View<Msg>) {
+    v.col("fields", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+        v.col("password", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            line(mut v, "l", "Password", 12.5, MEDIUM, FOREGROUND, 18.0)
+            secret_input(mut v, "in", "New password", s.password, |move t| .Password { text: t.clone() })
+            paragraph(mut v, "n", "For signing in from the app, your phone and the web.", 12.0, SANS, MUTED_FOREGROUND)
+        }
+        v.col("key", ui.Box { w: .Fill, gap: 7.0 }) { mut v =>
+            line(mut v, "l", "Encryption key", 12.5, MEDIUM, FOREGROUND, 18.0)
+            if s.local.own_key {
+                input(mut v, "in", "Your own key", s.local.key, .Fill, true, |move t| .Local { m: .Key { text: t } })
+            } else {
+                let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+                v.row("made", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }) { mut v => line(mut v, "k", s.local.key, 14.0, MONO, FOREGROUND, 20.0) }
+            }
+            v.row("acts", ui.Box { w: .Hug, gap: 7.0 }) { mut v =>
+                button(mut v, "copy", "Copy", 0, .Outline, !s.local.key.is_empty(), .Copy { text: s.local.key.clone() })
+                button(mut v, "save", "Save as File…", 0, .Outline, !s.local.key.is_empty(), .Local { m: .SaveKey })
+                if !s.local.own_key { button(mut v, "own", "Use My Own…", 0, .Outline, true, .Local { m: .OwnKey }) }
+            }
+            paragraph(mut v, "n", "Locks your saved keys and secrets. This Mac remembers it, but without a copy you can't restore a backup on another one.", 12.0, SANS, MUTED_FOREGROUND)
+        }
+        v.col("folder", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            line(mut v, "l", "Work folder", 12.5, MEDIUM, FOREGROUND, 18.0)
+            v.row("r", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                line_fill(mut v, "p", s.local.draft.workspace, 12.5, MONO, MUTED_FOREGROUND, 20.0)
+                button(mut v, "choose", "Choose…", 0, .Outline, true, .Local { m: .PickFolder })
+            }
+        }
+    }
+}
+
+/// In place of the sign-in card while the server here is not running.
+pub fn local_stopped(s: App, mut v: ui.View<Msg>) {
+    local_failure(s, mut v)
+    button(mut v, "start", if s.local.busy.is_empty() { "Start" } else { "Starting…" }, 0, .Primary, s.local.busy.is_empty(), .Local { m: .Start })
+}
+
+priv fn local_row(mut v: ui.View<Msg>, key: str) -> ui.Group { v.open_row(key, ui.Box { w: .Fill, min_h: 50.0, gap: 10.0, align: .Center, pad: pad_xy(16.0, 8.0) }) }
+
+pub fn local_draw(s: App, mut v: ui.View<Msg>) {
+    let status = s.local.status
+    let idle = s.local.busy.is_empty()
+    v.stack("this-mac", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            settings_page(mut v, "This Mac", 680.0, { mut _v => () }) { mut v =>
+                local_failure(s, mut v)
+                if !s.local.known {
+                    if s.local.error.is_empty() { empty(mut v, "loading", "Loading…") }
+                } else if !status.installed {
+                    general_panel(mut v, "none", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+                        let r = local_row(mut v, "r")
+                        line_fill(mut v, "t", "Run a Blob-1 on this Mac", 13.0, MEDIUM, FOREGROUND, 20.0)
+                        button(mut v, "set-up", "Set Up", 0, .Primary, true, .Local { m: .Begin })
+                        v.end(move r)
+                    }
+                } else {
+                    section(mut v, "server", "Server", { mut _v => () }) { mut v =>
+                        general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+                            let r = local_row(mut v, "state")
+                            let dot = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(if status.running { OK } else { INPUT })) })
+                            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+                            line(mut v, "t", if s.local.busy == "stop" { "Stopping…" } else if !idle { "Starting…" } else if status.running { "Running" } else { "Stopped" }, 13.0, MEDIUM, FOREGROUND, 20.0)
+                            line_fill(mut v, "version", status.version, 12.0, SANS, SUBTLE, 18.0)
+                            if status.running { button(mut v, "stop", "Stop", 0, .Outline, idle, .Local { m: .Stop }) } else { button(mut v, "start", "Start", 0, .Primary, idle, .Local { m: .Start }) }
+                            v.end(move r)
+                            divider(mut v, "l1")
+                            let r = local_row(mut v, "login")
+                            line_fill(mut v, "t", "Start at login", 13.0, MEDIUM, FOREGROUND, 20.0)
+                            toggle(mut v, "on", s.local.draft.at_login, .Local { m: .AtLogin { on: !s.local.draft.at_login } })
+                            v.end(move r)
+                            divider(mut v, "l2")
+                            let r = local_row(mut v, "folder")
+                            line(mut v, "t", "Work folder", 13.0, MEDIUM, FOREGROUND, 20.0)
+                            grow(mut v, "g")
+                            line(mut v, "path", status.config.workspace, 12.0, MONO, MUTED_FOREGROUND, 18.0)
+                            button(mut v, "choose", "Choose…", 0, .Outline, idle, .Local { m: .PickFolder })
+                            v.end(move r)
+                        }
+                    }
+                    section(mut v, "reach", "Who can reach it", { mut _v => () }) { mut v =>
+                        v.col("choices", ui.Box { w: .Fill, gap: 8.0 }) { mut v => reach_choices(s, mut v) }
+                    }
+                }
+            }
+        }
+        if s.local.confirm != .Nothing {
+            let n = tasks_at_work(s)
+            let (title, yes) = match s.local.confirm { .Stop => ("Stop the server?", "Stop"), _ => ("Restart the server?", "Restart") }
+            confirm_dialog(mut v, title, if n == 1 { "A task is running, and this cuts it off." } else { "$n tasks are running, and this cuts them off." }, yes, .Local { m: .Confirm }, .Local { m: .CloseConfirm })
+        }
+    }
+}
+
+/// On pages whose links only work with an address: see `has_address`.
+pub fn needs_address(s: App, mut v: ui.View<Msg>, what: str) {
+    if has_address(s) { return }
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(0xfdf6ea)), border: .Some(rgb(0xf0dfc0)), border_w: 1.0 })
+    v.row("needs-address", ui.Box { style: st, w: .Fill, min_h: 48.0, gap: 12.0, align: .Center, pad: pad_xy(14.0, 8.0) }) { mut v =>
+        paragraph(mut v, "t", what, 12.5, SANS, FOREGROUND)
+        button(mut v, "go", "Choose an Address", 0, .Outline, true, .Go { page: .ThisMac })
+    }
+}

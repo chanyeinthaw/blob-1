@@ -1,13 +1,13 @@
 # AGENTS.md
 
-`apps/server` is the `blob-1` program, written in [Blood](https://blood-lang.org). It wires together the domain packages in `packages/*`. `native` is the one Rust library that links into the binary. The dashboard (`apps/web`) is TypeScript and uses `packages/contracts` and `packages/client`. `apps/desktop` is the Mac app, written in Blood, that draws the dashboard itself. `apps/ios` is the iPhone app, in SwiftUI; the installed web app gets its notifications and opens them there.
+`apps/server` is the `blob-1` program, written in [Blood](https://blood-lang.org). It wires together the domain packages in `packages/*`. `native` is the one Rust library that links into the binary. The dashboard (`apps/web`) is TypeScript and uses `packages/contracts` and `packages/client`. `apps/desktop` is the Mac app, written in Blood, that draws the dashboard itself. It also holds the whole server, so its one program can run Blob-1 on that Mac. `apps/ios` is the iPhone app, in SwiftUI; the installed web app gets its notifications and opens them there.
 
 ## Commands
 
 - `pnpm build` builds the dashboard, the Rust library and `apps/server/bin/blob-1`. Set `BLOB_1_VERSION` for a release.
 - `scripts/blood.sh check` checks all Blood code, and `scripts/blood.sh test --release packages/<name>` runs a package's tests. `scripts/lint.sh` lints it and has to stay clean, because releases run it. `scripts/setup.sh` installs the pinned compiler into `.toolchain`, with the source of psychoscript, which `scripts/psychoscript.patch` changes.
 - `scripts/sim.sh` plays random moves against the real packages and checks rules after each. `SIM_NAME`, `SIM_RUNS` and `SIM_STEPS` choose what runs, and a failure prints the `SIM_SEED` command that replays it. Releases run it too.
-- `scripts/native-app.sh` builds the native app in `apps/desktop`, and `scripts/native-app.sh shot out.png` draws its window with no display. On macOS it also wraps the program in `apps/desktop/bin/Blob-1.app`, which alerts need; releases attach it zipped. It has its own staged workspace, so `check` and `lint` here skip it. `apps/desktop/blood-ui.patch` holds our changes to Blood's UI package. `BLOB_1_SCRIPT` clicks and types for checks (see `apps/desktop/app/src/drive.blood`).
+- `scripts/native-app.sh` builds the native app in `apps/desktop`, and `scripts/native-app.sh shot out.png` draws its window with no display. On macOS it also wraps the program in `apps/desktop/bin/Blob-1.app`, which alerts need; releases attach it zipped. It has its own staged workspace, with a copy of the server in it, so `check` and `lint` here skip the app. `BLOB_1_PROFILE=dev` makes "Blob-1 Dev", which shares nothing with the real app. `apps/desktop/blood-ui.patch` holds our changes to Blood's UI package. `BLOB_1_SCRIPT` clicks and types for checks (see `apps/desktop/app/src/drive.blood`).
 - `scripts/ios-app.sh` builds the iPhone app on a Mac with Xcode, as an unsigned `apps/ios/bin/Blob-1.ipa` for sideloading, and `scripts/ios-app.sh sim` builds it for the simulator. There is no Xcode project. `blob1://` links open its pages by the web app's paths (`apps/web/src/lib/iphoneApp.ts` sends them).
 - `scripts/native.sh` rebuilds the Rust library. Run it after changing `native`, a prompt, `codemode.js`, `schema.sql`, `tools.json`, `features.json` or the dashboard, because the library embeds them. Lint with `cargo clippy --release` in `native`.
 - `scripts/blood.sh pkg lock` updates `package.lock` after a `package.blood` changes.
@@ -27,7 +27,8 @@
 - Rust does SQLite, crypto, outgoing HTTPS and WebSockets, web push and embedded files. Everything else is Blood. `packages/native` holds both sides' services.
 - A call into Rust holds a thread, so anything that waits is a job in `native/src/job.rs`, which Blood waits for without a thread.
 - `Server.run` owns every connection in one task. Callers take requests with `Server.next` and answer by id. `Rpc.tend` must run a few times a second for local MCP servers.
-- `main` holds back `SIGINT` and `SIGTERM` for `serve`, `launcher` and `update`, which wait for them with `std.sys.Signals`.
+- The Mac app runs its own server by starting itself with `local` (`apps/server/src/local.blood`), which answers in JSON and has launchd run the same program with `serve`. The screens are in `apps/desktop/app/src/local.blood`. `BLOB_1_LOCAL` names a stand-in for checks without a Mac.
+- `command` holds back `SIGINT` and `SIGTERM` for `serve`, `launcher` and `update`, which wait for them with `std.sys.Signals`.
 - `std.sys.Fs.stat` does not follow links. Use `resolve` first when a link is fine.
 - When an error is dropped on purpose, use `?? value` or name the error, such as `catch { std.NotFound { .. } => return }`. Anything else is logged or passed on.
 - Integer overflow and out-of-range indexes end the program. Check sizes that come from outside.

@@ -77,6 +77,15 @@ pub fn tasks_stopped(mut s: App) needs { Rust } {
     tasks_refresh(mut s)
 }
 
+/// How many are at work, as far as the last list says.
+pub fn tasks_at_work(s: App) -> u64 {
+    let n: u64 = 0
+    for task in s.tasks.running { if is_live(task) { n += 1 } }
+    n
+}
+
+priv fn is_live(task: RunningTask) -> bool { task.status == "running" || task.status.is_empty() && !task.step.is_empty() }
+
 priv fn spent(tokens: i64) -> str {
     if tokens < 1000 { return "$tokens tokens" }
     if tokens < 1_000_000 { return "${tokens / 1000}.${tokens % 1000 / 100}k tokens" }
@@ -113,7 +122,7 @@ pub fn tasks_panel(s: App, mut v: ui.View<Msg>) {
         let earlier = false
         for i in 0..s.tasks.running.len() {
             let task = s.tasks.running[i].clone()
-            let live = task.status == "running" || task.status.is_empty() && !task.step.is_empty()
+            let live = is_live(task)
             if !live && !earlier {
                 earlier = true
                 if i > 0 { divider(mut v, "earlier-line") }

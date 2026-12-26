@@ -45,6 +45,13 @@ priv fn switcher_row(mut v: ui.View<Msg>, ix: u64, name: str, note: str, current
     }
 }
 
+/// Whether this Mac has a server that is not among those signed in to.
+priv fn here_unlisted(s: App) -> bool {
+    if s.local.program.is_empty() || on_this_mac(s) { return false }
+    for one in s.sessions { if one.server == local_url(s) { return false } }
+    true
+}
+
 /// The current server, the others signed in to, and a way to add one.
 priv fn server_list(s: App, mut v: ui.View<Msg>) {
     let rule = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
@@ -52,11 +59,11 @@ priv fn server_list(s: App, mut v: ui.View<Msg>) {
     v.col("servers", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
         let signed_in = false
         for one in s.sessions { if one.server == s.net.server { signed_in = true } }
-        switcher_row(mut v, 0, host_of(s.net.server), "current", true, signed_in, .Ignore)
+        switcher_row(mut v, 0, server_name(s, s.net.server), "current", true, signed_in, .Ignore)
         let n: u64 = 1
         for one in s.sessions {
             if one.server == s.net.server { continue }
-            switcher_row(mut v, n, host_of(one.server), "signed in", false, true, .SwitchServer { server: one.server.clone() })
+            switcher_row(mut v, n, server_name(s, one.server), "signed in", false, true, .SwitchServer { server: one.server.clone() })
             n += 1
         }
         if !(s.auth is .Unreachable) {
@@ -75,6 +82,7 @@ priv fn server_list(s: App, mut v: ui.View<Msg>) {
 pub fn server_line(s: App, mut v: ui.View<Msg>) {
     if s.auth is .Unreachable {
         if others(s) > 0 { server_list(s, mut v) }
+        if here_unlisted(s) { link(mut v, "here", if s.local.status.installed { "Use the one on this Mac" } else { "Run it on this Mac" }, if s.local.status.installed { .SwitchServer { server: local_url(s) } } else { .Local { m: .Begin } }) }
         if s.changing { link(mut v, "cancel", "Cancel", .KeepServer) }
         return
     }
@@ -82,7 +90,7 @@ pub fn server_line(s: App, mut v: ui.View<Msg>) {
     // With one server a list would only repeat it.
     if others(s) > 0 { return server_list(s, mut v) }
     v.row("server", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, gap: 6.0, align: .Center }) { mut v =>
-        line(mut v, "host", "${host_of(s.net.server)} ·", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        line(mut v, "host", "${server_name(s, s.net.server)} ·", 12.0, SANS, MUTED_FOREGROUND, 18.0)
         link(mut v, "change", "Change", .ChangeServer)
     }
 }
@@ -101,17 +109,18 @@ pub fn server_popup(s: App, mut v: ui.View<Msg>) {
     v.col("server-menu", ui.Box { style: st, w: .Fixed { pt: 220.0 }, gap: 2.0, pad: pad_xy(4.0, 4.0) }) { mut v =>
         v.on_click(.Ignore)
         v.key(.Escape, ui.Mods {}, .ServerMenu)
-        v.row("host", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v => line_fill(mut v, "h", host_of(s.net.server), 11.5, SANS, MUTED_FOREGROUND, 18.0) }
+        v.row("host", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v => line_fill(mut v, "h", server_name(s, s.net.server), 11.5, SANS, MUTED_FOREGROUND, 18.0) }
         let n: u64 = 0
         for one in s.sessions {
             if one.server == s.net.server { continue }
             let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(ACCENT)) })
             v.row_ix(n, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
                 v.on_click(.SwitchServer { server: one.server.clone() })
-                line_fill(mut v, "l", host_of(one.server), 12.5, SANS, FOREGROUND, 20.0)
+                line_fill(mut v, "l", server_name(s, one.server), 12.5, SANS, FOREGROUND, 20.0)
             }
             n += 1
         }
+        if here_unlisted(s) { menu_item(mut v, "here", if s.local.status.installed { "This Mac" } else { "Set up on this Mac…" }, if s.local.status.installed { .SwitchServer { server: local_url(s) } } else { .Local { m: .Begin } }) }
         menu_item(mut v, "change", "Add server…", .ChangeServer)
         menu_item(mut v, "out", "Sign out", .SignOut)
     }

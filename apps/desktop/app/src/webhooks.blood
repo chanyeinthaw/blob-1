@@ -88,6 +88,7 @@ pub fn webhooks_draw(s: App, mut v: ui.View<Msg>) {
     v.stack("webhooks", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             settings_page(mut v, "Webhooks", 4000.0, { mut v => button(mut v, "add", "Add webhook", I_PLUS, .Primary, true, .Webhooks { m: .Add }) }) { mut v =>
+                needs_address(s, mut v, "Webhooks need a Tailscale or public address.")
                 if !s.webhooks.error.is_empty() && !s.webhooks.adding { line_fill(mut v, "error", s.webhooks.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
                 if !s.webhooks.loaded {
                     empty(mut v, "loading", "Loading…")

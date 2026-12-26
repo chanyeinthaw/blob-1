@@ -5,6 +5,7 @@ mod assets;
 mod crypto;
 mod http;
 mod job;
+mod program;
 mod push;
 mod sqlite;
 mod websocket;

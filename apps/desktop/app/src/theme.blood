@@ -83,6 +83,7 @@ pub const I_QUOTE: u32 = 0xe238
 pub const I_UPLOAD: u32 = 0xe19d
 pub const I_POWER: u32 = 0xe143
 pub const I_PLAY: u32 = 0xe13f
+pub const I_LAPTOP: u32 = 0xe1cc
 
 pub fn rgb(c: u32) -> ui.Color {
     ui.Color.srgb(((c >> 16) & 0xff).to_u8(), ((c >> 8) & 0xff).to_u8(), (c & 0xff).to_u8(), 1.0)

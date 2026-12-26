@@ -60,6 +60,21 @@ pub extern "C" fn blob_dragged(_out: *mut u8, _cap: usize) -> u64 {
     0
 }
 
+/// Only macOS has a menu bar.
+#[cfg(not(target_os = "macos"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_menu(_text: *const u8, _len: usize) {}
+
+#[cfg(not(target_os = "macos"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_put_away() {}
+
+#[cfg(not(target_os = "macos"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_menu_take() -> u32 {
+    0
+}
+
 fn ring(id: u64) {
     if let Some(bell) = bell().as_mut() {
         bell.done.push(id);

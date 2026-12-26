@@ -22,12 +22,20 @@ fi
 # BLOB_1_STAGE names a separate stage, so several builds can run at once.
 suffix=${BLOB_1_STAGE:+-$BLOB_1_STAGE}
 stage=.blood/native-app$suffix
-rm -rf "$stage/pkg" "$stage/app"
+rm -rf "$stage/pkg" "$stage/app" "$stage/packages" "$stage/apps" "$stage/psychoscript"
 mkdir -p "$stage/pkg"
-cp -r "$src/pkg/ui" "$src/pkg/abi" "$src/pkg/verify" "$src/pkg/md" "$src/pkg/html" "$src/pkg/ansi" "$src/pkg/image" "$src/pkg/time" "$stage/pkg/"
+cp -r "$src/pkg/ui" "$src/pkg/abi" "$src/pkg/verify" "$stage/pkg/"
 # BLOB_1_APP and BLOB_1_PATCH build other copies of the app and of the UI patch.
 cp -r "${BLOB_1_APP:-apps/desktop/app}" "$stage/app"
-printf 'Workspace { members: ["app", "pkg/verify", "pkg/abi", "pkg/md", "pkg/html", "pkg/ansi", "pkg/image", "pkg/time", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"] }\n' >"$stage/workspace.blood"
+# The server is part of the app, so that one program can also run Blob-1 on this Mac.
+mkdir "$stage/apps"
+cp -r packages "$stage/packages"
+cp -r .toolchain/psychoscript "$stage/psychoscript"
+mkdir "$stage/apps/server"
+cp -r apps/server/src apps/server/package.blood "$stage/apps/server/"
+sed "s/^pub const VERSION: str = .*/pub const VERSION: str = \"${BLOB_1_VERSION:-0.0.0}\"/" packages/shared/src/shared.blood >"$stage/packages/shared/src/shared.blood"
+grants=$(sed -n '/grants: \[/,/^    \]/p' workspace.blood)
+printf 'Workspace { members: ["packages/*", "apps/server", "psychoscript", "app", "pkg/verify", "pkg/abi", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"]\n%s\n}\n' "$grants" >"$stage/workspace.blood"
 
 if [ "$(uname -s)" = Linux ]; then
   # wgpu-native draws the window on Linux. The app loads it from beside itself.
@@ -55,7 +63,8 @@ patch -s -p1 -d "$stage" <"${BLOB_1_PATCH:-apps/desktop/blood-ui.patch}"
 
 # Networking is the server's Rust library, for its TLS.
 scripts/native.sh
-mkdir -p "$stage/app/lib"
+mkdir -p "$stage/app/lib" "$stage/packages/native/lib"
+cp packages/native/lib/libblob_native.a "$stage/packages/native/lib/"
 cp packages/native/lib/libblob_native.a "$stage/app/lib/"
 
 # The dashboard's typefaces and icons, which the app loads from beside itself.
@@ -81,15 +90,21 @@ if [ ! -d "$fonts" ]; then
 fi
 mkdir -p apps/desktop/bin/assets
 for f in "$fonts"/*; do cmp -s "$f" "apps/desktop/bin/assets/${f##*/}" || cp "$f" apps/desktop/bin/assets/; done
-(cd "$stage" && "$root/.toolchain/$blood_version/blood" build app.main -o "$root/apps/desktop/bin/blob-1-app$suffix")
+(cd "$stage" && "$root/.toolchain/$blood_version/blood" pkg lock >/dev/null && "$root/.toolchain/$blood_version/blood" build --release app.main -o "$root/apps/desktop/bin/blob-1-app$suffix")
+
+# BLOB_1_PROFILE=dev makes "Blob-1 Dev", which shares nothing with the real app: neither its
+# identifier nor its folder, and its own server uses another port, service and folder.
+name=Blob-1 identifier=com.blob1.blood
+if [ "${BLOB_1_PROFILE:-}" = dev ]; then name="Blob-1 Dev" identifier=com.blob1.dev; fi
 
 # macOS only raises alerts for an app bundle, so wrap the program in one. Its identifier differs from
 # the Electron app's once was, so one that is still installed is left alone.
 if [ "$(uname -s)" = Darwin ]; then
-  bundle="apps/desktop/bin/Blob-1$suffix.app"
+  bundle="apps/desktop/bin/$name$suffix.app"
   rm -rf "$bundle"
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/assets"
   cp apps/desktop/bin/blob-1-app$suffix "$bundle/Contents/MacOS/blob-1-app"
+  echo "${BLOB_1_PROFILE:-}" >"$bundle/Contents/Resources/profile"
   cp apps/desktop/bin/assets/* "$bundle/Contents/Resources/assets/"
   iconset=$(mktemp -d)/icon.iconset
   mkdir "$iconset"
@@ -102,8 +117,8 @@ if [ "$(uname -s)" = Darwin ]; then
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>com.blob1.blood</string>
-  <key>CFBundleName</key><string>Blob-1</string>
+  <key>CFBundleIdentifier</key><string>$identifier</string>
+  <key>CFBundleName</key><string>$name</string>
   <key>CFBundleExecutable</key><string>blob-1-app</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>

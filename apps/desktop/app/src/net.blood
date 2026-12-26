@@ -12,8 +12,16 @@ pub extern service Rust {
     pub fn fullscreen() -> u32 = "blob_fullscreen";
     /// What files dragged over the Mac window have done since the last call: see `drop.blood`.
     pub fn dragged(mut out: [u8]) -> u64 = "blob_dragged";
+    /// What the menu bar's icon shows: a line for its state and one for what it can do, or nothing
+    /// for no icon.
+    pub fn menu(text: [u8]) = "blob_menu";
+    /// Hides the window and the Dock icon, as closing the window does while there is a menu bar icon.
+    pub fn put_away() = "blob_put_away";
+    /// What was done there since the last call: 1 when it was opened, 2 for its action, 3 to quit.
+    pub fn menu_take() -> u32 = "blob_menu_take";
     priv fn bell_take() -> u64 = "blob_bell_take";
     priv fn http_start(head: [u8], body: [u8]) -> u64 = "blob_http_start";
+    priv fn program_start(head: [u8]) -> u64 = "blob_program_start";
     priv fn websocket_open_as(url: [u8], token: [u8]) -> u64 = "blob_websocket_open_as";
     priv fn websocket_read(id: u64) -> u64 = "blob_websocket_read";
     priv fn websocket_send(id: u64, text: [u8]) -> u64 = "blob_websocket_send";
@@ -26,6 +34,8 @@ pub enum Job {
     Session { step: str },
     /// Any other HTTP call: `what` names the feature that asked, as in a method name.
     Http { what: str, ctx: str },
+    /// A program of this Mac, here the server's own command.
+    Program { what: str },
     SocketOpen,
     SocketRead,
     SocketSend,
@@ -115,6 +125,15 @@ priv fn request(mut net: Net, method: str, path: str, content_type: str, body: [
     track(mut net, Rust.http_start(std.bytes.of_str(head), body), job)
 }
 
+@derive(std.Json)
+priv struct ProgramHead { priv program: str, priv args: Vec<str>, priv input: str }
+
+/// Runs a program to its end, with `input` as its standard input.
+pub fn net_program(mut net: Net, program: str, args: Vec<str>, input: str, what: str) -> Option<str> needs { Rust } {
+    let head = std.json.encode(ProgramHead { program: program.clone(), args: args.clone(), input: input.clone() })
+    track(mut net, Rust.program_start(std.bytes.of_str(head)), .Program { what: what.clone() })
+}
+
 pub struct HttpResult {
     pub status: u64
     pub body: Vec<u8>
@@ -184,6 +203,8 @@ pub enum Event {
     Changed { topic: str },
     Session { step: str, result: HttpResult },
     Http { what: str, ctx: str, result: HttpResult },
+    /// A program ended: `body` is what it printed, or why it failed when `ok` is false.
+    Program { what: str, ok: bool, body: str },
     Failed { job: Job, why: str },
 }
 
@@ -219,6 +240,7 @@ priv fn finished(mut net: Net, move job: Job, answer: Result<Vec<u8>, str>, mut 
                     events.push(.Disconnected { why: why.clone() })
                 },
                 .SocketRead | .SocketSend => (),
+                .Program { what } => events.push(.Program { what: what.clone(), ok: false, body: why.clone() }),
                 _ => events.push(.Failed { job: job.clone(), why: why.clone() }),
             }
         },
@@ -227,6 +249,7 @@ priv fn finished(mut net: Net, move job: Job, answer: Result<Vec<u8>, str>, mut 
             match job.clone() {
                 .Session { step } => events.push(.Session { step: step.clone(), result: net_response(raw) }),
                 .Http { what, ctx } => events.push(.Http { what: what.clone(), ctx: ctx.clone(), result: net_response(raw) }),
+                .Program { what } => events.push(.Program { what: what.clone(), ok: true, body: std.text.from_utf8_lossy(raw) }),
                 .SocketOpen => {
                     let r = std.bytes.Reader.new(raw)
                     net.socket = r.u64_le() ?? 0

@@ -16,6 +16,7 @@ pub enum Page {
     Chat,
     Inbox,
     Schedules,
+    ThisMac,
     General,
     Models,
     Skills,
@@ -32,6 +33,7 @@ pub fn page_name(p: Page) -> str {
         .Chat => "chat",
         .Inbox => "inbox",
         .Schedules => "schedules",
+        .ThisMac => "this-mac",
         .General => "general",
         .Models => "models",
         .Skills => "skills",
@@ -48,6 +50,7 @@ fn page_named(name: str) -> Page {
     match name {
         "inbox" => .Inbox,
         "schedules" => .Schedules,
+        "this-mac" => .ThisMac,
         "general" => .General,
         "models" => .Models,
         "skills" => .Skills,
@@ -96,6 +99,10 @@ pub enum Ask {
     Paste,
     /// Hand a decoded picture's pixels to the window.
     Upload { path: str, rgba: Vec<u8>, w: u64, h: u64 },
+    /// Choose the folder the server here works in.
+    PickFolder,
+    /// Save a text where the user says.
+    SaveText { name: str, text: str },
     /// Choose files; the answer goes to `picked` with `what`.
     PickFiles { what: str },
 }
@@ -161,6 +168,7 @@ pub struct App {
     pub chat: Chat = Chat {}
     pub inbox: Inbox = Inbox {}
     pub schedules: Schedules = Schedules {}
+    pub local: Local = Local {}
     pub general: General = General {}
     pub models: Models = Models {}
     pub skills: Skills = Skills {}
@@ -211,6 +219,7 @@ pub enum Msg {
     Chat { m: ChatMsg },
     Inbox { m: InboxMsg },
     Schedules { m: SchedulesMsg },
+    Local { m: LocalMsg },
     General { m: GeneralMsg },
     Models { m: ModelsMsg },
     Skills { m: SkillsMsg },
@@ -233,6 +242,7 @@ pub fn open_page(mut s: App) needs { Rust } {
         .Chat => chat_open(mut s),
         .Inbox => inbox_open(mut s),
         .Schedules => schedules_open(mut s),
+        .ThisMac => local_open(mut s),
         .General => general_open(mut s),
         .Models => models_open(mut s),
         .Skills => skills_open(mut s),
@@ -333,6 +343,8 @@ fn session_answer(mut s: App, step: str, result: HttpResult) needs { Rust, std.s
         if step == "state" { s.auth = .Unreachable }
         return
     }
+    // The server here was locked, so the key this Mac keeps for it was missing or another.
+    if step == "unlock" && on_this_mac(s) { local_keep_key(mut s, s.app_key.clone()) }
     if !body.token.is_empty() {
         s.net.token = body.token.clone()
         keep_session(mut s)
@@ -440,6 +452,7 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                 }
             },
             .Http { what, ctx, result } => route_http(mut s, what, ctx, result),
+            .Program { what, ok, body } => local_arrived(mut s, what, ok, body),
             .Failed { job, why } => {
                 if job is .Session { step: "state-quiet" } {
                     // The check after a dropped connection: the retry goes on without it.
@@ -531,6 +544,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Chat { m } => chat_update(mut s, m, mut cmds),
         .Inbox { m } => inbox_update(mut s, m, mut cmds),
         .Schedules { m } => schedules_update(mut s, m, mut cmds),
+        .Local { m } => local_update(mut s, m),
         .General { m } => general_update(mut s, m, mut cmds),
         .Models { m } => models_update(mut s, m, mut cmds),
         .Skills { m } => skills_update(mut s, m, mut cmds),
@@ -628,6 +642,22 @@ fn settings_item(mut v: ui.View<Msg>, current: Page, page: Page, code: u32, labe
     }
 }
 
+/// The server of this Mac, above the settings of the server in use. Its dot says how it is.
+fn this_mac_item(s: App, mut v: ui.View<Msg>) {
+    let active = s.page is .ThisMac
+    let st = v.style(ui.Style { radius: 6.0, bg: if active { .Some(rgb(NAV_ACTIVE)) } else { .None }, hover_bg: .Some(rgb(NAV_ACTIVE)) })
+    let status = s.local.status
+    v.row("this-mac", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 10.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        v.on_click(.Go { page: .ThisMac })
+        icon(mut v, "i", I_LAPTOP, 13.0, if active { FOREGROUND } else { MUTED_FOREGROUND })
+        line_fill(mut v, "l", "This Mac", 12.5, MEDIUM, if active { FOREGROUND } else { MUTED_FOREGROUND }, 20.0)
+        if status.installed {
+            let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(if !status.running { INPUT } else { OK })) })
+            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
+        }
+    }
+}
+
 fn settings_nav(s: App, mut v: ui.View<Msg>) {
     // The line between the rail and this sidebar, inside its 236 pt as on the web.
     let border = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
@@ -641,6 +671,10 @@ fn settings_nav(s: App, mut v: ui.View<Msg>) {
             v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", "Settings", 13.0, SEMIBOLD, FOREGROUND, 20.0) }
         }
         space(mut v, "s", 1.0, 4.0)
+        if !s.local.program.is_empty() {
+            this_mac_item(s, mut v)
+            v.col("rule-pad", ui.Box { w: .Fill, pad: pad_xy(8.0, 6.0) }) { mut v => divider(mut v, "rule") }
+        }
         settings_item(mut v, s.page, .General, I_SLIDERS, "General")
         settings_item(mut v, s.page, .Models, I_CPU, "Models")
         settings_item(mut v, s.page, .Skills, I_SPARKLES, "Skills")
@@ -660,10 +694,12 @@ pub fn content_width(s: App) -> f32 {
 }
 
 fn auth_screen(s: App, mut v: ui.View<Msg>) {
+    if !(s.local.step is .Off) { return local_setup(s, mut v) }
+    let stopped = s.auth is .Unreachable && !s.changing && on_this_mac(s)
     let title = match s.auth {
         .Setup => "Set up Blob-1",
         .Locked => "Unlock Blob-1",
-        .Unreachable => "Connect to Blob-1",
+        .Unreachable => if stopped { "Blob-1 is not running" } else { "Connect to Blob-1" },
         .Checking => "Connecting…",
         _ => "Sign in to Blob-1",
     }
@@ -675,7 +711,7 @@ fn auth_screen(s: App, mut v: ui.View<Msg>) {
             v.col("fields", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
                 v.key(.Enter, ui.Mods {}, .Submit)
                 match s.auth {
-                    .Unreachable => input(mut v, "server", if s.net.server.is_empty() { "https://blob.example.com" } else { s.net.server }, s.server_draft, .Fill, false, |move t| .Server { text: t.clone() }),
+                    .Unreachable => if !stopped { input(mut v, "server", if s.net.server.is_empty() { "https://blob.example.com" } else { s.net.server }, s.server_draft, .Fill, false, |move t| .Server { text: t.clone() }) },
                     .Setup => {
                         secret_input(mut v, "password", "New password", s.password, |move t| .Password { text: t.clone() })
                         secret_input(mut v, "key", "Encryption key", s.app_key, |move t| .AppKey { text: t.clone() })
@@ -684,6 +720,11 @@ fn auth_screen(s: App, mut v: ui.View<Msg>) {
                     .SignedOut => secret_input(mut v, "password", "Password", s.password, |move t| .Password { text: t.clone() }),
                     _ => (),
                 }
+            }
+            if stopped {
+                local_stopped(s, mut v)
+                server_line(s, mut v)
+                return
             }
             if !s.auth_error.is_empty() { line_fill(mut v, "error", s.auth_error, 12.0, SANS, DESTRUCTIVE, 18.0) }
             if !(s.auth is .Checking) {
@@ -709,7 +750,7 @@ fn auth_screen(s: App, mut v: ui.View<Msg>) {
 fn draw(s: App, mut v: ui.View<Msg>) {
     let window = v.style(ui.Style { bg: .Some(rgb(SHELF)) })
     v.stack("window", ui.Box { style: window, w: .Fill, h: .Fill }) { mut v =>
-        if !(s.auth is .SignedIn) {
+        if !(s.auth is .SignedIn) || !(s.local.step is .Off) {
             auth_screen(s, mut v)
         } else {
             v.col("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -728,6 +769,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                                 .Chat => chat_draw(s, mut v),
                                 .Inbox => inbox_draw(s, mut v),
                                 .Schedules => schedules_draw(s, mut v),
+                                .ThisMac => local_draw(s, mut v),
                                 .General => general_draw(s, mut v),
                                 .Models => models_draw(s, mut v),
                                 .Skills => skills_draw(s, mut v),
@@ -745,7 +787,8 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if s.auth is .SignedIn && title_bar() > 0.0 {
+        let shell = s.auth is .SignedIn && s.local.step is .Off
+        if shell && title_bar() > 0.0 {
             v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: pad(if s.full_screen { 13.0 } else { 88.0 }, 8.0, 0.0, 0.0) }) { mut v =>
                 v.row("name", ui.Box { gap: if s.full_screen { 22.0 } else { 21.0 }, align: .Center }) { mut v =>
                     logo(s, mut v, 22.0)
@@ -754,11 +797,11 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if s.auth is .SignedIn && s.server_menu {
+        if shell && s.server_menu {
             v.col("server-over", ui.Box { w: .Hug, h: .Fill, justify: .End, pad: pad(48.0, 0.0, 0.0, 8.0) }) { mut v => server_popup(s, mut v) }
         }
         close_on_outside(mut v, s.auth is .SignedIn && s.server_menu, .ServerMenu)
-        if s.auth is .SignedIn && dialog_open(s) {
+        if shell && dialog_open(s) {
             // A page's own shade covers its panel; this covers what is left of the window.
             let beside = 48.0 + (if is_settings(s.page) { 236.0 } else { 0.0 })
             let st = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.25)), overlay: true })
@@ -766,7 +809,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
             v.col("below", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: pad(beside, 0.0, 0.0, 0.0) }) { mut v => v.rect("strip", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 8.0 } }) }
             v.row("right", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 0.0, 0.0, 8.0) }) { mut v => v.rect("strip", ui.Box { style: st, w: .Fixed { pt: 8.0 }, h: .Fill }) }
         }
-        if s.auth is .SignedIn && s.was_connected && !s.connected { reconnecting(s, mut v) }
+        if shell && s.was_connected && !s.connected { reconnecting(s, mut v) }
         if !s.files.what.is_empty() { files_draw(s, mut v) }
         if !s.zoom.is_empty() { zoomed(s, mut v) }
         drag_hint(s, mut v)
@@ -804,11 +847,11 @@ fn register_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>, assets: str) needs { u
 
 fn env_var(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
 
-/// The typefaces: in the app bundle's resources, else where the build script leaves them.
-fn bundled_assets() -> str needs { std.sys.Process } {
+/// The app bundle's contents folder, or "" when the program runs on its own.
+fn bundle() -> str needs { std.sys.Process } {
     let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "" }
-    let inside = "/Contents/MacOS/blob-1-app"
-    if exe.ends_with(inside) { "${exe[0..exe.len() - inside.len()]}/Contents/Resources/assets" } else { "apps/desktop/bin/assets" }
+    let inside = "/MacOS/blob-1-app"
+    if exe.ends_with("/Contents$inside") { exe[0..exe.len() - inside.len()].clone() } else { "" }
 }
 
 /// A toast or a copied mark running out, a connection being retried, or the bot typing.
@@ -816,19 +859,23 @@ fn counting(s: App) -> bool {
     s.notice_left > 0 || s.tasks.open || s.chat.copied_left > 0 || (s.auth is .SignedIn && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
 }
 
-/// Runs the window until it closes.
+/// Runs the window until it closes. With `menu_only` it starts put away, with just the menu bar's icon.
 ///
 /// For screenshots and checks: `BLOB_1_SERVER` and `BLOB_1_PASSWORD` sign in without typing,
-/// `BLOB_1_PAGE` opens a page, and `BLOB_1_SHOT=file.png` saves the window once the network has
+/// `BLOB_1_LOCAL` names a program to take for the server of this Mac, `BLOB_1_PAGE` opens a page, and `BLOB_1_SHOT=file.png` saves the window once the network has
 /// been quiet, then quits. `BLOB_1_SCRIPT` clicks and types first; see drive.blood.
-pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.DesktopSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.DesktopSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let bundle = bundle()
+    // The app built for development says so, and keeps everything apart.
+    let profile = if bundle.is_empty() { "" } else { (std.sys.Fs.read_text("$bundle/Resources/profile") ?? "").trim().clone() }
     let home = env_var("BLOB_1_APP_DIR")
     if home.is_empty() {
         let user = env_var("HOME")
-        home = if std.os.target() is .MacOs { "$user/Library/Application Support/Blob-1 Blood" } else { "$user/.config/blob-1-app" }
+        home = if std.os.target() is .MacOs { "$user/Library/Application Support/${if profile == "dev" { "Blob-1 Dev" } else { "Blob-1 Blood" }}" } else { "$user/.config/blob-1-app" }
     }
     let assets = env_var("BLOB_1_ASSETS")
-    if assets.is_empty() { assets = bundled_assets() }
+    // The typefaces: in the bundle, else where the build script leaves them.
+    if assets.is_empty() { assets = if bundle.is_empty() { "apps/desktop/bin/assets" } else { "$bundle/Resources/assets" } }
     let shot = env_var("BLOB_1_SHOT")
     let script = env_var("BLOB_1_SCRIPT")
     let steps = if script.is_empty() { [] } else { script.split(";") }
@@ -837,6 +884,9 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
     let next_step: u64 = 0
 
     let s = App { net: Net {}, home }
+    s.local.profile = profile
+    s.local.program = env_var("BLOB_1_LOCAL")
+    if !bundle.is_empty() { s.local.program = "$bundle/MacOS/blob-1-app" }
     let saved = try {
         std.json.decode<Saved>(std.sys.Fs.read_text(session_path(s))?)?
     } catch { _ => Saved { server: "", token: "" } }
@@ -855,7 +905,11 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
 
     net_start(mut s.net)
     // With no server chosen yet there is nothing to try, so ask for one.
-    if s.net.server.is_empty() { s.auth = .Unreachable } else { check_session(mut s) }
+    local_open(mut s)
+    if s.net.server.is_empty() {
+        s.auth = .Unreachable
+        if !s.local.program.is_empty() { s.local.step = .Where }
+    } else { check_session(mut s) }
 
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
@@ -883,6 +937,9 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
     // When a script's `wait` is over.
     let resume_at: u64 = 0
     let tall_cursor = false
+    // What the menu bar shows.
+    let shown_menu = ""
+    let put_away = menu_only
     let timing: u64 = 0
     let hour_at: f32 = 0.0
     let minute_at: f32 = 0.0
@@ -906,6 +963,18 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
             |mut s, move msg, mut cmds| { update(mut s, msg, mut cmds) },
         )
         if !open { break }
+        let chosen = Rust.menu_take()
+        if chosen != 0 { menu_chosen(mut s, chosen) }
+        if s.local.gone { break }
+        let menu = menu_text(s)
+        if menu != shown_menu {
+            Rust.menu(std.bytes.of_str(menu))
+            shown_menu = menu
+            if put_away {
+                Rust.put_away()
+                put_away = false
+            }
+        }
         if !registered && r.is_open(ui.app.MAIN) {
             register_fonts(mut r, assets)
             let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.set_min_size(900.0, 640.0) }
@@ -939,6 +1008,10 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
                 },
                 .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.clipboard_write(text) } },
                 .OpenUrl { url } => open_url(url),
+                .PickFolder => { if pick_folder() is .Some(path) { local_folder(mut s, path) } },
+                .SaveText { name, text } => {
+                    if pick_saved(name) is .Some(path) { std.sys.write_text(path, text) catch { _ => notify(mut s, "Cannot save $path") } }
+                },
                 .PickFiles { what } => {
                     if !picks.is_empty() {
                         let chosen = picks.clone()
@@ -1101,10 +1174,16 @@ pub fn run() -> u8 needs { Rust, std.sys.Process, ui.WindowHost, ui.desktop.Desk
     0
 }
 
+/// One program for both: a command line runs the server's, and without one this is the window.
 pub fn main() -> u8 {
+    let args = provide { std.sys.SystemEnv } { std.os.args() }
+    let menu_only = args.contains("--menu-bar")
+    if !args.is_empty() && !menu_only && !args.contains("--headless-daemon") {
+        return provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, native.Ffi } { server.command(args) }
+    }
     provide { std.sys.Host } {
         provide { ui.WindowHost } {
-            provide { ui.desktop.DesktopSys } { provide { Rust } { run() } }
+            provide { ui.desktop.DesktopSys } { provide { Rust } { run(menu_only) } }
         }
     }
 }

@@ -20,6 +20,8 @@ Releases carry Blob-1 (`Blob-1-<version>-arm64.zip`), a native app written in Bl
 xattr -dr com.apple.quarantine "/Applications/Blob-1.app"
 ```
 
+On first launch it connects to a server elsewhere, or runs one on the Mac itself. That one goes on in the menu bar when the window is closed.
+
 ## Run
 
 ```sh

@@ -1,0 +1,416 @@
+/// `local`: the server the Mac app runs on its own machine. The app's program holds the server too,
+/// so the app starts itself with this command, passes what is private on standard input, and reads
+/// one JSON answer. launchd then runs the same program with `serve`.
+///
+/// `--profile dev` keeps a second one apart in every respect.
+namespace server
+
+/// Who can reach the server: `mac`, `network`, `tailnet`, `funnel` or `domain`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LocalConfig {
+    priv reach: str = "mac"
+    /// The person's own address, for `domain`.
+    priv domain: str = ""
+    priv workspace: str = ""
+    priv at_login: bool = true
+    /// The port Tailscale serves on for us, or 0. Only this one is ever turned off again.
+    priv tailscale_port: i64 = 0
+    /// The version last started, which a newer app leaves behind until it starts the server again.
+    priv version: str = ""
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct TailscaleState {
+    /// `missing`, `off` or `ready`.
+    priv state: str
+    /// Where our server is, or would be, on the tailnet.
+    priv address: str = ""
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LocalStatus {
+    /// Whether there is a server here at all: it has a password and a key.
+    priv installed: bool
+    priv running: bool
+    priv port: i64
+    priv config: LocalConfig
+    /// What others connect to, or "" while only this Mac can.
+    priv address: str
+    priv lan: str
+    priv version: str
+    priv tailscale: TailscaleState
+}
+
+/// Where one profile keeps everything.
+priv struct Local { priv label: str, priv keychain: str, priv data: str, priv workspace: str, priv skills: str, priv port: i64, priv home: str }
+
+priv fn local_of(w: Words) -> Local needs { native.Variables } fails { shared.Problem } {
+    let home = native.Variables.get("HOME") ?? ""
+    if home.is_empty() { fail shared.problem("HOME is not set") }
+    let support = "$home/Library/Application Support"
+    match option(w, "--profile") {
+        "" => Local { label: "com.blob1.server", keychain: "Blob-1 Server", data: "$support/Blob-1 Server", workspace: "$home/Blob-1", skills: "$home/.agents/skills", port: 7878, home },
+        "dev" => Local { label: "com.blob1.server.dev", keychain: "Blob-1 Server Dev", data: "$support/Blob-1 Server Dev", workspace: "$home/Blob-1 Dev", skills: "$support/Blob-1 Server Dev/skills", port: 7879, home },
+        _ => fail shared.problem("Unknown profile"),
+    }
+}
+
+priv struct Output { priv code: i64, priv text: str }
+
+/// Runs a program for at most `seconds` and returns how it ended with what it wrote.
+priv fn output_of(program: str, args: Vec<str>, seconds: u64) -> Output needs { native.Process } fails { shared.Problem } {
+    let bad = shared.problem("Cannot run $program")
+    // The Tailscale app's program is its command line only when told so.
+    let env: Vec<native.EnvChange> = [native.EnvChange { name: "BLOB_1_APP_KEY", value: .None }, native.EnvChange { name: "TAILSCALE_BE_CLI", value: .Some("1") }]
+    let id = native.Process.start(native.Spawn { program: program.clone(), args: args.clone(), cwd: "/", env, timeout_ms: seconds * 1000 }) catch { _ => fail bad }
+    defer native.Process.kill(id)
+    let out: Vec<u8> = []
+    loop {
+        let piece = native.Process.read(id) catch { _ => fail bad }
+        if piece.is_empty() { break }
+        out.push_bytes(piece)
+    }
+    let end = native.Process.wait(id) catch { _ => fail bad }
+    Output { code: end.code, text: std.text.from_utf8_lossy(out).trim() }
+}
+
+priv fn database(l: Local) -> str { "${l.data}/agent.db" }
+
+priv fn config_file(l: Local) -> str { "${l.data}/local.json" }
+
+priv fn read_config(l: Local) -> LocalConfig needs { std.sys.Fs } fails { shared.Problem } {
+    if !there(config_file(l)) { return LocalConfig { workspace: l.workspace.clone() } }
+    read_json<LocalConfig>(config_file(l))?
+}
+
+// ---- The key ----
+
+priv fn hex(text: str) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in std.bytes.of_str(text) {
+        out.push(digits[(b >> 4).to_u64()..(b >> 4).to_u64() + 1])
+        out.push(digits[(b & 15).to_u64()..(b & 15).to_u64() + 1])
+    }
+    out
+}
+
+/// Keeps the encryption key in the keychain. Apple's `security` is both writer and reader, so the
+/// item opens without a question for every version of this program. It reads the command from a file
+/// only this user can open, because other users can see a program's arguments.
+priv fn save_key(l: Local, key: str) needs { native.Process, std.sys.Fs } fails { shared.Problem } {
+    let file = "${l.data}/.keychain"
+    // In base64, since the keychain gives back anything else than plain text in another form.
+    let coded = std.enc.base64_str(shared.bytes(key), .Standard)
+    write_file(file, "add-generic-password -U -a blob-1 -s \"${l.keychain}\" -X ${hex(coded)}\n")?
+    let done = output_of("/bin/sh", ["-c", "/usr/bin/security -i < \"$$0\"", file.clone()], 30) catch { e => {
+        delete(file)
+        fail e
+    } }
+    delete(file)
+    if done.code != 0 || done.text.contains("returned") { fail shared.problem("The keychain did not take the encryption key: ${done.text}") }
+    if (keychain_key(l.keychain) ?? "") != key { fail shared.problem("The keychain did not keep the encryption key") }
+}
+
+/// The key kept under `service`, or none.
+priv fn keychain_key(service: str) -> Option<str> needs { native.Process } {
+    let found = output_of("/usr/bin/security", ["find-generic-password", "-a", "blob-1", "-s", service.clone(), "-w"], 30) catch { shared.Problem { .. } => return .None }
+    if found.code != 0 { return .None }
+    let raw = std.enc.base64_decode_vec(found.text, .Standard) catch { std.Malformed { .. } => return .None }
+    .Some(std.text.from_utf8_lossy(raw))
+}
+
+// ---- Tailscale ----
+
+priv fn tailscale_program() -> Option<str> needs { std.sys.Fs } {
+    for path in ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"] { if there(path) { return .Some(path.clone()) } }
+    .None
+}
+
+priv fn parsed(text: str) -> std.json.Value { std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null } }
+
+/// The first port Tailscale can serve on that is free, or already ours.
+priv fn free_port(program: str, name: str, port: i64) -> i64 needs { native.Process } fails { shared.Problem } {
+    let web = shared.field(parsed(output_of(program, ["serve", "status", "--json"], 10)?.text), "Web")
+    for candidate in [443i64, 8443i64, 10000i64] {
+        let taken = shared.field(web, "$name:$candidate")
+        if taken.is_null() || taken.encode().contains("127.0.0.1:$port\"") { return candidate }
+    }
+    fail shared.problem("Tailscale already uses every port it could give Blob-1")
+}
+
+priv fn tailnet_address(name: str, port: i64) -> str { if port == 443 { "https://$name" } else { "https://$name:$port" } }
+
+priv fn tailnet_name(status: std.json.Value) -> str {
+    let name = shared.field(shared.field(status, "Self"), "DNSName").as_str() ?? ""
+    if name.ends_with(".") { name[0..name.len() - 1].clone() } else { name }
+}
+
+priv fn tailscale_state(l: Local, c: LocalConfig) -> TailscaleState needs { native.Process, std.sys.Fs } {
+    let .Some(program) = tailscale_program() else { return TailscaleState { state: "missing" } }
+    let status = parsed((output_of(program, ["status", "--json"], 10) catch { shared.Problem { .. } => return TailscaleState { state: "off" } }).text)
+    let name = tailnet_name(status)
+    if shared.field(status, "BackendState").as_str() != .Some("Running") || name.is_empty() { return TailscaleState { state: "off" } }
+    let port = if c.tailscale_port != 0 { c.tailscale_port } else { free_port(program, name, l.port) ?? 443 }
+    TailscaleState { state: "ready", address: tailnet_address(name, port) }
+}
+
+/// Stops what Tailscale serves for us, and nothing else of its.
+priv fn stop_tailscale(mut c: LocalConfig) needs { native.Process, std.sys.Fs } {
+    if c.tailscale_port == 0 { return }
+    if tailscale_program() is .Some(program) { let _ = output_of(program, ["serve", "--yes", "--https=${c.tailscale_port}", "off"], 20) catch { shared.Problem { .. } => Output { code: 1, text: "" } } }
+    c.tailscale_port = 0
+}
+
+/// Serves us on the tailnet, or to the internet with `funnel`.
+priv fn start_tailscale(l: Local, mut c: LocalConfig) needs { native.Process, std.sys.Fs } fails { shared.Problem } {
+    let .Some(program) = tailscale_program() else { fail shared.problem("Tailscale is not installed on this Mac") }
+    let status = parsed(output_of(program, ["status", "--json"], 10)?.text)
+    if shared.field(status, "BackendState").as_str() != .Some("Running") { fail shared.problem("Tailscale is not connected. Open it and sign in.") }
+    let port = free_port(program, tailnet_name(status), l.port)?
+    let verb = if c.reach == "funnel" { "funnel" } else { "serve" }
+    // It waits for an answer in the browser when the tailnet has this switched off.
+    let done = output_of(program, [verb, "--bg", "--yes", "--https=$port", "http://127.0.0.1:${l.port}"], 25)?
+    if done.code != 0 {
+        let link = ""
+        for word in done.text.replace("\n", " ").split(" ") { if word.starts_with("https://login.tailscale.com") { link = word.clone() } }
+        if !link.is_empty() { fail shared.problem("Tailscale has this switched off. Turn it on at $link, then try again.") }
+        fail shared.problem("Tailscale refused: ${shared.clip_bytes(done.text, 300)}")
+    }
+    c.tailscale_port = port
+}
+
+// ---- The service ----
+
+priv fn agents_file(l: Local) -> str { "${l.home}/Library/LaunchAgents/${l.label}.plist" }
+
+priv fn menu_file(l: Local) -> str { "${l.home}/Library/LaunchAgents/${l.label}.menu.plist" }
+
+priv fn domain_of() -> str needs { native.Process } fails { shared.Problem } { "gui/${output_of("/usr/bin/id", ["-u"], 5)?.text}" }
+
+priv fn is_loaded(l: Local) -> bool needs { native.Process } fails { shared.Problem } { output_of("/bin/launchctl", ["print", "${domain_of()?}/${l.label}"], 10)?.code == 0 }
+
+priv fn address_of(l: Local, c: LocalConfig, t: TailscaleState, lan: str) -> str {
+    match c.reach {
+        "network" => if lan.is_empty() { "" } else { "http://$lan:${l.port}" },
+        "tailnet" | "funnel" => t.address.clone(),
+        "domain" => c.domain.clone(),
+        _ => "",
+    }
+}
+
+/// This Mac's address on its network, or "".
+priv fn lan_address() -> str needs { native.Process } {
+    for card in ["en0", "en1", "en2"] {
+        let found = output_of("/usr/sbin/ipconfig", ["getifaddr", card.clone()], 5) catch { shared.Problem { .. } => continue }
+        if found.code == 0 && !found.text.is_empty() { return found.text }
+    }
+    ""
+}
+
+/// The `PATH` a terminal has, so that the agent finds what the person installed. launchd's is short.
+priv fn shell_path() -> str needs { native.Process, native.Variables } {
+    let plain = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    let shell = native.Variables.get("SHELL") ?? "/bin/zsh"
+    let asked = output_of(shell, ["-lic", "printf '\\n<%s>' \"$$PATH\""], 10) catch { shared.Problem { .. } => return plain }
+    let from = asked.text.rfind("<") catch { std.NotFound { .. } => return plain }
+    let rest = asked.text[from + 1..].clone()
+    let path = rest.replace(">", "")
+    if path.contains("/bin") { path } else { plain }
+}
+
+priv fn service_plist(l: Local, c: LocalConfig, public_url: str) -> str needs { native.Process, native.Variables } {
+    // A proxy for the person's own domain may be another machine.
+    let host = if c.reach == "network" || c.reach == "domain" { "0.0.0.0" } else { "127.0.0.1" }
+    let line: Vec<str> = [native.Variables.executable(), "--data-dir", l.data.clone(), "--workspace", c.workspace.clone(), "--skills-dir", l.skills.clone(), "serve", "--web", "$host:${l.port}", "--keychain", l.keychain.clone()]
+    if !public_url.is_empty() {
+        line.push("--public-url")
+        line.push(public_url.clone())
+    }
+    plist_file(line, shell_path()).replace("ai.blob1.blob-1", l.label)
+}
+
+/// Writes the service's file and returns its path. launchd starts everything in `LaunchAgents` at
+/// login, so a server that should not start then has its file elsewhere.
+priv fn write_service(l: Local, c: LocalConfig) -> str needs { native.Process, native.Variables, std.sys.Fs } fails { shared.Problem } {
+    let public_url = if c.reach == "network" { "" } else { address_of(l, c, tailscale_state(l, c), "") }
+    let (used, unused) = if c.at_login { (agents_file(l), "${l.data}/service.plist") } else { ("${l.data}/service.plist", agents_file(l)) }
+    delete(unused)
+    write_file(used, service_plist(l, c, public_url))?
+    // At login the app comes back to the menu bar beside its server.
+    let app = native.Variables.executable()
+    let inside = app.find("/Contents/MacOS/") catch { std.NotFound { .. } => 0 }
+    if c.at_login && inside > 0 {
+        let line: Vec<str> = ["/usr/bin/open", "-g", "-j", app[0..inside].clone(), "--args", "--menu-bar"]
+        write_file(menu_file(l), plist_file(line, "/usr/bin:/bin").replace("ai.blob1.blob-1", "${l.label}.menu").replace("<key>KeepAlive</key><true/>", ""))?
+    } else { delete(menu_file(l)) }
+    used
+}
+
+priv fn unload(l: Local) needs { native.Process, std.tasks.Tasks } fails { shared.Problem } {
+    if !is_loaded(l)? { return }
+    let _ = output_of("/bin/launchctl", ["bootout", "${domain_of()?}/${l.label}"], 30)?
+    // It answers before the server has ended.
+    for _ in 0..60 {
+        if !is_loaded(l)? { return }
+        std.tasks.sleep(std.time.millis(250)) catch { std.tasks.Cancelled { .. } => return }
+    }
+    fail shared.problem("The server did not stop")
+}
+
+/// Starts this program as a service with the settings in `c`.
+priv fn load(l: Local, mut c: LocalConfig) needs { native.Http, native.Process, native.Variables, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } {
+    unload(l)?
+    let here = "http://127.0.0.1:${l.port}"
+    if !instance_at(here).is_empty() { fail shared.problem("Another program on this Mac already uses port ${l.port}") }
+    std.sys.Fs.make_dir_all(c.workspace) catch { _ => fail shared.problem("Cannot create ${c.workspace}") }
+    std.sys.Fs.make_dir_all(l.skills) catch { _ => fail shared.problem("Cannot create ${l.skills}") }
+    c.version = shared.VERSION.clone()
+    write_file(config_file(l), std.json.encode(c))?
+    let used = write_service(l, c)?
+    let started = output_of("/bin/launchctl", ["bootstrap", domain_of()?, used], 30)?
+    if started.code != 0 { fail shared.problem("macOS did not start the server: ${started.text}") }
+    for _ in 0..60 {
+        if !instance_at(here).is_empty() { return }
+        std.tasks.sleep(std.time.millis(500)) catch { std.tasks.Cancelled { .. } => return }
+    }
+    fail shared.problem("The server does not start. What it says is in ${l.data}/logs/server.ndjson")
+}
+
+priv fn local_status(l: Local) -> LocalStatus needs { native.Http, native.Process, std.sys.Fs } fails { shared.Problem } {
+    let c = read_config(l)?
+    let t = tailscale_state(l, c)
+    let lan = lan_address()
+    LocalStatus { installed: there(database(l)), running: is_loaded(l)? && !instance_at("http://127.0.0.1:${l.port}").is_empty(), port: l.port, address: address_of(l, c, t, lan), lan, version: shared.VERSION.clone(), tailscale: t, config: c }
+}
+
+/// Checks and keeps the settings in `next`, with Tailscale moved to them. Returns whether the server
+/// has to start again for them.
+priv fn configure(l: Local, mut next: LocalConfig) -> bool needs { native.Process, std.sys.Fs } fails { shared.Problem } {
+    one_of(next.reach, ["mac", "network", "tailnet", "funnel", "domain"])?
+    while next.domain.ends_with("/") { next.domain = next.domain[0..next.domain.len() - 1].clone() }
+    if next.reach == "domain" && !(next.domain.starts_with("https://") && is_web_url(next.domain)) { fail shared.problem("The address has to start with https://") }
+    if next.workspace.is_empty() { next.workspace = l.workspace.clone() }
+    if !next.workspace.starts_with("/") { fail shared.problem("The work folder has to be a full path") }
+    make_private(l.data)?
+    let before = read_config(l)?
+    next.tailscale_port = before.tailscale_port
+    next.version = before.version.clone()
+    if before.reach != next.reach { stop_tailscale(mut next) }
+    if (next.reach == "tailnet" || next.reach == "funnel") && next.tailscale_port == 0 {
+        start_tailscale(l, mut next) catch { e => {
+            // The server goes on as it was, so what Tailscale did for it has to as well.
+            let old = before.clone()
+            old.tailscale_port = 0
+            if old.reach == "tailnet" || old.reach == "funnel" {
+                start_tailscale(l, mut old) ?? ()
+                write_file(config_file(l), std.json.encode(old))?
+            }
+            fail e
+        } }
+    }
+    write_file(config_file(l), std.json.encode(next))?
+    before.reach != next.reach || before.domain != next.domain || before.workspace != next.workspace
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Creation { priv password: str, priv key: str, priv config: LocalConfig }
+
+/// Sets up the server and starts it. The password and the key are in place before it answers
+/// anyone, so nobody else can ever be first to set them.
+priv fn create(l: Local, c: Creation) needs { native.Ffi, native.Http, native.Process, native.Variables, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+    if c.password.is_empty() || c.key.is_empty() { fail shared.problem("A password and an encryption key are required") }
+    let config = c.config.clone()
+    let _ = configure(l, mut config)?
+    provide { native.Assets.Embedded, native.Crypto.Live, secrets.Keyring.Memory, native.Sqlite(database(l), false) } {
+        storage.database.init()?
+        // One left by a first try that failed later on opens with the same key.
+        let fresh = storage.secrets.app_key()?.is_none()
+        secrets.unlock(c.key, if fresh { .Some(c.password.clone()) } else { .None }, fresh) catch { shared.Problem { .. } => fail shared.problem("This Mac already has a Blob-1 with another encryption key"), _ => ? }
+    }
+    save_key(l, c.key)?
+    load(l, mut config)?
+}
+
+@derive(std.Json)
+priv struct Checked { priv ok: bool, priv why: str = "" }
+
+/// The id of the server at `base`: "" when nothing answers, "?" when it is something else.
+priv fn instance_at(base: str) -> str needs { native.Http } {
+    let r = native.Http.send(native.HttpRequest { url: "$base/api/instance", timeout_ms: 10000 }) catch { native.Failure { .. } => return "" }
+    if r.status == 200 { r.text().trim() } else { "?" }
+}
+
+/// Runs `ask` while something at `address` answers every request with `id` and nothing else, for
+/// checking an address before the server is set up.
+priv fn while_answering(address: str, id: str, ask: || -> str) -> str needs { native.Server, std.tasks.Tasks } fails { shared.Problem } {
+    let _ = native.Server.start(address) catch { _ => fail shared.problem("Cannot listen on $address") }
+    scope {
+        let front: std.tasks.Task<(), std.tasks.NoError> = fork { native.Server.run() ?? () }
+        let desk: std.tasks.Task<(), std.tasks.NoError> = fork {
+            loop {
+                match native.Server.next() {
+                    .Request { request } => native.Server.answer(request.id, json_answer(200, id)),
+                    .Stopped => break,
+                    _ => (),
+                }
+            }
+        }
+        let heard = ask()
+        native.Server.stop()
+        std.tasks.Task.join_ok<()>(move desk)
+        std.tasks.Task.cancel(move front)
+        heard
+    }
+}
+
+/// Whether `url` leads to the server running here: both have to answer with the same id.
+priv fn check_address(l: Local, url: str) -> Checked needs { native.Http, native.Server, std.sys.Random, std.tasks.Tasks } fails { shared.Problem } {
+    let here = instance_at("http://127.0.0.1:${l.port}")
+    if here == "?" { return Checked { ok: false, why: "Another program on this Mac already uses port ${l.port}." } }
+    let there = if here.is_empty() {
+        here = "\"${shared.token()?}\""
+        while_answering("0.0.0.0:${l.port}", here) { instance_at(url) }?
+    } else {
+        instance_at(url)
+    }
+    if there == here { return Checked { ok: true } }
+    Checked { ok: false, why: if there.is_empty() { "Nothing answers at that address." } else { "The address answers, but not from this Mac." } }
+}
+
+priv fn run_local(w: Words) needs { native.Ffi, native.Http, native.Process, native.Server, native.Variables, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+    let l = local_of(w)?
+    match if w.rest.len() > 1 { w.rest[1].clone() } else { "" } {
+        "status" => (),
+        "save-key" => {
+            make_private(l.data)?
+            save_key(l, read_line())?
+            return say("true")
+        },
+        "check" => return say(std.json.encode(check_address(l, read_line())?)),
+        "create" => create(l, std.json.decode<Creation>(read_line()) catch { _ => fail shared.problem("Expected settings as JSON") })?,
+        "apply" => {
+            let next = std.json.decode<LocalConfig>(read_line()) catch { _ => fail shared.problem("Expected settings as JSON") }
+            let running = is_loaded(l)?
+            if configure(l, mut next)? && running { load(l, mut next)? } else { let _ = write_service(l, next)? }
+        },
+        "start" => {
+            let c = read_config(l)?
+            load(l, mut c)?
+        },
+        "stop" => unload(l)?,
+        // Leaves the data, the workspace and the key.
+        "remove" => {
+            let c = read_config(l)?
+            stop_tailscale(mut c)
+            unload(l)?
+            for file in [agents_file(l), menu_file(l), "${l.data}/service.plist", config_file(l)] { delete(file) }
+        },
+        _ => fail shared.problem("Use local status, create, apply, start, stop, check, save-key or remove"),
+    }
+    say(std.json.encode(local_status(l)?))
+}

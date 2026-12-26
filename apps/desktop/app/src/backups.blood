@@ -152,15 +152,18 @@ priv fn backups_list(mut s: App) needs { Rust } {
 }
 
 /// 32 random bytes as hex, or empty when the system has none to give.
-priv fn generated_key() -> str needs { std.sys.Fs } {
-    let bytes: Vec<u8> = try {
+pub fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Fs } {
+    try {
         let fd = std.sys.Fs.open("/dev/urandom", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.read_exact_at(fd, 0, 32)?
+        std.sys.Fs.read_exact_at(fd, 0, n)?
     } catch { std.sys.IoError { .. } => [] }
+}
+
+priv fn generated_key() -> str needs { std.sys.Fs } {
     let hex = "0123456789abcdef"
     let out = ""
-    for b in bytes {
+    for b in random_bytes(32) {
         out.push_char(std.text.Char(hex.byte((b >> 4).to_u64()).to_u32()))
         out.push_char(std.text.Char(hex.byte((b & 15).to_u64()).to_u32()))
     }
@@ -363,6 +366,8 @@ pub fn backups_reply(mut s: App, reply: Reply) needs { Rust } {
         "security.rekey" => {
             s.backups.rekeying = false
             if !reply.ok { return }
+            // The server this Mac runs opens itself with the key it was given.
+            if on_this_mac(s) { local_keep_key(mut s, s.backups.rekey_new.clone()) }
             s.backups.rekey_current = ""
             s.backups.rekey_new = ""
             notify(mut s, "Encryption key rotated")

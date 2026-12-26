@@ -19,6 +19,31 @@ pub fn pick_files() -> Vec<str> needs { ui.desktop.DesktopSys, std.sys.Stdio } {
     }
 }
 
+/// The folder chosen in the system's panel, or none.
+pub fn pick_folder() -> Option<str> needs { ui.desktop.DesktopSys, std.sys.Stdio } {
+    provide { ui.desktop.Host.Live } {
+        let chosen = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { prompt: .Some("Choose"), can_choose_files: false, can_choose_directories: true })? ?? [] } catch {
+            e => {
+                std.sys.Stdio.eprintln("Cannot choose a folder: $e")
+                []
+            },
+        }
+        if chosen.is_empty() { .None } else { .Some(chosen[0].clone()) }
+    }
+}
+
+/// Asks where to save a file called `name`, or none.
+pub fn pick_saved(name: str) -> Option<str> needs { ui.desktop.DesktopSys, std.sys.Stdio } {
+    provide { ui.desktop.Host.Live } {
+        try { ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some(name.clone()) })? } catch {
+            e => {
+                std.sys.Stdio.eprintln("Cannot save a file: $e")
+                .None
+            },
+        }
+    }
+}
+
 /// Raises a local alert. A click on it comes back from `clicked_alert` as `identifier`.
 /// False when the system refused it, as macOS does for a program outside an app bundle.
 pub fn raise_alert(title: str, body: str, identifier: str) -> bool needs { ui.desktop.DesktopSys, std.sys.Stdio } {

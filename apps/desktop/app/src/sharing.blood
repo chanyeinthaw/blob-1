@@ -41,6 +41,7 @@ pub fn sharing_draw(s: App, mut v: ui.View<Msg>) {
     v.stack("sharing", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             settings_page(mut v, "Sharing", 4000.0, { mut _v => () }) { mut v =>
+                needs_address(s, mut v, "Shared files need a Tailscale or public address.")
                 if !s.sharing.error.is_empty() { line_fill(mut v, "error", s.sharing.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
                 if !s.sharing.loaded {
                     empty(mut v, "loading", "Loading…")
