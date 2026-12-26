@@ -26,7 +26,6 @@ const discordOptions = {
   wakeMentions: Schema.Boolean,
   wakeImportant: Schema.Boolean,
   important: Schema.String,
-  checkIns: Schema.Boolean,
   /** `mention` answers only when addressed. */
   answer: Schema.Literals(['auto', 'mention']),
   reply: Schema.Literals(['auto', 'thread', 'inline']),
@@ -108,7 +107,6 @@ export const featureRequests = {
       wakeMentions: Schema.optional(discordOptions.wakeMentions),
       wakeImportant: Schema.optional(discordOptions.wakeImportant),
       important: Schema.optional(discordOptions.important),
-      checkIns: Schema.optional(discordOptions.checkIns),
       answer: Schema.optional(discordOptions.answer),
       reply: Schema.optional(discordOptions.reply),
     }),

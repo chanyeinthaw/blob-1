@@ -132,7 +132,7 @@ pub fn run_tool(name: str, args: str) -> str needs { sql.Db, native.Assets, shar
 /// Queues a check-in with the watches and the inbox. All of it is saved, or none, so a failure can be repeated.
 priv fn check_in(watches: Vec<storage.automation.WatchItem>, now: i64) needs { sql.Db, llm.Language, shared.Log, std.sys.Clock } fails { sql.Error } {
     // A channel whose summary fails waits for the next check-in.
-    for c in storage.inbox.waiting_channels(now)? { if c.for_checkin != 0 { let _ = gather(c)? } }
+    for c in storage.inbox.waiting_channels(now)? { let _ = gather(c)? }
     let batches = storage.inbox.unheard()?
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {

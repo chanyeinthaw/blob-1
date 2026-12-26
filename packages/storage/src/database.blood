@@ -56,7 +56,6 @@ priv fn upgrade_inbox() needs { sql.Db } fails { sql.Error } {
     if !names(sql"pragma table_info(inbox_pending)")?.contains("server") {
         run_all([
             "alter table inbox_pending add column server TEXT NOT NULL DEFAULT ''",
-            "alter table inbox_pending add column for_checkin INTEGER NOT NULL DEFAULT 0 CHECK (for_checkin IN (0, 1))",
             "alter table inbox_pending add column seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0, 1))",
             "alter table inbox_pending add column created_at INTEGER NOT NULL DEFAULT 0",
         ])?

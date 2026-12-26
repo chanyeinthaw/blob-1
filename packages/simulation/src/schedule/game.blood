@@ -107,12 +107,13 @@ pub fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared.
                 w.watches.retain { x => x.id != id }
                 "ok: stops watching"
             },
-            .Letter { for_checkin } => {
-                let text = w.name(if for_checkin { "Letter" } else { "Private" })
-                let channel = if for_checkin { "c${w.count % 3}" } else { "private" }
-                storage.inbox.push(storage.inbox.Message { messenger: "discord", server_id: "s", server: "Server", channel, location: "#general", kept: storage.inbox.Kept { message_id: "m${w.count}", author: "{\"name\":\"friend\"}", date: "2026-01-05", text: text.clone() }, for_checkin, is_seen: false, now })?
-                if for_checkin { w.inbox.push(text) } else { w.private_inbox.push(text) }
-                if for_checkin { "ok: writes" } else { "ok: writes for Catch Up" }
+            .Letter => {
+                let text = w.name("Letter")
+                let channel = "c${w.count % 3}"
+                storage.inbox.push(storage.inbox.Message { messenger: "discord", server_id: "s", server: "Server", channel, location: "#general", kept: storage.inbox.Kept { message_id: "m${w.count}", author: "{\"name\":\"friend\"}", date: "2026-01-05", text: text.clone() }, is_seen: false, now })?
+                w.inbox.push(text)
+                w.letters += 1
+                "ok: writes"
             },
             .Gather { trouble, statement } => {
                 match trouble {

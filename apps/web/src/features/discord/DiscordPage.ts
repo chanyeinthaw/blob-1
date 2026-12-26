@@ -421,14 +421,6 @@ function watchingSection(
               .on('blur', DiscordMessage.LeftImportant()),
           )
         : null,
-      status.watch
-        ? optionSwitch(h, {
-            label: 'Include what is stored in check-ins',
-            checked: status.checkIns,
-            disabled: busy,
-            set: checkIns => ({ checkIns }),
-          })
-        : null,
     ),
   )
 }

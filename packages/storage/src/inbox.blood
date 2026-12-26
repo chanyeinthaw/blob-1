@@ -1,8 +1,8 @@
 /// What messengers saw that nobody sent to the agent. Messages wait here for their channel, then become
-/// one batch with a summary, which the owner reads in Catch Up and check-ins may tell the agent.
+/// one batch with a summary, which the owner reads in Catch Up and a check-in tells the agent.
 namespace storage.inbox
 
-/// A message to keep. `for_checkin` lets check-ins tell the agent; `is_seen` is one the owner knows.
+/// A message to keep. `is_seen` is one the owner knows.
 pub struct Message {
     pub messenger: str
     pub server_id: str
@@ -10,7 +10,6 @@ pub struct Message {
     pub channel: str
     pub location: str
     pub kept: Kept
-    pub for_checkin: bool
     pub is_seen: bool
     pub now: i64
 }
@@ -27,7 +26,7 @@ pub struct Kept {
 }
 
 @derive(sql.Row)
-pub struct Channel { pub messenger: str, pub channel_id: str, pub for_checkin: i64 }
+pub struct Channel { pub messenger: str, pub channel_id: str }
 
 @derive(sql.Row)
 pub struct Waiting {
@@ -53,8 +52,6 @@ pub struct New {
     /// Empty until it is written.
     pub summary: str = ""
     pub woke: bool = false
-    /// Whether the agent need not hear of it in a check-in.
-    pub is_heard: bool = true
     pub is_read: bool = false
     pub now: i64
 }
@@ -89,28 +86,29 @@ priv fn columns() -> sql.Query { sql.frag("id,messenger,guild_id,server,channel_
 priv fn bit(on: bool) -> i64 { if on { 1 } else { 0 } }
 
 pub fn push(m: Message) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"insert or ignore into inbox_pending(messenger,guild_id,server,channel_id,location,url,message_id,author,date,text,attachments,for_checkin,seen,created_at) values(${m.messenger},${m.server_id},${m.server},${m.channel},${m.location},${m.kept.url},${m.kept.message_id},${m.kept.author},${m.kept.date},${m.kept.text},'[]',${bit(m.for_checkin)},${bit(m.is_seen)},${m.now})".exec()?
+    let _ = sql"insert or ignore into inbox_pending(messenger,guild_id,server,channel_id,location,url,message_id,author,date,text,attachments,seen,created_at) values(${m.messenger},${m.server_id},${m.server},${m.channel},${m.location},${m.kept.url},${m.kept.message_id},${m.kept.author},${m.kept.date},${m.kept.text},'[]',${bit(m.is_seen)},${m.now})".exec()?
 }
 
 /// Channels whose oldest waiting message is from `before` or earlier.
 pub fn waiting_channels(before: i64) -> Vec<Channel> needs { sql.Db } fails { sql.Error } {
-    sql"select messenger,channel_id,for_checkin from inbox_pending group by messenger,channel_id,for_checkin having min(created_at)<=$before".query_as<Channel>()?
+    sql"select messenger,channel_id from inbox_pending group by messenger,channel_id having min(created_at)<=$before".query_as<Channel>()?
 }
 
 pub fn waiting(c: Channel) -> Vec<Waiting> needs { sql.Db } fails { sql.Error } {
-    sql"select rowid,guild_id,server,location,message_id,author,date,text,url,seen from inbox_pending where messenger=${c.messenger} and channel_id=${c.channel_id} and for_checkin=${c.for_checkin} order by rowid limit 100".query_as<Waiting>()?
+    sql"select rowid,guild_id,server,location,message_id,author,date,text,url,seen from inbox_pending where messenger=${c.messenger} and channel_id=${c.channel_id} order by rowid limit 100".query_as<Waiting>()?
 }
 
 /// Removes messages that became a batch, and returns how many were still there.
 pub fn clear(c: Channel, last: i64) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"delete from inbox_pending where messenger=${c.messenger} and channel_id=${c.channel_id} and for_checkin=${c.for_checkin} and rowid<=$last".exec()?
+    sql"delete from inbox_pending where messenger=${c.messenger} and channel_id=${c.channel_id} and rowid<=$last".exec()?
 }
 
+/// Saves a batch. One that woke the agent is not told again in a check-in.
 pub fn add(b: New) -> i64 needs { sql.Db } fails { sql.Error } {
     let first = b.messages[0].clone()
     let last = b.messages[b.messages.len() - 1].clone()
     let read: Option<i64> = if b.is_read { .Some(b.now) } else { .None }
-    sql"insert into inbox_batches(messenger,guild_id,server,channel_id,location,url,message_count,first_date,last_date,summary,messages,created_at,woke,heard,read_at) values(${b.messenger},${b.server_id},${b.server},${b.channel},${b.location},${first.url},${b.messages.len().to_i64()},${first.date},${last.date},${b.summary},${std.json.encode(b.messages)},${b.now},${bit(b.woke)},${bit(b.is_heard)},$read) returning id".scalar<i64>()?
+    sql"insert into inbox_batches(messenger,guild_id,server,channel_id,location,url,message_count,first_date,last_date,summary,messages,created_at,woke,heard,read_at) values(${b.messenger},${b.server_id},${b.server},${b.channel},${b.location},${first.url},${b.messages.len().to_i64()},${first.date},${last.date},${b.summary},${std.json.encode(b.messages)},${b.now},${bit(b.woke)},${bit(b.woke)},$read) returning id".scalar<i64>()?
 }
 
 /// Batches that still need their summary written.

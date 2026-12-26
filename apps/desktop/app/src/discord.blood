@@ -22,7 +22,6 @@ priv struct DiscordWireStatus {
     priv wake_mentions: bool = true
     priv wake_important: bool = true
     priv important: str = ""
-    priv check_ins: bool = false
     priv answer: str = "auto"
     priv reply: str = "auto"
     /// None from a server that has no levels yet.
@@ -436,8 +435,6 @@ priv fn option_sections(s: App, mut v: ui.View<Msg>) {
                         area(s, mut v, Area { key: "discord-important", hint: "Releases and outages. Questions nobody has answered.", value: s.discord.important.clone(), width: 606.0, height: 72.0 }, .None, |move t| .Discord { m: .Important { text: t } })
                     }
                 }
-                divider(mut v, "l4")
-                option_toggle(s, mut v, "checkIns", "Include what is stored in check-ins", o.check_ins)
             }
         }
     }

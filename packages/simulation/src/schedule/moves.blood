@@ -15,8 +15,7 @@ priv enum Act {
     NoCheckIns,
     Watch { minutes: i64 },
     Unwatch { id: str },
-    /// `for_checkin` is whether the owner lets check-ins tell it.
-    Letter { for_checkin: bool },
+    Letter,
     /// Waiting messages are summarized, as happens every few seconds.
     Gather { trouble: Trouble, statement: u64 },
     /// Time passes. `trouble` happens when the next thing is due.
@@ -78,7 +77,7 @@ pub fn choose(mut r: std.rand.Rng, w: World, now: i64) -> Act {
         6 => .NoCheckIns,
         7 => .Watch { minutes: if r.below(3) == 0 { 0 } else { some_seconds(mut r) / 60 + 1 } },
         8 => .Unwatch { id: w.watches[r.below(w.watches.len())].id.clone() },
-        9 => .Letter { for_checkin: r.below(3) > 0 },
+        9 => .Letter,
         10 => .Gather { trouble: match r.below(6) { 0 => Trouble.Model, 1 => Trouble.Database, _ => Trouble.None }, statement: 1 + r.below(8) },
         11 => wait_of(mut r),
         12 => .Sleep { seconds: some_seconds(mut r) },
@@ -98,7 +97,7 @@ pub fn describe(a: Act) -> simulation.Move {
         .NoCheckIns => simulation.Move { who: "owner", does: "turns check-ins off" },
         .Watch { minutes } => simulation.Move { who: "owner", does: if minutes == 0 { "watches something" } else { "watches something for $minutes min" } },
         .Unwatch { id } => simulation.Move { who: "owner", does: "stops watching $id" },
-        .Letter { for_checkin } => simulation.Move { who: "friend", does: if for_checkin { "writes on Discord" } else { "writes on Discord, for Catch Up only" } },
+        .Letter => simulation.Move { who: "friend", does: "writes on Discord" },
         .Gather { trouble, statement } => simulation.Move { who: "server", does: "summarizes the inbox${match trouble { .Model => ", and the model is down", .Database => ", and database statement $statement fails", _ => "" }}" },
         .Wait { seconds, trouble, statement } => simulation.Move { who: "time", does: "passes, ${simulation.length(seconds)}${match trouble {
             .None => "",

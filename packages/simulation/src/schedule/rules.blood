@@ -54,7 +54,6 @@ priv fn check_checkin(mut w: World, e: storage.events.Event, now: i64, trouble: 
     let left: Vec<str> = []
     for text in w.inbox { if !e.payload.contains(text) { left.push(text.clone()) } }
     if trouble != .Model && !left.is_empty() { fail simulation.broken("a check-in tells every inbox message", "\"${left[0]}\" is missing") }
-    for text in w.private_inbox { if e.payload.contains(text) { fail simulation.broken("a check-in keeps to what it may tell", "\"$text\" was told") } }
     let told: u64 = e.payload.split("Letter ").len() - 1
     let expected = w.inbox.len() - left.len()
     if told != expected { fail simulation.broken("an inbox message is told once", "$told were told, and $expected waited") }
@@ -78,8 +77,8 @@ pub fn check_calendar(w: World) needs { sql.Db, std.sys.Clock, std.sys.Fs } fail
 pub fn check_inbox(w: World, now: i64) needs { sql.Db } fails { simulation.Broken } {
     // Batches go after half a year.
     if now - simulation.START > 179 * 86400 { return }
-    let kept = sql"select (select count(*) from inbox_pending where for_checkin=1)+(select coalesce(sum(message_count),0) from inbox_batches where heard=0)".scalar<i64>() catch { _ => fail simulation.broken("the inbox opens", "It failed") }
+    let kept = sql"select (select count(*) from inbox_pending)+(select coalesce(sum(message_count),0) from inbox_batches where heard=0)".scalar<i64>() catch { _ => fail simulation.broken("the inbox opens", "It failed") }
     if kept != w.inbox.len().to_i64() { fail simulation.broken("the inbox keeps what was not told", "$kept are kept, and ${w.inbox.len()} wait") }
-    let private = sql"select (select count(*) from inbox_pending where channel_id='private')+(select coalesce(sum(message_count),0) from inbox_batches where channel_id='private')".scalar<i64>() catch { _ => fail simulation.broken("the inbox opens", "It failed") }
-    if private != w.private_inbox.len().to_i64() { fail simulation.broken("Catch Up keeps every message", "$private are kept, and ${w.private_inbox.len()} came") }
+    let all = sql"select (select count(*) from inbox_pending)+(select coalesce(sum(message_count),0) from inbox_batches)".scalar<i64>() catch { _ => fail simulation.broken("the inbox opens", "It failed") }
+    if all != w.letters { fail simulation.broken("Catch Up keeps every message", "$all are kept, and ${w.letters} came") }
 }

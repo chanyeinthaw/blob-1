@@ -18,7 +18,6 @@ CREATE TABLE IF NOT EXISTS inbox_pending (
     text TEXT NOT NULL,
     attachments TEXT NOT NULL,
     server TEXT NOT NULL DEFAULT '',
-    for_checkin INTEGER NOT NULL DEFAULT 0 CHECK (for_checkin IN (0, 1)),
     seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0, 1)),
     created_at INTEGER NOT NULL DEFAULT 0,
     UNIQUE (messenger, channel_id, message_id)

@@ -147,7 +147,7 @@ priv fn store(guild: Option<str>, channel: str, m: contracts.Missed) needs { sql
     if !c.watch || level_of(c, g, channel) == "ignore" { return }
     let .Some(kept) = kept_of(g, channel, m) else { return }
     let (server, location) = place_names(g, channel)
-    storage.inbox.push(storage.inbox.Message { messenger: ME, server_id: g.clone(), server, channel: channel.clone(), location, kept, for_checkin: c.check_ins, is_seen: c.owner_user_id == .Some(m.author.id.clone()), now: now_ms() / 1000 }) catch { e => shared.Log.warn("Discord inbox storage failed: $e") }
+    storage.inbox.push(storage.inbox.Message { messenger: ME, server_id: g.clone(), server, channel: channel.clone(), location, kept, is_seen: c.owner_user_id == .Some(m.author.id.clone()), now: now_ms() / 1000 }) catch { e => shared.Log.warn("Discord inbox storage failed: $e") }
 }
 
 /// The owner writes in a channel, so they have seen what was there.

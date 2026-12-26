@@ -11,10 +11,11 @@ struct InboxPlace: View {
     @State private var filter = Filter.all
     @State private var query = ""
     @State private var problem = ""
+    @State private var overview: CatchUpOverview?
     /// The kept list that `items` is.
     @State private var shown: String?
 
-    private enum Filter { case all, notices, threads }
+    private enum Filter { case all, notices, threads, discord }
 
     private var listed: [InboxItem] { filter == .all ? items : items.filter { $0.isThread == (filter == .threads) } }
 
@@ -27,67 +28,99 @@ struct InboxPlace: View {
     var body: some View {
         @Bindable var navigator = navigator
         NavigationStack(path: $navigator.inbox) {
-            List {
-                ForEach(listed) { item in
-                    NavigationLink(value: item.id) { InboxRow(item: item) }
-                        .swipeActions(allowsFullSwipe: true) {
-                            if status == "open", query.isEmpty {
-                                Button("Done", systemImage: "checkmark") { act("inbox.read", item) }.tint(.green)
-                            } else if item.archived == true || status == "done" {
-                                Button("Reopen", systemImage: "tray.and.arrow.up") { act("inbox.reopen", item) }.tint(.brand)
-                            }
-                        }
-                }
-                // Every open thread comes with the first page.
-                if hasMore, filter != .threads { ProgressView().frame(maxWidth: .infinity).task(id: items.last?.id) { await older() } }
-            }
-            .listStyle(.plain)
-            .overlay {
-                if !isLoaded {
-                    Waiting(problem: problem)
-                } else if listed.isEmpty {
-                    if query.isEmpty { ContentUnavailableView(emptyLabel, systemImage: "tray") } else { ContentUnavailableView.search(text: query) }
-                }
-            }
+            Group { if filter == .discord { CatchUpList(overview: overview) } else { mail } }
             .navigationTitle("Inbox")
             .navigationSubtitle(server.isOffline ? "Offline" : "")
-            .searchable(text: $query)
-            .safeAreaBar(edge: .top) {
-                let threads = items.count(where: \.isThread)
-                Picker("Show", selection: $filter) {
-                    Text(items.isEmpty ? "All" : "All \(items.count)").tag(Filter.all)
-                    Text(items.count == threads ? "Notifications" : "Notifications \(items.count - threads)").tag(Filter.notices)
-                    Text(threads == 0 ? "Threads" : "Threads \(threads)").tag(Filter.threads)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16).padding(.bottom, 8)
+            .safeAreaBar(edge: .top) { tabs }
+            .toolbar { MenuButton() }
+            .navigationDestination(for: Int.self) { InboxDetail(id: $0).id($0) }
+            .task(id: Wanted(revision: server.revision, status: status, query: query)) {
+                if !query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
+                if !Task.isCancelled { await refresh() }
             }
-            .toolbar {
-                MenuButton()
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu("Show", systemImage: "line.3.horizontal.decrease") {
-                        Picker("Show", selection: $status) {
-                            Label("Open", systemImage: "tray").tag("open")
-                            Label("Done", systemImage: "checkmark").tag("done")
+            .task(id: server.revision) {
+                if overview == nil { overview = server.kept("catchup-overview") }
+                if let got = try? await server.call("catchup.overview", as: CatchUpOverview.self, keep: "catchup-overview") { overview = got }
+            }
+        }
+    }
+
+    /// What was sent to the owner: notifications and threads.
+    private var mail: some View {
+        List {
+            ForEach(listed) { item in
+                NavigationLink(value: item.id) { InboxRow(item: item) }
+                    .swipeActions(allowsFullSwipe: true) {
+                        if status == "open", query.isEmpty {
+                            Button("Done", systemImage: "checkmark") { act("inbox.read", item) }.tint(.green)
+                        } else if item.archived == true || status == "done" {
+                            Button("Reopen", systemImage: "tray.and.arrow.up") { act("inbox.reopen", item) }.tint(.brand)
                         }
-                        if status == "open" {
-                            Button("Mark All Done", systemImage: "checkmark.circle") {
-                                Task {
-                                    try? await server.run("inbox.readAll")
-                                    await refresh()
-                                }
+                    }
+            }
+            // Every open thread comes with the first page.
+            if hasMore, filter != .threads { ProgressView().frame(maxWidth: .infinity).task(id: items.last?.id) { await older() } }
+        }
+        .listStyle(.plain)
+        .overlay {
+            if !isLoaded {
+                Waiting(problem: problem)
+            } else if listed.isEmpty {
+                if query.isEmpty { ContentUnavailableView(emptyLabel, systemImage: "tray") } else { ContentUnavailableView.search(text: query) }
+            }
+        }
+        .searchable(text: $query)
+        .refreshable { await refresh() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("Show", systemImage: "line.3.horizontal.decrease") {
+                    Picker("Show", selection: $status) {
+                        Label("Open", systemImage: "tray").tag("open")
+                        Label("Done", systemImage: "checkmark").tag("done")
+                    }
+                    if status == "open" {
+                        Button("Mark All Done", systemImage: "checkmark.circle") {
+                            Task {
+                                try? await server.run("inbox.readAll")
+                                await refresh()
                             }
                         }
                     }
                 }
             }
-            .navigationDestination(for: Int.self) { InboxDetail(id: $0).id($0) }
-            .refreshable { await refresh() }
-            .task(id: Wanted(revision: server.revision, status: status, query: query)) {
-                if !query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
-                if !Task.isCancelled { await refresh() }
-            }
         }
+    }
+
+    private var tabs: some View {
+        let threads = items.count(where: \.isThread)
+        return ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                tab("All", .all, items.count)
+                tab("Notifications", .notices, items.count - threads)
+                tab("Threads", .threads, threads)
+                tab("Discord", .discord, overview?.unread ?? 0)
+            }
+            .padding(.horizontal, 16)
+        }
+        .scrollIndicators(.hidden)
+        .padding(.bottom, 8)
+    }
+
+    private func tab(_ label: String, _ value: Filter, _ count: Int) -> some View {
+        let isOn = filter == value
+        return Button { filter = value } label: {
+            HStack(spacing: 5) {
+                Text(label)
+                if count > 0 { Text(count, format: .number).foregroundStyle(.secondary) }
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(isOn ? Color.primary : Color.secondary)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(isOn ? Color(.secondarySystemFill) : .clear, in: .capsule)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private var emptyLabel: String {
@@ -95,7 +128,7 @@ struct InboxPlace: View {
         return switch filter {
         case .all: "All Caught Up"
         case .notices: "No Notifications"
-        case .threads: "No Thread Updates"
+        case .threads, .discord: "No Thread Updates"
         }
     }
 

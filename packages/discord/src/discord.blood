@@ -12,7 +12,7 @@ priv const BURST_WORKERS: u64 = 4
 /// Instructions for the memory harness.
 pub const PROMPT: str = "# Discord
 
-Discord is monitored for you: important activity wakes you as a `discord_inbox` event. The rest goes to the owner's Catch Up, which they read themselves, and to check-ins when they chose so. You don't need watches, schedules or tasks just to monitor Discord channels.
+Discord is monitored for you: important activity wakes you as a `discord_inbox` event. The rest goes to the owner's Catch Up, which they read themselves, and to your next check-in. When you notify them about an inbox item, pass its id in `about`, so that Catch Up does not show it as new. You don't need watches, schedules or tasks just to monitor Discord channels.
 
 Before telling the owner about Discord activity:
 - Skip it if they already know: they posted after it (`messages_since=\"0\"`) or were recently active in that conversation (`last_active`).
@@ -117,7 +117,6 @@ priv struct Patch {
     priv wake_mentions: Option<bool> = .None
     priv wake_important: Option<bool> = .None
     priv important: Option<str> = .None
-    priv check_ins: Option<bool> = .None
     priv answer: Option<str> = .None
     priv reply: Option<str> = .None
 }
@@ -131,7 +130,6 @@ pub fn change(patch: str) needs { sql.Db, State, std.sys.Clock } fails { sql.Err
         wake_mentions: p.wake_mentions ?? c.wake_mentions,
         wake_important: p.wake_important ?? c.wake_important,
         important: or_text(p.important, c.important).clone(),
-        check_ins: p.check_ins ?? c.check_ins,
         answer: or_text(p.answer, c.answer).clone(),
         reply: or_text(p.reply, c.reply).clone(),
         ..c.clone()
@@ -197,7 +195,6 @@ pub struct Status {
     pub wake_mentions: bool
     pub wake_important: bool
     pub important: str
-    pub check_ins: bool
     pub answer: str
     pub reply: str
     /// What is not listed is `store`, and a channel follows its server.
@@ -211,7 +208,7 @@ pub struct Status {
 /// What the settings page shows. `refresh` reads servers and members again.
 pub fn status(refresh: bool) -> Status needs { sql.Db, State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
     let c = State.config()
-    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: storage.secrets.bot_token(ME)?.is_some(), owner_user_id: c.owner_user_id.clone(), home: c.home.clone(), allowed_user_ids: c.allowed_user_ids.clone(), watch: c.watch, wake_mentions: c.wake_mentions, wake_important: c.wake_important, important: c.important.clone(), check_ins: c.check_ins, answer: c.answer.clone(), reply: c.reply.clone(), server_levels: c.servers.clone() ?? [], channel_levels: c.channels.clone(), guilds: [], channels: [], people: [] }
+    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: storage.secrets.bot_token(ME)?.is_some(), owner_user_id: c.owner_user_id.clone(), home: c.home.clone(), allowed_user_ids: c.allowed_user_ids.clone(), watch: c.watch, wake_mentions: c.wake_mentions, wake_important: c.wake_important, important: c.important.clone(), answer: c.answer.clone(), reply: c.reply.clone(), server_levels: c.servers.clone() ?? [], channel_levels: c.channels.clone(), guilds: [], channels: [], people: [] }
     match State.connection() {
         .Off => (),
         .Connecting => out.connection = "connecting",

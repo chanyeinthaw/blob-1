@@ -63,7 +63,6 @@ priv fn gather(c: storage.inbox.Channel) -> bool needs { sql.Db, llm.Language, s
                 location: last.location.clone(),
                 messages,
                 summary,
-                is_heard: c.for_checkin == 0,
                 is_read: is_seen,
                 now: shared.now(),
             })?

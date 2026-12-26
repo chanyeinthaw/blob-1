@@ -21,8 +21,6 @@ pub struct Config {
     pub wake_important: bool = true
     /// What the owner calls important, in their words.
     pub important: str = ""
-    /// Whether check-ins tell the agent what was stored.
-    pub check_ins: bool = false
     /// `auto`, or `mention` to answer only when addressed.
     pub answer: str = "auto"
     /// `auto`, `thread` or `inline`.
