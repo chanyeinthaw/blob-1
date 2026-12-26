@@ -105,14 +105,21 @@ pub fn models() -> Models needs { sql.Db } fails { sql.Error } {
     Models { main: s.main.clone(), compaction: s.compaction.clone(), utility: s.utility.clone(), decision: s.decision.clone(), providers }
 }
 
-/// A provider's address without a trailing slash, and its key.
-priv struct Credentials { priv url: str, priv key: Option<str> }
+/// A provider's address without a trailing slash, and its key. `on_plan` is the owner's ChatGPT plan.
+priv struct Credentials { priv url: str, priv key: Option<str>, priv on_plan: bool = false }
 
 priv fn credentials(p: storage.models.Provider) -> Credentials needs { native.Crypto, secrets.Keyring } fails { shared.Problem } {
     let url = p.base_url.clone()
     while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
     let sealed = p.secret.clone() ?? ""
     Credentials { url, key: if sealed.is_empty() { .None } else { .Some(secrets.open(sealed)?) } }
+}
+
+/// `credentials`, or a fresh token for the owner's ChatGPT plan.
+priv fn sign_in(p: storage.models.Provider) -> Credentials needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let c = credentials(p)?
+    if p.id != CHATGPT || !storage.chatgpt.is_known()? { return c }
+    Credentials { key: .Some(chatgpt_token()?), on_plan: true, ..c }
 }
 
 priv fn authorization(c: Credentials) -> Vec<(str, str)> {
@@ -130,6 +137,32 @@ priv struct Listed { priv id: str, priv context_window: Option<i64> = .None, pri
 @derive(std.Json)
 priv struct Listing { priv data: Vec<Listed> }
 
+/// A model as a ChatGPT plan lists it, the best first.
+@derive(std.Json)
+priv struct PlanModel { priv slug: str, priv display_name: Option<str> = .None, priv visibility: str = "", priv context_window: Option<i64> = .None, priv input_modalities: Vec<str> = [] }
+@derive(std.Json)
+priv struct PlanListing { priv models: Vec<PlanModel> }
+
+/// Takes the models of the owner's plan, ready to use, and gives them the roles that nothing has yet: the everyday
+/// model for the main one, and a small one for quick jobs.
+priv fn take_plan(all: Vec<PlanModel>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let shown = [m.clone() for m in all if m.visibility == "list"]
+    replace_models(CHATGPT, [Listed { id: m.slug.clone(), context_window: m.context_window, display_name: m.display_name.clone() } for m in shown])?
+    for m in shown {
+        storage.models.enable(CHATGPT, m.slug)?
+        if m.input_modalities.contains("image") { storage.models.enable_images(CHATGPT, m.slug)? }
+    }
+    if shown.is_empty() || slots()?.main.is_some() { return shown.len().to_i64() }
+    let main = shown[0].slug.clone()
+    for i in 0..shown.len() { if shown[shown.len() - 1 - i].slug.contains("-sol") { main = shown[shown.len() - 1 - i].slug.clone() } }
+    let small = ""
+    for i in 0..shown.len() { if shown[shown.len() - 1 - i].slug.contains("-luna") { small = shown[shown.len() - 1 - i].slug.clone() } }
+    storage.models.ensure_slots()?
+    storage.models.set_slot("default", .Some(CHATGPT.clone()), .Some(main), .Some("medium"))?
+    if !small.is_empty() && slots()?.utility.is_none() { storage.models.set_slot("utility", .Some(CHATGPT.clone()), .Some(small), .Some("low"))? }
+    shown.len().to_i64()
+}
+
 /// The readable name of `m`, or none when it only repeats the id.
 priv fn given_name(m: Listed) -> Option<str> {
     let name = (m.display_name ?? m.name ?? "").trim()
@@ -144,14 +177,19 @@ priv fn replace_models(provider: str, items: Vec<Listed>) needs { sql.Db } fails
 }
 
 /// Asks providers for their models, or one provider when `only` names it. Returns how many there are.
-pub fn refresh(only: Option<str>) -> i64 needs { sql.Db, native.Http, native.Crypto, secrets.Keyring } fails { sql.Error, shared.Problem } {
+pub fn refresh(only: Option<str>) -> i64 needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let count: i64 = 0
     for p in storage.models.providers()? {
         if p.api == "decision" || (only is .Some(id) && id != p.id) { continue }
-        let c = credentials(p)?
+        let c = sign_in(p)?
         let url = "${c.url}/models"
         let r = native.Http.send(native.HttpRequest { url, headers: authorization(c), timeout_ms: 30000 }) catch { e => fail shared.problem("Cannot reach ${p.id}: ${e.message}") }
         if r.status < 200 || r.status > 299 { fail shared.problem("${p.id} answered HTTP ${r.status}") }
+        if c.on_plan {
+            let plan = std.json.decode<PlanListing>(r.text()) catch { _ => fail shared.problem("OpenAI sent an unexpected model list") }
+            count += sql.tx { tx => provide { sql.InTx(tx.id()) } { take_plan(plan.models)? } }?
+            continue
+        }
         let listing = std.json.decode<Listing>(r.text()) catch { _ => fail shared.problem("${p.id} sent an unexpected model list") }
         sql.tx { tx => provide { sql.InTx(tx.id()) } { replace_models(p.id, listing.data)? } }?
         count += listing.data.len().to_i64()
@@ -185,12 +223,17 @@ pub fn set_key(id: str, key: str) needs { sql.Db, native.Crypto, secrets.Keyring
     storage.models.set_key(secrets.seal(key)?, id)?
 }
 
-pub fn remove_provider(id: str) needs { sql.Db } fails { sql.Error, shared.Problem } {
+pub fn remove_provider(id: str) needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Log } fails { sql.Error, shared.Problem } {
     let s = slots()?
     let used: Vec<str> = []
     for slot in [s.main, s.compaction, s.utility] { if slot is .Some(x) { used.push(x.provider.clone()) } }
     if s.decision is .Some(d) { used.push(d.provider.clone()) }
-    if used.contains(id) { fail shared.problem("Provider is used by a model slot") }
+    if used.contains(id) {
+        for p in storage.models.providers()? { if p.id != id { fail shared.problem("Provider is used by a model slot") } }
+        // With the last provider gone, the owner sets the models up again.
+        storage.models.clear_slots()?
+    }
+    if id == CHATGPT { leave_chatgpt()? }
     storage.models.remove_provider(id)?
 }
 
@@ -199,4 +242,5 @@ pub fn set_slot(name: str, provider: Option<str>, model: Option<str>, reasoning:
     if (provider ?? "").is_empty() != (model ?? "").is_empty() { fail shared.problem("Select a provider and model together") }
     storage.models.ensure_slots()?
     storage.models.set_slot(name, provider, model, reasoning)?
+    if provider is .Some(p) && model is .Some(m) && !m.is_empty() { storage.models.enable(p, m)? }
 }

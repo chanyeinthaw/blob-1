@@ -7,8 +7,9 @@ pub struct Trouble { pub message: str, pub kind: TroubleKind }
 pub enum TroubleKind {
     /// Too many requests. `wait` is what the provider asked for, in seconds.
     RateLimited { wait: Option<i64> },
-    /// The account is out of credit.
-    OutOfQuota,
+    /// The account is out of credit, or its plan has reached a limit, which ends after `wait` seconds when the
+    /// provider says so.
+    OutOfQuota { wait: Option<i64> },
     /// The provider could not be reached.
     Unreachable,
     /// The provider is too busy to answer.
@@ -28,7 +29,7 @@ priv fn other(message: str) -> Trouble { trouble(message, .Other) }
 priv fn kind_name(kind: TroubleKind) -> str {
     match kind {
         .RateLimited { .. } => "rate_limit",
-        .OutOfQuota => "quota",
+        .OutOfQuota { .. } => "quota",
         .Unreachable => "unreachable",
         .Overloaded => "overloaded",
         .Denied => "denied",
@@ -65,7 +66,16 @@ priv fn check_arguments(tool: str, arguments: str) fails { Trouble } {
 }
 
 @derive(std.Json)
-priv struct ErrorDetail { priv message: str, @std.Json(rename: "type") priv kind: Option<str>, priv status: Option<str>, priv code: Option<std.json.Value> }
+priv struct ErrorDetail {
+    priv message: str
+    @std.Json(rename: "type") priv kind: Option<str>
+    priv status: Option<str>
+    priv code: Option<std.json.Value>
+    /// When a limit ends, as a time or in seconds. ChatGPT and proxies in front of it send these.
+    priv resets_at: Option<i64> = .None
+    priv resets_in_seconds: Option<i64> = .None
+    priv reset_seconds: Option<i64> = .None
+}
 @derive(std.Json)
 priv struct ErrorBody { priv error: ErrorDetail }
 @derive(std.Json)
@@ -98,22 +108,47 @@ priv fn read_response_error(body: str) -> Reported {
     Reported { message: .Some(plain.error.clone()), code: plain.code.clone() ?? "", kind: "" }
 }
 
-/// Turns an error status into a `Trouble`. The two APIs report an empty account differently.
-priv fn status_trouble(url: str, r: native.HttpResponse, is_responses: bool) -> Trouble {
+/// Words in a code, a kind or a message by which providers say that a plan or an account is used up.
+priv const LIMIT_WORDS: [str; 12] = ["usage_limit", "usagelimit", "usage limit", "insufficient_quota", "insufficient_balance", "credit_balance", "spend_limit", "usage_not_included", "model_cooldown", "quota_exceeded", "weekly limit", "monthly limit"]
+/// A shorter pause than this is an ordinary rate limit.
+priv const SHORT_WAIT: i64 = 120
+
+/// How long until the limit in an error body ends, in seconds.
+priv fn limit_wait(body: str, now: i64) -> Option<i64> {
+    let found: Option<ErrorBody> = try std.json.decode<ErrorBody>(body)
+    let .Some(b) = found else { return .None }
+    let e = b.error
+    if e.resets_in_seconds is .Some(n) { return .Some(std.num.max(n, 0i64)) }
+    if e.reset_seconds is .Some(n) { return .Some(std.num.max(n, 0i64)) }
+    if e.resets_at is .Some(at) { return .Some(std.num.max(at - now, 0i64)) }
+    .None
+}
+
+/// Whether a refusal means that nothing works until a limit ends or the owner pays.
+priv fn is_limit(e: Reported) -> bool {
+    let said = std.text.ascii_lower_str("${e.code} ${e.kind} ${e.message ?? ""}")
+    for w in LIMIT_WORDS { if said.contains(w) { return true } }
+    false
+}
+
+/// Turns an error status into a `Trouble`.
+priv fn status_trouble(url: str, r: native.HttpResponse, is_responses: bool, now: i64) -> Trouble {
     let body = r.text()
     let e = if is_responses { read_response_error(body) } else { read_chat_error(body) }
     let described = describe(url, r, e, if is_responses && body.is_empty() { "non 2xx status code" } else { body })
-    let is_broke = e.code == "insufficient_quota" || e.kind == "insufficient_quota"
-        || (if is_responses { e.code == "billing_insufficient_balance" || e.kind == "billing_insufficient_balance" } else { e.kind.contains("quota") || e.kind.contains("exhausted") })
+    let asked: Option<i64> = try std.text.parse_i64((r.header("retry-after") ?? "").trim())
+    let wait = match limit_wait(body, now) { .Some(n) => Option.Some(n), .None => asked }
+    // The kind `quota` of the Chat Completions API covers more words than the other's.
+    let is_broke = is_limit(e) || !is_responses && r.status == 429 && (e.kind.contains("quota") || e.kind.contains("exhausted"))
     match r.status {
+        402 => out_of_quota(wait),
+        403 if is_limit(e) => out_of_quota(wait),
         400 | 404 | 409 | 422 => other("Invalid request. $described"),
         401 => trouble("InvalidKey: Verify your API key is correct. $described", .Denied),
         403 => trouble("InsufficientPermissions: Your API key lacks required permissions. $described", .Denied),
-        402 => if is_responses { out_of_quota() } else { unknown(e) },
         429 => {
-            if is_broke { return out_of_quota() }
-            let wait = std.text.parse_i64((r.header("retry-after") ?? "").trim()) catch { std.Malformed { .. } | std.Overflow { .. } => return rate_limited(.None) }
-            rate_limited(.Some(wait))
+            let is_short = match wait { .Some(n) => n < SHORT_WAIT, .None => false }
+            if is_broke && !is_short { out_of_quota(wait) } else { rate_limited(wait) }
         },
         _ => if r.status >= 500 {
             // Providers say "too busy" by status, by code, or only in words.
@@ -124,7 +159,25 @@ priv fn status_trouble(url: str, r: native.HttpResponse, is_responses: bool) -> 
     }
 }
 
-priv fn out_of_quota() -> Trouble { Trouble { message: "OpenAiClient.createResponse: Quota exhausted. Check your account billing and usage limits.", kind: .OutOfQuota } }
+/// An error that came inside a stream, which has no status.
+priv fn reported_trouble(code: str, message: str) -> Trouble {
+    let e = Reported { message: .Some(message.clone()), code: code.clone(), kind: "" }
+    if is_limit(e) { return out_of_quota(.None) }
+    if code.contains("rate_limit") { return rate_limited(.None) }
+    if code.contains("overloaded") || code == "slow_down" { return trouble("Internal provider error: $message", .Overloaded) }
+    other(message)
+}
+
+/// `send` words it for the owner, because only it knows the provider.
+priv fn out_of_quota(wait: Option<i64>) -> Trouble { Trouble { message: "The limit is reached", kind: .OutOfQuota { wait } } }
+
+/// Tells the owner which provider has reached its limit, and until when.
+priv fn limit_trouble(provider: str, wait: Option<i64>) -> Trouble {
+    let until = match wait { .Some(n) => if n > 0 { " It resets in ${show_seconds(if n > 3600 { n / 60 * 60 } else { n })}." } else { "" }, .None => " Check its plan or credit." }
+    let page = if provider == CHATGPT { " Manage usage: $MANAGE_USAGE" } else { "" }
+    let name = if provider == CHATGPT { "ChatGPT" } else { provider.clone() }
+    Trouble { message: "$name has reached its limit.$until$page", kind: .OutOfQuota { wait } }
+}
 
 priv fn unknown(e: Reported) -> Trouble { other(e.message.clone() ?? "Unknown error") }
 

@@ -80,14 +80,12 @@ function renderSettingsContent(
         opts.modelsEnabledFilter !== undefined
           ? { initialTab: 'models', enabledFilter: opts.modelsEnabledFilter }
           : { initialTab: 'models' },
-      onEmit: { FinishedSetup: () => undefined },
     })
   }
   if (opts.section === 'providers') {
     return ModelsPage(h, {
       key: 'settings-providers',
       props: { initialTab: 'providers' },
-      onEmit: { FinishedSetup: () => undefined },
     })
   }
   const simplePages = {

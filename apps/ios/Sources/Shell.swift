@@ -1,5 +1,31 @@
 import SwiftUI
 
+/// Stands in front of the app while its server has no main model, which a computer sets up.
+struct SetupGate: View {
+    @Environment(Server.self) private var server
+    @State private var needsSetup = false
+
+    var body: some View {
+        Group {
+            if needsSetup {
+                ContentUnavailableView {
+                    Label("Finish Setup on a Computer", systemImage: "desktopcomputer")
+                } description: {
+                    Text("Blob-1 needs a model first. Open it on a Mac or in a browser there.")
+                } actions: {
+                    Button("Change Server") { server.changeServer() }
+                }
+            } else {
+                Shell()
+            }
+        }
+        .task(id: server.revision) {
+            guard server.isConnected, let models = try? await server.call("models.get", as: Models.self) else { return }
+            needsSetup = models.main == nil
+        }
+    }
+}
+
 /// The signed-in app: one page at a time, on a card that slides right to uncover the menu under it.
 struct Shell: View {
     @Environment(Server.self) private var server

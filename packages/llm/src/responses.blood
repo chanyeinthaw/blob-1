@@ -27,6 +27,10 @@ priv struct Summary { @std.Json(rename: "type") priv kind: str, priv text: str }
 @derive(std.Json)
 priv struct ResponseTool { @std.Json(rename: "type") priv kind: str, priv name: str, @std.Json(raw: true) priv parameters: str, priv strict: bool, priv description: str }
 
+/// Tools declared at the head of the input.
+@derive(std.Json)
+priv struct Extra { @std.Json(rename: "type") priv kind: str = "additional_tools", priv role: str = "developer", priv tools: Vec<ResponseTool> }
+
 @derive(std.Json)
 priv struct Effort { priv effort: str }
 
@@ -34,6 +38,7 @@ priv struct Effort { priv effort: str }
 priv struct ResponseBody {
     priv model: str
     priv store: bool = false
+    @std.Json(omit_empty: true) priv stream: Option<bool>
     @std.Json(omit_empty: true) priv prompt_cache_key: Option<str>
     priv reasoning: Effort
     /// JSON.
@@ -91,7 +96,9 @@ priv fn gather_reasoning(parts: Vec<Part>, from: u64, id: str) -> Item {
     .Reasoning { id: id.clone(), summary, encrypted_content: secret }
 }
 
-priv fn response_body(model: str, effort: str, request: Request) -> str {
+/// `on_plan` is a request that a ChatGPT plan pays for: it has to stream, brings its tools among the input, and
+/// always reasons.
+priv fn response_body(model: str, effort: str, request: Request, on_plan: bool) -> str {
     let reasons = can_reason(model)
     let items: Vec<str> = []
     for m in request.prompt {
@@ -116,10 +123,15 @@ priv fn response_body(model: str, effort: str, request: Request) -> str {
     }
     let tools: Vec<ResponseTool> = []
     for t in request.tools { tools.push(ResponseTool { kind: "function", name: t.name.clone(), parameters: t.parameters.clone(), strict: false, description: t.description.clone() }) }
+    if on_plan && !tools.is_empty() {
+        items.insert(0, std.json.encode(Extra { tools: tools.clone() })) ?? ()
+        tools = []
+    }
     std.json.encode(ResponseBody {
         model: model.clone(),
         prompt_cache_key: request.cache_key.clone(),
-        reasoning: Effort { effort: effort.clone() },
+        stream: if on_plan { .Some(true) } else { .None },
+        reasoning: Effort { effort: if on_plan && effort == "none" { "low" } else { effort.clone() } },
         input: "[${std.text.join(items, ",")}]",
         include: if reasons { ["reasoning.encrypted_content"] } else { [] },
         tool_choice: if tools.is_empty() { Option<str>.None } else { .Some("auto") },

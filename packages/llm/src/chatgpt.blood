@@ -1,0 +1,223 @@
+/// Sign in with ChatGPT, OpenAI's way for open-source apps to use the owner's plan. The browser always comes back to
+/// `127.0.0.1` on the computer it runs on: the Mac app hears it there, and on the web the owner pastes the address.
+namespace llm
+
+/// The provider that a sign-in makes.
+pub const CHATGPT: str = "chatgpt"
+/// The page where the owner sees and limits what Blob-1 uses.
+pub const MANAGE_USAGE: str = "https://chatgpt.com/settings/usage"
+
+/// Stands for the client that OpenAI makes at the first sign-in.
+priv const NEW_CLIENT: str = "dynamic_agent_client"
+priv const RESOURCE: str = "https://api.openai.com/v1"
+priv const PLAN_SCOPE: str = "chatgpt.tokens.use.direct"
+priv const PORT: i64 = 1455
+priv const SIGN_IN_AGAIN: str = "Sign in to ChatGPT again in Settings → Models."
+
+/// A sign-in that waits for the browser.
+@derive(std.Json)
+priv struct Pending { priv client_id: str, priv state: str, priv nonce: str, priv verifier: str, priv redirect: str, priv started: i64 }
+
+priv fn base64url(data: [u8]) -> str { std.enc.base64_str(data, .Standard).replace("+", "-").replace("/", "_").replace("=", "") }
+
+priv fn from_base64url(text: str) -> Vec<u8> fails { shared.Problem } {
+    let plain = text.replace("-", "+").replace("_", "/")
+    while plain.len() % 4 != 0 { plain.push("=") }
+    std.enc.base64_decode_vec(plain, .Standard) catch { _ => fail shared.problem("Not base64url") }
+}
+
+priv fn form(fields: Vec<(str, str)>) -> str { std.text.join(["${f.0}=${shared.percent_encode(f.1)}" for f in fields], "&") }
+
+/// A random version 4 UUID.
+priv fn new_host() -> str needs { std.sys.Random } fails { shared.Problem } {
+    let raw = shared.random(16)?
+    raw[6] = raw[6] & 0x0f | 0x40
+    raw[8] = raw[8] & 0x3f | 0x80
+    let h = std.enc.hex_str(raw)
+    "urn:uuid:${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..]}"
+}
+
+/// Begins a sign-in and returns the page to open. `port` is where the caller listens, when it does.
+pub fn start_chatgpt(port: Option<i64>) -> str needs { sql.Db, native.Variables, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let at = port ?? PORT
+    if at < 1 || at > 65535 { fail shared.problem("Invalid port") }
+    let issuer = native.Variables.get("BLOB_1_CHATGPT_AUTH") ?? "https://auth.openai.com"
+    let saved = storage.chatgpt.get()?
+    let host = match saved { .Some(a) => a.host_id.clone(), .None => new_host()? }
+    // One that OpenAI ended is renewed for the same account.
+    let known = match saved { .Some(a) => a.client_id.clone(), .None => "" }
+    let p = Pending { client_id: known, state: base64url(shared.random(24)?), nonce: base64url(shared.random(24)?), verifier: base64url(shared.random(48)?), redirect: "http://127.0.0.1:$at/auth/callback", started: shared.now() }
+    storage.chatgpt.begin(host, issuer, secrets.seal(std.json.encode(p))?)?
+    let fields: Vec<(str, str)> = [("client_id", if p.client_id.is_empty() { NEW_CLIENT.clone() } else { p.client_id.clone() }), ("ext_agent_host_id", host), ("response_type", "code"), ("redirect_uri", p.redirect.clone()), ("scope", "openid profile email offline_access resource.invoke $PLAN_SCOPE"), ("resource", RESOURCE.clone()), ("state", p.state.clone()), ("nonce", p.nonce.clone()), ("code_challenge_method", "S256"), ("code_challenge", base64url(shared.sha(std.bytes.of_str(p.verifier))))]
+    if p.client_id.is_empty() { fields.push(("agent_name_hint", "Blob-1")) } else if saved is .Some(a) && !a.email.is_empty() { fields.push(("login_hint", a.email.clone())) }
+    "$issuer/api/accounts/authorize?${form(fields)}"
+}
+
+@derive(std.Json)
+priv struct Granted { priv access_token: str = "", priv refresh_token: Option<str> = .None, priv id_token: Option<str> = .None, priv expires_in: Option<i64> = .None, priv scope: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Refused { priv error: Option<std.json.Value> = .None, priv error_description: Option<str> = .None, priv code: Option<str> = .None }
+
+/// What a token request answered: tokens, or OpenAI's word for why not, which is "" when it gave none.
+priv enum Exchange { Granted { tokens: Granted }, Refused { code: str, status: i64 } }
+
+priv fn ask_tokens(issuer: str, fields: Vec<(str, str)>) -> Exchange needs { native.Http } fails { shared.Problem } {
+    let r = native.Http.send(native.HttpRequest { method: "POST", url: "$issuer/api/accounts/oauth/token", headers: [("content-type", "application/x-www-form-urlencoded"), ("accept", "application/json")], body: shared.bytes(form(fields)), timeout_ms: 45000 }) catch { e => fail shared.problem("Cannot reach OpenAI: ${e.message}") }
+    if r.status >= 200 && r.status <= 299 {
+        let t = std.json.decode<Granted>(r.text()) catch { _ => fail shared.problem("OpenAI sent an unexpected answer") }
+        if t.access_token.is_empty() { fail shared.problem("OpenAI sent an unexpected answer") }
+        return .Granted { tokens: t }
+    }
+    let said = std.json.decode<Refused>(r.text()) ?? Refused {}
+    let code = match said.error { .Some(v) => v.as_str() ?? shared.text_field(v, "code"), .None => said.code.clone() ?? "" }
+    .Refused { code, status: r.status }
+}
+
+@derive(std.Json)
+priv struct Key { priv kid: str = "", priv n: str = "", priv e: str = "" }
+@derive(std.Json)
+priv struct Keys { priv keys: Vec<Key> }
+@derive(std.Json)
+priv struct TokenHead { priv alg: str = "", priv kid: str = "" }
+@derive(std.Json)
+priv struct Claims { priv iss: str = "", priv aud: std.json.Value, priv exp: i64 = 0, priv nonce: str = "", priv sub: str = "", priv email: Option<str> = .None }
+
+/// Who signed in, from an ID token that OpenAI signed for this client and this sign-in.
+priv fn verified(token: str, issuer: str, p: Pending, client: str) -> Claims needs { native.Http, native.Crypto, std.sys.Clock } fails { shared.Problem } {
+    let bad = shared.problem("OpenAI's sign-in could not be verified")
+    let parts = token.split(".")
+    if parts.len() != 3 { fail bad }
+    let raw: Vec<Vec<u8>> = []
+    for part in parts { raw.push(from_base64url(part) catch { _ => fail bad }) }
+    let head = std.json.decode<TokenHead>(std.text.from_utf8_lossy(raw[0])) catch { _ => fail bad }
+    if head.alg != "RS256" { fail bad }
+    let r = native.Http.send(native.HttpRequest { url: "$issuer/.well-known/jwks.json", timeout_ms: 30000 }) catch { e => fail shared.problem("Cannot reach OpenAI: ${e.message}") }
+    let keys = std.json.decode<Keys>(r.text()) catch { _ => fail bad }
+    let is_signed = false
+    for k in keys.keys {
+        if k.kid != head.kid { continue }
+        let n = from_base64url(k.n) catch { _ => fail bad }
+        let e = from_base64url(k.e) catch { _ => fail bad }
+        is_signed = native.Crypto.is_signed(n, e, std.bytes.of_str("${parts[0]}.${parts[1]}"), raw[2]) catch { _ => fail bad }
+    }
+    let c = std.json.decode<Claims>(std.text.from_utf8_lossy(raw[1])) catch { _ => fail bad }
+    let is_ours = match c.aud.as_str() { .Some(one) => one == client, .None => { let several = std.json.decode<Vec<str>>(c.aud.encode()) ?? Vec.new<str>(); several.contains(client) } }
+    if !is_signed || !is_ours || c.iss != issuer || c.nonce != p.nonce || c.sub.is_empty() || c.exp <= shared.now() { fail bad }
+    c
+}
+
+priv fn sealed_tokens(t: Granted, old_refresh: str) -> storage.chatgpt.Tokens needs { native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random } fails { shared.Problem } {
+    storage.chatgpt.Tokens { access: secrets.seal(t.access_token)?, refresh: secrets.seal(t.refresh_token ?? old_refresh)?, expires_at: shared.now() + (t.expires_in ?? 3600) }
+}
+
+/// Ends a sign-in with the whole address the browser came back to. Adds the provider with its models, and gives them
+/// the roles that nothing has yet.
+pub fn finish_chatgpt(address: str) needs { sql.Db, native.Http, native.Variables, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let again = shared.problem("That sign-in is over. Start it again.")
+    let .Some(a) = storage.chatgpt.get()? else { fail again }
+    let .Some(sealed) = a.pending.clone() else { fail again }
+    let p = std.json.decode<Pending>(secrets.open(sealed)?) catch { _ => fail again }
+    if shared.now() - p.started > 1800 { fail again }
+    let given = address.trim().clone()
+    let wrong = shared.problem("Paste the whole address of the page that did not load. It starts with http://127.0.0.1")
+    if !given.starts_with("${p.redirect}?") { fail wrong }
+    let tail = given[p.redirect.len() + 1..].clone()
+    let query = tail.split("#")[0].clone()
+    let state = std.url.query_param(query, "state") catch { _ => fail wrong }
+    if state != p.state { fail shared.problem("That address is from another sign-in. Start it again.") }
+    let refusal: Option<str> = try std.url.query_param(query, "error")
+    if refusal is .Some(why) { fail shared.problem(if why == "access_denied" { "You did not allow Blob-1 to use your plan." } else { "OpenAI refused: $why" }) }
+    let code = std.url.query_param(query, "code") catch { _ => fail wrong }
+    let issued: Option<str> = try std.url.query_param(query, "client_id")
+    let client = issued ?? p.client_id
+    if client.is_empty() || client == NEW_CLIENT { fail shared.problem("OpenAI did not finish the sign-in. Start it again.") }
+    if !p.client_id.is_empty() && client != p.client_id { fail shared.problem("That is another ChatGPT account. Remove the ChatGPT provider first.") }
+    let t = match ask_tokens(a.issuer, [("grant_type", "authorization_code"), ("client_id", client.clone()), ("code", code), ("code_verifier", p.verifier.clone()), ("redirect_uri", p.redirect.clone()), ("resource", RESOURCE.clone())])? {
+        .Granted { tokens } => tokens.clone(),
+        .Refused { code: why, status } => fail shared.problem("OpenAI refused the sign-in (${if why.is_empty() { "$status" } else { why }}). Start it again."),
+    }
+    if !(t.scope ?? "").split(" ").contains(PLAN_SCOPE) { fail shared.problem("You signed in, but did not allow Blob-1 to use your plan. Start again and allow it.") }
+    let who = verified(t.id_token ?? "", a.issuer, p, client)?
+    storage.chatgpt.finish(client, who.email ?? "", sealed_tokens(t, "")?)?
+    storage.models.put_provider(CHATGPT, "openai-responses", native.Variables.get("BLOB_1_CHATGPT_API") ?? RESOURCE, .None)?
+    let _ = refresh(.Some(CHATGPT.clone()))?
+}
+
+/// A token that works now, renewed when it is about to end. OpenAI takes each refresh token once, so only one caller
+/// renews and the others wait for it.
+priv fn chatgpt_token() -> str needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    for _ in 0..200 {
+        let .Some(a) = storage.chatgpt.get()? else { fail shared.problem(SIGN_IN_AGAIN) }
+        let (.Some(access), .Some(refresh)) = (a.access_token.clone(), a.refresh_token.clone()) else { fail shared.problem(SIGN_IN_AGAIN) }
+        if a.expires_at > shared.now() + 120 { return secrets.open(access)? }
+        if storage.chatgpt.claim_renewal(shared.now())? { return renew_chatgpt(a, secrets.open(refresh)?)? }
+        std.tasks.sleep(std.time.millis(250)) catch { _ => fail shared.problem("Cancelled") }
+    }
+    fail shared.problem("Cannot renew the ChatGPT sign-in")
+}
+
+priv fn renew_chatgpt(a: storage.chatgpt.Account, refresh: str) -> str needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let answer = ask_tokens(a.issuer, [("grant_type", "refresh_token"), ("client_id", a.client_id.clone()), ("refresh_token", refresh.clone()), ("resource", RESOURCE.clone())]) catch {
+        shared.Problem { message, status } => {
+            storage.chatgpt.renewal_failed()?
+            fail shared.Problem { message, status }
+        },
+    }
+    match answer {
+        .Granted { tokens } => {
+            storage.chatgpt.renewed(sealed_tokens(tokens, refresh)?)?
+            tokens.access_token.clone()
+        },
+        .Refused { code, status } => {
+            // A network or server trouble passes; these do not.
+            let final: Vec<str> = ["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"]
+            if final.contains(code) {
+                storage.chatgpt.expire()?
+                fail shared.problem(SIGN_IN_AGAIN)
+            }
+            storage.chatgpt.renewal_failed()?
+            fail shared.problem("Cannot renew the ChatGPT sign-in (${if code.is_empty() { "$status" } else { code }})")
+        },
+    }
+}
+
+/// Signs out at OpenAI as well, when it can be reached, and forgets the account.
+priv fn leave_chatgpt() needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Log } fails { sql.Error, shared.Problem } {
+    let .Some(a) = storage.chatgpt.get()? else { return }
+    if a.refresh_token is .Some(sealed) {
+        let fields: Vec<(str, str)> = [("token", secrets.open(sealed)?), ("token_type_hint", "refresh_token"), ("client_id", a.client_id.clone())]
+        let _ = native.Http.send(native.HttpRequest { method: "POST", url: "${a.issuer}/api/accounts/oauth/revoke", headers: [("content-type", "application/x-www-form-urlencoded")], body: shared.bytes(form(fields)), timeout_ms: 5000 }) catch { native.Failure { message, .. } => { shared.Log.warn("Signed out of ChatGPT here, but not at OpenAI: $message"); native.HttpResponse { status: 0, url: "", headers: [], body: [] } } }
+    }
+    storage.chatgpt.forget()?
+}
+
+@derive(std.Json)
+priv struct StreamError { priv code: Option<str> = .None, priv message: Option<str> = .None }
+@derive(std.Json)
+priv struct StreamResponse { priv id: str = "", priv model: str = "", priv usage: Option<std.json.Value> = .None, priv error: Option<StreamError> = .None }
+@derive(std.Json)
+priv struct StreamEvent { @std.Json(rename: "type") priv kind: str = "", priv item: Option<std.json.Value> = .None, priv response: Option<StreamResponse> = .None, priv code: Option<str> = .None, priv message: Option<str> = .None }
+
+/// The reply of a stream that has ended, as one answer: a plan's requests only come as streams.
+priv fn stream_reply(body: str) -> Generation fails { Trouble } {
+    let items: Vec<str> = []
+    for line in body.split("\n") {
+        if !line.starts_with("data:") { continue }
+        let e = std.json.decode<StreamEvent>(line[5..].trim()) catch { std.json.Bad { .. } => continue }
+        match e.kind {
+            "response.output_item.done" => if e.item is .Some(v) { items.push(v.encode()) },
+            "response.completed" | "response.incomplete" => {
+                let r = e.response ?? StreamResponse {}
+                let usage = match r.usage { .Some(u) => u.encode(), .None => "null" }
+                return response_reply("{\"id\":${std.json.encode(r.id)},\"model\":${std.json.encode(r.model)},\"output\":[${std.text.join(items, ",")}],\"usage\":$usage}")?
+            },
+            "response.failed" | "error" => {
+                let why = match e.response { .Some(r) => r.error ?? StreamError {}, .None => StreamError { code: e.code.clone(), message: e.message.clone() } }
+                fail reported_trouble(why.code ?? "", why.message ?? "Unknown error")
+            },
+            _ => (),
+        }
+    }
+    fail trouble("TransportError: The answer ended early", .Unreachable)
+}

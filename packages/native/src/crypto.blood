@@ -7,6 +7,8 @@ pub shareable service Crypto {
     /// XChaCha20-Poly1305 with a 24-byte nonce. The tag follows the ciphertext.
     fn seal(key: [u8], nonce: [u8], data: [u8]) -> Vec<u8> fails { Failure }
     fn open(key: [u8], nonce: [u8], data: [u8]) -> Vec<u8> fails { Failure }
+    /// Whether an RSA key, by its modulus and exponent, signed a message with RS256.
+    fn is_signed(modulus: [u8], exponent: [u8], message: [u8], signature: [u8]) -> bool fails { Failure }
 }
 
 pub layer Crypto.Live: Crypto needs { Ffi } {
@@ -19,5 +21,9 @@ pub layer Crypto.Live: Crypto needs { Ffi } {
     }
     fn open(key: [u8], nonce: [u8], data: [u8]) -> Vec<u8> fails { Failure } {
         std.bytes.Bytes.into_vec(move take_reply(Ffi.xchacha_open(key, nonce, data, b""))?)
+    }
+    fn is_signed(modulus: [u8], exponent: [u8], message: [u8], signature: [u8]) -> bool fails { Failure } {
+        let answer = std.bytes.Bytes.into_vec(move take_reply(Ffi.rs256_verify(modulus, exponent, message, signature))?)
+        answer.len() == 1 && answer[0] == 1
     }
 }

@@ -50,12 +50,19 @@ struct ProviderList: Decodable {
         let baseUrl: String
         let apiKey: String
         let modelCount: Int
+        /// Who is signed in, for ChatGPT.
+        var account: String?
     }
 
     let providers: [Item]
 }
 
 private let apis = [("responses", "Responses"), ("completions", "Chat Completions"), ("opencode-go", "OpenCode Go"), ("decision", "Decision")]
+private let roleNotes = [
+    "Main": "Talks to you and does the work.",
+    "Utility": "Quick jobs, such as summaries.",
+    "Compaction": "Shortens long tasks.",
+]
 let efforts = [("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")]
 
 struct ModelSettings: View {
@@ -80,7 +87,7 @@ struct ModelSettings: View {
                     NavigationLink { ProviderPage(id: item.id, models: data, providers: providers) } label: {
                         LabeledContent { Text("\(item.modelCount)") } label: {
                             Text(item.id)
-                            Text(item.apiKey == "set" ? label(item.api, in: apis) : "\(label(item.api, in: apis)) · No API key")
+                            Text(item.account.map { item.apiKey == "set" ? $0 : "Sign in again on a computer" } ?? (item.apiKey == "set" ? label(item.api, in: apis) : "\(label(item.api, in: apis)) · No API key"))
                         }
                     }
                 }
@@ -110,6 +117,7 @@ struct ModelSettings: View {
             ForEach(choices, id: \.key) { Text("\(data.value?.name($0) ?? $0.model)  \(Text($0.provider).foregroundStyle(.secondary))").tag($0.key) }
         } label: {
             Text(name)
+            if let note = roleNotes[name] { Text(note) }
         }
         .pickerStyle(.navigationLink)
         if effort != nil, let slot {

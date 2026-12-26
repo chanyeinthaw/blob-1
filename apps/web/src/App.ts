@@ -17,9 +17,9 @@ import { AttachViewportShell, DesktopUpdateButton, SignOutButton } from '~/compo
 import { tooltipPopupClass, topLayerResetClass } from '~/components/ui/styles'
 import { CatchUpPage } from '~/features/inbox/CatchUpPage'
 import { InboxPage } from '~/features/inbox/InboxPage'
-import { ModelsPage } from '~/features/models/ModelsPage'
 import { SchedulesPage } from '~/features/schedules/SchedulesPage'
 import { ServerConnectScreen } from '~/features/session/ServerConnectScreen'
+import { SetupPage } from '~/features/setup/SetupPage'
 import { SignInScreen } from '~/features/session/SignInScreen'
 import { SettingsLayout, type SettingsSection } from '~/features/settings/SettingsLayout'
 import { WebChatPage } from '~/features/webchat/WebChatPage'
@@ -350,7 +350,8 @@ const AuthenticatedWorkspaceInner = Html.component({
   },
   update: {
     ModelsSettled: ($, { hasMain }) => {
-      const needsSetup = $.model.setupChecked ? $.model.needsSetup : !hasMain
+      // Finishing the setup ends it, not the first model: the roles are still to be seen.
+      const needsSetup = $.model.needsSetup || !hasMain
       const shouldPrefetch = !$.model.prefetched && hasMain
       const next = $.evolve({
         setupChecked: true,
@@ -667,35 +668,14 @@ function renderAppShell(
 }
 
 function renderNeedsSetup(h: Html.H<typeof WorkspaceMessage.Type>) {
-  return h.main.class('relative size-full bg-shelf').children(
+  return h.main.class('relative flex size-full min-h-0 bg-shelf').children(
     h.div
       .class('absolute top-3 right-3')
       .children(SignOutButton(h, { key: 'setup-signout', props: {} })),
-    h.div.class('pointer-events-none absolute inset-0 grid place-items-center px-3 py-6').children(
-      h.div
-        .class(
-          'pointer-events-auto flex max-h-[calc(100dvh-48px)] w-full max-w-[680px] flex-col gap-3',
-        )
-        .children(
-          h.div
-            .class('flex shrink-0 items-center gap-2')
-            .children(
-              BlobTile(h, 'size-8 rounded-full'),
-              h.div
-                .class('float-bar rounded-2xl rounded-bl-sm px-4 py-3')
-                .children('Which models should I use?'),
-            ),
-          h.div
-            .class('panel-card flex min-h-0 flex-col overflow-hidden rounded-[24px] bg-background')
-            .children(
-              ModelsPage(h, {
-                key: 'first-run-models',
-                props: { setupMode: true },
-                onEmit: { FinishedSetup: () => WorkspaceMessage.FinishedSetup() },
-              }),
-            ),
-        ),
-    ),
+    SetupPage(h, {
+      key: 'setup',
+      onEmit: { Finished: () => WorkspaceMessage.FinishedSetup() },
+    }),
   )
 }
 

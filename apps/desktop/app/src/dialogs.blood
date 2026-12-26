@@ -6,7 +6,7 @@ pub fn dialog_open(s: App) -> bool {
     match s.page {
         .ThisMac => s.local.confirm != .Nothing,
         .General => s.general.confirm_reset,
-        .Models => s.models.adding || !s.models.key_for.is_empty() || !s.models.removing.is_empty(),
+        .Models => s.gpt.waiting || s.gpt.busy || !s.gpt.error.is_empty() || s.models.adding || !s.models.key_for.is_empty() || !s.models.removing.is_empty(),
         .Skills => !s.skills.open.is_empty() || s.skills.importing || !s.skills.removing.is_empty(),
         .Discord => s.discord.confirm_remove,
         .Slack => s.slack.adding || !s.slack.removing.is_empty(),

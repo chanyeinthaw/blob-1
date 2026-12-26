@@ -338,3 +338,8 @@ pub fn unread_by_agent(since: i64) -> Vec<Unread> needs { sql.Db } fails { sql.E
 pub fn message(id: i64) -> Option<RawMessage> needs { sql.Db } fails { sql.Error } {
     sql"select id,bot,title,text,created_at,thread_id,home,read_at,quote_id from web_messages where id=$id".query_opt<RawMessage>()?
 }
+
+/// The surface of the last thing the agent said in the main chat.
+pub fn last_descriptor() -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(s.descriptor,'') from web_messages m left join web_surfaces s on s.message_id=m.id where m.bot=1 and m.thread_id is null and m.home=0 order by m.id desc limit 1".scalar_opt<str>()?
+}

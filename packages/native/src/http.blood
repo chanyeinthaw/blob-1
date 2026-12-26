@@ -14,6 +14,8 @@ pub struct HttpRequest {
     /// Covers the whole exchange. 0 waits forever.
     pub timeout_ms: u64 = 0
     pub follow: bool = true
+    /// Whether to send the body compressed with zstd.
+    pub compress: bool = false
     pub max_bytes: u64 = 67108864
 }
 
@@ -27,7 +29,7 @@ pub struct HttpResponse {
 }
 
 @derive(std.Json)
-priv struct RequestHead { priv method: str, priv url: str, priv headers: Vec<Vec<str>>, priv timeout_ms: u64, priv follow: bool, priv max_bytes: u64, priv body_file: Option<str> }
+priv struct RequestHead { priv method: str, priv url: str, priv headers: Vec<Vec<str>>, priv timeout_ms: u64, priv follow: bool, priv max_bytes: u64, priv body_file: Option<str>, priv compress: bool }
 
 @derive(std.Json)
 priv struct ResponseHead { priv status: i64, priv url: str, priv headers: Vec<Vec<str>> }
@@ -61,7 +63,7 @@ priv fn request_head(q: HttpRequest) -> str {
         let (name, value) = h
         headers.push([name.clone(), value.clone()])
     }
-    std.json.encode(RequestHead { method: q.method.clone(), url: q.url.clone(), headers, timeout_ms: q.timeout_ms, follow: q.follow, max_bytes: q.max_bytes, body_file: q.body_file.clone() })
+    std.json.encode(RequestHead { method: q.method.clone(), url: q.url.clone(), headers, timeout_ms: q.timeout_ms, follow: q.follow, max_bytes: q.max_bytes, body_file: q.body_file.clone(), compress: q.compress })
 }
 
 priv fn read_head(raw: [u8], body: Vec<u8>) -> HttpResponse fails { Failure } {

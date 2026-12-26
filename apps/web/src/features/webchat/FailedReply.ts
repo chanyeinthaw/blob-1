@@ -29,7 +29,7 @@ function reason(kind: string, text: string): string {
     case 'rate_limit':
       return 'Rate limit reached'
     case 'quota':
-      return 'Out of credit'
+      return 'Limit reached'
     case 'denied':
       return 'The provider refused the API key'
     default: {

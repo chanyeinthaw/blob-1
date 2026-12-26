@@ -671,7 +671,7 @@ priv fn reason(kind: str, text: str) -> str {
         "overloaded" => "Model provider is overloaded",
         "unreachable" => "Can't reach the model provider",
         "rate_limit" => "Rate limit reached",
-        "quota" => "Out of credit",
+        "quota" => "Limit reached",
         "denied" => "The provider refused the API key",
         _ => {
             let said = ""

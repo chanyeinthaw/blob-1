@@ -202,7 +202,7 @@ struct Failure: View {
         case "overloaded": "Model provider is overloaded"
         case "unreachable": "Can't reach the model provider"
         case "rate_limit": "Rate limit reached"
-        case "quota": "Out of credit"
+        case "quota": "Limit reached"
         case "denied": "The provider refused the API key"
         default: text.replacing("Error: ", with: "", maxReplacements: 1)
         }

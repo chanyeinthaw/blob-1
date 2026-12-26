@@ -78,7 +78,7 @@ struct BlobApp: App {
                 case .noServer: ServerForm()
                 case .signedOut: PasswordForm()
                 case .elsewhere: LockedNotice()
-                case .signedIn: Shell().id(server.address)
+                case .signedIn: SetupGate().id(server.address)
                 }
             }
             .tint(.brand)

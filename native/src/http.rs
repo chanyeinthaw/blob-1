@@ -22,6 +22,9 @@ struct Request {
     max_bytes: usize,
     /// A file to send as the body, read while it is sent.
     body_file: Option<String>,
+    /// Whether to send the body compressed with zstd.
+    #[serde(default)]
+    compress: bool,
 }
 
 #[derive(Serialize)]
@@ -69,7 +72,10 @@ async fn open(request: &Request, body: Vec<u8>) -> Result<(Vec<u8>, Response), F
     for (name, value) in &request.headers {
         builder = builder.header(name, value);
     }
-    if !body.is_empty() {
+    if request.compress {
+        let small = zstd::encode_all(body.as_slice(), 3).map_err(|e| Failure::new(ERR_INTERNAL, e.to_string()))?;
+        builder = builder.header("content-encoding", "zstd").body(small);
+    } else if !body.is_empty() {
         builder = builder.body(body);
     }
     if let Some(path) = &request.body_file {

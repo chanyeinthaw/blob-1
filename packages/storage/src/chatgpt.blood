@@ -1,0 +1,60 @@
+/// The ChatGPT account whose plan Blob-1 may use. Tokens and the pending sign-in are sealed.
+namespace storage.chatgpt
+
+@derive(sql.Row)
+pub struct Account {
+    /// Names this installation to OpenAI. It stays the same for good.
+    pub host_id: str
+    pub issuer: str
+    /// The client OpenAI made for this account at the first sign-in, or "".
+    pub client_id: str
+    pub email: str
+    /// None before a sign-in, and after OpenAI ended it.
+    pub access_token: Option<str>
+    pub refresh_token: Option<str>
+    pub expires_at: i64
+    pub pending: Option<str>
+}
+
+pub fn get() -> Option<Account> needs { sql.Db } fails { sql.Error } {
+    sql"select host_id,issuer,client_id,email,access_token,refresh_token,expires_at,pending from chatgpt where id=1".query_opt<Account>()?
+}
+
+/// Whether an account signed in, even if OpenAI has ended that since.
+pub fn is_known() -> bool needs { sql.Db } fails { sql.Error } {
+    let found = sql"select id from chatgpt where client_id<>''".scalar_opt<i64>()?
+    found.is_some()
+}
+
+/// Starts a sign-in. `host_id` only counts the first time.
+pub fn begin(host_id: str, issuer: str, pending: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into chatgpt(id,host_id,issuer,pending) values(1,$host_id,$issuer,$pending) on conflict(id) do update set issuer=excluded.issuer,pending=excluded.pending".exec()?
+}
+
+pub struct Tokens { pub access: str, pub refresh: str, pub expires_at: i64 }
+
+pub fn finish(client_id: str, email: str, t: Tokens) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update chatgpt set client_id=$client_id,email=$email,access_token=${t.access},refresh_token=${t.refresh},expires_at=${t.expires_at},renewing_at=0,pending=null where id=1".exec()?
+}
+
+/// Lets one caller renew the tokens. Another may after half a minute, when the first must have died.
+pub fn claim_renewal(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let claimed = sql"update chatgpt set renewing_at=$now where id=1 and renewing_at<${now - 30} returning id".scalar_opt<i64>()?
+    claimed.is_some()
+}
+
+pub fn renewed(t: Tokens) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update chatgpt set access_token=${t.access},refresh_token=${t.refresh},expires_at=${t.expires_at},renewing_at=0 where id=1".exec()?
+}
+
+pub fn renewal_failed() needs { sql.Db } fails { sql.Error } { let _ = sql"update chatgpt set renewing_at=0 where id=1".exec()? }
+
+/// OpenAI ended the sign-in. The next one is for the same client.
+pub fn expire() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update chatgpt set access_token=null,refresh_token=null,expires_at=0,renewing_at=0 where id=1".exec()?
+}
+
+/// Forgets the account, so that another one can sign in.
+pub fn forget() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update chatgpt set client_id='',email='',access_token=null,refresh_token=null,expires_at=0,renewing_at=0,pending=null where id=1".exec()?
+}

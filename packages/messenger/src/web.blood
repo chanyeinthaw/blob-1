@@ -15,6 +15,9 @@ priv fn failure_of(descriptor: Option<str>) -> Option<str> {
     if f.component == "Failure" { .Some(f.kind.clone()) } else { .None }
 }
 
+/// The kind of the main chat's last reply when that was a failure, or "".
+pub fn last_failure() -> str needs { sql.Db } fails { sql.Error } { failure_of(storage.messenger.last_descriptor()?) ?? "" }
+
 /// A form in the chat where the owner enters a secret.
 @derive(std.Json, Eq)
 pub struct Surface { pub component: str, pub request: str, pub name: str, pub label: str }

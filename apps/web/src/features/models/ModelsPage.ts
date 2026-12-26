@@ -29,7 +29,6 @@ import {
   Page,
   PageError,
   columnClassName,
-  panelClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
 import { PanelNavigation, ToolbarSearch } from '~/components/layout/PanelToolbar'
@@ -55,6 +54,8 @@ import {
   queryErrorMessage,
   queryValue,
 } from '~/lib/queries'
+import { ChatGptSignIn } from '~/features/setup/ChatGptSignIn'
+import { ROLE_NOTES } from '~/features/setup/SetupPage'
 import { formatApiError, type DisplayableError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
@@ -191,11 +192,9 @@ const ModelsMessage = UiSchema.TaggedEnum({
   KeyFailed: { error: Schema.String },
   UpdatedLimitDraft: { key: Schema.String, value: Schema.String },
   CommittedLimit: { provider: Schema.String, model: Schema.String, raw: Schema.String },
-  ClickedFinishSetup: {},
-})
-
-export const ModelsPageEvents = UiSchema.TaggedEnum({
-  FinishedSetup: {},
+  SignedIn: {},
+  OpenedPlan: {},
+  ClosedPlan: {},
 })
 
 export class MutateModels extends Command.Service<MutateModels>()('models/Mutate', {
@@ -369,7 +368,6 @@ export const ModelsPage = Html.component({
   props: Schema.Struct({
     initialTab: Schema.optional(ModelsTab),
     enabledFilter: Schema.optional(Schema.Boolean),
-    setupMode: Schema.optional(Schema.Boolean),
   }),
   model: Schema.Struct({
     selectedTab: Schema.NullOr(ModelsTab),
@@ -380,6 +378,8 @@ export const ModelsPage = Html.component({
     busy: Schema.Boolean,
     refreshingProviderId: Schema.NullOr(Schema.String),
     addOpen: Schema.Boolean,
+    /** Whether the sign-in with ChatGPT is open again. */
+    planOpen: Schema.Boolean,
     addSaving: Schema.Boolean,
     addError: Schema.NullOr(Schema.String),
     providerDraft: Schema.Struct({
@@ -396,7 +396,6 @@ export const ModelsPage = Html.component({
     limitDrafts: Schema.Record(Schema.String, Schema.String),
   }),
   message: ModelsMessage,
-  events: ModelsPageEvents,
   queries: {
     models: {
       query: ModelsQuery,
@@ -417,6 +416,7 @@ export const ModelsPage = Html.component({
     busy: false,
     refreshingProviderId: null,
     addOpen: false,
+    planOpen: false,
     addSaving: false,
     addError: null,
     providerDraft: EMPTY_PROVIDER_DRAFT,
@@ -516,7 +516,9 @@ export const ModelsPage = Html.component({
         }),
       )
     },
-    ClickedFinishSetup: $ => $.emit(ModelsPageEvents.FinishedSetup()),
+    SignedIn: $ => $.evolve({ addOpen: false, planOpen: false }),
+    OpenedPlan: $ => $.evolve({ planOpen: true }),
+    ClosedPlan: $ => $.evolve({ planOpen: false }),
   },
   view: (h, model) => {
     const modelsResult = h.queries.models
@@ -532,14 +534,8 @@ export const ModelsPage = Html.component({
       )
     }
 
-    const setup = h.props.setupMode === true
     const providers = providersData.providers
-    const choices = models.providers.filter(p => p.api !== 'decision').flatMap(p => p.models)
-    if (setup && providers.length === 0) {
-      return renderFirstSetupCard(h, model.providerDraft, model.addSaving, model.addError)
-    }
-
-    const tab = resolveModelsTab(model.selectedTab, setup, choices.length)
+    const tab = model.selectedTab ?? 'models'
     const toolbar = renderModelsToolbar(h, {
       tab,
       providerIds: models.providers.map(p => p.id),
@@ -563,7 +559,6 @@ export const ModelsPage = Html.component({
             ? h.div.class(cn('mx-auto w-full', columnClassName.form)).children(body)
             : body,
         ),
-      setup ? renderSetupFooter(h, tab, canAdvanceSetup(tab, models, choices)) : null,
       Dialog(h, {
         props: { open: model.addOpen },
         onEmit: {
@@ -587,13 +582,47 @@ export const ModelsPage = Html.component({
                       .children(
                         dialog.title(h.h2).class(dialogTitleClass).children('Add provider'),
                       ),
-                    renderProviderForm(
-                      h,
-                      model.providerDraft,
-                      model.addSaving,
-                      model.addError,
-                      true,
-                    ),
+                    providers.some(provider => provider.account)
+                      ? null
+                      : h.div.class('mb-4 flex flex-col gap-2 border-b pb-4').children(
+                          h.p.class('text-[13px] font-medium').children('Use your ChatGPT plan'),
+                          ChatGptSignIn(h, {
+                            key: 'add-chatgpt',
+                            props: { label: 'Continue with ChatGPT' },
+                            onEmit: { Connected: () => ModelsMessage.SignedIn() },
+                          }),
+                        ),
+                    renderProviderForm(h, model.providerDraft, model.addSaving, model.addError),
+                  ),
+              ),
+          ) ?? h.text(''),
+      }),
+      Dialog(h, {
+        props: { open: model.planOpen },
+        onEmit: {
+          RequestedOpen: () => undefined,
+          RequestedClose: () => ModelsMessage.ClosedPlan(),
+          Settled: () => undefined,
+        },
+        view: dialog =>
+          dialog.portal(h.div)?.children(
+            dialog.backdrop(h.div)?.class(dialogBackdropClass) ?? null,
+            dialog
+              .viewport(h.div)
+              .class(dialogViewportClass)
+              .children(
+                dialog
+                  .popup(h.div)
+                  .class(`${dialogPopupClass} sm:max-w-md`)
+                  .children(
+                    h.div
+                      .class(dialogHeaderClass)
+                      .children(dialog.title(h.h2).class(dialogTitleClass).children('ChatGPT')),
+                    ChatGptSignIn(h, {
+                      key: 'plan-chatgpt',
+                      props: { label: 'Continue with ChatGPT' },
+                      onEmit: { Connected: () => ModelsMessage.SignedIn() },
+                    }),
                   ),
               ),
           ) ?? h.text(''),
@@ -661,12 +690,7 @@ export const ModelsPage = Html.component({
       }),
     )
 
-    // First-run setup draws its own card around the page.
-    return setup
-      ? h.div
-          .class(cn(panelClassName, 'flex-col overflow-hidden'))
-          .children(h.div.class('shrink-0 md:px-6').children(toolbar), content)
-      : Framed(h, toolbar, content)
+    return Framed(h, toolbar, content)
   },
 })
 
@@ -705,72 +729,6 @@ function modelsPageError(
     return queryErrorMessage(providersResult, 'Failed to load models')
   }
   return null
-}
-
-function resolveModelsTab(
-  selectedTab: ModelsTab | null,
-  setup: boolean,
-  choiceCount: number,
-): ModelsTab {
-  return selectedTab ?? (setup && choiceCount === 0 ? 'providers' : 'models')
-}
-
-function canAdvanceSetup(
-  tab: ModelsTab,
-  models: ModelsPayload,
-  choices: ReadonlyArray<{ readonly enabled: boolean }>,
-): boolean {
-  if (tab === 'roles') return Boolean(models.main)
-  if (tab === 'models') return choices.some(m => m.enabled)
-  return choices.length > 0
-}
-
-function renderFirstSetupCard(
-  h: Html.H<typeof ModelsMessage.Type>,
-  draft: ProviderFormDraft,
-  saving: boolean,
-  error: string | null,
-) {
-  return h.div
-    .class(`${panelClassName} items-center justify-center p-6`)
-    .children(
-      h.div
-        .class(
-          'w-full max-w-md rounded-[14px] border border-border bg-card p-6 shadow-[var(--shadow-dialog)]',
-        )
-        .children(
-          h.h1
-            .class('mb-4 text-[18px] font-semibold text-foreground')
-            .children('Connect a provider'),
-          renderProviderForm(h, draft, saving, error, false),
-        ),
-    )
-}
-
-const SETUP_STEP_LABELS = {
-  providers: 'Choose models',
-  models: 'Assign roles',
-  roles: 'Start chatting',
-} as const
-
-function renderSetupFooter(
-  h: Html.H<typeof ModelsMessage.Type>,
-  tab: ModelsTab,
-  canAdvance: boolean,
-) {
-  return h.footer.class('flex justify-end border-t px-5 py-4').children(
-    h.button
-      .attrs({ type: 'button' })
-      .disabled(!canAdvance)
-      .class(buttonClass())
-      .on(
-        'click',
-        tab === 'roles'
-          ? ModelsMessage.ClickedFinishSetup()
-          : ModelsMessage.SelectedTab({ tab: tab === 'models' ? 'roles' : 'models' }),
-      )
-      .children(SETUP_STEP_LABELS[tab]),
-  )
 }
 
 function renderModelsToolbar(
@@ -878,7 +836,6 @@ function renderProviderForm(
   },
   saving: boolean,
   error: string | null,
-  showCancel: boolean,
 ) {
   return h.form
     .class('space-y-1')
@@ -951,14 +908,12 @@ function renderProviderForm(
       ),
       error ? FieldError(h, error) : null,
       h.div.class('mt-5 flex justify-end gap-2').children(
-        showCancel
-          ? h.button
-              .attrs({ type: 'button' })
-              .disabled(saving)
-              .class(buttonClass({ variant: 'ghost' }))
-              .on('click', ModelsMessage.ClosedAddProvider())
-              .children('Cancel')
-          : null,
+        h.button
+          .attrs({ type: 'button' })
+          .disabled(saving)
+          .class(buttonClass({ variant: 'ghost' }))
+          .on('click', ModelsMessage.ClosedAddProvider())
+          .children('Cancel'),
         h.button
           .attrs({ type: 'submit' })
           .disabled(saving || !draft.id.trim() || !draft.baseUrl.trim())
@@ -966,6 +921,11 @@ function renderProviderForm(
           .children(saving ? 'Connecting…' : 'Connect provider'),
       ),
     )
+}
+
+function keyLabel(provider: ProviderItem): string {
+  if (provider.apiKey === 'set') return provider.account ? 'Signed in' : 'Set'
+  return provider.account ? 'Sign in' : 'Missing'
 }
 
 function renderProvidersTable(
@@ -1006,28 +966,30 @@ function renderProvidersTable(
             h.span
               .class('truncate font-mono text-sm font-medium text-foreground')
               .children(provider.id),
-            Select(h, {
-              key: `prov-api-${provider.id}`,
-              props: {
-                items: API_ITEMS,
-                value: provider.api,
-                disabled: busy,
-                ariaLabel: `API for ${provider.id}`,
-                size: 'sm',
-                triggerClassName: 'h-7 w-full text-xs',
-              },
-              onEmit: {
-                Changed: ({ value }) =>
-                  value && isProviderApi(value) && value !== provider.api
-                    ? ModelsMessage.RunMutation({
-                        mutation: { kind: 'setProviderApi', id: provider.id, api: value },
-                      })
-                    : undefined,
-              },
-            }),
+            provider.account
+              ? h.span.class('text-xs').children('Your plan')
+              : Select(h, {
+                  key: `prov-api-${provider.id}`,
+                  props: {
+                    items: API_ITEMS,
+                    value: provider.api,
+                    disabled: busy,
+                    ariaLabel: `API for ${provider.id}`,
+                    size: 'sm',
+                    triggerClassName: 'h-7 w-full text-xs',
+                  },
+                  onEmit: {
+                    Changed: ({ value }) =>
+                      value && isProviderApi(value) && value !== provider.api
+                        ? ModelsMessage.RunMutation({
+                            mutation: { kind: 'setProviderApi', id: provider.id, api: value },
+                          })
+                        : undefined,
+                  },
+                }),
             h.span
               .class('truncate font-mono text-xs text-muted-foreground')
-              .children(provider.baseUrl),
+              .children(provider.account || provider.baseUrl),
             h.span
               .class('inline-flex items-center gap-1.5 text-xs')
               .children(
@@ -1036,9 +998,7 @@ function renderProvidersTable(
                   .class(
                     cn('size-1.5 rounded-full', provider.apiKey === 'set' ? 'bg-ok' : 'bg-ring'),
                   ),
-                h.span
-                  .class('text-muted-foreground')
-                  .children(provider.apiKey === 'set' ? 'Set' : 'Missing'),
+                h.span.class('text-muted-foreground').children(keyLabel(provider)),
               ),
             h.span
               .class('text-xs text-muted-foreground tabular-nums @2xl:text-right')
@@ -1069,20 +1029,27 @@ function renderProvidersTable(
               TipButton(h, {
                 key: `prov-key-${provider.id}`,
                 props: {
-                  tip: 'API key',
+                  tip: provider.account ? 'Sign in again' : 'API key',
                   ariaLabel: `Edit API key for ${provider.id}`,
                   icon: 'key-round',
                   variant: 'ghost',
                   size: 'icon-xs',
                   disabled: busy,
                 },
-                onEmit: { Clicked: () => ModelsMessage.OpenedKeyDialog({ provider }) },
+                onEmit: {
+                  Clicked: () =>
+                    provider.account
+                      ? ModelsMessage.OpenedPlan()
+                      : ModelsMessage.OpenedKeyDialog({ provider }),
+                },
               }),
               ConfirmDialog(h, {
                 key: `prov-rm-${provider.id}`,
                 props: {
                   title: `Remove ${provider.id}?`,
-                  detail: 'Its stored API key and discovered models will be removed.',
+                  detail: provider.account
+                    ? 'Blob-1 signs out of ChatGPT and stops using your plan.'
+                    : 'Its stored API key and discovered models will be removed.',
                   confirmLabel: 'Remove',
                   triggerAriaLabel: `Remove ${provider.id}`,
                   triggerVariant: 'ghost',
@@ -1481,8 +1448,8 @@ function renderRolesSection(
         keyPrefix: 'role-main',
         labelId: 'role-main',
         label: 'Main',
-        subtitle: models.main ? models.main.provider : 'Not set',
-        subtitleMono: models.main !== null,
+        subtitle: ROLE_NOTES.main,
+        subtitleMono: false,
         icon: SparklesIcon,
         primary: true,
         placeholder: 'Choose main model',
@@ -1498,8 +1465,8 @@ function renderRolesSection(
         keyPrefix: 'role-comp',
         labelId: 'role-compaction',
         label: 'Compaction',
-        subtitle: models.compaction ? models.compaction.provider : 'Same as main',
-        subtitleMono: models.compaction !== null,
+        subtitle: ROLE_NOTES.compaction,
+        subtitleMono: false,
         icon: ArchiveIcon,
         placeholder: 'Same as main',
         kind: 'setCompaction',
@@ -1514,8 +1481,8 @@ function renderRolesSection(
         keyPrefix: 'role-util',
         labelId: 'role-utility',
         label: 'Utility',
-        subtitle: models.utility ? models.utility.provider : 'Off',
-        subtitleMono: models.utility !== null,
+        subtitle: ROLE_NOTES.utility,
+        subtitleMono: false,
         icon: CpuIcon,
         placeholder: 'None',
         kind: 'setUtility',

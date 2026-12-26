@@ -22,7 +22,7 @@ pub struct ModelsData {
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct ProviderRow { pub id: str = "", pub api: str = "", pub base_url: str = "", pub api_key: str = "", pub model_count: u64 = 0 }
+pub struct ProviderRow { pub id: str = "", pub api: str = "", pub base_url: str = "", pub api_key: str = "", pub model_count: u64 = 0, pub account: Option<str> = .None }
 
 @derive(std.Json)
 pub struct ProvidersData { pub providers: Vec<ProviderRow> = [] }
@@ -250,6 +250,7 @@ pub fn models_reply(mut s: App, reply: Reply) needs { Rust } {
             if !reply.ok { return }
             s.models.data = std.json.decode<ModelsData>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to models.get") }
             s.models.loaded = true
+            setup_look(mut s)
             return
         },
         "providers.list" => {
@@ -403,21 +404,24 @@ priv fn providers_table(s: App, mut v: ui.View<Msg>, width: f32) {
         let p = s.models.providers[i].clone()
         v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 43.0 }, gap: 12.0, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v =>
             cell(mut v, "name", name_w, false) { mut v => line_fill(mut v, "n", p.id, 14.0, MONO_BOLD, FOREGROUND, 20.0) }
+            let is_plan = p.account.is_some()
             let menu = "api:${p.id}"
             let chosen: u64 = 0
             for k in 0..MODEL_APIS.len() { if MODEL_APIS[k] == p.api { chosen = k } }
-            models_select(mut v, "api", MODEL_API_NAMES[chosen], MODEL_API_NAMES, chosen, 160.0, s.models.menu == menu, false, true, .Models { m: .Menu { key: menu.clone() } }, |k| .Models { m: .SetApi { id: p.id.clone(), api: MODEL_APIS[k].clone() } })
-            cell(mut v, "url", url_w, false) { mut v => line_fill(mut v, "u", p.base_url, 12.0, MONO, MUTED_FOREGROUND, 18.0) }
+            if is_plan { cell(mut v, "api", 160.0, false) { mut v => line(mut v, "t", "Your plan", 13.0, SANS, FOREGROUND, 20.0) } } else {
+                models_select(mut v, "api", MODEL_API_NAMES[chosen], MODEL_API_NAMES, chosen, 160.0, s.models.menu == menu, false, true, .Models { m: .Menu { key: menu.clone() } }, |k| .Models { m: .SetApi { id: p.id.clone(), api: MODEL_APIS[k].clone() } })
+            }
+            cell(mut v, "url", url_w, false) { mut v => line_fill(mut v, "u", p.account.clone() ?? p.base_url, 12.0, MONO, MUTED_FOREGROUND, 18.0) }
             cell(mut v, "key", 72.0, false) { mut v =>
                 let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(if p.api_key == "set" { OK } else { RING })) })
                 v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
                 space(mut v, "gap", 6.0, 1.0)
-                line(mut v, "k", if p.api_key == "set" { "Set" } else { "Missing" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                line(mut v, "k", if p.api_key == "set" { if is_plan { "Signed in" } else { "Set" } } else if is_plan { "Sign in" } else { "Missing" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
             }
             cell(mut v, "count", 58.0, true) { mut v => line(mut v, "c", "${p.model_count}", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
             cell(mut v, "actions", 92.0, true) { mut v =>
                 if p.api != "decision" { icon_button(mut v, "refresh", I_REFRESH, 28.0, if s.models.refreshing == p.id { SUBTLE } else { MUTED_FOREGROUND }, .Models { m: .Refresh { id: p.id.clone() } }) }
-                icon_button(mut v, "key", I_KEY_ROUND, 28.0, MUTED_FOREGROUND, .Models { m: .OpenKey { id: p.id.clone() } })
+                icon_button(mut v, "key", I_KEY_ROUND, 28.0, MUTED_FOREGROUND, if is_plan { Msg.Gpt { m: .Start } } else { Msg.Models { m: .OpenKey { id: p.id.clone() } } })
                 icon_button(mut v, "remove", I_TRASH, 28.0, MUTED_FOREGROUND, .Models { m: .AskRemove { id: p.id.clone() } })
             }
         }
@@ -539,16 +543,13 @@ priv fn roles(s: App, mut v: ui.View<Msg>) {
     let compaction = s.models.data.compaction.clone()
     let utility = s.models.data.utility.clone()
     let decision = s.models.data.decision.clone()
-    let main_sub = match main { .Some(x) => x.provider.clone(), .None => "Not set" }
-    let compaction_sub = match compaction { .Some(x) => x.provider.clone(), .None => "Same as main" }
-    let utility_sub = match utility { .Some(x) => x.provider.clone(), .None => "Off" }
     let decision_sub = match decision { .Some(x) => x.provider.clone(), .None => if utility.is_some() { "Uses utility" } else { "Off" } }
     card(mut v, "roles", .Fill, 0.0, pad_xy(1.0, 1.0)) { mut v =>
-        role_row(s, mut v, "main", "Main", main_sub, main.is_some(), I_SPARKLES, true, main, enabled, "", "medium")
+        role_row(s, mut v, "main", "Main", MAIN_NOTE, false, I_SPARKLES, true, main, enabled, "", "medium")
         divider(mut v, "l1")
-        role_row(s, mut v, "compaction", "Compaction", compaction_sub, compaction.is_some(), I_ARCHIVE, false, compaction, enabled, "Same as main", "medium")
+        role_row(s, mut v, "compaction", "Compaction", COMPACTION_NOTE, false, I_ARCHIVE, false, compaction, enabled, "Same as main", "medium")
         divider(mut v, "l2")
-        role_row(s, mut v, "utility", "Utility", utility_sub, utility.is_some(), I_CPU, false, utility, enabled, "None", "off")
+        role_row(s, mut v, "utility", "Utility", UTILITY_NOTE, false, I_CPU, false, utility, enabled, "None", "off")
         if !deciders.is_empty() || decision.is_some() {
             divider(mut v, "l3")
             role_row(s, mut v, "decision", "Decision", decision_sub, decision.is_some(), I_SLIDERS, false, decision, deciders, if utility.is_some() { "Same as utility" } else { "None" }, "")
@@ -584,6 +585,15 @@ priv fn models_open_dialog(mut v: ui.View<Msg>, title: str, width: f32) -> (ui.G
 
 priv fn add_dialog(s: App, mut v: ui.View<Msg>) {
     let (outer, down, across, inner) = models_open_dialog(mut v, "Add provider", 448.0)
+    let has_plan = false
+    for p in s.models.providers { if p.account.is_some() { has_plan = true } }
+    if !has_plan {
+        v.row("plan", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            line_fill(mut v, "l", "Use your ChatGPT plan", 13.0, MEDIUM, FOREGROUND, 20.0)
+            button(mut v, "go", "Continue with ChatGPT", 0, .Outline, !s.models.saving, .Gpt { m: .Start })
+        }
+        divider(mut v, "plan-line")
+    }
     v.col("form", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
         v.key(.Enter, ui.Mods {}, .Models { m: .Add })
         models_field(mut v, "id", "Provider ID") { mut v => models_input(mut v, "i", "openai", s.models.new_id, false, |move t| .Models { m: .NewId { text: t } }) }
@@ -637,7 +647,7 @@ priv fn remove_dialog(s: App, mut v: ui.View<Msg>) {
     let (outer, down, across, inner) = models_open_dialog(mut v, "Remove ${s.models.removing}?", 384.0)
     // Two lines tall, so the sentence wraps instead of being cut off.
     let wrapped = v.style(ui.Style { font: font(13.0, SANS), color: .Some(rgb(MUTED_FOREGROUND)) })
-    v.text_box("detail", "Its stored API key and discovered models will be removed.", .Fill, .Fixed { pt: 52.0 }, wrapped)
+    v.text_box("detail", if s.models.removing == "chatgpt" { "Blob-1 signs out of ChatGPT and stops using your plan." } else { "Its stored API key and discovered models will be removed." }, .Fill, .Fixed { pt: 52.0 }, wrapped)
     v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
         button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Models { m: .Cancel })
         button(mut v, "remove", "Remove", 0, .Danger, true, .Models { m: .Remove })
@@ -679,6 +689,7 @@ pub fn models_draw(s: App, mut v: ui.View<Msg>) {
         if s.models.adding { add_dialog(s, mut v) }
         if !s.models.key_for.is_empty() { key_dialog(s, mut v) }
         if !s.models.removing.is_empty() { remove_dialog(s, mut v) }
+        gpt_dialog(s, mut v)
     }
 }
 

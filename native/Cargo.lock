@@ -157,12 +157,14 @@ dependencies = [
  "libc",
  "p256",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
  "tokio-tungstenite",
+ "zstd",
 ]
 
 [[package]]

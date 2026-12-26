@@ -10,6 +10,7 @@ pub shareable extern service Ffi {
     priv fn buf_take(handle: u64, mut out: [u8]) -> u64 = "blob_buf_take";
     priv fn argon2id(pass: [u8], salt: [u8]) -> u64 = "blob_argon2id";
     priv fn xchacha_seal(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> u64 = "blob_xchacha_seal";
+    priv fn rs256_verify(modulus: [u8], exponent: [u8], message: [u8], signature: [u8]) -> u64 = "blob_rs256_verify";
     priv fn xchacha_open(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> u64 = "blob_xchacha_open";
     priv fn asset(name: [u8]) -> u64 = "blob_asset";
     priv fn web_file(name: [u8], accepts: [u8]) -> u64 = "blob_web_file";

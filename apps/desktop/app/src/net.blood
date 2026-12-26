@@ -22,6 +22,8 @@ pub extern service Rust {
     priv fn bell_take() -> u64 = "blob_bell_take";
     priv fn http_start(head: [u8], body: [u8]) -> u64 = "blob_http_start";
     priv fn program_start(head: [u8]) -> u64 = "blob_program_start";
+    /// Hears one browser redirect to a port of this Mac.
+    priv fn callback_start() -> u64 = "blob_callback_start";
     priv fn websocket_open_as(url: [u8], token: [u8]) -> u64 = "blob_websocket_open_as";
     priv fn websocket_read(id: u64) -> u64 = "blob_websocket_read";
     priv fn websocket_send(id: u64, text: [u8]) -> u64 = "blob_websocket_send";
@@ -36,6 +38,8 @@ pub enum Job {
     Http { what: str, ctx: str },
     /// A program of this Mac, here the server's own command.
     Program { what: str },
+    /// The browser coming back from a sign-in.
+    Callback,
     SocketOpen,
     SocketRead,
     SocketSend,
@@ -96,6 +100,27 @@ priv fn track(mut net: Net, handle: u64, job: Job) -> Option<str> needs { Rust }
             .None
         },
         .Err(e) => .Some(e.clone()),
+    }
+}
+
+/// Listens for the browser on a free port of this Mac, which it returns. One wait at a time.
+pub fn net_callback(mut net: Net) -> Result<u64, str> needs { Rust } {
+    net_callback_stop(mut net)
+    let started = take(Rust.callback_start())
+    let raw = match started { .Ok(raw) => raw.clone(), .Err(why) => return .Err(why.clone()) }
+    if raw.len() != 14 { return .Err("Cannot wait for the browser") }
+    let r = std.bytes.Reader.new(raw.view_of())
+    net.jobs.push(Pending { id: r.u64_le() ?? 0, job: .Callback })
+    .Ok(raw[12].to_u64() + raw[13].to_u64() * 256)
+}
+
+/// Taking an unfinished job ends it.
+pub fn net_callback_stop(mut net: Net) needs { Rust } {
+    for i in 0..net.jobs.len() {
+        if !(net.jobs[i].job is .Callback) { continue }
+        let gone = net.jobs.swap_remove(i) ?? Pending { id: 0, job: .Callback }
+        let _ = take(Rust.job_take(gone.id))
+        return
     }
 }
 
@@ -205,6 +230,8 @@ pub enum Event {
     Http { what: str, ctx: str, result: HttpResult },
     /// A program ended: `body` is what it printed, or why it failed when `ok` is false.
     Program { what: str, ok: bool, body: str },
+    /// The whole address the browser came back to, or why it did not.
+    Callback { ok: bool, body: str },
     Failed { job: Job, why: str },
 }
 
@@ -241,6 +268,7 @@ priv fn finished(mut net: Net, move job: Job, answer: Result<Vec<u8>, str>, mut 
                 },
                 .SocketRead | .SocketSend => (),
                 .Program { what } => events.push(.Program { what: what.clone(), ok: false, body: why.clone() }),
+                .Callback => events.push(.Callback { ok: false, body: why.clone() }),
                 _ => events.push(.Failed { job: job.clone(), why: why.clone() }),
             }
         },
@@ -250,6 +278,7 @@ priv fn finished(mut net: Net, move job: Job, answer: Result<Vec<u8>, str>, mut 
                 .Session { step } => events.push(.Session { step: step.clone(), result: net_response(raw) }),
                 .Http { what, ctx } => events.push(.Http { what: what.clone(), ctx: ctx.clone(), result: net_response(raw) }),
                 .Program { what } => events.push(.Program { what: what.clone(), ok: true, body: std.text.from_utf8_lossy(raw) }),
+                .Callback => events.push(.Callback { ok: true, body: std.text.from_utf8_lossy(raw) }),
                 .SocketOpen => {
                     let r = std.bytes.Reader.new(raw)
                     net.socket = r.u64_le() ?? 0

@@ -1,0 +1,320 @@
+/// What a server needs before it can answer: a provider, and models for its jobs. It stands in front of
+/// everything else until there is a main model. Its sign-in with ChatGPT is also on the Models page.
+namespace app
+
+/// A sign-in with ChatGPT in the browser, which comes back to a port of this Mac.
+pub struct ChatGpt {
+    /// Whether the browser is expected.
+    pub waiting: bool = false
+    priv busy: bool = false
+    /// The page to open, once the server made it.
+    priv url: str = ""
+    priv error: str = ""
+}
+
+/// Providers whose address is known. The last one's is typed.
+priv struct Preset { priv id: str, priv name: str, priv api: str, priv url: str }
+priv const PRESETS: [Preset; 4] = [
+    Preset { id: "openai", name: "OpenAI", api: "responses", url: "https://api.openai.com/v1" },
+    Preset { id: "openrouter", name: "OpenRouter", api: "completions", url: "https://openrouter.ai/api/v1" },
+    Preset { id: "opencode-go", name: "OpenCode Go", api: "opencode-go", url: "https://opencode.ai/inference/go/v1" },
+    Preset { id: "custom", name: "Other", api: "completions", url: "" },
+]
+priv const CUSTOM: u64 = 3
+
+pub struct Setup {
+    pub open: bool = false
+    /// Whether the provider is there and its models are being chosen.
+    priv choosing: bool = false
+    priv by_key: bool = false
+    priv preset: u64 = 0
+    priv url: str = ""
+    priv is_responses: bool = false
+    priv key: str = ""
+    priv busy: bool = false
+    priv error: str = ""
+    /// The role whose list is open, or "".
+    pub menu: str = ""
+    priv query: str = ""
+}
+
+pub enum SetupMsg {
+    ByKey { on: bool },
+    Preset { index: u64 },
+    Url { text: str },
+    Api { responses: bool },
+    Key { text: str },
+    Connect,
+    Menu { role: str },
+    CloseMenu,
+    Query { text: str },
+    Role { role: str, value: str },
+    Back,
+    Start,
+}
+
+pub enum GptMsg {
+    Start,
+    /// Opens the browser page again.
+    Reopen,
+    Cancel,
+}
+
+pub fn gpt_update(mut s: App, m: GptMsg) needs { Rust } {
+    match m {
+        .Start => {
+            if s.gpt.busy { return }
+            s.gpt = ChatGpt { busy: true }
+            match net_callback(mut s.net) {
+                .Ok(port) => net_call(mut s.net, "providers.startChatgpt", "gpt", "{\"port\":$port}"),
+                .Err(why) => s.gpt = ChatGpt { error: why.clone() },
+            }
+        },
+        .Reopen => { if !s.gpt.url.is_empty() { s.asks.push(.OpenUrl { url: s.gpt.url.clone() }) } },
+        .Cancel => {
+            net_callback_stop(mut s.net)
+            s.gpt = ChatGpt {}
+        },
+    }
+}
+
+/// The browser came back, or nobody did in time.
+pub fn gpt_returned(mut s: App, ok: bool, body: str) needs { Rust } {
+    if !s.gpt.waiting { return }
+    if !ok {
+        s.gpt = ChatGpt { error: body.clone() }
+        return
+    }
+    s.gpt.waiting = false
+    s.gpt.busy = true
+    net_call(mut s.net, "providers.finishChatgpt", "gpt", "{\"address\":${std.json.encode(body)}}")
+}
+
+@derive(std.Json)
+priv struct GptPage { priv url: str = "" }
+
+pub fn gpt_reply(mut s: App, reply: Reply) needs { Rust } {
+    if !reply.ok {
+        net_callback_stop(mut s.net)
+        s.gpt = ChatGpt { error: reply.body.clone() }
+        return
+    }
+    if reply.method == "providers.startChatgpt" {
+        let page = std.json.decode<GptPage>(reply.body) ?? GptPage {}
+        s.gpt = ChatGpt { waiting: true, url: page.url.clone() }
+        s.asks.push(.OpenUrl { url: page.url.clone() })
+        return
+    }
+    s.gpt = ChatGpt {}
+    if s.setup.open { s.setup.choosing = true }
+    s.models.adding = false
+    models_open(mut s)
+}
+
+/// The button that starts it, and what happens after.
+pub fn gpt_draw(s: App, mut v: ui.View<Msg>, label: str) {
+    v.col("gpt", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+        if !s.gpt.error.is_empty() { paragraph(mut v, "error", s.gpt.error, 12.5, SANS, DESTRUCTIVE) }
+        v.row("row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            if s.gpt.waiting {
+                line_fill(mut v, "wait", "Finish in your browser.", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+                button(mut v, "again", "Open Again", 0, .Outline, true, .Gpt { m: .Reopen })
+                button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Gpt { m: .Cancel })
+            } else {
+                button(mut v, "go", if s.gpt.busy { "Connecting…" } else { label }, 0, .Primary, !s.gpt.busy, .Gpt { m: .Start })
+            }
+        }
+    }
+}
+
+/// The sign-in over the Models page.
+pub fn gpt_dialog(s: App, mut v: ui.View<Msg>) {
+    if !s.gpt.waiting && !s.gpt.busy && s.gpt.error.is_empty() { return }
+    v.key(.Escape, ui.Mods {}, .Gpt { m: .Cancel })
+    modal(mut v, "ChatGPT", 420.0, .Gpt { m: .Cancel }) { mut v => gpt_draw(s, mut v, "Try Again") }
+}
+
+/// Opens or leaves the setup by what the server has. Call when the models are known.
+pub fn setup_look(mut s: App) {
+    let is_ready = s.models.data.main.is_some()
+    if !is_ready { s.setup.open = true }
+    // Someone set it up elsewhere.
+    if is_ready && !s.setup.choosing && !s.setup.busy && !s.gpt.busy { s.setup.open = false }
+}
+
+pub fn setup_update(mut s: App, m: SetupMsg) needs { Rust } {
+    if !(m is .Menu { .. } | .Query { .. }) { s.setup.menu = "" }
+    match m {
+        .ByKey { on } => {
+            s.setup.by_key = on
+            s.setup.error = ""
+        },
+        .Preset { index } => {
+            s.setup.preset = index
+            s.setup.error = ""
+        },
+        .Url { text } => s.setup.url = text.clone(),
+        .Api { responses } => s.setup.is_responses = responses,
+        .Key { text } => {
+            s.setup.key = text.clone()
+            s.setup.error = ""
+        },
+        .Connect => {
+            if !can_connect_key(s) { return }
+            let p = PRESETS[s.setup.preset]
+            let is_custom = s.setup.preset == CUSTOM
+            let api = if is_custom && s.setup.is_responses { "responses" } else { p.api.clone() }
+            let url = if is_custom { s.setup.url.trim().clone() } else { p.url.clone() }
+            let key = if s.setup.key.trim().is_empty() { "" } else { ",\"apiKey\":${std.json.encode(s.setup.key.trim())}" }
+            s.setup.busy = true
+            s.setup.error = ""
+            net_call(mut s.net, "providers.add", "setup", "{\"id\":\"${p.id}\",\"api\":\"$api\",\"baseUrl\":${std.json.encode(url)}$key}")
+        },
+        .Menu { role } => {
+            s.setup.menu = if s.setup.menu == role { "" } else { role.clone() }
+            s.setup.query = ""
+        },
+        .CloseMenu => (),
+        .Query { text } => s.setup.query = text.clone(),
+        .Role { role, value } => {
+            let method = match role { "main" => "models.setMain", "utility" => "models.setUtility", _ => "models.setCompaction" }
+            if value.is_empty() {
+                net_call(mut s.net, method, "setup", "{}")
+                return
+            }
+            let cut = value.find("/") catch { std.NotFound { .. } => return }
+            net_call(mut s.net, method, "setup", "{${model_ref(value[0..cut], value[cut + 1..value.len()])},\"reasoning\":\"${if role == "utility" { "low" } else { "medium" }}\"}")
+        },
+        .Back => {
+            s.setup.choosing = false
+            s.setup.error = ""
+        },
+        .Start => {
+            if s.models.data.main.is_none() { return }
+            s.setup = Setup {}
+            s.page = .Chat
+            open_page(mut s)
+        },
+    }
+}
+
+pub fn setup_reply(mut s: App, reply: Reply) needs { Rust } {
+    if !reply.ok {
+        s.setup.busy = false
+        s.setup.error = reply.body.clone()
+        return
+    }
+    if reply.method == "providers.add" {
+        // Its models also show whether the key works.
+        return net_call(mut s.net, "providers.refresh", "setup", "{\"id\":\"${PRESETS[s.setup.preset].id}\"}")
+    }
+    if reply.method == "providers.refresh" {
+        s.setup.busy = false
+        s.setup.key = ""
+        s.setup.choosing = true
+    }
+    models_open(mut s)
+}
+
+priv fn can_connect_key(s: App) -> bool {
+    if s.setup.busy { return false }
+    if s.setup.preset == CUSTOM { s.setup.url.contains("://") } else { !s.setup.key.trim().is_empty() }
+}
+
+/// Every model that can talk, by provider.
+priv fn talkers(s: App, none: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    if !none.is_empty() { out.push(Choice { value: "", label: none.clone() }) }
+    for group in s.models.data.providers {
+        if group.api == "decision" { continue }
+        for m in group.models { out.push(Choice { value: "${group.id}/${m.id}", label: model_name(m), group: group.id.clone() }) }
+    }
+    out
+}
+
+/// A job, what it is, and which model does it. `none` is the choice of no own model, or "".
+priv fn setup_role(s: App, mut v: ui.View<Msg>, role: str, name: str, note: str, slot: Option<ModelSlot>, none: str) {
+    let value = match slot { .Some(x) => "${x.provider}/${x.model}", .None => "" }
+    v.row(role, ui.Box { w: .Fill, gap: 14.0, align: .Start, pad: pad_xy(16.0, 12.0) }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            line_fill(mut v, "name", name, 13.0, MEDIUM, FOREGROUND, 20.0)
+            paragraph(mut v, "note", note, 12.0, SANS, MUTED_FOREGROUND)
+        }
+        let open = s.setup.menu == role
+        let choices = talkers(s, none)
+        let shown = if none.is_empty() { "Choose a model" } else { none.clone() }
+        for c in choices { if !value.is_empty() && c.value == value { shown = c.label.clone() } }
+        picker(mut v, "pick", shown, value.is_empty() && none.is_empty(), false, if open { choices } else { [] }, value, .Fixed { pt: 200.0 }, open, s.setup.query, 200, .Setup { m: .Menu { role: role.clone() } }, |move t| .Setup { m: .Query { text: t } }, |picked| .Setup { m: .Role { role: role.clone(), value: picked.clone() } })
+    }
+}
+
+priv fn setup_connect(s: App, mut v: ui.View<Msg>) {
+    v.col("choices", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        local_choice(mut v, "gpt", "ChatGPT", "Uses your Plus or Pro plan. Nothing to paste.", "", false, !s.setup.by_key, true, .Setup { m: .ByKey { on: false } }) { mut v =>
+            if !s.setup.by_key {
+                space(mut v, "s", 1.0, 8.0)
+                gpt_draw(s, mut v, "Continue with ChatGPT")
+            }
+        }
+        local_choice(mut v, "key", "API key", "From OpenAI, OpenRouter, OpenCode Go or any compatible provider.", "", false, s.setup.by_key, true, .Setup { m: .ByKey { on: true } }) { mut v =>
+            if s.setup.by_key {
+                space(mut v, "s", 1.0, 8.0)
+                v.col("form", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    v.key(.Enter, ui.Mods {}, .Setup { m: .Connect })
+                    let names: Vec<str> = []
+                    for p in PRESETS { names.push(p.name.clone()) }
+                    tabs(mut v, "preset", names, s.setup.preset, |i| .Setup { m: .Preset { index: i } })
+                    if s.setup.preset == CUSTOM {
+                        input(mut v, "url", "https://example.com/v1", s.setup.url, .Fill, false, |move t| .Setup { m: .Url { text: t } })
+                        tabs(mut v, "api", ["Chat Completions", "Responses"], if s.setup.is_responses { 1 } else { 0 }, |i| .Setup { m: .Api { responses: i == 1 } })
+                    }
+                    token_field(mut v, "key", if s.setup.preset == CUSTOM { "API key, if it needs one" } else { "API key" }, s.setup.key, |move t| .Setup { m: .Key { text: t } })
+                    if !s.setup.error.is_empty() { paragraph(mut v, "error", s.setup.error, 12.5, SANS, DESTRUCTIVE) }
+                    button(mut v, "connect", if s.setup.busy { "Connecting…" } else { "Connect" }, 0, .Primary, can_connect_key(s), .Setup { m: .Connect })
+                }
+            }
+        }
+    }
+}
+
+priv fn setup_roles(s: App, mut v: ui.View<Msg>) {
+    let d = s.models.data
+    general_panel(mut v, "roles", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+        setup_role(s, mut v, "main", "Main", MAIN_NOTE, d.main.clone(), "")
+        divider(mut v, "l1")
+        setup_role(s, mut v, "utility", "Utility", UTILITY_NOTE, d.utility.clone(), "None")
+        divider(mut v, "l2")
+        setup_role(s, mut v, "compaction", "Compaction", COMPACTION_NOTE, d.compaction.clone(), "Same as main")
+    }
+    if !s.setup.error.is_empty() { paragraph(mut v, "error", s.setup.error, 12.5, SANS, DESTRUCTIVE) }
+}
+
+pub const MAIN_NOTE: str = "Talks to you and does the work."
+pub const UTILITY_NOTE: str = "Quick jobs, such as summaries. A small, cheap model is best."
+pub const COMPACTION_NOTE: str = "Shortens long tasks so they can go on."
+
+pub fn setup_draw(s: App, mut v: ui.View<Msg>) {
+    v.stack("setup", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: pad(20.0, title_bar(), 20.0, 8.0) }) { mut v =>
+            v.col("column", ui.Box { w: .Fixed { pt: 500.0 }, gap: 14.0, align: .Center }) { mut v =>
+                logo(s, mut v, 40.0)
+                v.col("title", ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+                    line(mut v, "t", if s.setup.choosing { "Choose your models" } else { "Connect a model" }, 19.0, SEMIBOLD, FOREGROUND, 28.0)
+                    line(mut v, "n", if s.setup.choosing { "You can change this in Settings." } else { "Blob-1 needs one to think." }, 13.0, SANS, MUTED_FOREGROUND, 20.0)
+                }
+                if s.setup.choosing {
+                    setup_roles(s, mut v)
+                    v.row("foot", ui.Box { w: .Hug, gap: 9.0, align: .Center }) { mut v =>
+                        button(mut v, "back", "Back", 0, .Outline, true, .Setup { m: .Back })
+                        button(mut v, "start", "Start", 0, .Primary, s.models.data.main.is_some(), .Setup { m: .Start })
+                    }
+                } else {
+                    setup_connect(s, mut v)
+                }
+                if !s.setup.choosing { server_line(s, mut v) }
+            }
+        }
+        close_on_outside(mut v, !s.setup.menu.is_empty(), .Setup { m: .CloseMenu })
+        if !s.setup.menu.is_empty() { v.key(.Escape, ui.Mods {}, .Setup { m: .CloseMenu }) }
+    }
+}

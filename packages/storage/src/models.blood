@@ -6,7 +6,16 @@ pub struct Provider { pub id: str, pub api: str, pub base_url: str, pub secret: 
 
 @derive(sql.Row, std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct ProviderItem { pub id: str, pub api: str, pub base_url: str, pub api_key: str, pub model_count: i64 }
+pub struct ProviderItem {
+    pub id: str
+    pub api: str
+    pub base_url: str
+    /// `set` or `missing`. For ChatGPT it is the sign-in.
+    pub api_key: str
+    pub model_count: i64
+    /// Who is signed in, for ChatGPT.
+    pub account: Option<str>
+}
 
 @derive(sql.Row, std.Json)
 pub struct Slots {
@@ -76,12 +85,14 @@ pub fn catalog() -> Vec<CatalogRow> needs { sql.Db } fails { sql.Error } {
     """.query_as<CatalogRow>()?
 }
 
+pub fn clear_slots() needs { sql.Db } fails { sql.Error } { let _ = sql"delete from bot_models where bot_id='default'".exec()? }
+
 pub fn ensure_slots() needs { sql.Db } fails { sql.Error } {
     let _ = sql"insert or ignore into bot_models(bot_id) values('default')".exec()?
 }
 
 pub fn list_providers() -> Vec<ProviderItem> needs { sql.Db } fails { sql.Error } {
-    sql"select p.id,replace(p.api,'openai-','') api,p.base_url,case when p.api_key is null then 'missing' else 'set' end api_key,count(m.id) model_count from providers p left join models m on m.provider=p.id group by p.id order by p.id".query_as<ProviderItem>()?
+    sql"select p.id,replace(p.api,'openai-','') api,p.base_url,case when p.api_key is null and c.access_token is null then 'missing' else 'set' end api_key,count(m.id) model_count,c.email account from providers p left join chatgpt c on p.id='chatgpt' and c.client_id<>'' left join models m on m.provider=p.id group by p.id order by p.id".query_as<ProviderItem>()?
 }
 
 /// Adds or updates a provider. A missing `secret` keeps the stored key.

@@ -43,7 +43,7 @@ priv fn one_of(value: str, allowed: Vec<str>) fails { shared.Problem } {
 priv fn topic_of(name: str) -> Option<str> {
     let parts = name.split(".")
     match parts[parts.len() - 1] {
-        "get" | "list" | "history" | "thread" | "unread" | "status" | "read" | "occurrences" | "githubPreview" | "send" | "markRead" | "tasks" | "followUps" | "link" | "search" | "prepare" => return .None,
+        "get" | "list" | "history" | "thread" | "unread" | "status" | "read" | "occurrences" | "githubPreview" | "send" | "markRead" | "tasks" | "followUps" | "link" | "search" | "prepare" | "startChatgpt" => return .None,
         // It announces what it changed itself.
         _ if parts[0] == "catchup" => return .None,
         _ => (),
@@ -257,7 +257,7 @@ priv fn set_slot(slot: str, p: std.json.Value) needs { sql.Db } fails { sql.Erro
     llm.set_slot(slot, opt_text(p, "provider")?, opt_text(p, "model")?, reasoning)?
 }
 
-priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Crypto, native.Http, secrets.Keyring, std.sys.Random } fails { sql.Error, shared.Problem } {
+priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, shared.Log, std.tasks.Tasks, std.sys.Clock, native.Variables, native.Ffi, native.Crypto, native.Http, secrets.Keyring, std.sys.Random } fails { sql.Error, shared.Problem } {
     match name {
         "models.get" => return std.json.encode(llm.models()?),
         "models.setMain" => {
@@ -275,6 +275,8 @@ priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, native.
             let names = shared.field(p, "models")
             llm.add_provider(text(p, "id")?, check_api(text(p, "api")?)?, text(p, "baseUrl")?, opt_text(p, "apiKey")?, if names.is_null() { [] } else { read<Vec<str>>(names)? })?
         },
+        "providers.startChatgpt" => return "{\"url\":${std.json.encode(llm.start_chatgpt(opt_int(p, "port")?)?)}}",
+        "providers.finishChatgpt" => llm.finish_chatgpt(text(p, "address")?)?,
         "providers.setApi" => llm.set_api(text(p, "id")?, check_api(text(p, "api")?)?)?,
         "providers.setKey" => llm.set_key(text(p, "id")?, text(p, "apiKey")?)?,
         "providers.clearKey" => storage.models.clear_key(text(p, "id")?)?,

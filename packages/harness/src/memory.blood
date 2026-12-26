@@ -312,7 +312,9 @@ priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, n
         }
         std.tasks.Task.cancel(move typing)
     }
-    if failure is .Some(f) {
+    // A limit is told once: what wakes the agent by itself would repeat it until the limit ends.
+    let is_repeated = failure is .Some(f) && f.kind == "quota" && !(i.meta is .Message { .. }) && (messenger.last_failure() ?? "") == "quota"
+    if failure is .Some(f) && !is_repeated {
         let message = f.message.clone()
         let mark = messenger.failed_reply(f.kind)
         let _ = messenger.web_message(messenger.NewWebMessage { text: "Error: $message", descriptor: .Some(mark), thread_id: origin.thread }) catch {

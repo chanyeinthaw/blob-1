@@ -86,7 +86,7 @@ pub fn server_line(s: App, mut v: ui.View<Msg>) {
         if s.changing { link(mut v, "cancel", "Cancel", .KeepServer) }
         return
     }
-    if !(s.auth is .SignedOut | .Locked | .Setup) { return }
+    if s.auth is .Checking { return }
     // With one server a list would only repeat it.
     if others(s) > 0 { return server_list(s, mut v) }
     v.row("server", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, gap: 6.0, align: .Center }) { mut v =>

@@ -65,3 +65,28 @@ pub unsafe extern "C" fn blob_xchacha_open(
         cipher(key)?.decrypt(nonce(iv)?, Payload { msg, aad }).map_err(|_| Failure::new(ERR_CRYPTO, "decryption failed"))
     })
 }
+
+/// Whether `signature` is RS256 over `message` by the key with this modulus and exponent. Answers one byte.
+///
+/// # Safety
+/// Every pointer must be readable for its length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blob_rs256_verify(
+    modulus: *const u8,
+    modulus_len: usize,
+    exponent: *const u8,
+    exponent_len: usize,
+    message: *const u8,
+    message_len: usize,
+    signature: *const u8,
+    signature_len: usize,
+) -> u64 {
+    let (n, e, message, signature) = unsafe {
+        (slice(modulus, modulus_len), slice(exponent, exponent_len), slice(message, message_len), slice(signature, signature_len))
+    };
+    reply(|| {
+        let key = ring::signature::RsaPublicKeyComponents { n, e };
+        let is_valid = key.verify(&ring::signature::RSA_PKCS1_2048_8192_SHA256, message, signature).is_ok();
+        Ok(vec![is_valid as u8])
+    })
+}

@@ -181,6 +181,8 @@ pub struct App {
     pub general: General = General {}
     pub models: Models = Models {}
     pub skills: Skills = Skills {}
+    pub setup: Setup = Setup {}
+    pub gpt: ChatGpt = ChatGpt {}
     pub attention: Attention = Attention {}
     pub discord: Discord = Discord {}
     pub slack: Slack = Slack {}
@@ -236,6 +238,8 @@ pub enum Msg {
     General { m: GeneralMsg },
     Models { m: ModelsMsg },
     Skills { m: SkillsMsg },
+    Setup { m: SetupMsg },
+    Gpt { m: GptMsg },
     Attention { m: AttentionMsg },
     Discord { m: DiscordMsg },
     Slack { m: SlackMsg },
@@ -280,6 +284,8 @@ fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
     // Its popover says why it failed, and it is asked every second.
     if reply.method == "chat.tasks" { return tasks_reply(mut s, reply) }
     if reply.ctx == "catchup" || reply.method.starts_with("catchup.") { return catchup_reply(mut s, reply) }
+    if reply.ctx == "gpt" { return gpt_reply(mut s, reply) }
+    if reply.ctx == "setup" { return setup_reply(mut s, reply) }
     if reply.method == "chat.search" { return search_reply(mut s, reply) }
     if reply.method == "chat.stopTask" { return tasks_stopped(mut s) }
     if reply.method == "discord.link" { return chips_reply(mut s, reply) }
@@ -401,6 +407,8 @@ pub fn forget_pages(mut s: App) {
     s.general = General {}
     s.models = Models {}
     s.skills = Skills {}
+    s.setup = Setup {}
+    s.gpt = ChatGpt {}
     s.attention = Attention {}
     s.discord = Discord {}
     s.slack = Slack {}
@@ -452,6 +460,7 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                 s.connected = true
                 s.was_connected = true
                 open_page(mut s)
+                net_call(mut s.net, "models.get", "", "{}")
                 chat_resume(mut s)
                 inbox_resume(mut s)
             },
@@ -466,9 +475,11 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                 if reply.ctx == "badge" { unread_arrived(mut s, reply) } else { route_reply(mut s, reply) }
             },
             .Changed { topic } => {
+                if topic == "models" { net_call(mut s.net, "models.get", "", "{}") }
                 open_page(mut s)
                 check_unread(mut s)
             },
+            .Callback { ok, body } => gpt_returned(mut s, ok, body),
             .Session { step, result } => {
                 if step != "state-quiet" {
                     session_answer(mut s, step, result)
@@ -576,6 +587,8 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .General { m } => general_update(mut s, m, mut cmds),
         .Models { m } => models_update(mut s, m, mut cmds),
         .Skills { m } => skills_update(mut s, m, mut cmds),
+        .Setup { m } => setup_update(mut s, m),
+        .Gpt { m } => gpt_update(mut s, m),
         .Attention { m } => attention_update(mut s, m),
         .Discord { m } => discord_update(mut s, m, mut cmds),
         .Slack { m } => slack_update(mut s, m),
@@ -784,6 +797,8 @@ fn draw(s: App, mut v: ui.View<Msg>) {
     v.stack("window", ui.Box { style: window, w: .Fill, h: .Fill }) { mut v =>
         if !(s.auth is .SignedIn) || !(s.local.step is .Off) {
             auth_screen(s, mut v)
+        } else if s.setup.open {
+            setup_draw(s, mut v)
         } else {
             v.col("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -821,7 +836,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                 }
             }
         }
-        let shell = s.auth is .SignedIn && s.local.step is .Off
+        let shell = s.auth is .SignedIn && s.local.step is .Off && !s.setup.open
         if shell && title_bar() > 0.0 {
             v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: pad(if s.full_screen { 13.0 } else { 88.0 }, 8.0, 0.0, 0.0) }) { mut v =>
                 v.row("name", ui.Box { gap: if s.full_screen { 22.0 } else { 21.0 }, align: .Center }) { mut v =>

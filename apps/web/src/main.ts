@@ -60,6 +60,8 @@ import {
   SubmitUnlock,
 } from '~/features/session/SignInScreen'
 import { CopySharedLink, RemoveSharedItem } from '~/features/sharing/SharingPage'
+import { FinishChatGpt, StartChatGpt } from '~/features/setup/ChatGptSignIn'
+import { ChangeRole, ConnectProvider } from '~/features/setup/SetupPage'
 import {
   ChangeSlack,
   CopySlackRequest,
@@ -135,6 +137,10 @@ const AllCommandsLayer = Layer.mergeAll(
   PreviewGithubSkills.layer,
   ImportGithubSkills.layer,
   MutateModels.layer,
+  StartChatGpt.layer,
+  FinishChatGpt.layer,
+  ConnectProvider.layer,
+  ChangeRole.layer,
   AddProvider.layer,
   UpdateProviderKey.layer,
   ChangeAttention.layer,

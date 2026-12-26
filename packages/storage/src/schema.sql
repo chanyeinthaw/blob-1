@@ -384,3 +384,16 @@ CREATE TABLE IF NOT EXISTS slack_workspaces (
     last_at INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS chatgpt (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    host_id TEXT NOT NULL,
+    issuer TEXT NOT NULL DEFAULT '',
+    client_id TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    access_token TEXT,
+    refresh_token TEXT,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    renewing_at INTEGER NOT NULL DEFAULT 0,
+    pending TEXT
+) STRICT;
