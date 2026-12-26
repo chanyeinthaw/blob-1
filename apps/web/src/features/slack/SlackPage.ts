@@ -425,7 +425,7 @@ function allowedRows(h: H, workspace: SlackWorkspace, busy: boolean) {
   const { allowedUserIds, id } = workspace
   const nameOf = (user: string) => workspace.people.find(person => person.id === user)?.name ?? user
   return h.div.class('px-4 py-3').children(
-    h.p.class('mb-2 text-[15px] md:text-[13px]').children('Who can give Blob-1 work'),
+    h.p.class('mb-2 text-[15px] md:text-[13px]').children('Allowed people'),
     allowedUserIds.length === 0 ? EmptyLine(h, 'Only you.') : null,
     h.ul.children(
       allowedUserIds.map(user =>
@@ -458,7 +458,7 @@ function allowedRows(h: H, workspace: SlackWorkspace, busy: boolean) {
         ),
         value: null,
         placeholder: 'Add someone',
-        ariaLabel: 'Add someone who can give Blob-1 work',
+        ariaLabel: 'Add an allowed person',
         disabled: busy,
         limit: 50,
       },
@@ -553,7 +553,7 @@ function workspaceItem(
       ? h.div.class('divide-y divide-border/70 border-t border-border bg-muted/40').children(
           accountRow(h, workspace, busy),
           optionSwitch(h, {
-            label: 'Let the bot reply here',
+            label: 'Bot replies',
             checked: workspace.replies,
             disabled: busy,
             change: replies => setWorkspace({ id: workspace.id, replies }),

@@ -91,26 +91,27 @@ priv fn attention_choice(s: App, mut v: ui.View<Msg>, name: str, label: str, cho
     let at: u64 = 0
     for i in 0..choices.len() {
         if choices[i] == current { at = i }
-        labels.push(if name == "messages" { "${choices[i]} messages" } else { length_label(choices[i]) })
+        labels.push(if name == "messages" { "${choices[i]}" } else { length_label(choices[i]) })
     }
     option_select(s, mut v, name, label, labels, at, s.attention.open == name, .Attention { m: .Open { which: name.clone() } }, |i| .Attention { m: .Set { name: name.clone(), value: "${choices[i]}" } })
 }
 
 priv fn attention_sections(s: App, mut v: ui.View<Msg>) {
     let a = s.attention.saved
-    section(mut v, "waking", "What wakes Blob-1", { mut _v => () }) { mut v =>
+    section(mut v, "watching", "Watching", { mut _v => () }) { mut v =>
+        general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v => attention_toggle(s, mut v, "watch", "Watch channels", a.watch) }
+    }
+    section(mut v, "waking", "Wake Blob-1 for", { mut _v => () }) { mut v =>
         general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
-            attention_toggle(s, mut v, "watch", "Watch channels for me", a.watch)
             if a.watch {
+                attention_toggle(s, mut v, "wakeMentions", "Mentions and replies", a.wake_mentions)
                 divider(mut v, "l1")
-                attention_toggle(s, mut v, "wakeMentions", "When someone mentions me, my roles or teams, or replies to me", a.wake_mentions)
+                attention_toggle(s, mut v, "wakeImportant", "Important activity", a.wake_important)
                 divider(mut v, "l2")
-                attention_toggle(s, mut v, "wakeImportant", "When something important happens", a.wake_important)
             }
-            divider(mut v, "l3")
             v.col("important", ui.Box { w: .Fill, gap: 8.0, pad: pad_xy(16.0, 12.0) }) { mut v =>
                 v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
-                    line_fill(mut v, "l", "What is important to me", 13.0, MEDIUM, FOREGROUND, 20.0)
+                    line_fill(mut v, "l", "What’s important", 13.0, MEDIUM, FOREGROUND, 20.0)
                     if s.attention.is_changed { button(mut v, "save", "Save", 0, .Primary, !s.attention.busy, .Attention { m: .SaveImportant }) }
                 }
                 area(s, mut v, Area { key: "attention-important", hint: "Releases and outages. Questions nobody has answered.", value: s.attention.important.clone(), width: 606.0, height: 96.0 }, .None, |move t| .Attention { m: .Important { text: t } })
@@ -118,17 +119,20 @@ priv fn attention_sections(s: App, mut v: ui.View<Msg>) {
         }
     }
     if !a.watch { return }
-    section(mut v, "timing", "Timing", { mut _v => () }) { mut v =>
+    section(mut v, "quiet", "Wait for quiet", { mut _v => () }) { mut v =>
         general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
-            attention_choice(s, mut v, "mentionPause", "Quiet time after a mention", [5, 15, 30, 60], a.mention_pause)
+            attention_choice(s, mut v, "mentionPause", "After a mention", [5, 15, 30, 60], a.mention_pause)
             divider(mut v, "l1")
-            attention_choice(s, mut v, "pause", "Quiet time after other messages", [30, 60, 120, 300], a.pause)
+            attention_choice(s, mut v, "pause", "After other messages", [30, 60, 120, 300], a.pause)
+        }
+    }
+    section(mut v, "limits", "Limits", { mut _v => () }) { mut v =>
+        general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+            attention_choice(s, mut v, "longestWait", "Longest wait", [60, 120, 300, 600], a.longest_wait)
+            divider(mut v, "l1")
+            attention_choice(s, mut v, "cooldown", "Between wakes", [0, 120, 300, 600], a.cooldown)
             divider(mut v, "l2")
-            attention_choice(s, mut v, "longestWait", "Longest wait in a busy channel", [60, 120, 300, 600], a.longest_wait)
-            divider(mut v, "l3")
-            attention_choice(s, mut v, "cooldown", "Wait between wakes", [0, 120, 300, 600], a.cooldown)
-            divider(mut v, "l4")
-            attention_choice(s, mut v, "messages", "Don’t wait after", [10, 25, 50, 100], a.messages)
+            attention_choice(s, mut v, "messages", "Most messages", [10, 25, 50, 100], a.messages)
         }
     }
 }

@@ -59,32 +59,31 @@ const seconds = (count: number) =>
         ? '1 minute'
         : `${count / 60} minutes`
 
-const TIMINGS: ReadonlyArray<{
+interface TimingRow {
   readonly name: Timing
   readonly label: string
   readonly choices: ReadonlyArray<number>
-}> = [
-  { name: 'mentionPause', label: 'Quiet time after a mention', choices: [5, 15, 30, 60] },
-  { name: 'pause', label: 'Quiet time after other messages', choices: [30, 60, 120, 300] },
-  { name: 'longestWait', label: 'Longest wait in a busy channel', choices: [60, 120, 300, 600] },
-  { name: 'cooldown', label: 'Wait between wakes', choices: [0, 120, 300, 600] },
-  { name: 'messages', label: 'Don’t wait after', choices: [10, 25, 50, 100] },
+}
+
+const QUIET: ReadonlyArray<TimingRow> = [
+  { name: 'mentionPause', label: 'After a mention', choices: [5, 15, 30, 60] },
+  { name: 'pause', label: 'After other messages', choices: [30, 60, 120, 300] },
+]
+
+const LIMITS: ReadonlyArray<TimingRow> = [
+  { name: 'longestWait', label: 'Longest wait', choices: [60, 120, 300, 600] },
+  { name: 'cooldown', label: 'Between wakes', choices: [0, 120, 300, 600] },
+  { name: 'messages', label: 'Most messages', choices: [10, 25, 50, 100] },
 ]
 
 function wakingSection(h: H, settings: AttentionSettings, busy: boolean, important: string) {
   return Section(
     h,
-    'What wakes Blob-1',
+    'Wake Blob-1 for',
     h.div.class(optionListClass).children(
-      optionSwitch(h, {
-        label: 'Watch channels for me',
-        checked: settings.watch,
-        disabled: busy,
-        change: watch => changed({ watch }),
-      }),
       settings.watch
         ? optionSwitch(h, {
-            label: 'When someone mentions me, my roles or teams, or replies to me',
+            label: 'Mentions and replies',
             checked: settings.wakeMentions,
             disabled: busy,
             change: wakeMentions => changed({ wakeMentions }),
@@ -92,14 +91,14 @@ function wakingSection(h: H, settings: AttentionSettings, busy: boolean, importa
         : null,
       settings.watch
         ? optionSwitch(h, {
-            label: 'When something important happens',
+            label: 'Important activity',
             checked: settings.wakeImportant,
             disabled: busy,
             change: wakeImportant => changed({ wakeImportant }),
           })
         : null,
       h.label.class('block px-4 py-3').children(
-        h.span.class('mb-2 block text-[15px] md:text-[13px]').children('What is important to me'),
+        h.span.class('mb-2 block text-[15px] md:text-[13px]').children('What’s important'),
         h.textarea
           .attrs({
             rows: '4',
@@ -114,12 +113,18 @@ function wakingSection(h: H, settings: AttentionSettings, busy: boolean, importa
   )
 }
 
-function timingSection(h: H, settings: AttentionSettings, busy: boolean) {
+function timingSection(
+  h: H,
+  title: string,
+  rows: ReadonlyArray<TimingRow>,
+  settings: AttentionSettings,
+  busy: boolean,
+) {
   return Section(
     h,
-    'Timing',
+    title,
     h.div.class(optionListClass).children(
-      TIMINGS.map(({ name, label, choices }) =>
+      rows.map(({ name, label, choices }) =>
         optionRow(
           h,
           label,
@@ -129,7 +134,7 @@ function timingSection(h: H, settings: AttentionSettings, busy: boolean) {
             value: String(settings[name]),
             items: choices.map(choice => ({
               value: String(choice),
-              label: name === 'messages' ? `${choice} messages` : seconds(choice),
+              label: name === 'messages' ? String(choice) : seconds(choice),
             })),
             disabled: busy,
             pick: value => changed({ [name]: Number(value) }),
@@ -178,13 +183,24 @@ export const AttentionPage = Html.component({
     return Page(
       h,
       { title: 'Attention' },
-      h.div
-        .class('contents')
-        .children(
-          model.error === null ? null : h.div.class('mb-4').children(FieldError(h, model.error)),
-          wakingSection(h, settings, model.busy, model.important ?? settings.important),
-          settings.watch ? timingSection(h, settings, model.busy) : null,
+      h.div.class('contents').children(
+        model.error === null ? null : h.div.class('mb-4').children(FieldError(h, model.error)),
+        Section(
+          h,
+          'Watching',
+          h.div.class(optionListClass).children(
+            optionSwitch(h, {
+              label: 'Watch channels',
+              checked: settings.watch,
+              disabled: model.busy,
+              change: watch => changed({ watch }),
+            }),
+          ),
         ),
+        wakingSection(h, settings, model.busy, model.important ?? settings.important),
+        settings.watch ? timingSection(h, 'Wait for quiet', QUIET, settings, model.busy) : null,
+        settings.watch ? timingSection(h, 'Limits', LIMITS, settings, model.busy) : null,
+      ),
     )
   },
 })

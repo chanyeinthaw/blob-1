@@ -54,21 +54,23 @@ struct AttentionSettings: View {
 
     var body: some View {
         SettingsForm(title: "Attention", data: data) { now in
-            Section("What wakes Blob-1") {
-                Toggle("Watch channels for me", isOn: flag("watch", now.watch))
+            Section("Watching") { Toggle("Watch channels", isOn: flag("watch", now.watch)) }
+            Section("Wake Blob-1 for") {
                 if now.watch {
-                    Toggle("When someone mentions me, my roles or teams, or replies to me", isOn: flag("wakeMentions", now.wakeMentions))
-                    Toggle("When something important happens", isOn: flag("wakeImportant", now.wakeImportant))
+                    Toggle("Mentions and replies", isOn: flag("wakeMentions", now.wakeMentions))
+                    Toggle("Important activity", isOn: flag("wakeImportant", now.wakeImportant))
                 }
-                NavigationLink("What is important to me") { ImportantEditor(data: data, text: now.important) }
+                NavigationLink("What’s important") { ImportantEditor(data: data, text: now.important) }
             }
             if now.watch {
-                Section("Timing") {
-                    timing("Quiet time after a mention", "mentionPause", now.mentionPause, [5, 15, 30, 60])
-                    timing("Quiet time after other messages", "pause", now.pause, [30, 60, 120, 300])
-                    timing("Longest wait in a busy channel", "longestWait", now.longestWait, [60, 120, 300, 600])
-                    timing("Wait between wakes", "cooldown", now.cooldown, [0, 120, 300, 600])
-                    timing("Don’t wait after", "messages", now.messages, [10, 25, 50, 100])
+                Section("Wait for quiet") {
+                    timing("After a mention", "mentionPause", now.mentionPause, [5, 15, 30, 60])
+                    timing("After other messages", "pause", now.pause, [30, 60, 120, 300])
+                }
+                Section("Limits") {
+                    timing("Longest wait", "longestWait", now.longestWait, [60, 120, 300, 600])
+                    timing("Between wakes", "cooldown", now.cooldown, [0, 120, 300, 600])
+                    timing("Most messages", "messages", now.messages, [10, 25, 50, 100])
                 }
             }
         }
@@ -80,7 +82,7 @@ struct AttentionSettings: View {
 
     private func timing(_ label: String, _ name: String, _ current: Int, _ choices: [Int]) -> some View {
         Picker(label, selection: .init { current } set: { value in Task { await data.run(server, "attention.set", .object([name: .number(value)])) } }) {
-            ForEach(choices, id: \.self) { Text(name == "messages" ? "\($0) messages" : Self.length($0)).tag($0) }
+            ForEach(choices, id: \.self) { Text(name == "messages" ? "\($0)" : Self.length($0)).tag($0) }
         }
     }
 
@@ -101,7 +103,7 @@ private struct ImportantEditor: View {
         Form {
             TextField("Releases and outages. Questions nobody has answered.", text: $text, axis: .vertical).lineLimit(6...)
         }
-        .navigationTitle("What Is Important")
+        .navigationTitle("What’s Important")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {

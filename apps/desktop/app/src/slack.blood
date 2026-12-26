@@ -219,7 +219,7 @@ priv fn workspace_details(s: App, mut v: ui.View<Msg>, w: SlackWorkspace) {
         slack_picker(s, mut v, "owner", "You", if owner.is_empty() { "Choose your account" } else { slack_person(w, owner) }, owner.is_empty(), slack_people(w, []), owner, |user| .Slack { m: .Workspace { id: id.clone(), name: "ownerUserId", value: std.json.encode(user) } })
     }
     divider(mut v, "d2")
-    let replies = option_row(mut v, "replies", "Let the bot reply here")
+    let replies = option_row(mut v, "replies", "Bot replies")
     toggle(mut v, "on", w.replies, if s.slack.busy { .Ignore } else { .Slack { m: .Workspace { id: id.clone(), name: "replies", value: "${!w.replies}" } } })
     v.end(move replies)
     divider(mut v, "d3")
@@ -234,7 +234,7 @@ priv fn workspace_details(s: App, mut v: ui.View<Msg>, w: SlackWorkspace) {
         divider(mut v, "d4")
         let except = w.allowed_user_ids.clone()
         except.push(owner.clone())
-        slack_picker(s, mut v, "allow", "Who else can give Blob-1 work", "Add someone", true, slack_people(w, except), "", |user| {
+        slack_picker(s, mut v, "allow", "Allowed people", "Add someone", true, slack_people(w, except), "", |user| {
             let next = w.allowed_user_ids.clone()
             next.push(user.clone())
             Msg.Slack { m: .Workspace { id: id.clone(), name: "allowedUserIds", value: std.json.encode(next) } }

@@ -96,7 +96,7 @@ private struct WorkspaceSettings: View {
                 ForEach(workspace.channels) { Text("#\($0.name)").tag($0.id) }
             }
             .pickerStyle(.navigationLink)
-            Toggle("Let the bot reply here", isOn: .init { workspace.replies } set: { on in Task { await set(["replies": .flag(on)]) } })
+            Toggle("Bot replies", isOn: .init { workspace.replies } set: { on in Task { await set(["replies": .flag(on)]) } })
         }
         if workspace.replies {
             Section("Allowed people") {
