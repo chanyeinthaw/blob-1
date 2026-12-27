@@ -98,6 +98,9 @@ const makeWsTransport = Effect.gen(function* () {
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('online', onOnline)
   window.addEventListener('pagehide', onPageHide)
+  // Someone who has it open on a phone is there, also while they only read or wait.
+  const isPhone = window.matchMedia('(pointer: coarse)').matches
+  const attending = isPhone ? window.setInterval(reportActivity, PRESENCE_THROTTLE_MS) : 0
   window.addEventListener('pointerdown', reportActivity, { passive: true })
   window.addEventListener('keydown', reportActivity, { passive: true })
   window.addEventListener('touchstart', reportActivity, { passive: true })
@@ -225,6 +228,7 @@ const makeWsTransport = Effect.gen(function* () {
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('online', onOnline)
       window.removeEventListener('pagehide', onPageHide)
+      window.clearInterval(attending)
       window.removeEventListener('pointerdown', reportActivity)
       window.removeEventListener('keydown', reportActivity)
       window.removeEventListener('touchstart', reportActivity)

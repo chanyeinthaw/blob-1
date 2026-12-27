@@ -77,7 +77,6 @@ struct ConversationView: View {
         .scrollPosition($position)
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 300 } action: { _, away in isAway = away }
-        .onScrollPhaseChange { _, _ in server.stillHere() }
         .overlay { if !chat.isLoaded { Waiting(problem: chat.loadProblem, look: .chat) } else if chat.messages.isEmpty, chat.starter == nil, chat.sending == nil { ContentUnavailableView("Say Hello to Blob-1", systemImage: "bubble") } }
         .overlay(alignment: .bottomTrailing) {
             if isAway {
@@ -253,7 +252,6 @@ struct Composer: View {
                 TextField("Message", text: $chat.draft, axis: .vertical).lineLimit(1...8).padding(.vertical, 2).frame(minHeight: side)
                 Button("Send", systemImage: "arrow.up") {
                     sent()
-                    server.stillHere()
                     Task { await chat.send(server) }
                 }
                 .labelStyle(.iconOnly).font(.headline).foregroundStyle(.white).frame(width: side, height: side)
@@ -276,6 +274,5 @@ struct Composer: View {
             picked = []
             Task { await chat.attach(items, server) }
         }
-        .onChange(of: chat.draft) { server.stillHere() }
     }
 }

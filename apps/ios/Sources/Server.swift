@@ -284,8 +284,14 @@ final class Server {
         activeSentAt = .distantPast
         opening.forEach { $0.resume() }
         opening = []
-        stillHere()
         revision += 1
+        // Someone who has the app open is there, also while they only read or wait.
+        Task {
+            while socket === current {
+                stillHere()
+                try? await Task.sleep(for: .seconds(16))
+            }
+        }
     }
 
     private func listen(_ current: URLSessionWebSocketTask) async {
@@ -355,9 +361,8 @@ final class Server {
         }
     }
 
-    /// Call when the person does something.
-    func stillHere() {
-        guard isConnected, Date().timeIntervalSince(activeSentAt) > 15 else { return }
+    private func stillHere() {
+        guard isConnected, isActive, Date().timeIntervalSince(activeSentAt) > 15 else { return }
         activeSentAt = Date()
         socket?.send(.string(#"{"type":"presence","state":"active"}"#)) { _ in }
     }
