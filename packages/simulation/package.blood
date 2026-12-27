@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "automation", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "backup", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "browser", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "contracts" }
         Dep { name: "discord", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "environment", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }

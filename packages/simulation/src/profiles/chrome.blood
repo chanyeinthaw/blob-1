@@ -1,0 +1,187 @@
+/// A pretend Chrome. It keeps what it must remember in its profile's folder, as the real one does, and forgets
+/// cookies without an end when it closes. A page's title lists the cookies that its site gets.
+namespace simulation.profiles
+
+@derive(std.Json)
+pub struct Cookie { pub name: str, pub value: str = "", pub url: str = "", pub domain: str = "", pub expires: Option<f64> = .None }
+
+@derive(std.Json)
+priv struct Given { priv cookies: Vec<Cookie> }
+
+priv struct Page { priv id: str, priv url: str = "about:blank" }
+
+/// A running Chrome. `flags` is what it was started with.
+priv struct Program { priv process: u64, priv folder: str, priv cookies: Vec<Cookie> = [], priv pages: Vec<Page> = [], priv is_running: bool = true }
+
+/// A socket to a Chrome or one of its pages, with what it still has to say.
+priv struct Wire { priv link: u64, priv process: u64, priv page: str, priv heard: Vec<str> = [] }
+
+priv struct Desk { priv programs: Vec<Program> = [], priv wires: Vec<Wire> = [], priv count: u64 = 100 }
+
+pub shareable service Chrome {
+    fn launch(folder: str, saved: Vec<Cookie>) -> u64
+    fn is_running(process: u64) -> bool
+    /// Ends it at once, so nothing is written.
+    fn kill(process: u64)
+    fn running() -> Vec<u64>
+    fn connect(process: u64, page: str) -> Option<u64>
+    fn hear(link: u64) -> Option<str>
+    fn hang_up(link: u64)
+    /// Does a command. What it answers waits at the link. Returns the folder and the cookies to write when it closes.
+    fn order(link: u64, id: i64, method: str, params: str) -> Option<(str, Vec<Cookie>)>
+}
+
+priv fn index_of(d: Desk, process: u64) -> Option<u64> {
+    for i in 0..d.programs.len() { if d.programs[i].process == process && d.programs[i].is_running { return .Some(i) } }
+    .None
+}
+
+priv fn title_of(p: Program) -> str {
+    let names = [c.name.clone() for c in p.cookies]
+    names.sort_by { a, b => a.cmp(b) }
+    std.text.join(names, " ")
+}
+
+/// What a command answers, as the inside of `result`; none is an error.
+priv fn obey(mut d: Desk, at: u64, page: str, method: str, params: str) -> Option<str> {
+    let v = std.json.Value.parse(params) catch { std.json.Bad { .. } => return .None }
+    match method {
+        "Storage.getCookies" => .Some("{\"cookies\":[${std.text.join(["{\"name\":\"${c.name}\",\"value\":\"${c.value}\",\"domain\":\"site.test\",\"path\":\"/\",\"secure\":true,\"httpOnly\":true,\"session\":${c.expires.is_none()},\"expires\":${c.expires ?? -1.0}}" for c in d.programs[at].cookies], ",")}]}"),
+        "Storage.setCookies" => {
+            let given = std.json.decode<Given>(params) catch { std.json.Bad { .. } => return .None }
+            // It refuses all of them for one it does not take.
+            for c in given.cookies { if c.name.starts_with("bad") || c.url.is_empty() == c.domain.is_empty() { return .None } }
+            for c in given.cookies {
+                d.programs[at].cookies.retain { x => x.name != c.name }
+                d.programs[at].cookies.push(c.clone())
+            }
+            .Some("{}")
+        },
+        "Target.createTarget" => {
+            d.count += 1
+            let id = "P${d.count}"
+            d.programs[at].pages.push(Page { id: id.clone() })
+            .Some("{\"targetId\":\"$id\"}")
+        },
+        "Target.closeTarget" => {
+            let id = shared.text_field(v, "targetId")
+            d.programs[at].pages.retain { x => x.id != id }
+            .Some("{}")
+        },
+        "Target.getTargets" => .Some("{\"targetInfos\":[${std.text.join(["{\"type\":\"page\",\"targetId\":\"${x.id}\"}" for x in d.programs[at].pages], ",")}]}"),
+        "Page.navigate" => {
+            for i in 0..d.programs[at].pages.len() { if d.programs[at].pages[i].id == page { d.programs[at].pages[i].url = shared.text_field(v, "url") } }
+            .Some("{}")
+        },
+        "Runtime.evaluate" => {
+            let url = ""
+            for x in d.programs[at].pages { if x.id == page { url = x.url.clone() } }
+            .Some("{\"result\":{\"value\":[\"complete\",${std.json.encode(url)},${std.json.encode(title_of(d.programs[at]))}]}}")
+        },
+        _ => .Some("{}"),
+    }
+}
+
+pub layer Chrome.Live: Chrome {
+    let desk: std.sync.Mutex<Desk> = std.sync.Mutex.new(Desk {})
+    fn launch(folder: str, saved: Vec<Cookie>) -> u64 {
+        desk.with { d =>
+            d.count += 1
+            let process = d.count
+            d.programs.push(Program { process, folder: folder.clone(), cookies: saved.clone() })
+            process
+        }
+    }
+    fn is_running(process: u64) -> bool { desk.with { d => index_of(d, process).is_some() } }
+    fn kill(process: u64) {
+        desk.with { d =>
+            if index_of(d, process) is .Some(i) { d.programs[i].is_running = false }
+            d.wires.retain { w => w.process != process }
+        }
+    }
+    fn running() -> Vec<u64> { desk.with { d => [p.process for p in d.programs if p.is_running] } }
+    fn connect(process: u64, page: str) -> Option<u64> {
+        desk.with { d =>
+            let .Some(i) = index_of(d, process) else { return Option<u64>.None }
+            let is_there = page.is_empty()
+            for x in d.programs[i].pages { is_there = is_there || x.id == page }
+            if !is_there { return Option<u64>.None }
+            d.count += 1
+            let link = d.count
+            d.wires.push(Wire { link, process, page: page.clone() })
+            Option.Some(link)
+        }
+    }
+    fn hear(link: u64) -> Option<str> {
+        desk.with { d =>
+            for i in 0..d.wires.len() {
+                if d.wires[i].link != link || d.wires[i].heard.is_empty() { continue }
+                let first = d.wires[i].heard[0].clone()
+                let rest = d.wires[i].heard.slice(1, d.wires[i].heard.len())
+                d.wires[i].heard = rest
+                return Option.Some(first)
+            }
+            Option<str>.None
+        }
+    }
+    fn hang_up(link: u64) { desk.with { d => d.wires.retain { w => w.link != link } } }
+    fn order(link: u64, id: i64, method: str, params: str) -> Option<(str, Vec<Cookie>)> {
+        desk.with { d =>
+            for i in 0..d.wires.len() {
+                if d.wires[i].link != link { continue }
+                let wire = d.wires[i].clone()
+                let .Some(at) = index_of(d, wire.process) else { break }
+                if method == "Browser.close" {
+                    d.programs[at].is_running = false
+                    d.wires[i].heard.push("{\"id\":$id,\"result\":{}}")
+                    let kept = [c.clone() for c in d.programs[at].cookies if c.expires.is_some()]
+                    return Option.Some((d.programs[at].folder.clone(), kept))
+                }
+                let said = match obey(mut d, at, wire.page, method, params) { .Some(r) => "{\"id\":$id,\"result\":$r}", .None => "{\"id\":$id,\"error\":{\"message\":\"Invalid parameters\"}}" }
+                d.wires[i].heard.push(said)
+            }
+            Option<(str, Vec<Cookie>)>.None
+        }
+    }
+}
+
+priv fn gone() -> native.Failure { native.Failure { code: 3, message: "Closed" } }
+
+pub layer ChromeProcess: native.Process needs { Chrome, std.sys.Fs } {
+    fn start(spec: native.Spawn) -> u64 fails { native.Failure } {
+        let folder = ""
+        for a in spec.args { if a.starts_with("--user-data-dir=") { folder = a[16..].clone() } }
+        let saved = std.json.decode<Vec<Cookie>>(std.sys.Fs.read_text("$folder/chrome-cookies") ?? "[]") ?? Vec.new<Cookie>()
+        let process = Chrome.launch(folder, saved)
+        std.sys.Fs.write("$folder/DevToolsActivePort", shared.bytes("$process\n/devtools/browser/b")) catch { _ => fail gone() }
+        process
+    }
+    fn read(_id: u64) -> Vec<u8> fails { native.Failure } { [] }
+    fn wait(_id: u64) -> native.Exit fails { native.Failure } { fail gone() }
+    fn is_running(id: u64) -> bool { Chrome.is_running(id) }
+    fn kill(id: u64) { Chrome.kill(id) }
+    fn stop(id: u64, _grace: i64) { Chrome.kill(id) }
+}
+
+pub layer ChromeLinks: native.Links needs { Chrome, std.sys.Fs } {
+    fn open(url: str) -> u64 fails { native.Failure } {
+        // ws://127.0.0.1:PORT/devtools/page/ID, and the port is the process.
+        let parts = url.split("/")
+        let process = std.text.parse_u64(parts[2].split(":")[1]) catch { _ => fail gone() }
+        let .Some(link) = Chrome.connect(process, if parts[4] == "page" { parts[5].clone() } else { "" }) else { fail gone() }
+        link
+    }
+    fn read(link: u64) -> native.Heard fails { native.Failure } {
+        let .Some(text) = Chrome.hear(link) else { fail gone() }
+        native.Heard.Text { text }
+    }
+    fn send(link: u64, text: str) fails { native.Failure } {
+        let v = std.json.Value.parse(text) catch { _ => fail gone() }
+        if Chrome.order(link, shared.int_field(v, "id", 0), shared.text_field(v, "method"), shared.field(v, "params").encode()) is .Some(left) {
+            // A closed Chrome has written what it keeps.
+            let (folder, cookies) = left
+            std.sys.Fs.write("$folder/chrome-cookies", shared.bytes(std.json.encode(cookies))) ?? ()
+        }
+    }
+    fn close(link: u64, _code: u32) { Chrome.hang_up(link) }
+}

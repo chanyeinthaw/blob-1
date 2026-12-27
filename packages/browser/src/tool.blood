@@ -219,20 +219,25 @@ pub fn run_tool(args: str, task: str) -> environment.Shown needs { sql.Db, State
     act_on(t, e, action, p)?
 }
 
-/// Closes sockets that wait too long and Chromes that nobody uses, until cancelled.
+/// Closes sockets that wait too long and Chromes that nobody uses.
+pub fn tend_once() needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let now = shared.now()
+    State.sweep_asks()
+    for link in State.overdue(now) { native.Links.close(link, 1000) }
+    for e in State.engines() {
+        let is_used = std.slice.any(State.tabs(), { t => t.profile == e.profile })
+        if !native.Process.is_running(e.process) {
+            native.Process.kill(e.process)
+            State.drop_engine(e.profile)
+        } else if !is_used && now - e.used > IDLE { stop_engine(e.profile) }
+    }
+}
+
+/// Keeps tending until cancelled, and then ends every Chrome.
 priv fn tend() needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     loop {
         std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => break }
-        let now = shared.now()
-        State.sweep_asks()
-        for link in State.overdue(now) { native.Links.close(link, 1000) }
-        for e in State.engines() {
-            let is_used = std.slice.any(State.tabs(), { t => t.profile == e.profile })
-            if !native.Process.is_running(e.process) {
-                native.Process.kill(e.process)
-                State.drop_engine(e.profile)
-            } else if !is_used && now - e.used > IDLE { stop_engine(e.profile) }
-        }
+        tend_once()
     }
     for e in State.engines() { native.Process.stop(e.process, 2000) }
 }

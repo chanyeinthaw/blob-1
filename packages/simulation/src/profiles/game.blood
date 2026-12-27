@@ -1,0 +1,209 @@
+/// The owner keeps profiles of the browser and brings sign-ins to them, tasks browse, and Chrome and the server die.
+namespace simulation.profiles
+
+/// A profile and the cookies it has to have, by name.
+priv struct Profile { priv name: str, priv cookies: Vec<str> = [] }
+
+priv struct Tab { priv id: str, priv task: str, priv profile: u64 }
+
+priv struct World { priv profiles: Vec<Profile>, priv tabs: Vec<Tab> = [], priv count: u64 = 0 }
+
+priv enum Act {
+    Add { name: str },
+    Remove { index: u64 },
+    Clear { index: u64 },
+    Import { index: u64, count: u64, bad: bool },
+    Open { index: u64, task: str },
+    /// A task goes on in a tab, its own or another's.
+    Go { tab: u64, task: str },
+    End { task: str },
+    /// Chrome dies.
+    Crash,
+    /// The server dies, and Chrome stays or goes with it.
+    Restart { is_left: bool },
+    Wait { seconds: i64 },
+}
+
+priv const NAMES: [str; 6] = ["Work", "work", "../../out", "Default", "a/b", "မြန်မာ"]
+priv const TASKS: [str; 2] = ["one", "two"]
+
+priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
+    let kind = simulation.weighted(mut r, [3, 1, 1, 5, 6, 3, 2, 1, 2, 2])
+    let index = r.below(w.profiles.len())
+    let task = TASKS[r.below(2)].clone()
+    if w.tabs.is_empty() && kind == 5 { return .Open { index, task } }
+    match kind {
+        0 => .Add { name: NAMES[r.below(NAMES.len())].clone() },
+        1 => .Remove { index },
+        2 => .Clear { index },
+        3 => .Import { index, count: 1 + r.below(4), bad: r.below(3) == 0 },
+        4 => .Open { index, task },
+        5 => .Go { tab: r.below(w.tabs.len()), task },
+        6 => .End { task },
+        7 => .Crash,
+        8 => .Restart { is_left: r.below(2) == 0 },
+        _ => .Wait { seconds: 1 + r.below(200).to_i64() },
+    }
+}
+
+priv fn describe(w: World, a: Act) -> simulation.Move {
+    match a {
+        .Add { name } => simulation.Move { who: "owner", does: "adds profile \"$name\"" },
+        .Remove { index } => simulation.Move { who: "owner", does: "removes \"${w.profiles[index].name}\"" },
+        .Clear { index } => simulation.Move { who: "owner", does: "clears \"${w.profiles[index].name}\"" },
+        .Import { index, count, bad } => simulation.Move { who: "owner", does: "brings $count cookies to \"${w.profiles[index].name}\"${if bad { ", and one that Chrome refuses" } else { "" }}" },
+        .Open { index, task } => simulation.Move { who: task.clone(), does: "opens a page in \"${w.profiles[index].name}\"" },
+        .Go { tab, task } => simulation.Move { who: task.clone(), does: "goes on in ${w.tabs[tab].id}, which is of ${w.tabs[tab].task}" },
+        .End { task } => simulation.Move { who: task.clone(), does: "ends" },
+        .Crash => simulation.Move { who: "chrome", does: "dies" },
+        .Restart { is_left } => simulation.Move { who: "server", does: "dies, and Chrome ${if is_left { "stays" } else { "goes with it" }}" },
+        .Wait { seconds } => simulation.Move { who: "time", does: "passes, ${simulation.length(seconds)}" },
+    }
+}
+
+priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing fails unexpectedly", what) }
+
+/// What a page's title says of its cookies, against what the profile has to have.
+priv fn compare(p: Profile, answer: str) fails { simulation.Broken } {
+    let names = p.cookies.clone()
+    names.sort_by { a, b => a.cmp(b) }
+    let title = answer.split("\n")[0].clone()
+    let at = title.find(": ") ?? 0u64
+    let shown = title[at + 2..].clone()
+    if shown != std.text.join(names, " ") { fail simulation.broken("a profile has its own sign-ins, and only those", "\"${p.name}\" has \"$shown\", and not \"${std.text.join(names, " ")}\"") }
+}
+
+priv fn go(args: str, task: str) -> Result<str, shared.Problem> needs { sql.Db, native.Crypto, native.Links, native.Process, messenger.Chores, messenger.Presence, browser.State, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    try {
+        let done = browser.run_tool(args, task) catch {
+            shared.Problem { message, status } => fail shared.Problem { message, status },
+            _ => fail shared.problem("The database failed"),
+        }
+        done.text.clone()
+    }
+}
+
+/// What the server knew of Chrome is gone.
+priv fn forget() needs { browser.State } { for e in browser.State.engines() { browser.State.drop_engine(e.profile) } }
+
+priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, native.Crypto, native.Links, native.Process, messenger.Chores, messenger.Presence, browser.State, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, simulation.Time, Chrome, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+    let outcome: str = match act {
+        .Add { name } => {
+            let is_new = std.text.lower(name) != "default"
+            for p in w.profiles { is_new = is_new && std.text.lower(p.name) != std.text.lower(name) }
+            let done: Option<bool> = try { browser.add_profile(name)?; true }
+            if done.is_some() != is_new { fail simulation.broken("a name is of one profile", "\"$name\" was ${if is_new { "refused" } else { "taken again" }}") }
+            if is_new { w.profiles.push(Profile { name: name.clone() }) }
+            if is_new { "ok: adds a profile" } else { "refused: adds a profile" }
+        },
+        .Remove { index } => {
+            let p = w.profiles[index].clone()
+            let done: Option<bool> = try { browser.remove_profile(p.name)?; true }
+            if done.is_some() != (index > 0) { fail simulation.broken("only the usual profile stays", "\"${p.name}\"") }
+            if index > 0 {
+                w.tabs.retain { t => t.profile != index }
+                for i in 0..w.tabs.len() { if w.tabs[i].profile > index { w.tabs[i].profile -= 1 } }
+                w.profiles.retain { x => x.name != p.name }
+            }
+            if index > 0 { "ok: removes a profile" } else { "refused: removes a profile" }
+        },
+        .Clear { index } => {
+            browser.clear_profile(w.profiles[index].name) catch { _ => fail unexpected("A profile cannot be cleared") }
+            w.profiles[index].cookies = []
+            w.tabs.retain { t => t.profile != index }
+            "ok: clears a profile"
+        },
+        .Import { index, count, bad } => {
+            let list: Vec<str> = []
+            for _ in 0..count {
+                w.count += 1
+                let ends = if w.count % 2 == 0 { "\"session\":true" } else { "\"session\":false,\"expires\":2000000000.5" }
+                let place = if w.count % 3 == 0 { ".site.test" } else { "site.test" }
+                list.push("{\"name\":\"c${w.count}\",\"value\":\"v\",\"domain\":\"$place\",\"path\":\"/\",\"secure\":true,\"httpOnly\":true,$ends}")
+                w.profiles[index].cookies.push("c${w.count}")
+            }
+            if bad { list.push("{\"name\":\"bad\",\"value\":\"v\",\"domain\":\"site.test\",\"path\":\"/\",\"secure\":true,\"session\":true}") }
+            let cookies = std.json.Value.parse("[${std.text.join(list, ",")}]") catch { _ => fail unexpected("The game wrote bad JSON") }
+            let taken = browser.import_cookies(w.profiles[index].name, cookies) catch { shared.Problem { message, .. } => fail unexpected(message), _ => fail unexpected("Cookies cannot be imported") }
+            if taken != count.to_i64() { fail simulation.broken("the owner hears how many cookies were taken", "$taken, and not $count") }
+            "ok: brings cookies"
+        },
+        .Open { index, task } => {
+            let p = w.profiles[index].clone()
+            match go("{\"action\":\"open\",\"url\":\"https://site.test/\",\"profile\":${std.json.encode(p.name)}}", task) {
+                .Err(e) => fail unexpected("A page does not open: ${e.message}"),
+                .Ok(answer) => {
+                    compare(p, answer)?
+                    w.tabs.push(Tab { id: answer.split(":")[0].clone(), task: task.clone(), profile: index })
+                },
+            }
+            "ok: opens a page"
+        },
+        .Go { tab, task } => {
+            let t = w.tabs[tab].clone()
+            let is_own = t.task == task
+            match go("{\"action\":\"reload\",\"tab\":\"${t.id}\"}", task) {
+                .Ok(answer) => {
+                    if !is_own { fail simulation.broken("a task sees only its own tabs", "$task used ${t.id} of ${t.task}") }
+                    compare(w.profiles[t.profile], answer)?
+                },
+                .Err(e) => if is_own { fail simulation.broken("a tab stays until its task or Chrome ends", "${t.id}: ${e.message}") },
+            }
+            if is_own { "ok: goes on" } else { "refused: goes on" }
+        },
+        .End { task } => {
+            browser.ended(task)
+            w.tabs.retain { t => t.task != task }
+            "ok: ends"
+        },
+        .Crash => {
+            for p in Chrome.running() { Chrome.kill(p) }
+            browser.tend_once()
+            w.tabs = []
+            "ok: dies"
+        },
+        .Restart { is_left } => {
+            forget()
+            if !is_left { for p in Chrome.running() { Chrome.kill(p) } }
+            w.tabs = []
+            "ok: restarts"
+        },
+        .Wait { seconds } => {
+            simulation.Time.set(simulation.Time.now() + seconds)
+            browser.tend_once()
+            "ok: time passes"
+        },
+    }
+    let shown = browser.status() catch { _ => fail unexpected("Cannot list the profiles") }
+    let listed = [p.name.clone() for p in shown.profiles]
+    listed.sort_by { a, b => a.cmp(b) }
+    let made = [p.name.clone() for p in w.profiles]
+    made.sort_by { a, b => a.cmp(b) }
+    if listed != made { fail simulation.broken("the owner sees every profile", "${shown.profiles.len()} are listed, and there are ${w.profiles.len()}") }
+    // Nothing of a name may lead out of the browser's folder.
+    if std.sys.Fs.exists("$root/out") ?? true { fail simulation.broken("a profile's name is no path", "Something was written outside") }
+    if browser.State.engines().len() > w.profiles.len() { fail simulation.broken("a profile has one Chrome", "${browser.State.engines().len()} run") }
+    outcome
+}
+
+pub fn play(run: simulation.Run, root: str) -> simulation.Diary needs { sql.Db, native.Assets, native.Crypto, native.Links, native.Process, messenger.Chores, messenger.Presence, browser.State, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, simulation.Time, Chrome, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World { profiles: [Profile { name: "default" }] }
+    std.sys.Fs.remove_tree(root) ?? ()
+    try {
+        simulation.prepare_model()?
+        try {
+            std.sys.Fs.make_dir_all("$root/data/browser")?
+            std.sys.Fs.write("$root/data/browser/version", shared.bytes("1.2.3"))?
+        } catch { _ => fail unexpected("Cannot prepare the folder") }
+        while diary.goes_on() {
+            let act = choose(mut r, w)
+            diary.starts(simulation.Time.now(), describe(w, act))
+            let outcome = make(mut w, act, root)?
+            diary.ends(outcome)
+        }
+    } catch { e => diary.breaks(e) }
+    std.sys.Fs.remove_tree(root) ?? ()
+    diary
+}
