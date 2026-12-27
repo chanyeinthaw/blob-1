@@ -52,7 +52,7 @@ pub struct View {
     /// The page's size there. 0 until the screen says how large it is.
     pub width: i64 = 0
     pub height: i64 = 0
-    /// How the page is laid out: as on a phone or not.
+    /// Whether it is as narrow as a phone, where scrollbars are hidden.
     pub is_phone: bool = false
     /// How many pixels of the screen a point of the page has, 1 or 2.
     pub density: i64 = 1

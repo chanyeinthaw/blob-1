@@ -50,8 +50,9 @@ priv fn order(v: View, id: i64, method: str, params: str) needs { native.Links }
 
 priv fn number(m: std.json.Value, key: str) -> str { "${shared.field(m, key).as_f64() ?? 0.0}" }
 
-/// The size of the page, as a command.
-priv fn metrics(v: View) -> str { "{\"width\":${v.width},\"height\":${v.height},\"deviceScaleFactor\":1,\"mobile\":${v.is_phone},\"screenWidth\":${v.width},\"screenHeight\":${v.height}}" }
+/// The size of the page, as a command. A phone gets a narrow window and not Chrome's `mobile`, which lays out a
+/// page that has nothing for phones as wide as a computer's and shrinks it, so that a tap lands elsewhere.
+priv fn metrics(v: View) -> str { "{\"width\":${v.width},\"height\":${v.height},\"deviceScaleFactor\":1,\"mobile\":false,\"screenWidth\":${v.width},\"screenHeight\":${v.height}}" }
 
 /// Has Chrome send pictures of the page, first one of how it is now, which it only does after a stop.
 priv fn cast(v: View) needs { native.Links } {
