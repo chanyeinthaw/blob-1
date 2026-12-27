@@ -2,7 +2,7 @@
 namespace server
 
 /// What the server runs with.
-priv struct Launch { priv folders: Folders, priv web: str, priv public_url: str }
+pub struct Launch { pub folders: Folders, pub web: str, pub public_url: str }
 
 /// Runs a program and returns what it wrote.
 priv fn run_program(program: str, args: Vec<str>) -> str needs { native.Process } fails { shared.Problem } {

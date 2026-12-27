@@ -169,7 +169,7 @@ priv fn run_child(dir: str, s: LauncherState, l: Launch, signals: std.sys.Signal
 }
 
 /// Keeps the server running until this process ends.
-priv fn run_launcher(l: Launch) needs { native.Process, native.Variables, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { shared.Problem } {
+pub fn run_launcher(l: Launch) needs { native.Process, native.Variables, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { shared.Problem } {
     let dir = runtime_folder()?
     let guard = hold_lock("$dir/launcher.lock") catch { _ => fail shared.problem("Another launcher is running") }
     defer std.sys.Fs.close_quiet(move guard)

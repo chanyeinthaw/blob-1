@@ -1,0 +1,21 @@
+namespace simulation.updates
+
+priv layer HomeVariables(root: str): native.Variables {
+    fn get(name: str) -> Option<str> { if name == "BLOB_1_HOME" { .Some("$root/home") } else { .None } }
+    fn executable() -> str { "$root/base/blob-1" }
+}
+
+priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.os.Libc, std.sys.Host, std.sys.ProcSys } {
+    let root = "/tmp/blob-1-simulation-updates-${run.seed}"
+    provide { simulation.Time.Live, HomeVariables(root), Rig.Live } {
+        provide { std.sys.Signals.Test } { play(run, root) }
+    }
+}
+
+test "updates: a version and its database belong together, whatever happens" {
+    provide { native.Ffi, std.os.Libc, std.sys.Host, std.sys.ProcSys } {
+        let diaries: Vec<simulation.Diary> = []
+        for run in simulation.runs(1) { diaries.push(play_one(run)) }
+        assert simulation.report("updates", diaries)
+    }
+}

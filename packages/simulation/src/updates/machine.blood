@@ -1,0 +1,214 @@
+/// A pretend machine that runs versions of the server. Each wait of the launcher is one tick, in which the machine
+/// does what is planned. Its power may go at any change to the disk.
+namespace simulation.updates
+
+/// How a version behaves.
+@derive(Copy, Eq)
+pub enum Nature { Works, Dies, Hangs }
+
+/// What happens while the launcher runs, by tick.
+pub struct Plan {
+    pub ask_at: u64
+    /// A running server dies.
+    pub crash_at: u64 = 0
+    /// A request for an update appears.
+    pub request_at: u64 = 0
+    pub request: str = ""
+    /// The change to the disk at which the power goes. 0 is never.
+    pub lost_at: u64 = 0
+}
+
+priv struct Child { priv id: u64, priv version: str, priv ready: str, priv ticks: u64 = 0 }
+
+/// What a version left in the database.
+priv struct Left { priv version: str, priv data: str }
+
+priv struct Machine {
+    priv plan: Plan
+    priv tick: u64 = 0
+    priv changes: u64 = 0
+    priv is_lost: bool = false
+    priv child: Option<Child> = .None
+    priv natures: Map<str, Nature>
+    priv kept: Left
+    priv tried: Option<Left> = .None
+    priv count: u64 = 0
+    priv wrong: str = ""
+}
+
+pub enum Step { Nothing, Ready { file: str }, Request { text: str }, Asked }
+
+pub shareable service Rig {
+    fn plan(p: Plan)
+    fn teach(version: str, nature: Nature)
+    /// Counts a change to the disk. True once the power is gone, and `is_now` in the moment it goes.
+    fn change() -> (bool, bool)
+    fn is_lost() -> bool
+    fn tick() -> Step
+    /// A version starts on this data, while the launcher keeps `active`. Returns what it adds.
+    fn begin(version: str, active: str, data: str, ready: str) -> (u64, str)
+    fn is_running(id: u64) -> bool
+    fn end(id: u64)
+    fn wrong() -> str
+}
+
+pub layer Rig.Live: Rig {
+    let held: std.sync.Mutex<Machine> = std.sync.Mutex.new(Machine { plan: Plan { ask_at: 1 }, natures: Map.new(), kept: Left { version: "", data: "" } })
+    fn plan(p: Plan) {
+        held.with { m =>
+            m.plan = p.clone()
+            m.tick = 0
+            m.changes = 0
+            m.is_lost = false
+            m.child = .None
+        }
+    }
+    fn teach(version: str, nature: Nature) { held.with { m => m.natures.insert(version.clone(), nature) } }
+    fn change() -> (bool, bool) {
+        held.with { m =>
+            m.changes += 1
+            let is_now = m.changes == m.plan.lost_at
+            m.is_lost = m.is_lost || is_now
+            (m.is_lost, is_now)
+        }
+    }
+    fn is_lost() -> bool { held.with { m => m.is_lost } }
+    fn tick() -> Step {
+        held.with { m =>
+            m.tick += 1
+            if m.is_lost || m.tick >= m.plan.ask_at { return Step.Asked }
+            if m.tick == m.plan.crash_at { m.child = .None }
+            if m.child is .Some(c) {
+                let next = Child { ticks: c.ticks + 1, ..c.clone() }
+                let nature = m.natures.get_cloned(c.version) ?? .Works
+                m.child = if nature == .Dies && next.ticks > 2 { .None } else { .Some(next.clone()) }
+                if nature == .Works && next.ticks == 2 { return Step.Ready { file: next.ready } }
+            }
+            if m.tick == m.plan.request_at { return Step.Request { text: m.plan.request.clone() } }
+            Step.Nothing
+        }
+    }
+    fn begin(version: str, active: str, data: str, ready: str) -> (u64, str) {
+        held.with { m =>
+            // The launcher keeps a version as soon as it says so.
+            if m.tried is .Some(t) && t.version == active { m.kept = t.clone() }
+            m.tried = .None
+            if data != m.kept.data { m.wrong = "$version found \"$data\", and ${m.kept.version} left \"${m.kept.data}\"" }
+            if m.child.is_some() { m.wrong = "$version started while another ran" }
+            m.count += 1
+            let added = "$version wrote ${m.count}. "
+            let left = Left { version: version.clone(), data: "$data$added" }
+            if version == active { m.kept = left } else { m.tried = .Some(left) }
+            m.child = .Some(Child { id: m.count, version: version.clone(), ready: ready.clone() })
+            (m.count, added)
+        }
+    }
+    fn is_running(id: u64) -> bool { held.with { m => if m.child is .Some(c) { c.id == id } else { false } } }
+    fn end(id: u64) { held.with { m => if m.child is .Some(c) && c.id == id { m.child = .None } } }
+    fn wrong() -> str { held.with { m => m.wrong.clone() } }
+}
+
+priv fn lost() -> std.sys.IoError { std.sys.io(std.sys.IoKind.Other { code: std.os.EIO }, "the power is gone") }
+
+/// The real disk until the power goes.
+pub layer MachineFs: std.sys.Fs needs { std.sys.Fs, Rig } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if Rig.change().0 { fail lost() }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        if Rig.change().0 { fail lost() }
+        std.sys.Fs.open_mode_os(path, how, mode)?
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if Rig.change().0 { fail lost() }
+        std.sys.Fs.rename(from, to)?
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        if Rig.change().0 { fail lost() }
+        std.sys.Fs.remove(path)?
+    }
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        if Rig.change().0 { fail lost() }
+        std.sys.Fs.remove_tree(path)?
+    }
+    fn symlink(target: str, link: str) fails { std.sys.IoError } {
+        if Rig.change().0 { fail lost() }
+        std.sys.Fs.symlink(target, link)?
+    }
+    fn make_dir_all(path: str) fails { std.sys.IoError } {
+        if Rig.change().0 { fail lost() }
+        std.sys.Fs.make_dir_all(path)?
+    }
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } {
+        if Rig.change().0 { fail lost() }
+        std.sys.Fs.create_dir_mode(path, mode)?
+    }
+    fn copy_file_with(from: str, to: str, options: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
+        let (is_lost, is_now) = Rig.change()
+        // Half of the file is there when the power goes in the middle.
+        if is_now { std.sys.Fs.write(to, shared.bytes("half")) ?? () }
+        if is_lost { fail lost() }
+        std.sys.Fs.copy_file_with(from, to, options)?
+    }
+    ..
+}
+
+pub layer MachineSignals: std.sys.Signals needs { std.sys.Signals, std.sys.Fs, Rig } {
+    fn wait(_w: std.sys.SignalWatcher, _timeout_ns: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        match Rig.tick() {
+            .Nothing => .None,
+            .Asked => .Some(.Term),
+            .Ready { file } => {
+                std.sys.Fs.write(file, shared.bytes("ready")) ?? ()
+                .None
+            },
+            .Request { text } => {
+                let parts = text.split("|")
+                std.sys.Fs.write(parts[0], shared.bytes(parts[1])) ?? ()
+                .None
+            },
+        }
+    }
+    ..
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Kept { pub active_version: str, pub binary: str, pub trial: Option<std.json.Value> }
+
+/// The launcher's own record.
+pub fn record(root: str) -> Option<Kept> needs { std.sys.Fs } { try { std.json.decode<Kept>(std.sys.Fs.read_text("$root/home/runtime/service-state.json")?)? } }
+
+/// Starts versions. A version's file holds its name, and what it writes goes to the database or its log, as in SQLite.
+pub layer MachineProcess(root: str): native.Process needs { std.sys.Fs, Rig } {
+    fn start(spec: native.Spawn) -> u64 fails { native.Failure } {
+        let bad = native.Failure { code: 3, message: "It is not there" }
+        if Rig.is_lost() { fail bad }
+        let version = std.sys.Fs.read_text(spec.program) catch { _ => fail bad }
+        let ready = ""
+        for e in spec.env { if e.name == "BLOB_1_READY_FILE" { ready = e.value.clone() ?? "" } }
+        let active = match record(root) { .Some(r) => r.active_version.clone(), .None => "" }
+        let main = std.sys.Fs.read_text("$root/data/agent.db") ?? ""
+        let log = std.sys.Fs.read_text("$root/data/agent.db-wal") ?? ""
+        let (id, added) = Rig.begin(version, active, "$main$log", ready)
+        if id % 3 == 0 {
+            // It moves its log into the database now and then.
+            std.sys.Fs.write("$root/data/agent.db", shared.bytes("$main$log$added")) ?? ()
+            std.sys.Fs.remove("$root/data/agent.db-wal") ?? ()
+        } else { std.sys.Fs.write("$root/data/agent.db-wal", shared.bytes("$log$added")) ?? () }
+        id
+    }
+    fn read(_id: u64) -> Vec<u8> fails { native.Failure } { [] }
+    fn wait(_id: u64) -> native.Exit fails { native.Failure } { fail native.Failure { code: 3, message: "Nobody waits here" } }
+    fn is_running(id: u64) -> bool { Rig.is_running(id) }
+    fn kill(id: u64) { Rig.end(id) }
+    fn stop(id: u64, _grace: i64) { Rig.end(id) }
+}
+
+/// What the launcher says goes nowhere.
+pub layer Silence: std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_line: str) {}
+    ..
+}

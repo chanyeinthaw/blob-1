@@ -1,0 +1,136 @@
+/// The launcher runs again and again, with updates that work, die or hang, crashes, and power that goes at any moment.
+namespace simulation.updates
+
+priv struct World {
+    priv number: u64 = 0
+    /// Versions on the disk.
+    priv versions: Vec<str> = []
+    /// Updates that were asked for: the version, its id, and whether the power went since.
+    priv asked: Vec<(str, str, bool)> = []
+}
+
+priv enum Way { Now, Later, Staged }
+
+priv struct Act { priv plan: Plan, priv update: Option<(str, Nature, Way)>, priv is_missing: bool }
+
+priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
+    let nature: Nature = match r.below(4) { 0 => .Dies, 1 => .Hangs, _ => .Works }
+    let way: Way = match r.below(3) { 0 => .Now, 1 => .Later, _ => .Staged }
+    // Sometimes back to one that was there before.
+    let is_back = r.below(5) == 0 && !w.versions.is_empty()
+    let version = if is_back { w.versions[r.below(w.versions.len())].clone() } else { "2.0.${w.number + 1}" }
+    let plan = Plan {
+        ask_at: if r.below(3) == 0 { 1 + r.below(8) } else { 500 + r.below(20) },
+        crash_at: if r.below(3) == 0 { 1 + r.below(12) } else { 0 },
+        request_at: 3 + r.below(6),
+        lost_at: if r.below(2) == 0 { 1 + r.below(60) } else { 0 },
+    }
+    Act { plan, update: if r.below(4) == 0 { .None } else { .Some((version, nature, way)) }, is_missing: r.below(10) == 0 }
+}
+
+priv fn describe(a: Act) -> simulation.Move {
+    let parts: Vec<str> = []
+    if a.update is .Some(u) {
+        let (version, nature, way) = u
+        parts.push("with $version, which ${if a.is_missing { "is gone" } else { match nature { .Works => "works", .Dies => "dies", .Hangs => "hangs" } }}, asked for ${match way { .Now => "before", .Later => "at tick ${a.plan.request_at}", .Staged => "for this start" }}")
+    }
+    if a.plan.crash_at > 0 { parts.push("a crash at tick ${a.plan.crash_at}") }
+    if a.plan.lost_at > 0 { parts.push("no more power from change ${a.plan.lost_at}") }
+    parts.push("an end at tick ${a.plan.ask_at}")
+    simulation.Move { who: "launcher", does: "runs ${std.text.join(parts, ", ")}" }
+}
+
+priv fn wrote(path: str, text: str) needs { std.sys.Fs } fails { simulation.Broken } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/") ?? ()
+    std.sys.Fs.write(path, shared.bytes(text)) catch { _ => fail simulation.broken("nothing fails unexpectedly", "The game cannot write $path") }
+}
+
+/// Runs the launcher on the machine.
+priv fn launch(root: str) -> bool needs { native.Variables, Rig, std.sys.Fs, std.sys.Signals, std.sys.Stdio } {
+    let l = server.Launch { folders: server.Folders { data: "$root/data", workspace: "$root/work", skills: "$root/skills" }, web: "127.0.0.1:1", public_url: "" }
+    provide { Silence, MachineSignals, MachineProcess(root) } { provide { MachineFs } {
+        let ended: Option<()> = try { server.run_launcher(l)? }
+        ended.is_some()
+    } }
+}
+
+priv fn make(mut w: World, a: Act, root: str) -> str needs { native.Variables, Rig, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { simulation.Broken } {
+    let runtime = "$root/home/runtime"
+    let plan = a.plan.clone()
+    let is_waiting = (std.sys.Fs.exists("$runtime/update.json") ?? false) || (std.sys.Fs.exists("$runtime/staged.json") ?? false)
+    let before = record(root)
+    let is_trying = match before { .Some(r) => r.trial.is_some(), .None => false }
+    let is_same = if before is .Some(r) && a.update is .Some(u) { r.active_version == u.0 } else { false }
+    // `blob-1 update` refuses these.
+    if a.update is .Some(u) && !is_waiting && !is_trying && !is_same {
+        let (version, nature, way) = u
+        w.number += 1
+        let is_known = false
+        for v in w.versions { is_known = is_known || v == version }
+        if !is_known {
+            Rig.teach(version, nature)
+            if !a.is_missing {
+                wrote("$runtime/versions/$version/blob-1", version)?
+                w.versions.push(version.clone())
+            }
+        }
+        let request = "{\"version\":\"$version\",\"id\":\"u${w.number}\",\"allowDowngrade\":true}"
+        match way {
+            .Now => wrote("$runtime/update.json", request)?,
+            .Staged => wrote("$runtime/staged.json", request)?,
+            .Later => plan.request = "$runtime/update.json|$request",
+        }
+        w.asked.push((version.clone(), "u${w.number}", false))
+    }
+    if plan.request.is_empty() { plan.request_at = 0 }
+    Rig.plan(plan)
+    let is_fine = launch(root)
+    let is_lost = Rig.is_lost()
+    if !Rig.wrong().is_empty() { fail simulation.broken("a version finds the database that belongs to it", Rig.wrong()) }
+    if is_lost {
+        for i in 0..w.asked.len() { w.asked[i].2 = true }
+        return "failed: the power goes"
+    }
+    if !is_fine { fail simulation.broken("nothing fails unexpectedly", "The launcher gave up") }
+    let .Some(now) = record(root) else { fail simulation.broken("the launcher keeps its record", "It is gone") }
+    if now.trial.is_some() || (std.sys.Fs.exists("$runtime/update.json") ?? false) { return "ok: ends during an update" }
+    if (std.sys.Fs.read_link("$root/bin/blob-1") ?? "nowhere") != now.binary { fail simulation.broken("the command is the version that runs", "The link and ${now.active_version} differ") }
+    let what = "runs"
+    // Older answers were about what ran before.
+    let last = w.asked.slice(w.asked.len() - std.num.min(w.asked.len(), 1u64), w.asked.len())
+    for x in last {
+        let (version, id, was_lost) = x
+        let result = std.sys.Fs.read_text("$runtime/result-$id") ?? ""
+        // One asked for at a tick that never came was not asked for, and one that lost its power may have lost its answer.
+        if result.is_empty() {
+            if !was_lost && plan.request_at == 0 { fail simulation.broken("whoever asks for an update hears what came of it", version) }
+            continue
+        }
+        if (result == "\"ok\"") != (now.active_version == version) { fail simulation.broken("the answer is what happened", "$result for $version, and ${now.active_version} runs") }
+        what = if result == "\"ok\"" { "runs and updates" } else { "runs and goes back" }
+    }
+    w.asked = []
+    "ok: $what"
+}
+
+pub fn play(run: simulation.Run, root: str) -> simulation.Diary needs { native.Variables, simulation.Time, Rig, std.sys.Fs, std.sys.Signals, std.sys.Stdio } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World {}
+    std.sys.Fs.remove_tree(root) ?? ()
+    try {
+        wrote("$root/base/blob-1", shared.VERSION)?
+        wrote("$root/data/agent.db", "")?
+        wrote("$root/home/runtime/launchers", "$root/bin/blob-1\n")?
+        std.sys.Fs.make_dir_all("$root/bin") ?? ()
+        std.sys.Fs.symlink("$root/base/blob-1", "$root/bin/blob-1") ?? ()
+        while diary.goes_on() {
+            let act = choose(mut r, w)
+            diary.starts(simulation.Time.now(), describe(act))
+            let outcome = make(mut w, act, root)?
+            diary.ends(outcome)
+        }
+    } catch { e => diary.breaks(e) }
+    std.sys.Fs.remove_tree(root) ?? ()
+    diary
+}
