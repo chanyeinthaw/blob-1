@@ -3,6 +3,7 @@ namespace simulation.inbox
 
 priv struct Message { priv id: i64, priv is_bot: bool, priv is_home: bool, priv thread: i64 = 0, priv word: str, priv is_seen: bool = false, priv is_done: bool = false }
 /// Where the owner is in the chat (0) or a thread.
+@derive(Copy)
 priv struct Place { priv thread: i64, priv read: i64 = 0, priv finished: i64 = 0 }
 priv struct Client { priv id: str, priv is_active: bool, priv at: i64 }
 
@@ -49,7 +50,7 @@ priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
         5 => .Client { id: DEVICES[r.below(2)].clone(), state: ["connects", "active", "idle", "leaves", "leaves"][r.below(5)].clone() },
         6 => .Subscribe { id: device, on: r.below(4) > 0 },
         7 => .Device { id: device, health: match r.below(4) { 0 => .Broken, 1 => .Gone, _ => .Fine } },
-        8 => .Timeout { seconds: [60i64, 120, 300, 77][r.below(4)] },
+        8 => .Timeout { seconds: [60i64, 120, 300, 600][r.below(4)] },
         _ => .Wait { seconds: [5i64, 61, 130, 400][r.below(4)] },
     }
 }
@@ -136,7 +137,7 @@ priv fn check(mut w: World) needs { sql.Db } fails { simulation.Broken } {
             if m.is_bot && is_unread { main += 1 }
             let reply = last_reply(w, m.id)
             if reply == 0 { continue }
-            let p = w.places[place_of(mut w, m.id)].clone()
+            let p = w.places[place_of(mut w, m.id)]
             if reply > p.finished { open.push(m.id) } else { done.push(m.id) }
             if reply > p.read { waiting += 1 }
         }
@@ -267,8 +268,8 @@ priv fn make(mut w: World, a: Act) -> str needs { sql.Db, native.Http, native.Cr
             "a device changes"
         },
         .Timeout { seconds } => {
-            db.messenger.set_push_inactive_timeout(seconds) catch { _ => return "refused: the owner sets the wait" }
-            w.timeout = match seconds { 60 | 120 | 300 | 600 => seconds, _ => 60 }
+            db.messenger.set_push_inactive_timeout(seconds) catch { _ => fail unexpected("The wait cannot be set") }
+            w.timeout = seconds
             "the owner sets the wait"
         },
         .Wait { seconds } => {

@@ -90,9 +90,9 @@ priv fn settle() needs { mcp.Links, std.tasks.Tasks } fails { simulation.Broken 
 priv fn call_once(database: str, id: str, word: str) -> str needs { native.Ffi, native.Http, native.Rpc, shared.Changes, mcp.Links, std.sys.Clock, std.tasks.Tasks } {
     try {
         provide { native.Sqlite(database, false) } {
-            mcp.run_tool("mcp_call", "{\"server\":\"$id\",\"tool\":\"who\",\"arguments\":{\"word\":\"$word\"}}") catch { shared.Problem { message, .. } => "refused: $message", _ => "the database failed" }
+            mcp.run_tool("mcp_call", "{\"server\":\"$id\",\"tool\":\"who\",\"arguments\":{\"word\":\"$word\"}}") catch { shared.Problem { message, .. } => "refused: $message", e => "the database failed: $e" }
         }
-    } catch { _ => "the database failed" }
+    } catch { e => "the database failed: $e" }
 }
 
 /// What the tasks heard.

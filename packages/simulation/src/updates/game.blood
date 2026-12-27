@@ -9,6 +9,7 @@ priv struct World {
     priv asked: Vec<(str, str, bool)> = []
 }
 
+@derive(Copy)
 priv enum Way { Now, Later, Staged }
 
 priv struct Act { priv plan: Plan, priv update: Option<(str, Nature, Way)>, priv is_missing: bool }

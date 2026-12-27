@@ -12,6 +12,7 @@ priv struct World {
     priv is_spoiled: bool = false
 }
 
+@derive(Copy)
 priv enum Fault { Nothing, Disk { count: u64 }, Database { count: u64 } }
 
 priv enum Act {
@@ -139,7 +140,7 @@ priv fn check(w: World, root: str) needs { sql.Db, shared.Settings, std.sys.Fs }
 }
 
 /// Does what the owner asked. None is a refusal.
-priv fn ask(a: Act, root: str) -> Option<()> needs { sql.Db, native.Http, Shelf, shared.Settings, std.sys.Fs, std.sys.Random } {
+priv fn ask(a: Act, root: str) -> Option<()> needs { sql.Db, native.Http, shared.Settings, std.sys.Fs, std.sys.Random } {
     try {
         match a {
             .Adopt { name } => { let _ = skills.adopt(name)? },
@@ -236,7 +237,7 @@ priv fn make(mut w: World, a: Act, f: Fault, root: str) -> str needs { sql.Db, n
     "${if is_done { "ok" } else if did_fail { "failed" } else { "refused" }}: $what"
 }
 
-pub fn play(run: simulation.Run, root: str) -> simulation.Diary needs { sql.Db, native.Assets, native.Http, Shelf, simulation.Faults, simulation.Time, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+pub fn play(run: simulation.Run, root: str) -> simulation.Diary needs { sql.Db, native.Assets, native.Http, Shelf, simulation.Faults, simulation.Time, shared.Settings, std.sys.Fs, std.sys.Random } {
     let diary = simulation.Diary { run }
     let r = std.rand.seeded(run.seed)
     let w = World { modes: Map.new() }

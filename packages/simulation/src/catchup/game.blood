@@ -93,7 +93,7 @@ priv fn learn(mut w: World) needs { sql.Db, std.sys.Clock } fails { simulation.B
 @derive(sql.Row)
 priv struct Text { priv text: str }
 
-priv fn check(mut w: World, is_tended: bool) needs { sql.Db, simulation.Errors, std.sys.Clock } fails { simulation.Broken } {
+priv fn check(mut w: World, is_tended: bool) needs { sql.Db, std.sys.Clock } fails { simulation.Broken } {
     learn(mut w)?
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let waiting = sql"select text from inbox_pending".query_as<Text>() catch { _ => fail unexpected("Cannot read what waits") }
