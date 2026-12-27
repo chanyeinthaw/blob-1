@@ -151,19 +151,19 @@ priv fn code_prompt(own: Vec<CodeTool>, spaces: Vec<str>) -> str needs { sql.Db,
 // ---- What programs call ----
 
 /// The text and images of an MCP result, and the JSON a program gets for it.
-priv struct Unwrapped { priv text: str, priv value: str, priv images: Vec<storage.sessions.Image> }
+priv struct Unwrapped { priv text: str, priv value: str, priv images: Vec<db.sessions.Image> }
 
 /// Reads a `tools/call` result. JSON that a server sends as text becomes a value, since programs expect one.
 priv fn unwrap(result: str) -> Unwrapped fails { shared.Problem } {
     let v = std.json.Value.parse(result) catch { _ => fail shared.problem("The MCP server's result is not JSON") }
     let texts: Vec<str> = []
-    let images: Vec<storage.sessions.Image> = []
+    let images: Vec<db.sessions.Image> = []
     for part in items_of(shared.field(v, "content")) {
         match shared.text_field(part, "type") {
             "text" => texts.push(shared.text_field(part, "text")),
             "image" => {
                 let data = std.enc.base64_decode_vec(shared.text_field(part, "data"), .Standard) catch { _ => fail shared.problem("The MCP server sent an image that cannot be read") }
-                images.push(storage.sessions.Image { mime: shared.text_field(part, "mimeType"), data })
+                images.push(db.sessions.Image { mime: shared.text_field(part, "mimeType"), data })
             },
             _ => texts.push(part.encode()),
         }
@@ -301,22 +301,22 @@ priv fn run_code_call(path: str, c: CodeContext, name: str, call: llm.ToolCall) 
 }
 
 /// Runs a task that is on the board and returns its last words, as `run_task` does.
-priv fn run_code_task(path: str, name: str, choice: storage.sessions.Slot) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn run_code_task(path: str, name: str, choice: db.sessions.Slot) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let c = open_code_context(name)?
     loop {
         if Board.take_news(name) { sql.tx { tx => provide { sql.InTx(tx.id()) } { read_texts(name)? } }? }
         Board.step(name, "model", shared.now())
         let (g, prompt_len) = next_step(name, choice, c.base)?
         Board.used(name, g.input_tokens + g.output_tokens)
-        storage.sessions.log_tokens(name, g.input_tokens + g.output_tokens)?
+        db.sessions.log_tokens(name, g.input_tokens + g.output_tokens)?
         let calls = g.calls()
-        let results: Vec<storage.sessions.Entry> = []
+        let results: Vec<db.sessions.Entry> = []
         for call in calls {
             Board.step(name, call.name, shared.now())
             let out = run_code_call(path, c, name, call)
             // Stopping ends the program, which looks like a failed call. The step is dropped, not recorded.
             if is_stopped(name) { fail shared.problem("Stopped") }
-            results.push(storage.sessions.Entry { role: "tool_result", tool_name: .Some(call.name.clone()), tool_call_id: .Some(call.id.clone()), content: out.text.clone(), images: out.images.clone() })
+            results.push(db.sessions.Entry { role: "tool_result", tool_name: .Some(call.name.clone()), tool_call_id: .Some(call.id.clone()), content: out.text.clone(), images: out.images.clone() })
         }
         record(name, g, prompt_len, results)?
         if calls.is_empty() && Board.finish(name) { return g.text() }

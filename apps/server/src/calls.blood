@@ -98,22 +98,22 @@ priv struct Import { priv repo: str, priv commit: str, priv folders: Vec<str> }
 priv fn call_shared(name: str, p: std.json.Value) -> str needs { sql.Db, native.Assets, native.Http, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     match name {
         "general.get" => {
-            let g = storage.settings.general() catch {
+            let g = db.settings.general() catch {
                 native.Failure { message, .. } => fail shared.problem(message),
                 _ => ?,
             }
             return std.json.encode(g)
         },
-        "general.setInstructions" => storage.settings.set_instructions(text(p, "text")?)?,
-        "general.resetInstructions" => storage.settings.reset_instructions()?,
-        "general.setCodeMode" => storage.settings.set_code_mode(flag(p, "enabled")?)?,
+        "general.setInstructions" => db.settings.set_instructions(text(p, "text")?)?,
+        "general.resetInstructions" => db.settings.reset_instructions()?,
+        "general.setCodeMode" => db.settings.set_code_mode(flag(p, "enabled")?)?,
         "general.setTimezone" => {
             let zone = text(p, "timezone")?
             let _ = shared.zone(zone)?
-            storage.settings.set_timezone(zone)?
+            db.settings.set_timezone(zone)?
         },
         "usage.get" => {
-            let u = storage.settings.usage(opt_int(p, "days")? ?? 7, shared.now())?
+            let u = db.settings.usage(opt_int(p, "days")? ?? 7, shared.now())?
             for m in mut u.by_model { m.provider = llm.known_name(m.provider) }
             return std.json.encode(u)
         },
@@ -124,15 +124,15 @@ priv fn call_shared(name: str, p: std.json.Value) -> str needs { sql.Db, native.
             one_of(kind, ["at", "cron"])?
             automation.add_schedule(text(p, "text")?, kind, text(p, "when")?, opt_text(p, "timezone")?)?
         },
-        "schedules.remove" => storage.automation.unschedule(text(p, "id")?)?,
+        "schedules.remove" => db.automation.unschedule(text(p, "id")?)?,
         "watches.add" => automation.add_watch(text(p, "text")?, opt_text(p, "until")?)?,
-        "watches.remove" => storage.automation.unwatch(text(p, "id")?)?,
+        "watches.remove" => db.automation.unwatch(text(p, "id")?)?,
         "checkin.set" => {
             let c = read<automation.Checkin>(p)?
             for d in c.days { one_of(d, ["mon", "tue", "wed", "thu", "fri", "sat", "sun"])? }
             automation.set_checkin(c)?
         },
-        "checkin.clear" => storage.automation.clear_checkin()?,
+        "checkin.clear" => db.automation.clear_checkin()?,
         "skills.list" => return std.json.encode(SkillList { skills: [SkillView { name: s.name.clone(), description: s.description.clone(), folder: s.folder.clone(), source: s.source.clone(), mode: s.mode.clone() } for s in skills.list()?] }),
         "skills.read" => {
             let d = skills.read(text(p, "name")?)?
@@ -206,14 +206,14 @@ priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
         "push.subscribe" => {
             let (endpoint, key, auth) = (text(p, "endpoint")?, text(p, "p256dh")?, text(p, "auth")?)
             if endpoint.is_empty() || key.is_empty() || auth.is_empty() { fail shared.problem("Invalid push subscription") }
-            storage.messenger.save_push_subscription(endpoint, key, auth, shared.now())?
+            db.messenger.save_push_subscription(endpoint, key, auth, shared.now())?
         },
-        "push.unsubscribe" => storage.messenger.delete_push_subscription(text(p, "endpoint")?)?,
+        "push.unsubscribe" => db.messenger.delete_push_subscription(text(p, "endpoint")?)?,
         "push.test" => return "{\"sent\":${messenger.test_push()?}}",
         "push.setInactiveTimeout" => {
             let seconds = int(p, "seconds")?
             if seconds != 60 && seconds != 120 && seconds != 300 && seconds != 600 { fail shared.problem("Use 60, 120, 300 or 600 seconds") }
-            storage.messenger.set_push_inactive_timeout(seconds)?
+            db.messenger.set_push_inactive_timeout(seconds)?
         },
         _ => fail unknown(name),
     }
@@ -282,9 +282,9 @@ priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, shared.
         "models.setUtility" => set_slot("utility", p)?,
         "models.setCompaction" => set_slot("compaction", p)?,
         "models.setDecision" => set_slot("decision", p)?,
-        "models.setLimit" => storage.models.set_limit(opt_int(p, "limit")?, text(p, "provider")?, text(p, "model")?)?,
-        "models.setEnabled" => if flag(p, "enabled")? { storage.models.enable(text(p, "provider")?, text(p, "model")?)? } else { storage.models.disable(text(p, "provider")?, text(p, "model")?)? },
-        "models.setImages" => if flag(p, "images")? { storage.models.enable_images(text(p, "provider")?, text(p, "model")?)? } else { storage.models.disable_images(text(p, "provider")?, text(p, "model")?)? },
+        "models.setLimit" => db.models.set_limit(opt_int(p, "limit")?, text(p, "provider")?, text(p, "model")?)?,
+        "models.setEnabled" => if flag(p, "enabled")? { db.models.enable(text(p, "provider")?, text(p, "model")?)? } else { db.models.disable(text(p, "provider")?, text(p, "model")?)? },
+        "models.setImages" => if flag(p, "images")? { db.models.enable_images(text(p, "provider")?, text(p, "model")?)? } else { db.models.disable_images(text(p, "provider")?, text(p, "model")?)? },
         "providers.list" => return "{\"providers\":${std.json.encode(llm.providers()?)}}",
         "providers.add" => {
             let names = shared.field(p, "models")
@@ -294,7 +294,7 @@ priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, shared.
         "providers.finishChatgpt" => llm.finish_chatgpt(text(p, "address")?)?,
         "providers.setApi" => llm.set_api(text(p, "id")?, check_api(text(p, "api")?)?)?,
         "providers.setKey" => llm.set_key(text(p, "id")?, text(p, "apiKey")?)?,
-        "providers.clearKey" => storage.models.clear_key(text(p, "id")?)?,
+        "providers.clearKey" => db.models.clear_key(text(p, "id")?)?,
         "providers.remove" => llm.remove_provider(text(p, "id")?)?,
         "providers.refresh" => return "{\"count\":${llm.refresh(opt_text(p, "id")?)?}}",
         _ => fail unknown(name),
@@ -306,10 +306,10 @@ priv fn call_secrets(name: str, p: std.json.Value) -> str needs { sql.Db, native
     match name {
         "secrets.list" => return std.json.encode(secrets.list()?),
         "secrets.set" => secrets.save(text(p, "name")?, text(p, "value")?)?,
-        "secrets.remove" => storage.secrets.remove(text(p, "name")?)?,
+        "secrets.remove" => db.secrets.remove(text(p, "name")?)?,
         "secrets.requestLink" => return std.json.encode(secrets.request_link(text(p, "name")?, opt_text(p, "label")?)?),
         "secrets.cards" => return std.json.encode(secrets.cards()?),
-        "secrets.links" => return "{\"links\":${std.json.encode(storage.secrets.open_links(shared.now())?)}}",
+        "secrets.links" => return "{\"links\":${std.json.encode(db.secrets.open_links(shared.now())?)}}",
         "secrets.answer" => secrets.answer(text(p, "id")?, read<Map<str, str>>(shared.field(p, "values"))?)?,
         "secrets.dismiss" => secrets.dismiss(text(p, "id")?)?,
         "secrets.cancelLink" => secrets.cancel_link(text(p, "id")?)?,

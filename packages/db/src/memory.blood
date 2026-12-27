@@ -1,4 +1,4 @@
-namespace storage.memory
+namespace db.memory
 
 /// A node of the summary tree: level `l`, index `i`, covering messages from `i * 2^l`.
 @derive(sql.Row, std.Json, Copy, Eq, Hash)

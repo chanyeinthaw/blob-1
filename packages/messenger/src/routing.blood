@@ -5,7 +5,7 @@ pub struct Target { pub messenger: str, pub place: contracts.Place, pub original
 
 /// The number of a conversation, saved on first sight.
 pub fn destination(messenger: str, place: contracts.Place) -> i64 needs { sql.Db } fails { sql.Error } {
-    storage.messenger.destination(messenger, place.channel, place.thread.clone() ?? "", if place.dm { 1 } else { 0 })?
+    db.messenger.destination(messenger, place.channel, place.thread.clone() ?? "", if place.dm { 1 } else { 0 })?
 }
 
 /// The number in a token such as `m12`.
@@ -31,12 +31,12 @@ pub fn resolve_target(p: std.json.Value) -> Target needs { sql.Db } fails { sql.
         id = n
     }
     let unknown = shared.problem("Unknown conversation")
-    let .Some(d) = storage.messenger.resolve(id)? else { fail unknown }
+    let .Some(d) = db.messenger.resolve(id)? else { fail unknown }
     if original is .Some(o) && o.messenger != d.messenger { fail unknown }
     Target { messenger: d.messenger.clone(), place: place_of(d), original }
 }
 
-priv fn place_of(d: storage.messenger.Destination) -> contracts.Place {
+priv fn place_of(d: db.messenger.Destination) -> contracts.Place {
     contracts.Place { channel: d.channel.clone(), thread: if d.thread.is_empty() { .None } else { .Some(d.thread.clone()) }, dm: d.dm != 0 }
 }
 
@@ -48,7 +48,7 @@ pub fn receive(id: str, m: contracts.Inbound) -> i64 needs { sql.Db, Inbox } fai
     let to = destination(id, m.place)?
     let seen: Vec<str> = [m.message.clone()]
     for x in m.missed.clone() ?? [] { seen.push(x.message.clone()) }
-    storage.messenger.forget_inbox(id, seen)?
+    db.messenger.forget_inbox(id, seen)?
     let from = memory.Incoming {
         messenger: id.clone(),
         author: m.author.clone(),

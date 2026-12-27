@@ -1,6 +1,6 @@
 /// What messengers saw that nobody sent to the agent. Messages wait here for their channel, then become
 /// one batch with a summary, which the owner reads in Catch Up and a check-in tells the agent.
-namespace storage.inbox
+namespace db.inbox
 
 /// A message to keep. `is_seen` is one the owner knows.
 pub struct Message {

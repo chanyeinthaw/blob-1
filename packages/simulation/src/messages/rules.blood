@@ -6,7 +6,7 @@ priv struct Seen { priv own: Vec<str> = [], priv missed: Vec<str> = [] }
 /// What memory holds: messages of their own, and ones that were told as missed.
 priv fn read_memory() -> Seen needs { sql.Db } fails { sql.Error, shared.Problem } {
     let out = Seen {}
-    for i in 0..storage.memory.count()? {
+    for i in 0..db.memory.count()? {
         let m = memory.read(i)?
         if m.row.kind != "user" && m.row.kind != "work" { continue }
         out.own.push(m.row.text.clone())
@@ -25,10 +25,10 @@ priv fn times(texts: Vec<str>, wanted: str) -> u64 {
 pub fn check(w: World) needs { sql.Db, Town } fails { simulation.Broken } {
     check_all(w) catch {
         e => {
-            let count = storage.memory.count() ?? 0
+            let count = db.memory.count() ?? 0
             let lines: Vec<str> = []
             for i in std.num.max(0i64, count - 12)..count {
-                let found = storage.memory.message(i) ?? .None
+                let found = db.memory.message(i) ?? .None
                 if found is .Some(m) { lines.push("  $i ${m.kind}: ${m.text}") }
             }
             fail simulation.broken(e.rule, "${e.detail}\nMemory:\n${std.text.join(lines, "\n")}")
@@ -50,7 +50,7 @@ priv fn check_all(w: World) needs { sql.Db, Town } fails { simulation.Broken } {
             if told > 1 || (told == 0 && !e.is_excused) { fail simulation.broken("an event is told once", "\"${e.text}\" was told $told times") }
             if times(seen.own, e.text) != 1 { fail simulation.broken("nothing is lost", "\"${e.text}\" is in memory ${times(seen.own, e.text)} times") }
         }
-        if !storage.events.pending(0)?.is_empty() { fail simulation.broken("events do not wait", "${storage.events.pending(0)?.len()} do") }
+        if !db.events.pending(0)?.is_empty() { fail simulation.broken("events do not wait", "${db.events.pending(0)?.len()} do") }
     } catch {
         simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
         _ => fail simulation.broken("nothing fails unexpectedly", "Cannot read the chat"),

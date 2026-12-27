@@ -29,7 +29,7 @@ priv fn is_terminal(message: str) -> bool {
     is_overflow(message) || m.contains("refus") || m.contains("content policy") || m.contains("contentpolicyerror")
 }
 
-priv fn memory_prompt(p: storage.memory.Part, source: str, view: str) -> str {
+priv fn memory_prompt(p: db.memory.Part, source: str, view: str) -> str {
     let ruler = "-".repeat(LIMIT)
     let task = if p.l == 0 {
         "Compaction: compress message ${p.i} into one line of at most $LIMIT bytes\n(about 70 words), the length of this ruler:\n$ruler"
@@ -57,7 +57,7 @@ priv fn patient(request: llm.Request) -> llm.Generation needs { llm.Language, st
 }
 
 /// The first try. A new message must get a line, so it retries and then falls back to the main model.
-priv fn first_answer(p: storage.memory.Part, request: llm.Request, main: Option<storage.sessions.Slot>) -> llm.Generation needs { llm.Language, std.tasks.Tasks, std.sys.Clock, shared.Log } fails { shared.Problem } {
+priv fn first_answer(p: db.memory.Part, request: llm.Request, main: Option<db.sessions.Slot>) -> llm.Generation needs { llm.Language, std.tasks.Tasks, std.sys.Clock, shared.Log } fails { shared.Problem } {
     if p.l > 0 { return llm.Language.generate(request)? }
     patient(request) catch {
         e => {
@@ -69,7 +69,7 @@ priv fn first_answer(p: storage.memory.Part, request: llm.Request, main: Option<
 }
 
 /// Aim for `LIMIT` bytes. A leaf always gets one, clipped if no model answers.
-pub fn summarize_node(p: storage.memory.Part, source: str, view: str, main: Option<storage.sessions.Slot>) -> str needs { llm.Language, std.tasks.Tasks, std.sys.Clock, shared.Log } fails { shared.Problem } {
+pub fn summarize_node(p: db.memory.Part, source: str, view: str, main: Option<db.sessions.Slot>) -> str needs { llm.Language, std.tasks.Tasks, std.sys.Clock, shared.Log } fails { shared.Problem } {
     let base = memory_prompt(p, source, view)
     let prompt = base.clone()
     let shortest: Option<str> = .None

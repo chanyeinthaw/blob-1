@@ -38,15 +38,15 @@ priv fn answer(request: Request, paused: std.sync.Mutex<Map<str, i64>>) -> Gener
 }
 
 /// Sends a request, unless its provider has reached its limit. The conversation with the owner always tries.
-priv fn within_limit(request: Request, slot: storage.sessions.Slot, paused: std.sync.Mutex<Map<str, i64>>) -> Generation needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem, Trouble } {
+priv fn within_limit(request: Request, slot: db.sessions.Slot, paused: std.sync.Mutex<Map<str, i64>>) -> Generation needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem, Trouble } {
     let until = paused.with { p => p.get_cloned(slot.provider) ?? 0i64 }
     let left = until - shared.now()
-    if left > 0 && request.kind != "chat" { fail limit_trouble(slot.provider, storage.chatgpt.account(slot.provider)?.is_some(), .Some(left)) }
+    if left > 0 && request.kind != "chat" { fail limit_trouble(slot.provider, db.chatgpt.account(slot.provider)?.is_some(), .Some(left)) }
     let g = send(request, slot) catch {
         Trouble { kind: .OutOfQuota { wait }, .. } => {
             let end = shared.now() + (wait ?? PAUSE)
             paused.with { p => p.insert(slot.provider.clone(), end) }
-            fail limit_trouble(slot.provider, storage.chatgpt.account(slot.provider)?.is_some(), wait)
+            fail limit_trouble(slot.provider, db.chatgpt.account(slot.provider)?.is_some(), wait)
         },
         _ => ?,
     }
@@ -55,9 +55,9 @@ priv fn within_limit(request: Request, slot: storage.sessions.Slot, paused: std.
 }
 
 /// Asks one model. When it writes broken tool arguments, it is told so and asked again, up to twice.
-priv fn send(request: Request, slot: storage.sessions.Slot) -> Generation needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem, Trouble } {
-    let provider: Option<storage.models.Provider> = .None
-    for p in storage.models.providers()? { if p.id == slot.provider { provider = .Some(p.clone()) } }
+priv fn send(request: Request, slot: db.sessions.Slot) -> Generation needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem, Trouble } {
+    let provider: Option<db.models.Provider> = .None
+    for p in db.models.providers()? { if p.id == slot.provider { provider = .Some(p.clone()) } }
     let .Some(p) = provider else { fail shared.problem("Invalid language model provider") }
     if p.api == "decision" { fail shared.problem("Invalid language model provider") }
     let c = sign_in(p)?
@@ -71,7 +71,7 @@ priv fn send(request: Request, slot: storage.sessions.Slot) -> Generation needs 
             },
             _ => ?,
         }
-        storage.models.record_usage(storage.models.Usage { now: shared.now(), kind: request.kind.clone(), provider: slot.provider.clone(), model: slot.model.clone(), input: g.input_tokens, cached: g.cached_tokens, output: g.output_tokens })?
+        db.models.record_usage(db.models.Usage { now: shared.now(), kind: request.kind.clone(), provider: slot.provider.clone(), model: slot.model.clone(), input: g.input_tokens, cached: g.cached_tokens, output: g.output_tokens })?
         shared.Changes.publish("usage")
         return g
     }
@@ -79,7 +79,7 @@ priv fn send(request: Request, slot: storage.sessions.Slot) -> Generation needs 
 }
 
 /// One request, tried again while the provider says it gets too many.
-priv fn call(api: str, c: Credentials, slot: storage.sessions.Slot, request: Request) -> Generation needs { native.Http, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+priv fn call(api: str, c: Credentials, slot: db.sessions.Slot, request: Request) -> Generation needs { native.Http, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
     let effort = if slot.reasoning == "off" { "none" } else { slot.reasoning.clone() }
     let is_responses = api == "responses"
     let url = "${c.url}/${if is_responses { "responses" } else { "chat/completions" }}"

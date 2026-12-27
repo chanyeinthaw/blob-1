@@ -1,5 +1,5 @@
 /// The browser's profiles besides the one that is always there.
-namespace storage.browser
+namespace db.browser
 
 @derive(sql.Row)
 pub struct Profile { pub name: str, pub created_at: i64 }

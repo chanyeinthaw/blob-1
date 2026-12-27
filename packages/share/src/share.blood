@@ -54,14 +54,14 @@ pub fn run_tool(args: str) -> str needs { sql.Db, shared.Settings, std.sys.Clock
         return "{\"removed\":${remove(id)?}}"
     }
     let url = shared.public_link(ME, id)?
-    if p.id.is_some() && storage.extensions.get(ME, key(id))?.is_none() { fail shared.problem("Unknown publication") }
+    if p.id.is_some() && db.extensions.get(ME, key(id))?.is_none() { fail shared.problem("Unknown publication") }
     if p.path.is_some() == p.content.is_some() { fail shared.problem("Provide exactly one of path or content") }
     let data = match p.path { .Some(path) => read_file(path)?, .None => shared.bytes(p.content ?? "") }
     if data.len() > LIMIT { fail shared.problem("Maximum size is 25 MiB") }
     let given = p.filename ?? ""
     let parts = (p.path ?? "").split("/")
     let name = if !given.is_empty() { given } else if !parts[parts.len() - 1].is_empty() { parts[parts.len() - 1].clone() } else { "report.md" }
-    storage.extensions.set(ME, key(id), std.json.encode(Publication { name: clean_name(name), data: std.enc.base64_str(data, .Standard) }), shared.now())?
+    db.extensions.set(ME, key(id), std.json.encode(Publication { name: clean_name(name), data: std.enc.base64_str(data, .Standard) }), shared.now())?
     "{\"id\":\"$id\",\"url\":${std.json.encode(url)}}"
 }
 
@@ -72,7 +72,7 @@ priv fn decode(text: str) -> Publication fails { shared.Problem } {
 /// Everything published now, newest first.
 pub fn list() -> Vec<Shared> needs { sql.Db, shared.Settings } fails { sql.Error, shared.Problem } {
     let out: Vec<Shared> = []
-    for e in storage.extensions.entries(ME, "publication:")? {
+    for e in db.extensions.entries(ME, "publication:")? {
         let p = decode(e.value)?
         let id = e.key[12..].clone()
         let padding: u64 = if p.data.ends_with("==") { 2 } else if p.data.ends_with("=") { 1 } else { 0 }
@@ -83,7 +83,7 @@ pub fn list() -> Vec<Shared> needs { sql.Db, shared.Settings } fails { sql.Error
 }
 
 /// Takes something down and returns whether it was there.
-pub fn remove(id: str) -> bool needs { sql.Db } fails { sql.Error } { storage.extensions.delete_key(ME, key(id))? }
+pub fn remove(id: str) -> bool needs { sql.Db } fails { sql.Error } { db.extensions.delete_key(ME, key(id))? }
 
 /// How browsers may show a file by its extension, or nothing when they should download it.
 priv fn content_type(name: str) -> Option<str> {
@@ -114,7 +114,7 @@ priv fn content_type(name: str) -> Option<str> {
 pub fn show(method: str, id: str) -> native.Answer needs { sql.Db } fails { sql.Error, shared.Problem } {
     if method != "GET" && method != "HEAD" { return native.Answer { status: 405 } }
     if !shared.is_uuid(id) { return native.Answer { status: 404 } }
-    let .Some(text) = storage.extensions.get(ME, key(id))? else { return native.Answer { status: 404 } }
+    let .Some(text) = db.extensions.get(ME, key(id))? else { return native.Answer { status: 404 } }
     let p = decode(text)?
     let data = std.enc.base64_decode_vec(p.data, .Standard) catch { _ => fail shared.problem("Invalid publication") }
     let kind = content_type(p.name)

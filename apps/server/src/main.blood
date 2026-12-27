@@ -136,7 +136,7 @@ priv fn run_backup(w: Words, f: Folders) needs { native.Ffi, native.Variables, s
     let path = "${f.data}/agent.db"
     if !(std.sys.Fs.exists(path) ?? false) { fail shared.problem("No database to back up") }
     provide { native.Archives.Live, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, secrets.Keyring.Memory, shared.Settings.Fixed(f.data, f.workspace, f.skills, .None), native.Sqlite(path, false) } {
-        storage.database.init()?
+        db.schema.init()?
         secrets.unlock(app_key()?, .None, false)?
         if w.rest.len() < 2 { return say(backup.upload()?.key) }
         backup.save_to(w.rest[1])?
@@ -164,7 +164,7 @@ priv fn run_rekey(w: Words, f: Folders) needs { native.Ffi, native.Variables, st
         let guard = hold_lock("${f.data}/agent.db.lock")?
         defer std.sys.Fs.close_quiet(move guard)
         provide { native.Sqlite("${f.data}/agent.db", false) } {
-            storage.database.init()?
+            db.schema.init()?
             say("Re-encrypted ${secrets.rekey(old, next)?} values")
         }
     }

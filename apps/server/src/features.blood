@@ -84,7 +84,7 @@ layer Rooms: attention.Sources needs { native.Http, native.Variables, discord.St
 priv fn prepare_features() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     for f in [("discord", "Discord"), ("slack", "Slack"), ("webhooks", "Webhooks"), ("share", "Share")] {
         let (id, name) = f
-        storage.extensions.add_builtin(id, name, shared.now())?
+        db.extensions.add_builtin(id, name, shared.now())?
     }
 }
 

@@ -82,8 +82,8 @@ priv fn ask_utility(q: Question) -> Decision needs { Language } fails { shared.P
 }
 
 priv fn ask_decision(d: DecisionSlot, q: Question) -> Decision needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock } fails { sql.Error, shared.Problem } {
-    let provider: Option<storage.models.Provider> = .None
-    for p in storage.models.providers()? { if p.id == d.provider { provider = .Some(p.clone()) } }
+    let provider: Option<db.models.Provider> = .None
+    for p in db.models.providers()? { if p.id == d.provider { provider = .Some(p.clone()) } }
     let .Some(p) = provider else { fail shared.problem("Missing decision provider") }
     let c = credentials(p)?
     // Cloudflare names the model in the address, and wants only its last part in the body.
@@ -103,7 +103,7 @@ priv fn ask_decision(d: DecisionSlot, q: Question) -> Decision needs { sql.Db, n
     if probability.is_none() { probability = picked.probabilities.get_cloned(choice) }
     if probability.is_none() { fail shared.problem("Invalid decision response") }
     if answer.usage is .Some(u) {
-        storage.models.record_usage(storage.models.Usage { now: shared.now(), kind: "utility", provider: d.provider.clone(), model: d.model.clone(), input: u.input_tokens ?? 0, cached: 0, output: u.output_tokens ?? 0 })?
+        db.models.record_usage(db.models.Usage { now: shared.now(), kind: "utility", provider: d.provider.clone(), model: d.model.clone(), input: u.input_tokens ?? 0, cached: 0, output: u.output_tokens ?? 0 })?
         shared.Changes.publish("usage")
     }
     Decision { choice, probability, source: "decision" }

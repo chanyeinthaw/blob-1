@@ -1,5 +1,5 @@
-/// Single-column rows shared by the storage modules.
-namespace storage
+/// Single-column rows shared by the modules here.
+namespace db
 
 @derive(sql.Row)
 pub struct Name { pub id: str }

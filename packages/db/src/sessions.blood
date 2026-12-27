@@ -1,5 +1,5 @@
 /// Task transcripts and the model each task runs on.
-namespace storage.sessions
+namespace db.sessions
 
 @derive(std.Json, Eq)
 pub struct Details { pub first_kept: i64, pub read_files: Vec<str>, pub modified_files: Vec<str> }

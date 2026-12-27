@@ -1,4 +1,4 @@
-/// `sql.Db` over the SQLite in `native/`, so storage gets Blood's typed rows on real SQLite.
+/// `sql.Db` over the SQLite in `native/`, so `db` gets Blood's typed rows on real SQLite.
 namespace native
 
 /// Encodes parameters as Rust's `params` reads them: a tag, then the value.

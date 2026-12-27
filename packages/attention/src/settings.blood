@@ -23,7 +23,7 @@ pub struct Settings {
 }
 
 pub fn settings() -> Settings needs { sql.Db } fails { sql.Error, shared.Problem } {
-    let text = storage.settings.attention()?
+    let text = db.settings.attention()?
     if text.is_empty() { return Settings {} }
     std.json.decode<Settings>(text) catch { _ => fail shared.problem("The attention settings are damaged") }
 }
@@ -39,7 +39,7 @@ pub fn settings_or_problem() -> Settings needs { sql.Db } fails { shared.Problem
     settings() catch { shared.Problem { message, status } => fail shared.Problem { message, status }, _ => fail shared.problem("the database failed") }
 }
 
-pub fn save(s: Settings) needs { sql.Db } fails { sql.Error } { storage.settings.set_attention(std.json.encode(s))? }
+pub fn save(s: Settings) needs { sql.Db } fails { sql.Error } { db.settings.set_attention(std.json.encode(s))? }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")

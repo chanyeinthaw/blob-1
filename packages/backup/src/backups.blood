@@ -49,7 +49,7 @@ pub struct Change {
 pub struct Uploaded { pub key: str, pub size: i64, pub databases: i64, pub pruned: i64, pub prune_error: Option<str> }
 
 pub fn get() -> View needs { sql.Db } fails { sql.Error } {
-    let .Some(r) = storage.backup.status()? else {
+    let .Some(r) = db.backup.status()? else {
         return View { config: .None, status: StatusView { last_backup_at: .None, last_backup_key: .None, last_backup_size: .None, last_error: .None } }
     }
     View {
@@ -71,13 +71,13 @@ pub fn get() -> View needs { sql.Db } fails { sql.Error } {
 
 pub fn set(c: Change) needs { sql.Db, native.Crypto, secrets.Keyring, std.sys.Random } fails { sql.Error, shared.Problem } {
     let given = c.secret_access_key.clone() ?? ""
-    let sealed = if given.is_empty() { match storage.backup.status()? { .Some(r) => r.sealed.clone(), .None => "" } } else { secrets.seal(given)? }
+    let sealed = if given.is_empty() { match db.backup.status()? { .Some(r) => r.sealed.clone(), .None => "" } } else { secrets.seal(given)? }
     if sealed.is_empty() { fail shared.problem("Missing secret access key") }
     let is_web = c.endpoint.starts_with("http://") || c.endpoint.starts_with("https://")
     let bad = shared.problem("Invalid S3 endpoint or bucket")
     let _ = std.url.parse(c.endpoint) catch { _ => fail bad }
     if !is_web || c.bucket.is_empty() { fail bad }
-    storage.backup.save(storage.backup.Status {
+    db.backup.save(db.backup.Status {
         enabled: if c.enabled { 1 } else { 0 },
         endpoint: c.endpoint.clone(),
         r#region: c.r#region.clone(),
@@ -95,7 +95,7 @@ pub fn set(c: Change) needs { sql.Db, native.Crypto, secrets.Keyring, std.sys.Ra
     })?
 }
 
-pub fn disable() needs { sql.Db } fails { sql.Error } { storage.backup.disable()? }
+pub fn disable() needs { sql.Db } fails { sql.Error } { db.backup.disable()? }
 
 priv fn trim_slashes(s: str) -> str {
     let out = s.clone()
@@ -104,7 +104,7 @@ priv fn trim_slashes(s: str) -> str {
     out
 }
 
-priv fn bucket_of(r: storage.backup.Status) -> Bucket needs { native.Crypto, secrets.Keyring } fails { shared.Problem } {
+priv fn bucket_of(r: db.backup.Status) -> Bucket needs { native.Crypto, secrets.Keyring } fails { shared.Problem } {
     let prefix = trim_slashes(r.prefix)
     Bucket {
         endpoint: r.endpoint.clone(),
@@ -117,8 +117,8 @@ priv fn bucket_of(r: storage.backup.Status) -> Bucket needs { native.Crypto, sec
     }
 }
 
-priv fn configured() -> storage.backup.Status needs { sql.Db } fails { sql.Error, shared.Problem } {
-    let .Some(r) = storage.backup.status()? else { fail shared.problem("Configure S3 backups first") }
+priv fn configured() -> db.backup.Status needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let .Some(r) = db.backup.status()? else { fail shared.problem("Configure S3 backups first") }
     r
 }
 
@@ -155,7 +155,7 @@ pub fn upload() -> Uploaded needs { sql.Db, native.Http, native.Archives, native
             0
         },
     }
-    storage.backup.complete(shared.now(), key, size, prune_error)?
+    db.backup.complete(shared.now(), key, size, prune_error)?
     Uploaded { key, size, databases: 1, pruned, prune_error }
 }
 
@@ -178,18 +178,18 @@ pub fn run_now() -> Uploaded needs { sql.Db, native.Http, native.Archives, nativ
     defer shared.Changes.publish("backups")
     upload() catch {
         shared.Problem { message, status } => {
-            storage.backup.record_error(message)?
+            db.backup.record_error(message)?
             fail shared.Problem { message, status }
         },
         e => {
-            storage.backup.record_error("Database error")?
+            db.backup.record_error("Database error")?
             fail e
         },
     }
 }
 
 priv fn is_due() -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let .Some(r) = storage.backup.status()? else { return false }
+    let .Some(r) = db.backup.status()? else { return false }
     r.enabled != 0 && (r.last_backup_at ?? 0) + r.every <= shared.now()
 }
 

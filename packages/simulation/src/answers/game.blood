@@ -140,8 +140,8 @@ pub fn play(run: simulation.Run) -> simulation.Diary needs { sql.Db, native.Asse
         simulation.prepare_model()?
         simulation.KeyBox.hold([7u8 for _ in 0..32], "key")
         try {
-            storage.models.set_slot("utility", .Some("p"), .Some("m"), .None)?
-            for f in ["discord", "slack"] { storage.extensions.add_builtin(f, f, 1)? }
+            db.models.set_slot("utility", .Some("p"), .Some("m"), .None)?
+            for f in ["discord", "slack"] { db.extensions.add_builtin(f, f, 1)? }
             let _ = discord.set_owner(.Some(person_id(DISCORD, .Owner)))?
             let _ = discord.set_allowlist([person_id(DISCORD, .Friend)])?
             discord.set_level(.Some(GUILD.clone()), .None, .Some("store"))?

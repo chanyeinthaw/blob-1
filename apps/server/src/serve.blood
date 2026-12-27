@@ -99,11 +99,11 @@ priv fn run_agent(path: str) needs { native.Ffi, native.Archives, native.Assets,
 
 /// `keychain` names the keychain item with the encryption key, for the Mac app's own server.
 priv fn serve(path: str, address: str, keychain: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, attention.Bursts, discord.Pulse, browser.State, discord.State, slack.State, discord.Work, attention.Batches, attention.Sources, environment.Environment, harness.Board, harness.MemoryState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
-    storage.database.init()?
+    db.schema.init()?
     let key = native.Variables.get("BLOB_1_APP_KEY") ?? ""
     if key.is_empty() && !keychain.is_empty() {
         // Before its first setup there is no key to open anything with.
-        if storage.secrets.app_key()?.is_some() { key = keychain_key(keychain) ?? "" }
+        if db.secrets.app_key()?.is_some() { key = keychain_key(keychain) ?? "" }
     }
     if !key.is_empty() { secrets.unlock(key, .None, true)? }
     let port = native.Server.start(address)?

@@ -82,7 +82,7 @@ priv fn send_peer(t: Target, p: std.json.Value, fit: Fit) -> str needs { sql.Db,
 
 /// Shows the agent as typing in a conversation outside the web chat.
 pub fn show_typing(to: i64) needs { sql.Db, Peers } fails { sql.Error } {
-    let .Some(d) = storage.messenger.resolve(to)? else { return }
+    let .Some(d) = db.messenger.resolve(to)? else { return }
     if d.messenger == "web" || !Peers.ids().contains(d.messenger) { return }
     let _ = Peers.request(d.messenger, std.json.encode(TypingFrame { kind: "messenger.typing", place: place_of(d) })) catch { shared.Problem { .. } => return }
 }

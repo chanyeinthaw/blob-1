@@ -45,7 +45,7 @@ priv fn text_map(sealed: str) -> Vec<(str, str)> needs { native.Crypto, secrets.
 }
 
 /// One attempt at one protocol version.
-priv fn connect_with(s: storage.mcp.Server, version: str, is_rejected: bool) -> Connected needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem, Fault } {
+priv fn connect_with(s: db.mcp.Server, version: str, is_rejected: bool) -> Connected needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem, Fault } {
     let headers: Vec<(str, str)> = []
     for h in text_map(s.headers)? {
         let (name, value) = h
@@ -67,7 +67,7 @@ priv fn connect_with(s: storage.mcp.Server, version: str, is_rejected: bool) -> 
 }
 
 /// Runs a local server in the workspace, without the app key.
-priv fn start_server(s: storage.mcp.Server) -> u64 needs { native.Rpc, native.Crypto, secrets.Keyring, shared.Settings } fails { shared.Problem, Fault } {
+priv fn start_server(s: db.mcp.Server) -> u64 needs { native.Rpc, native.Crypto, secrets.Keyring, shared.Settings } fails { shared.Problem, Fault } {
     let env: Vec<native.EnvChange> = []
     for e in text_map(s.env)? {
         let (name, value) = e
@@ -79,7 +79,7 @@ priv fn start_server(s: storage.mcp.Server) -> u64 needs { native.Rpc, native.Cr
 }
 
 /// Connects at the newest version the server also speaks.
-priv fn connect(s: storage.mcp.Server, is_rejected: bool) -> Connected needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } fails { shared.Problem } {
+priv fn connect(s: db.mcp.Server, is_rejected: bool) -> Connected needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } fails { shared.Problem } {
     let last = fault("")
     for version in VERSIONS {
         return connect_with(s, version, is_rejected && version == VERSIONS[0]) catch {
@@ -128,7 +128,7 @@ priv fn work(path: str) needs { native.Ffi, native.Http, native.Rpc, native.Cryp
 }
 
 priv fn attempt(job: Job) needs { sql.Db, native.Http, native.Rpc, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Links, std.sys.Clock, std.sys.Random } {
-    let servers = storage.mcp.list() catch { e => return Links.failed(job.id, job.generation, "Database error: $e") }
+    let servers = db.mcp.list() catch { e => return Links.failed(job.id, job.generation, "Database error: $e") }
     for s in servers {
         if s.id != job.id { continue }
         let result: Result<Connected, shared.Problem> = try connect(s, job.is_rejected)
@@ -150,7 +150,7 @@ priv fn reconnect_as(only: Option<str>, is_rejected: bool) needs { sql.Db, nativ
         if Links.drop(id) is .Some(c) { hang_up(c) }
         shared.Changes.publish("mcp")
     }
-    for s in storage.mcp.list()? {
+    for s in db.mcp.list()? {
         if s.enabled == 0 || (only is .Some(id) && id != s.id) { continue }
         if only.is_none() && Links.drop(s.id) is .Some(c) { hang_up(c) }
         Links.queue(Job { id: s.id.clone(), generation: Links.begin(s.id), is_rejected })
@@ -159,8 +159,8 @@ priv fn reconnect_as(only: Option<str>, is_rejected: bool) needs { sql.Db, nativ
 
 pub fn list() -> Vec<ServerStatus> needs { sql.Db, Links } fails { sql.Error, shared.Problem } {
     let out: Vec<ServerStatus> = []
-    let has_code_mode = storage.settings.code_mode()?
-    for s in storage.mcp.list()? {
+    let has_code_mode = db.settings.code_mode()?
+    for s in db.mcp.list()? {
         let now = Links.status(s.id)
         let said = std.text.ascii_lower_str(now.error.clone() ?? "")
         let is_oauth = s.transport == "http" && (!(s.credentials.clone() ?? "").is_empty() || said.contains("401") || said.contains("unauthorized"))
@@ -197,7 +197,7 @@ pub fn add(n: NewServer) needs { sql.Db, native.Http, native.Rpc, native.Crypto,
     if n.id.trim().is_empty() { fail shared.problem("Missing server ID") }
     if n.transport == "http" && !is_web_url(n.url ?? "") { fail shared.problem("Invalid server URL") }
     if n.transport == "stdio" && (n.command ?? "").is_empty() { fail shared.problem("Missing server command") }
-    storage.mcp.insert(storage.mcp.Server {
+    db.mcp.insert(db.mcp.Server {
         id: n.id.clone(),
         transport: n.transport.clone(),
         command: n.command.clone(),
@@ -213,23 +213,23 @@ pub fn add(n: NewServer) needs { sql.Db, native.Http, native.Rpc, native.Crypto,
 }
 
 pub fn set_enabled(id: str, enabled: bool) needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links } fails { sql.Error } {
-    storage.mcp.set_enabled(if enabled { 1 } else { 0 }, id)?
+    db.mcp.set_enabled(if enabled { 1 } else { 0 }, id)?
     reconnect(.Some(id.clone()))?
 }
 
 /// Says whether code mode programs reach a server's tools. Tasks read it when they start.
 pub fn set_code_mode(id: str, enabled: bool) needs { sql.Db, shared.Changes } fails { sql.Error } {
-    storage.mcp.set_code_mode(if enabled { 1 } else { 0 }, id)?
+    db.mcp.set_code_mode(if enabled { 1 } else { 0 }, id)?
     shared.Changes.publish("mcp")
 }
 
 pub fn remove(id: str) needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links } fails { sql.Error } {
-    storage.mcp.remove(id)?
+    db.mcp.remove(id)?
     reconnect(.Some(id.clone()))?
 }
 
 pub fn logout(id: str) needs { sql.Db, native.Http, native.Rpc, shared.Changes, Links } fails { sql.Error } {
-    storage.mcp.clear_token(id)?
+    db.mcp.clear_token(id)?
     reconnect(.Some(id.clone()))?
 }
 
@@ -238,7 +238,7 @@ pub struct OfferedTool { pub server: str, pub in_code_mode: bool, pub name: str,
 
 /// Every tool of the connected servers. A server that is still connecting gets a few seconds to finish.
 pub fn offered() -> Vec<OfferedTool> needs { sql.Db, Links, std.tasks.Tasks } fails { sql.Error } {
-    let servers = storage.mcp.list()?
+    let servers = db.mcp.list()?
     for _ in 0..250 {
         let is_waiting = false
         for s in servers { is_waiting = is_waiting || s.enabled != 0 && Links.status(s.id).is_connecting }
@@ -284,7 +284,7 @@ pub fn list_items(kind: str, only: str) -> str needs { native.Http, native.Rpc, 
 
 /// Whether code mode programs reach a server's tools. One that runs programs itself, as Executor does with its
 /// `execute` tool, is better called directly, unless the owner says otherwise.
-priv fn is_in_code_mode(s: storage.mcp.Server, tools: Vec<Tool>) -> bool {
+priv fn is_in_code_mode(s: db.mcp.Server, tools: Vec<Tool>) -> bool {
     if s.codemode is .Some(chosen) { return chosen != 0 }
     for t in tools {
         if t.name != "execute" { continue }
@@ -357,7 +357,7 @@ pub fn run_tool(name: str, args: str) -> str needs { sql.Db, native.Http, native
     let is_renewing = Links.is_renewing(id)
     if is_renewing { wait_until_renewed(id) }
     let now = Links.status(id)
-    let .Some(c) = now.connection else { fail if is_renewing { not_renewed(id, now, storage.mcp.token(id)?.is_some()) } else { shared.problem("MCP server is not connected") } }
+    let .Some(c) = now.connection else { fail if is_renewing { not_renewed(id, now, db.mcp.token(id)?.is_some()) } else { shared.problem("MCP server is not connected") } }
     let first = c.clone()
     invoke(mut first, p) catch {
         f => {

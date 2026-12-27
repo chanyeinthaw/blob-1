@@ -123,7 +123,7 @@ priv fn make(mut w: World, mut ears: discord.Ears, path: str, act: Act) -> str n
         },
         .Event => {
             let text = w.fresh("Event")
-            let _ = storage.events.add("webhook", "test", text, .None, shared.now()) catch { _ => fail unexpected("Cannot add an event") }
+            let _ = db.events.add("webhook", "test", text, .None, shared.now()) catch { _ => fail unexpected("Cannot add an event") }
             w.events.push(Happened { text })
             "ok: fires"
         },
@@ -158,8 +158,8 @@ pub fn play(run: simulation.Run, path: str) -> simulation.Diary needs { sql.Db, 
     try {
         simulation.prepare_model()?
         try {
-            storage.models.set_slot("utility", .Some("p"), .Some("m"), .None)?
-            storage.extensions.add_builtin("discord", "Discord", 1)?
+            db.models.set_slot("utility", .Some("p"), .Some("m"), .None)?
+            db.extensions.add_builtin("discord", "Discord", 1)?
             let _ = discord.set_owner(.Some(OWNER.clone()))?
             let _ = discord.set_allowlist([FRIEND.clone()])?
             memory.open()?

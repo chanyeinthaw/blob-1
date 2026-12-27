@@ -4,7 +4,7 @@ namespace simulation.tasks
 /// The memory harness hears of every run once: how it ended, or that it was cut off.
 pub fn check(mut w: World) needs { sql.Db, harness.Board, Script } fails { simulation.Broken } {
     try {
-        for e in storage.events.pending(w.seen)? {
+        for e in db.events.pending(w.seen)? {
             w.seen = e.id
             let found: Option<u64> = .None
             for i in 0..w.due.len() { if w.due[i].task == e.name && found.is_none() { found = .Some(i) } }
@@ -27,8 +27,8 @@ pub fn check(mut w: World) needs { sql.Db, harness.Board, Script } fails { simul
 
 /// What the task was told is in its chat once, unless it has yet to read it.
 priv fn check_transcript(t: Known) needs { sql.Db } fails { sql.Error, shared.Problem, simulation.Broken } {
-    let waiting = storage.sessions.texts(t.name)?
-    let lines = storage.sessions.transcript(t.name)?
+    let waiting = db.sessions.texts(t.name)?
+    let lines = db.sessions.transcript(t.name)?
     for text in t.told {
         let count: u64 = 0
         for l in lines { if l.content == text { count += 1 } }
@@ -39,7 +39,7 @@ priv fn check_transcript(t: Known) needs { sql.Db } fails { sql.Error, shared.Pr
 
 /// A task that ended by itself had the last word, so it read everything it was told.
 pub fn check_last_words(name: str) needs { sql.Db } fails { simulation.Broken } {
-    let lines = storage.sessions.transcript(name) catch { _ => fail simulation.broken("nothing fails unexpectedly", "Cannot read a task") }
+    let lines = db.sessions.transcript(name) catch { _ => fail simulation.broken("nothing fails unexpectedly", "Cannot read a task") }
     let last = lines[lines.len() - 1]
     if last.role != "assistant" { fail simulation.broken("a task acts on what it is told before it ends", "It never answered \"${last.content}\"") }
 }

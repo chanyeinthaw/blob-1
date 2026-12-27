@@ -37,22 +37,22 @@ priv fn name_thread(starter: i64, text: str) needs { sql.Db, llm.Language, share
     words.truncate(6)
     let title = shared.utf16_prefix(std.text.join(words, " "), 100)
     if title.is_empty() { return }
-    storage.messenger.set_title(starter, title)?
+    db.messenger.set_title(starter, title)?
     shared.Changes.publish("chat")
 }
 
 /// The first message of the thread that message `id` is in, or could start.
-priv fn starter_of(id: i64) -> storage.messenger.RawMessage needs { sql.Db } fails { sql.Error, shared.Problem } {
+priv fn starter_of(id: i64) -> db.messenger.RawMessage needs { sql.Db } fails { sql.Error, shared.Problem } {
     let missing = shared.problem("Thread message not found")
-    let .Some(m) = storage.messenger.message(id)? else { fail missing }
+    let .Some(m) = db.messenger.message(id)? else { fail missing }
     if m.home != 0 { fail missing }
     let .Some(parent) = m.thread_id else { return m.clone() }
-    let .Some(s) = storage.messenger.message(parent)? else { fail missing }
+    let .Some(s) = db.messenger.message(parent)? else { fail missing }
     if s.home != 0 { fail missing }
     s
 }
 
-priv fn quote_of(m: storage.messenger.RawMessage) -> contracts.Quote {
+priv fn quote_of(m: db.messenger.RawMessage) -> contracts.Quote {
     let is_bot = m.bot != 0
     contracts.Quote {
         author: contracts.Person { id: if is_bot { "blob-1" } else { "owner" }, name: if is_bot { "Blob-1" } else { "Owner" }, bot: .Some(is_bot) },
@@ -63,7 +63,7 @@ priv fn quote_of(m: storage.messenger.RawMessage) -> contracts.Quote {
 
 /// Whether a quick reply will do. Without an answer in six seconds it will.
 priv fn is_quick(id: i64, text: str, images: u64, quote: Option<contracts.Quote>) -> bool needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
-    let recent = storage.messenger.history(id, 5)?
+    let recent = db.messenger.history(id, 5)?
     let lines: Vec<str> = []
     for i in 0..recent.len() {
         let m = recent[recent.len() - 1 - i]
@@ -103,13 +103,13 @@ priv fn is_quick(id: i64, text: str, images: u64, quote: Option<contracts.Quote>
 pub fn receive_web(p: WebInput) needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, Presence, Chores, Inbox, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     if llm.slots()?.main.is_none() { fail shared.problem("Configure a main model first") }
     check_images(p.images.clone() ?? [])?
-    let starter: Option<storage.messenger.RawMessage> = if p.thread_id is .Some(id) { .Some(starter_of(id)?) } else { .None }
-    let quote: Option<storage.messenger.RawMessage> = .None
+    let starter: Option<db.messenger.RawMessage> = if p.thread_id is .Some(id) { .Some(starter_of(id)?) } else { .None }
+    let quote: Option<db.messenger.RawMessage> = .None
     if p.quote_id is .Some(id) {
-        quote = storage.messenger.message(id)?
+        quote = db.messenger.message(id)?
         if quote.is_none() { fail shared.problem("Quoted message not found") }
     }
-    let replies = if starter is .Some(s) { storage.messenger.thread_reply_count(s.id)? } else { 0 }
+    let replies = if starter is .Some(s) { db.messenger.thread_reply_count(s.id)? } else { 0 }
     let thread: Option<i64> = match starter { .Some(s) => .Some(s.id), .None => Option<i64>.None }
     let id = web_message(NewWebMessage { text: p.text.clone(), is_bot: false, images: p.images.clone() ?? [], quote_id: p.quote_id, thread_id: thread })?
     if quote is .Some(q) && q.home != 0 { shared.Changes.publish("inbox") }
@@ -117,7 +117,7 @@ pub fn receive_web(p: WebInput) needs { sql.Db, llm.Language, native.Http, nativ
 }
 
 /// Queues a stored message for the agent. `is_first` is for the first reply in a thread.
-priv fn offer_web(id: i64, p: WebInput, starter: Option<storage.messenger.RawMessage>, quoted: Option<storage.messenger.RawMessage>, is_first: bool) needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
+priv fn offer_web(id: i64, p: WebInput, starter: Option<db.messenger.RawMessage>, quoted: Option<db.messenger.RawMessage>, is_first: bool) needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
     let images = p.images.clone() ?? []
     let quote: Option<contracts.Quote> = match quoted { .Some(q) => .Some(quote_of(q)), .None => Option<contracts.Quote>.None }
     let r#where = "web chat"
@@ -151,9 +151,9 @@ priv fn offer_web(id: i64, p: WebInput, starter: Option<storage.messenger.RawMes
 /// Queues what the owner wrote but the agent never read, because the server stopped. Call it once at the
 /// start. What is older than a day stays unanswered.
 pub fn resume_web() needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
-    for m in storage.messenger.unread_by_agent(shared.now() - 86400)? {
-        let starter = if m.thread_id is .Some(id) { storage.messenger.message(id)? } else { Option<storage.messenger.RawMessage>.None }
-        let quoted = if m.quote_id is .Some(id) { storage.messenger.message(id)? } else { Option<storage.messenger.RawMessage>.None }
+    for m in db.messenger.unread_by_agent(shared.now() - 86400)? {
+        let starter = if m.thread_id is .Some(id) { db.messenger.message(id)? } else { Option<db.messenger.RawMessage>.None }
+        let quoted = if m.quote_id is .Some(id) { db.messenger.message(id)? } else { Option<db.messenger.RawMessage>.None }
         offer_web(m.id, WebInput { text: m.text.clone(), images: .Some(names_of(m.names)?), quote_id: m.quote_id, thread_id: m.thread_id }, starter, quoted, false)?
     }
 }

@@ -34,18 +34,18 @@ pub fn is_image_name(name: str) -> bool {
 
 /// Whether the main model can look at images.
 pub fn accepts_images() -> bool needs { sql.Db } fails { sql.Error } {
-    match llm.slots()?.main { .Some(m) => storage.models.accepts_images(m.provider, m.model)?, .None => false }
+    match llm.slots()?.main { .Some(m) => db.models.accepts_images(m.provider, m.model)?, .None => false }
 }
 
-pub fn load_images(names: Vec<str>) -> Vec<storage.sessions.Image> needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+pub fn load_images(names: Vec<str>) -> Vec<db.sessions.Image> needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
     let dir = "${shared.Settings.data_dir()}/docs/images"
-    let out: Vec<storage.sessions.Image> = []
+    let out: Vec<db.sessions.Image> = []
     for name in names {
         if !is_image_name(name) { fail shared.problem("Image unavailable") }
         let path = "$dir/$name"
         let has_small = std.sys.Fs.exists("$path.jpg") ?? false
         let data = std.sys.Fs.read(if has_small { "$path.jpg" } else { path }) catch { _ => fail shared.problem("Image unavailable") }
-        out.push(storage.sessions.Image { mime: if has_small { "image/jpeg" } else { "image/${name.split(".")[1]}" }, data })
+        out.push(db.sessions.Image { mime: if has_small { "image/jpeg" } else { "image/${name.split(".")[1]}" }, data })
     }
     out
 }

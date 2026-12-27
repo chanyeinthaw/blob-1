@@ -5,7 +5,7 @@ namespace skills
 pub struct Source { pub repo: str, pub commit: str, pub path: str }
 
 /// The files of one skill folder.
-priv struct Folder { priv name: str, priv files: Vec<storage.skills.Asset> }
+priv struct Folder { priv name: str, priv files: Vec<db.skills.Asset> }
 
 @derive(std.Json)
 priv struct Commit { priv sha: str }
@@ -103,13 +103,13 @@ priv fn without_root(path: str) -> str {
 }
 
 /// The files of a `.tar.gz` below `prefix`, without the archive's root folder.
-priv fn unpack(data: Vec<u8>, prefix: str) -> Vec<storage.skills.Asset> fails { shared.Problem } {
+priv fn unpack(data: Vec<u8>, prefix: str) -> Vec<db.skills.Asset> fails { shared.Problem } {
     let raw = std.compress.gzip.decompress(data, 536870912) catch { _ => fail shared.problem("Invalid gzip stream") }
     let r = tar.Reader.with_options(tar.Options.raw())
     r.push(raw)
     r.finish()
     let bad = shared.problem("Invalid archive")
-    let out: Vec<storage.skills.Asset> = []
+    let out: Vec<db.skills.Asset> = []
     let kept = false
     let size: u64 = 0
     loop {
@@ -121,7 +121,7 @@ priv fn unpack(data: Vec<u8>, prefix: str) -> Vec<storage.skills.Asset> fails { 
                 if !is_safe_path(header.path) { fail shared.problem("Invalid archive path") }
                 size += header.size
                 if size > 33554432 { fail shared.problem("Archive exceeds size limit") }
-                out.push(storage.skills.Asset { path, mode: (header.mode & 511).to_i64(), content: Vec.with_capacity(header.size) })
+                out.push(db.skills.Asset { path, mode: (header.mode & 511).to_i64(), content: Vec.with_capacity(header.size) })
             },
             .Data { at, len } => if kept {
                 let last = out.len() - 1
@@ -146,9 +146,9 @@ priv fn download(repo: str, commit: str, prefix: str) -> Vec<Folder> needs { nat
     for f in files {
         if f.path != "SKILL.md" && !f.path.ends_with("/SKILL.md") { continue }
         let root = f.path[0..f.path.len() - 8].clone()
-        let inside: Vec<storage.skills.Asset> = []
+        let inside: Vec<db.skills.Asset> = []
         for g in files {
-            if g.path.starts_with(root) { inside.push(storage.skills.Asset { path: g.path[root.len()..].clone(), mode: g.mode, content: g.content.clone() }) }
+            if g.path.starts_with(root) { inside.push(db.skills.Asset { path: g.path[root.len()..].clone(), mode: g.mode, content: g.content.clone() }) }
         }
         out.push(Folder { name: if root.is_empty() { "" } else { root[0..root.len() - 1].clone() }, files: inside })
     }

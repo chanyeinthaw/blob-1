@@ -1,4 +1,4 @@
-namespace storage.models
+namespace db.models
 
 @derive(sql.Row, std.Json)
 @std.Json(rename_all: "camelCase")

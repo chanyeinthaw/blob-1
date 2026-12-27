@@ -16,7 +16,7 @@ priv fn beat(mut w: World, trouble: Trouble, statement: u64) needs { sql.Db, llm
     let happened = if simulation.Faults.settle() { trouble } else { Trouble.None }
     let errors = simulation.Errors.take()
     if happened == .None && !errors.is_empty() { fail unexpected(errors[0]) }
-    let events = storage.events.pending(w.seen) catch { _ => fail unexpected("Cannot read events") }
+    let events = db.events.pending(w.seen) catch { _ => fail unexpected("Cannot read events") }
     check_events(mut w, events, now, happened)?
 }
 
@@ -51,7 +51,7 @@ priv fn add_reminder(mut w: World, zone: str, kind: str, when: str, due: i64, pa
         shared.Problem { message, .. } => fail unexpected(message),
         _ => fail unexpected("Cannot add a reminder"),
     }
-    for s in storage.automation.schedules() catch { _ => fail unexpected("Cannot read reminders") } {
+    for s in db.automation.schedules() catch { _ => fail unexpected("Cannot read reminders") } {
         if s.text == text { w.reminders.push(Reminder { id: s.id.clone(), text, zone: zone.clone(), due, pattern }); return "ok: reminder" }
     }
     fail simulation.broken("an added reminder is kept", "\"$text\" is gone")
@@ -76,12 +76,12 @@ pub fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared.
                 "refused: nonsense"
             },
             .Forget { id } => {
-                storage.automation.unschedule(id)?
+                db.automation.unschedule(id)?
                 w.reminders.retain { r => r.id != id }
                 "ok: removes a reminder"
             },
             .MoveTo { zone } => {
-                storage.settings.set_timezone(zone)?
+                db.settings.set_timezone(zone)?
                 w.zone = zone.clone()
                 "ok: moves"
             },
@@ -91,7 +91,7 @@ pub fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared.
                 "ok: sets check-ins"
             },
             .NoCheckIns => {
-                storage.automation.clear_checkin()?
+                db.automation.clear_checkin()?
                 w.checkin = .None
                 "ok: turns check-ins off"
             },
@@ -99,18 +99,18 @@ pub fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared.
                 let text = w.name("Watch")
                 let until = if minutes == 0 { 0 } else { (now / 60 + minutes) * 60 }
                 automation.add_watch(text, if minutes == 0 { .None } else { .Some(local_text(w.zone, until)) })?
-                for x in storage.automation.watches()? { if x.text == text { w.watches.push(Watch { id: x.id.clone(), text: text.clone(), until }) } }
+                for x in db.automation.watches()? { if x.text == text { w.watches.push(Watch { id: x.id.clone(), text: text.clone(), until }) } }
                 "ok: watches"
             },
             .Unwatch { id } => {
-                storage.automation.unwatch(id)?
+                db.automation.unwatch(id)?
                 w.watches.retain { x => x.id != id }
                 "ok: stops watching"
             },
             .Letter => {
                 let text = w.name("Letter")
                 let channel = "c${w.count % 3}"
-                storage.inbox.push(storage.inbox.Message { messenger: "discord", server_id: "s", server: "Server", channel, location: "#general", kept: storage.inbox.Kept { message_id: "m${w.count}", author: "{\"name\":\"friend\"}", date: "2026-01-05", text: text.clone() }, is_seen: false, now })?
+                db.inbox.push(db.inbox.Message { messenger: "discord", server_id: "s", server: "Server", channel, location: "#general", kept: db.inbox.Kept { message_id: "m${w.count}", author: "{\"name\":\"friend\"}", date: "2026-01-05", text: text.clone() }, is_seen: false, now })?
                 w.inbox.push(text)
                 w.letters += 1
                 "ok: writes"

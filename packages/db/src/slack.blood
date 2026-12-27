@@ -1,5 +1,5 @@
 /// The Slack workspaces Blob-1 has an app in. Tokens are sealed.
-namespace storage.slack
+namespace db.slack
 
 @derive(sql.Row)
 pub struct Row {

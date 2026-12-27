@@ -39,12 +39,12 @@ priv fn from_url64(text: str) -> Vec<u8> fails { shared.Problem } {
 }
 
 /// The server's identity for push services, made on first use.
-priv fn identity() -> storage.messenger.Vapid needs { sql.Db, native.PushCrypto } fails { sql.Error, shared.Problem } {
-    if storage.messenger.get_vapid()? is .Some(v) { return v.clone() }
+priv fn identity() -> db.messenger.Vapid needs { sql.Db, native.PushCrypto } fails { sql.Error, shared.Problem } {
+    if db.messenger.get_vapid()? is .Some(v) { return v.clone() }
     let k = native.PushCrypto.keys() catch { e => fail shared.problem(e.message) }
-    let made = storage.messenger.Vapid { public_key: url64(k.public), private_key: url64(k.private) }
-    storage.messenger.save_vapid(made.public_key, made.private_key)?
-    storage.messenger.get_vapid()? ?? made
+    let made = db.messenger.Vapid { public_key: url64(k.public), private_key: url64(k.private) }
+    db.messenger.save_vapid(made.public_key, made.private_key)?
+    db.messenger.get_vapid()? ?? made
 }
 
 /// Who push services can write to. A private address is no use to them.
@@ -57,7 +57,7 @@ priv fn contact(public_url: Option<str>) -> str {
     "mailto:notifications@${u.host}"
 }
 
-priv fn authorization(endpoint: str, v: storage.messenger.Vapid) -> str needs { native.PushCrypto, shared.Settings, std.sys.Clock } fails { shared.Problem } {
+priv fn authorization(endpoint: str, v: db.messenger.Vapid) -> str needs { native.PushCrypto, shared.Settings, std.sys.Clock } fails { shared.Problem } {
     let u = std.url.parse(endpoint) catch { _ => fail shared.problem("Invalid push address") }
     let claims = std.json.encode(Claims { aud: u.origin(), exp: shared.now() + 43200, sub: contact(shared.Settings.public_url()) })
     let unsigned = "${url64(shared.bytes("{\"typ\":\"JWT\",\"alg\":\"ES256\"}"))}.${url64(shared.bytes(claims))}"
@@ -67,7 +67,7 @@ priv fn authorization(endpoint: str, v: storage.messenger.Vapid) -> str needs { 
 }
 
 /// Sends to one browser. One that unsubscribed is forgotten.
-priv fn push_to(s: storage.messenger.PushSubscription, text: str, v: storage.messenger.Vapid) -> bool needs { sql.Db, native.Http, native.PushCrypto, shared.Settings, shared.Log, std.sys.Clock } fails { sql.Error, shared.Problem } {
+priv fn push_to(s: db.messenger.PushSubscription, text: str, v: db.messenger.Vapid) -> bool needs { sql.Db, native.Http, native.PushCrypto, shared.Settings, shared.Log, std.sys.Clock } fails { sql.Error, shared.Problem } {
     let browser = from_url64(s.p256dh)?
     let auth = from_url64(s.auth)?
     let body = native.PushCrypto.encrypt(browser, auth, text) catch { e => fail shared.problem(e.message) }
@@ -80,7 +80,7 @@ priv fn push_to(s: storage.messenger.PushSubscription, text: str, v: storage.mes
     ]
     let r = native.Http.send(native.HttpRequest { method: "POST", url: s.endpoint.clone(), headers, body, timeout_ms: 10000 }) catch { e => fail shared.problem(e.message) }
     if r.status == 404 || r.status == 410 {
-        storage.messenger.delete_push_subscription(s.endpoint)?
+        db.messenger.delete_push_subscription(s.endpoint)?
         return false
     }
     if r.status < 200 || r.status > 299 {
@@ -92,7 +92,7 @@ priv fn push_to(s: storage.messenger.PushSubscription, text: str, v: storage.mes
 
 /// Sends to every browser and returns how many took it.
 pub fn send_push(payload: PushPayload) -> i64 needs { sql.Db, native.Http, native.PushCrypto, shared.Settings, shared.Log, std.sys.Clock } fails { sql.Error, shared.Problem } {
-    let all = storage.messenger.list_push_subscriptions()?
+    let all = db.messenger.list_push_subscriptions()?
     if all.is_empty() { return 0 }
     let v = identity()?
     let text = push_text(payload, shared.Settings.public_url())
@@ -112,14 +112,14 @@ pub fn send_push(payload: PushPayload) -> i64 needs { sql.Db, native.Http, nativ
 
 /// How long a browser counts as in use after its last sign of life.
 priv fn inactive_timeout() -> i64 needs { sql.Db } fails { sql.Error } {
-    let seconds = storage.messenger.get_push_inactive_timeout()? ?? DEFAULT_TIMEOUT
+    let seconds = db.messenger.get_push_inactive_timeout()? ?? DEFAULT_TIMEOUT
     match seconds { 60 | 120 | 300 | 600 => seconds, _ => DEFAULT_TIMEOUT }
 }
 
 pub fn push_status() -> PushStatus needs { sql.Db, native.PushCrypto } fails { sql.Error, shared.Problem } {
     PushStatus {
         public_key: identity()?.public_key,
-        subscription_count: storage.messenger.list_push_subscriptions()?.len().to_i64(),
+        subscription_count: db.messenger.list_push_subscriptions()?.len().to_i64(),
         inactive_timeout_seconds: inactive_timeout()?,
     }
 }

@@ -68,7 +68,7 @@ priv fn discover(url: str) -> Discovery needs { native.Http } fails { shared.Pro
 
 /// Registers with a server's OAuth provider and returns the page where the owner signs in.
 pub fn begin_login(id: str, redirect: str) -> str needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
-    let url = storage.mcp.server_url(id)? ?? ""
+    let url = db.mcp.server_url(id)? ?? ""
     if url.is_empty() { fail shared.problem("Unknown MCP HTTP server") }
     let d = discover(url)?
     let form = std.json.encode(ClientForm { client_name: "Blob-1", redirect_uris: [redirect.clone()], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] })
@@ -78,7 +78,7 @@ pub fn begin_login(id: str, redirect: str) -> str needs { sql.Db, native.Http, n
     let verifier = shared.token()?
     let state = shared.token()?
     let pending = Pending { issuer: d.server.issuer.clone(), token_endpoint: d.server.token_endpoint.clone(), client_id: client.client_id.clone(), redirect_uri: redirect.clone(), verifier: verifier.clone(), resource: d.info.resource.clone() }
-    storage.mcp.start(state, id, secrets.seal(std.json.encode(pending))?, shared.now())?
+    db.mcp.start(state, id, secrets.seal(std.json.encode(pending))?, shared.now())?
     let fields: Vec<(str, str)> = [
         ("state", state.clone()),
         ("response_type", "code"),
@@ -113,7 +113,7 @@ priv fn exchange(id: str, p: Pending, given: Vec<(str, str)>, refresh: Option<st
         issuer: .Some(p.issuer.clone()),
     }
     let registration = Registration { client_id: p.client_id.clone(), redirect_uri: p.redirect_uri.clone(), token_endpoint: .Some(p.token_endpoint.clone()), resource: .Some(p.resource.clone()), issuer: .Some(p.issuer.clone()), client_secret: secret.clone() }
-    storage.mcp.save_token(id, secrets.seal(std.json.encode(saved))?, secrets.seal(std.json.encode(registration))?)?
+    db.mcp.save_token(id, secrets.seal(std.json.encode(saved))?, secrets.seal(std.json.encode(registration))?)?
     shared.Changes.publish("mcp")
     t.access_token.clone()
 }
@@ -122,7 +122,7 @@ priv fn exchange(id: str, p: Pending, given: Vec<(str, str)>, refresh: Option<st
 pub fn finish_login(code: Option<str>, state: Option<str>, issuer: Option<str>, error: Option<str>) -> str needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
     let given = code.clone() ?? ""
     if given.is_empty() { fail shared.problem(error ?? "Missing OAuth code") }
-    let .Some(row) = storage.mcp.consume(state, shared.now() - 600)? else { fail shared.problem("Unknown or expired OAuth state") }
+    let .Some(row) = db.mcp.consume(state, shared.now() - 600)? else { fail shared.problem("Unknown or expired OAuth state") }
     let p = std.json.decode<Pending>(secrets.open(row.state)?) catch { _ => fail shared.problem("Unknown or expired OAuth state") }
     if issuer is .Some(i) && i != p.issuer { fail shared.problem("OAuth issuer mismatch") }
     let fields: Vec<(str, str)> = [("grant_type", "authorization_code"), ("code", given), ("code_verifier", p.verifier.clone()), ("redirect_uri", p.redirect_uri.clone())]
@@ -132,7 +132,7 @@ pub fn finish_login(code: Option<str>, state: Option<str>, issuer: Option<str>, 
 
 /// The token for a server, renewed when it is about to expire or the server refused it.
 priv fn access_token(id: str, is_rejected: bool) -> Option<str> needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
-    let .Some(sealed) = storage.mcp.token(id)? else { return .None }
+    let .Some(sealed) = db.mcp.token(id)? else { return .None }
     let c = std.json.decode<Credentials>(secrets.open(sealed)?) catch { _ => fail shared.problem("Sign in to MCP again") }
     let t = c.token_response
     let refresh = t.refresh_token.clone() ?? ""
@@ -145,7 +145,7 @@ priv fn access_token(id: str, is_rejected: bool) -> Option<str> needs { sql.Db, 
 
 priv fn renew_token(id: str, refresh: str) -> str needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
     let again = shared.problem("Sign in to MCP again")
-    let .Some(row) = storage.mcp.registration(id)? else { fail again }
+    let .Some(row) = db.mcp.registration(id)? else { fail again }
     if row.registration.is_empty() { fail again }
     let saved = std.json.decode<Registration>(secrets.open(row.registration)?) catch { _ => fail again }
     let p = Pending { issuer: saved.issuer.clone() ?? "", token_endpoint: saved.token_endpoint.clone() ?? "", client_id: saved.client_id.clone(), redirect_uri: saved.redirect_uri.clone(), verifier: "", resource: saved.resource.clone() ?? "" }

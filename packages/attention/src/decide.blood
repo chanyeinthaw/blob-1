@@ -8,7 +8,7 @@ priv fn author_name(m: contracts.Missed) -> str { "${m.author.name}${if m.author
 priv struct Incoming { pub author_id: str, pub author: str, pub text: str, pub attachments: Vec<str> }
 
 priv fn with_instructions(state: str) -> str needs { sql.Db, native.Assets, shared.Log } {
-    let text = storage.settings.instructions() catch {
+    let text = db.settings.instructions() catch {
         native.Failure { message, .. } => { shared.Log.warn("A decision goes without the instructions: $message"); return state.clone() }
         e => { shared.Log.warn("A decision goes without the instructions: $e"); return state.clone() }
     }
@@ -59,7 +59,7 @@ priv fn should_respond(me: Me, where_to: str, owner: Option<str>, past: Vec<cont
         speakers.insert(m.author_id.clone(), "${m.author}${role_of(m.author_id, false, me, owner)}")
     }
     let everyone = [speakers.get_cloned(id) ?? "" for id in order]
-    let earlier = storage.conversation.recent(20) ?? Vec.new<storage.conversation.Line>()
+    let earlier = db.conversation.recent(20) ?? Vec.new<db.conversation.Line>()
     let conversation = [ "[${m.where}] ${match m.author { .Some(a) => a[0..], .None => target[0..] }}: ${m.text}" for m in earlier]
     let parts = [
         "Assistant name: $target",

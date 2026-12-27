@@ -17,7 +17,7 @@ priv struct Room {
 priv struct Due { priv due: i64, priv timezone: str }
 
 /// What an event was about.
-priv fn event_meta(e: storage.events.Event) -> memory.Meta fails { shared.Problem } {
+priv fn event_meta(e: db.events.Event) -> memory.Meta fails { shared.Problem } {
     if e.source.starts_with("task:") { return .Report { task: e.name.clone(), status: e.source[5..].clone(), reply: e.for_token.clone() } }
     match e.source {
         "checkin" => .Checkin { time: e.name.clone() },
@@ -34,7 +34,7 @@ priv fn event_meta(e: storage.events.Event) -> memory.Meta fails { shared.Proble
 pub fn drain(seen: i64) -> i64 needs { sql.Db, messenger.Inbox } fails { sql.Error, shared.Problem } {
     if llm.slots()?.main.is_none() { return seen }
     let last = seen
-    for e in storage.events.pending(seen)? {
+    for e in db.events.pending(seen)? {
         messenger.Inbox.offer(messenger.Input { text: e.payload.clone(), kind: "work", meta: event_meta(e)?, event_id: .Some(e.id) })
         last = e.id
     }
@@ -101,7 +101,7 @@ priv fn notify_tool(p: std.json.Value, woken_by: Vec<i64>) -> str needs { sql.Db
     let out = messenger.notify_owner(p)?
     if about.is_empty() { return out }
     let message = std.text.parse_i64(out.replace("Notified m", "")) catch { std.Malformed { .. } | std.Overflow { .. } => return out }
-    storage.inbox.tell(about, message, shared.now())?
+    db.inbox.tell(about, message, shared.now())?
     shared.Changes.publish("catchup")
     out
 }
@@ -153,7 +153,7 @@ priv fn remember(i: messenger.Input) -> memory.Appended needs { sql.Db, memory.M
 priv fn forget_event(id: i64) needs { sql.Db, shared.Log, std.tasks.Tasks } {
     for attempt in 0..TRIES {
         pause(attempt)
-        let done: Result<(), sql.Error> = try storage.events.consume(id)
+        let done: Result<(), sql.Error> = try db.events.consume(id)
         if done.is_ok() { return }
     }
     shared.Log.error("Cannot remove event $id")
@@ -165,7 +165,7 @@ priv fn is_known(i: messenger.Input) -> bool needs { sql.Db, std.tasks.Tasks } {
     let .Some(id) = from.message.clone() else { return false }
     for attempt in 0..TRIES {
         pause(attempt)
-        let found: Result<bool, sql.Error> = try storage.memory.has_message(from.messenger, id)
+        let found: Result<bool, sql.Error> = try db.memory.has_message(from.messenger, id)
         if found is .Ok(is_there) { return is_there }
     }
     false
@@ -201,7 +201,7 @@ priv fn large_input(id: i64, body: str, meta: memory.Meta, time: Option<str>) ->
 priv fn admit(i: messenger.Input, mut room: Room, zone: Option<str>) -> llm.Message needs { sql.Db, memory.Memory, shared.Settings, shared.Log, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let a = remember(i)?
     if i.event_id is .Some(id) { forget_event(id) }
-    let time: Option<str> = if i.kind == "user" { .Some(memory.local_date(a.date, zone.clone() ?? storage.settings.timezone()?)?) } else { .None }
+    let time: Option<str> = if i.kind == "user" { .Some(memory.local_date(a.date, zone.clone() ?? db.settings.timezone()?)?) } else { .None }
     let meta = a.meta.clone() ?? i.meta.clone()
     let text = if i.text.len() > INPUT_BYTES { "" } else { memory.render_input(a.first, i.text, .Some(meta.clone()), time) }
     if text.is_empty() || text.len() > INPUT_BYTES {
@@ -265,7 +265,7 @@ priv fn take_turn(i: messenger.Input, move origin: Origin, mut held: Held) needs
         }
         flush_images(mut replies, mut prompt)
         let failure: Option<shared.Problem> = .None
-        let zone = storage.settings.timezone()?
+        let zone = db.settings.timezone()?
         while next_pending(mut held, room, zone) is .Some(extra) {
             if is_known(extra) { continue }
             let shown: Result<llm.Message, shared.Problem> = try { .Ok(admit(extra, mut room, .Some(zone.clone()))?) } catch {
@@ -297,7 +297,7 @@ priv fn is_from_app(token: Option<str>) -> bool needs { sql.Db } fails { sql.Err
     let text = token.clone() ?? ""
     if !text.starts_with("m") { return false }
     let id = std.text.parse_i64(text[1..]) ?? 0
-    let .Some(row) = storage.memory.message(id)? else { return false }
+    let .Some(row) = db.memory.message(id)? else { return false }
     let meta: Option<memory.Meta> = try memory.decode_meta(row.meta ?? "")
     meta is .Some(.Message { from }) && from.messenger == "web"
 }
@@ -308,7 +308,7 @@ priv fn origin_of(i: messenger.Input) -> Origin needs { sql.Db } fails { sql.Err
         .Message { from } => {
             if from.messenger != "web" { return Origin {} }
             let thread: Option<i64> = .None
-            if storage.messenger.resolve(from.to)? is .Some(d) && !d.thread.is_empty() { thread = try std.text.parse_i64(d.thread) }
+            if db.messenger.resolve(from.to)? is .Some(d) && !d.thread.is_empty() { thread = try std.text.parse_i64(d.thread) }
             Origin { in_app: true, thread }
         },
         .Report { reply, .. } | .Reminder { reply, .. } | .Event { reply, .. } | .Scheduled { reply, .. } => Origin { in_app: is_from_app(reply)? },

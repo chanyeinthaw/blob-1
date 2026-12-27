@@ -1,5 +1,5 @@
 /// General settings and usage totals.
-namespace storage.settings
+namespace db.settings
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")

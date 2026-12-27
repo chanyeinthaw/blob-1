@@ -37,10 +37,10 @@ priv struct Globals { priv Bun: std.json.Value, priv path: std.json.Value, priv 
 priv struct Asked { priv call_id: u64, priv path: str, priv args: Vec<std.json.Value> }
 
 /// How a call ended: JSON, or why it failed. `hint` says what to try, for a program that the failure ends.
-priv struct Answer { priv call: u64, priv value: str = "null", priv failure: Option<str> = .None, priv hint: str = "", priv images: Vec<storage.sessions.Image> = [] }
+priv struct Answer { priv call: u64, priv value: str = "null", priv failure: Option<str> = .None, priv hint: str = "", priv images: Vec<db.sessions.Image> = [] }
 
 /// How a program ended.
-priv struct Ran { priv text: str, priv images: Vec<storage.sessions.Image> }
+priv struct Ran { priv text: str, priv images: Vec<db.sessions.Image> }
 
 // ---- Files, answered at once ----
 
@@ -316,7 +316,7 @@ priv fn run_program(name: str, tools: Vec<CodeTool>, given: str, answer: |Asked|
     let globals = global_values(tools, source.inputs, workspace)?
     let names = [std.text.join(t.path, ".") for t in tools]
     let hints: Vec<(str, str)> = []
-    let images: Vec<storage.sessions.Image> = []
+    let images: Vec<db.sessions.Image> = []
     let rt = provide { UntilStopped(name) } { ps.rt_new() }
     let _ = ps.rt_set_limits(mut rt, ps.VmLimits { has_timeout_ms: true, timeout_ms: RUN_MS, max_source_bytes: PROGRAM_BYTES * 2, ..ps.diag_limits_default() })
     ps.rt_set_bindings_json(mut rt, globals)

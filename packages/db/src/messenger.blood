@@ -1,6 +1,6 @@
 /// Web chat, its inbox and threads, conversations on other messengers, and push subscriptions.
 /// Row fields that hold a yes or no stay integers, because the wire format sends them that way.
-namespace storage.messenger
+namespace db.messenger
 
 @derive(sql.Row, std.Json)
 pub struct Destination { pub messenger: str, pub channel: str, pub thread: str, pub dm: i64 }

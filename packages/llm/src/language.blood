@@ -27,9 +27,9 @@ pub enum Part {
 @derive(Eq)
 pub enum Message {
     System { text: str },
-    User { text: str, images: Vec<storage.sessions.Image> },
+    User { text: str, images: Vec<db.sessions.Image> },
     /// Several texts, each followed by its images.
-    UserParts { texts: Vec<str>, images: Vec<Vec<storage.sessions.Image>> },
+    UserParts { texts: Vec<str>, images: Vec<Vec<db.sessions.Image>> },
     Assistant { parts: Vec<Part> },
     ToolResult { id: str, text: str },
 }
@@ -63,7 +63,7 @@ pub struct Request {
     pub prompt: Vec<Message>
     pub tools: Vec<Tool> = []
     /// Overrides the model that `kind` would pick.
-    pub choice: Option<storage.sessions.Slot> = .None
+    pub choice: Option<db.sessions.Slot> = .None
     /// Requests that share a key can reuse the provider's prompt cache.
     pub cache_key: Option<str> = .None
 }
@@ -73,7 +73,7 @@ pub shareable service Language {
 }
 
 /// A request made of instructions and one user message.
-pub fn ask(kind: str, system: str, user: str, choice: Option<storage.sessions.Slot>) -> Request {
+pub fn ask(kind: str, system: str, user: str, choice: Option<db.sessions.Slot>) -> Request {
     Request {
         kind: kind.clone(),
         prompt: [Message.System { text: system.clone() }, Message.User { text: user.clone(), images: [] }],

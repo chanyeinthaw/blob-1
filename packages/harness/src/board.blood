@@ -3,7 +3,7 @@ namespace harness
 
 pub struct Running {
     pub name: str
-    pub choice: storage.sessions.Slot
+    pub choice: db.sessions.Slot
     /// The message whose sender waits for the result.
     pub reply: Option<str> = .None
     /// Everything it was told came from the owner in the app.
@@ -229,7 +229,7 @@ pub fn listed_tasks() -> Vec<ShownTask> needs { sql.Db, Board, std.sys.Clock } f
     let now = shared.now()
     let out: Vec<ShownTask> = []
     for t in Board.all() { out.push(ShownTask { id: t.name.clone(), title: t.title.clone(), provider: t.choice.provider.clone(), model: t.choice.model.clone(), reasoning: t.choice.reasoning.clone(), step: t.step.clone(), tokens: t.tokens, seconds: now - t.started, status: "running", ago: 0 }) }
-    for r in storage.sessions.recent_tasks(30)? {
+    for r in db.sessions.recent_tasks(30)? {
         if Board.get(r.id).is_some() { continue }
         let title = if r.title.is_empty() { asked(r.brief) } else { r.title.clone() }
         let seconds = if r.ended > 0 { r.ended - r.started } else { 0 }

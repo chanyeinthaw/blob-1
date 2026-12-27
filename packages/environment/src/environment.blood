@@ -5,7 +5,7 @@ priv const MAX_BYTES: u64 = 51200
 priv const MAX_LINES: u64 = 2000
 
 /// What a tool shows the model.
-pub struct Shown { pub text: str, pub images: Vec<storage.sessions.Image> = [] }
+pub struct Shown { pub text: str, pub images: Vec<db.sessions.Image> = [] }
 
 pub shareable service Environment {
     fn read(args: str) -> Shown fails { shared.Problem }
@@ -65,7 +65,7 @@ priv fn read_file(args: str) -> Shown needs { shared.Settings, std.sys.Fs } fail
     if offset < 1 || limit < 0 { fail shared.problem("Invalid arguments: offset starts at 1 and limit cannot be negative") }
     let data = read_bytes(a.path)?
     if image_type(a.path) is .Some(mime) {
-        return Shown { text: "Read image file [$mime]", images: [storage.sessions.Image { mime, data }] }
+        return Shown { text: "Read image file [$mime]", images: [db.sessions.Image { mime, data }] }
     }
     if data.contains(0) { fail shared.problem("Cannot read binary file as text") }
     let lines = shared.text(data).split("\n")

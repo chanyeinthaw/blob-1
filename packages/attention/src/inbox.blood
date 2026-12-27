@@ -63,12 +63,12 @@ priv fn event_xml(header: str, past: Vec<contracts.Missed>, body: str, owner: st
 priv struct Author { priv id: str, priv name: str, priv bot: bool }
 
 /// A message as the inbox keeps it; none when there is nothing to read.
-priv fn kept_of(s: Seen) -> Option<storage.inbox.Kept> {
+priv fn kept_of(s: Seen) -> Option<db.inbox.Kept> {
     let m = s.message
     let text = std.text.join([x.clone() for x in [m.text.clone(), answer_xml(m)] if !x.is_empty()], "\n")
     if text.is_empty() { return .None }
     let author = std.json.encode(Author { id: m.author.id.clone(), name: m.author.name.clone(), bot: m.author.bot == .Some(true) })
-    .Some(storage.inbox.Kept { message_id: m.message.clone(), author, date: m.date.clone(), text, url: s.url.clone() })
+    .Some(db.inbox.Kept { message_id: m.message.clone(), author, date: m.date.clone(), text, url: s.url.clone() })
 }
 
 priv fn owner_id(r: Rules) -> str { match r.owner { .Some(o) => o.id.clone(), .None => "" } }
@@ -79,7 +79,7 @@ priv fn store(s: Seen) needs { sql.Db, Sources, shared.Log, std.sys.Clock } {
     if !settings_or_usual().watch || level_of(rules, s.room) == "ignore" { return }
     let .Some(kept) = kept_of(s) else { return }
     let is_seen = rules.owner.is_some() && owner_id(rules) == s.message.author.id
-    storage.inbox.push(storage.inbox.Message { messenger: s.room.messenger.clone(), server_id: s.room.server_id.clone(), server: s.room.server.clone(), channel: s.room.id.clone(), location: s.room.location(), kept, is_seen, now: now_ms() / 1000 }) catch { e => shared.Log.warn("Cannot store a message from ${s.room.messenger}: $e") }
+    db.inbox.push(db.inbox.Message { messenger: s.room.messenger.clone(), server_id: s.room.server_id.clone(), server: s.room.server.clone(), channel: s.room.id.clone(), location: s.room.location(), kept, is_seen, now: now_ms() / 1000 }) catch { e => shared.Log.warn("Cannot store a message from ${s.room.messenger}: $e") }
 }
 
 /// Takes a message nobody sent to the agent: into a batch that may wake it, or straight to `store`.
@@ -95,17 +95,17 @@ priv fn triage(s: Seen) needs { sql.Db, Batches, Sources, shared.Log, std.sys.Cl
 
 /// The owner wrote in a channel, so they have seen what was there.
 priv fn owner_wrote(messenger: str, channel: str) needs { sql.Db, shared.Changes, shared.Log, std.sys.Clock } {
-    let was_unread = storage.inbox.see(messenger, channel, now_ms() / 1000) catch { e => return shared.Log.warn("Cannot mark a channel as read: $e") }
+    let was_unread = db.inbox.see(messenger, channel, now_ms() / 1000) catch { e => return shared.Log.warn("Cannot mark a channel as read: $e") }
     if was_unread { shared.Changes.publish("catchup") }
 }
 
 /// Keeps a batch the agent is woken for, and returns its id.
 priv fn store_woken(b: Batch, summary: str) -> Option<i64> needs { sql.Db, shared.Log, std.sys.Clock } {
-    let messages: Vec<storage.inbox.Kept> = []
+    let messages: Vec<db.inbox.Kept> = []
     for s in b.messages { if kept_of(s) is .Some(k) { messages.push(k) } }
     if messages.is_empty() { return .None }
     let r = b.room
-    let id = storage.inbox.add(storage.inbox.New { messenger: r.messenger.clone(), server_id: r.server_id.clone(), server: r.server.clone(), channel: r.id.clone(), location: r.location(), messages, summary: summary.clone(), woke: true, now: now_ms() / 1000 }) catch { e => { shared.Log.warn("Cannot keep a batch: $e"); return .None } }
+    let id = db.inbox.add(db.inbox.New { messenger: r.messenger.clone(), server_id: r.server_id.clone(), server: r.server.clone(), channel: r.id.clone(), location: r.location(), messages, summary: summary.clone(), woke: true, now: now_ms() / 1000 }) catch { e => { shared.Log.warn("Cannot keep a batch: $e"); return .None } }
     .Some(id)
 }
 
@@ -136,7 +136,7 @@ priv fn settle(b: Batch, own: Settings) -> bool needs { sql.Db, Sources, llm.Lan
     let latest = past.slice(past.len() - std.num.min(5u64, past.len()), past.len())
     // Its id lets a notification say which batch it told the owner about.
     if store_woken(b, summary) is .Some(id) { header = header.replace("<channel_inbox messenger=", "<channel_inbox id=\"i$id\" messenger=") }
-    let _ = storage.events.add(b.room.messenger, "channel_inbox", event_xml(header, latest, body, owner), .None, shared.now()) catch { e => { shared.Log.warn("Cannot save an inbox event: $e"); return false } }
+    let _ = db.events.add(b.room.messenger, "channel_inbox", event_xml(header, latest, body, owner), .None, shared.now()) catch { e => { shared.Log.warn("Cannot save an inbox event: $e"); return false } }
     shared.Changes.publish("events")
     shared.Changes.publish("catchup")
     true

@@ -2,11 +2,11 @@
 namespace slack
 
 priv fn load() needs { sql.Db, State, native.Crypto, secrets.Keyring } fails { sql.Error, shared.Problem } {
-    if storage.extensions.get(ME, OPTIONS)? is .Some(text) { State.set_options(std.json.decode<Options>(text) catch { _ => fail shared.problem("they are damaged") }) }
-    for r in storage.slack.list()? { State.put(opened(r)?) }
+    if db.extensions.get(ME, OPTIONS)? is .Some(text) { State.set_options(std.json.decode<Options>(text) catch { _ => fail shared.problem("they are damaged") }) }
+    for r in db.slack.list()? { State.put(opened(r)?) }
 }
 
-priv fn opened(r: storage.slack.Row) -> Workspace needs { native.Crypto, secrets.Keyring } fails { shared.Problem } {
+priv fn opened(r: db.slack.Row) -> Workspace needs { native.Crypto, secrets.Keyring } fails { shared.Problem } {
     let config = std.json.decode<Config>(r.config) catch { _ => fail shared.problem("the settings of ${r.name} are damaged") }
     Workspace { id: r.id.clone(), name: r.name.clone(), url: r.url.clone(), mode: r.mode.clone(), bot_id: r.bot_id.clone(), bot_user: r.bot_user.clone(), config, bot_token: secrets.open(r.bot_token)?, user_token: match r.user_token { .Some(t) => secrets.open(t)?, .None => "" }, secret: secrets.open(r.secret)?, stamp: r.created_at, last_at: r.last_at }
 }
@@ -90,13 +90,13 @@ pub fn connect(app: str) needs { sql.Db, State, native.Http, native.Variables, n
     config.reads_as_owner = !own.is_empty()
     if owner.is_some() { config.owner_user_id = owner }
     let now = now_ms()
-    let row = storage.slack.Row { id: b.team_id.clone(), name: b.team.clone(), url: if b.url.ends_with("/") { b.url.clone() } else { "${b.url}/" }, mode: mode.clone(), bot_id: or_text(b.bot_id, ""), bot_user: b.user_id.clone(), config: std.json.encode(config), bot_token: secrets.seal(bot)?, user_token: if own.is_empty() { .None } else { .Some(secrets.seal(own)?) }, secret: secrets.seal(hidden)?, last_at: match before { .Some(w) => w.last_at, .None => 0i64 }, created_at: now }
-    storage.slack.put(row)?
+    let row = db.slack.Row { id: b.team_id.clone(), name: b.team.clone(), url: if b.url.ends_with("/") { b.url.clone() } else { "${b.url}/" }, mode: mode.clone(), bot_id: or_text(b.bot_id, ""), bot_user: b.user_id.clone(), config: std.json.encode(config), bot_token: secrets.seal(bot)?, user_token: if own.is_empty() { .None } else { .Some(secrets.seal(own)?) }, secret: secrets.seal(hidden)?, last_at: match before { .Some(w) => w.last_at, .None => 0i64 }, created_at: now }
+    db.slack.put(row)?
     State.put(opened(row)?)
 }
 
 pub fn remove(id: str) needs { sql.Db, State } fails { sql.Error } {
-    storage.slack.remove(id)?
+    db.slack.remove(id)?
     State.remove(id)
 }
 
@@ -111,7 +111,7 @@ pub fn change(patch: str) needs { sql.Db, State, std.sys.Clock } fails { sql.Err
     let next = Options { answer: or_text(p.answer, o.answer), reply: or_text(p.reply, o.reply) }
     let is_known = (next.answer == "auto" || next.answer == "mention") && (next.reply == "auto" || next.reply == "thread" || next.reply == "inline")
     if !is_known { fail shared.problem("Unknown choice") }
-    storage.extensions.set(ME, OPTIONS, std.json.encode(next), shared.now())?
+    db.extensions.set(ME, OPTIONS, std.json.encode(next), shared.now())?
     State.set_options(next)
 }
 
@@ -121,7 +121,7 @@ pub fn change(patch: str) needs { sql.Db, State, std.sys.Clock } fails { sql.Err
 priv struct WorkspacePatch { priv id: str, priv level: Option<str> = .None, priv replies: Option<bool> = .None, priv copy_to: Option<str> = .None, priv owner_user_id: Option<str> = .None, priv allowed_user_ids: Option<Vec<str>> = .None }
 
 priv fn save(w: Workspace, config: Config) needs { sql.Db, State } fails { sql.Error } {
-    storage.slack.set_config(w.id, std.json.encode(config))?
+    db.slack.set_config(w.id, std.json.encode(config))?
     State.put(Workspace { config: config.clone(), ..w.clone() })
 }
 

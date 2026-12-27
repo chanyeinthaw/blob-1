@@ -11,33 +11,33 @@ priv const SHORT: u64 = 512
 priv const CHAT_BYTES: i64 = 128000
 priv const SEEN_BYTES: i64 = 32000
 
-priv struct Failed { priv part: storage.memory.Part, priv message: str }
-priv struct Built { priv part: storage.memory.Part, priv text: str }
+priv struct Failed { priv part: db.memory.Part, priv message: str }
+priv struct Built { priv part: db.memory.Part, priv text: str }
 
 /// A node for a worker to write, with everything its prompt needs.
 pub struct Job {
-    priv part: storage.memory.Part
+    priv part: db.memory.Part
     priv source: str
     priv view: str
-    priv main: Option<storage.sessions.Slot>
+    priv main: Option<db.sessions.Slot>
 }
 
 /// Whether the job is for a message. Those wait two minutes for a model that is down.
 pub fn Job.is_message(j: Job) -> bool { j.part.l == 0 }
 
 pub struct Engine {
-    priv nodes: Map<storage.memory.Part, str>
+    priv nodes: Map<db.memory.Part, str>
     /// Nodes whose sources are complete.
-    priv ready: Set<storage.memory.Part>
-    priv running: Set<storage.memory.Part>
+    priv ready: Set<db.memory.Part>
+    priv running: Set<db.memory.Part>
     /// Nodes that wait for the next message before they are tried again.
     priv failed: Vec<Failed>
     /// Messages without a summary.
     priv leaves: std.BTreeSet<i64>
     /// What the agent reads.
-    priv chat: storage.memory.View
+    priv chat: db.memory.View
     /// What summary prompts read. It stops at the first message without a summary.
-    priv seen: storage.memory.View
+    priv seen: db.memory.View
     /// Formatted prefix of the active summary view. Stored nodes never change.
     priv seen_lines: Vec<str> = []
     priv count: i64
@@ -77,40 +77,40 @@ pub layer Memory.Live: Memory {
 pub struct Appended { pub first: i64, pub date: str, pub meta: Option<Meta> }
 
 /// A stored message with its source.
-pub struct Item { pub row: storage.memory.MemoryRow, pub meta: Option<Meta> }
+pub struct Item { pub row: db.memory.MemoryRow, pub meta: Option<Meta> }
 
 priv fn database() -> shared.Problem { shared.Problem { message: "Database error", status: 500 } }
 
 pub fn read(id: i64) -> Item needs { sql.Db } fails { shared.Problem } {
-    let row = storage.memory.message(id) catch { _ => fail database() }
+    let row = db.memory.message(id) catch { _ => fail database() }
     let .Some(m) = row else { fail shared.problem("No message $id.") }
     let meta = match m.meta { .Some(text) => Option.Some(decode_meta(text)?), .None => Option<Meta>.None }
     Item { row: m, meta }
 }
 
 /// Queues a node unless it is written, being written, or parked.
-priv fn Engine.queue(mut e: Engine, p: storage.memory.Part) {
+priv fn Engine.queue(mut e: Engine, p: db.memory.Part) {
     if e.nodes.contains(p) || e.running.contains(p) { return }
     for f in e.failed { if f.part == p { return } }
     let _ = e.ready.insert(p)
 }
 
 /// Queues the parent of `p` once both of its children exist.
-priv fn Engine.queue_parent(mut e: Engine, p: storage.memory.Part) {
-    let sibling = storage.memory.Part { l: p.l, i: if p.i % 2 == 0 { p.i + 1 } else { p.i - 1 } }
-    if p.l < 63 && e.nodes.contains(sibling) { e.queue(storage.memory.Part { l: p.l + 1, i: p.i / 2 }) }
+priv fn Engine.queue_parent(mut e: Engine, p: db.memory.Part) {
+    let sibling = db.memory.Part { l: p.l, i: if p.i % 2 == 0 { p.i + 1 } else { p.i - 1 } }
+    if p.l < 63 && e.nodes.contains(sibling) { e.queue(db.memory.Part { l: p.l + 1, i: p.i / 2 }) }
 }
 
 /// Fits both views to the messages there are and saves what changed.
-priv fn Engine.fit(e: Engine, next: bool, additional: i64) -> (storage.memory.View, storage.memory.View) needs { sql.Db } fails { sql.Error } {
+priv fn Engine.fit(e: Engine, next: bool, additional: i64) -> (db.memory.View, db.memory.View) needs { sql.Db } fails { sql.Error } {
     let chat = refit(e.chat, e.nodes, e.count + additional, CHAT_BYTES, next)
     let seen = refit(e.seen, e.nodes, e.leaves.first_cloned() ?? e.count, SEEN_BYTES, next)
-    storage.memory.persist("chat", e.chat, chat)?
-    storage.memory.persist("seen", e.seen, seen)?
+    db.memory.persist("chat", e.chat, chat)?
+    db.memory.persist("seen", e.seen, seen)?
     (chat, seen)
 }
 
-priv fn save_views(e: Engine) -> (storage.memory.View, storage.memory.View) needs { sql.Db } fails { sql.Error } {
+priv fn save_views(e: Engine) -> (db.memory.View, db.memory.View) needs { sql.Db } fails { sql.Error } {
     sql.tx { tx => provide { sql.InTx(tx.id()) } { e.fit(false, 0)? } }?
 }
 
@@ -120,7 +120,7 @@ priv fn Engine.save_fit(mut e: Engine) needs { sql.Db, shared.Log } {
     e.set_seen(move seen)
 }
 
-priv fn Engine.set_seen(mut e: Engine, move seen: storage.memory.View) {
+priv fn Engine.set_seen(mut e: Engine, move seen: db.memory.View) {
     let kept: u64 = 0
     while kept < e.seen_lines.len() && kept < seen.parts.len() && e.seen.parts[kept] == seen.parts[kept] { kept += 1 }
     e.seen_lines.truncate(kept)
@@ -145,7 +145,7 @@ priv fn Engine.summary_view(mut e: Engine, before: i64) -> str {
 priv fn insert_nodes(group: Vec<Built>) needs { sql.Db } fails { sql.Error } {
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
-            for b in group { storage.memory.insert_node(b.part, b.text, b.text.len().to_i64())? }
+            for b in group { db.memory.insert_node(b.part, b.text, b.text.len().to_i64())? }
         }
     }?
 }
@@ -168,7 +168,7 @@ priv fn Engine.store(mut e: Engine, items: Vec<Built>) -> bool needs { sql.Db } 
 }
 
 /// The text a node summarizes: a message, or its two children.
-priv fn Engine.input(e: Engine, p: storage.memory.Part) -> str needs { sql.Db } fails { shared.Problem } {
+priv fn Engine.input(e: Engine, p: db.memory.Part) -> str needs { sql.Db } fails { shared.Problem } {
     if p.l > 0 {
         let (a, b) = children(p)
         return "${flat(e.nodes.get_cloned(a) ?? "")}\n${flat(e.nodes.get_cloned(b) ?? "")}"
@@ -197,7 +197,7 @@ priv fn pending(leaves: std.BTreeSet<i64>) -> Vec<i64> {
 /// Hands ready nodes to the workers, oldest first, and returns the ones short enough to keep as they are.
 priv fn Engine.start_ready(mut e: Engine) -> Vec<Built> needs { sql.Db, Memory, shared.Log } {
     let window = pending(e.leaves)
-    for i in window { e.queue(storage.memory.Part { l: 0, i }) }
+    for i in window { e.queue(db.memory.Part { l: 0, i }) }
     let last = if window.len() == JOBS { window[JOBS - 1] } else { e.count }
     let free: Vec<Built> = []
     let parts = e.ready.items()
@@ -223,11 +223,11 @@ priv fn Engine.start_ready(mut e: Engine) -> Vec<Built> needs { sql.Db, Memory, 
 }
 
 /// The model a new message falls back to when the summary model stays unavailable.
-priv fn main_model() -> Option<storage.sessions.Slot> needs { sql.Db, shared.Log } {
-    let row = storage.models.slots() catch { e => { shared.Log.warn("Cannot choose a model for memory: $e"); return .None } }
+priv fn main_model() -> Option<db.sessions.Slot> needs { sql.Db, shared.Log } {
+    let row = db.models.slots() catch { e => { shared.Log.warn("Cannot choose a model for memory: $e"); return .None } }
     let .Some(s) = row else { return .None }
     match (s.default_provider.clone(), s.default_model.clone()) {
-        (.Some(provider), .Some(model)) => .Some(storage.sessions.Slot { provider, model, reasoning: s.reasoning.clone() }),
+        (.Some(provider), .Some(model)) => .Some(db.sessions.Slot { provider, model, reasoning: s.reasoning.clone() }),
         _ => .None,
     }
 }
@@ -244,14 +244,14 @@ priv fn Engine.pump(mut e: Engine, force: bool) needs { sql.Db, Memory, shared.L
 }
 
 priv fn load() -> Engine needs { sql.Db } fails { shared.Problem } {
-    let count = storage.memory.count() catch { _ => fail database() }
-    let chat = storage.memory.load("chat") catch { _ => fail database() }
-    let seen = storage.memory.load("seen") catch { _ => fail database() }
-    let rows = storage.memory.nodes() catch { _ => fail database() }
+    let count = db.memory.count() catch { _ => fail database() }
+    let chat = db.memory.load("chat") catch { _ => fail database() }
+    let seen = db.memory.load("seen") catch { _ => fail database() }
+    let rows = db.memory.nodes() catch { _ => fail database() }
     let e = Engine { nodes: Map.new(), ready: Set.new(), running: Set.new(), failed: [], leaves: std.BTreeSet.new(), chat, seen, count }
-    for n in rows { e.nodes.insert(storage.memory.Part { l: n.l, i: n.i }, n.text.clone()) }
-    for i in 0..count { if !e.nodes.contains(storage.memory.Part { l: 0, i }) { let _ = e.leaves.insert(i) } }
-    for n in rows { e.queue_parent(storage.memory.Part { l: n.l, i: n.i }) }
+    for n in rows { e.nodes.insert(db.memory.Part { l: n.l, i: n.i }, n.text.clone()) }
+    for i in 0..count { if !e.nodes.contains(db.memory.Part { l: 0, i }) { let _ = e.leaves.insert(i) } }
+    for n in rows { e.queue_parent(db.memory.Part { l: n.l, i: n.i }) }
     e
 }
 
@@ -268,8 +268,8 @@ priv fn admit_history(meta: Option<Meta>) -> Option<Meta> needs { sql.Db } fails
     let .Some(.Message { from }) = meta else { return meta.clone() }
     let .Some(id) = from.message.clone() else { return meta.clone() }
     if !(from.ordered ?? false) { return meta.clone() }
-    let last = storage.memory.cursor(from.to)?
-    if is_newer(id, last) { storage.memory.advance_cursor(from.to, id)? }
+    let last = db.memory.cursor(from.to)?
+    if is_newer(id, last) { db.memory.advance_cursor(from.to, id)? }
     let fresh: Vec<contracts.Missed> = []
     if from.missed is .Some(items) { for m in items { if is_newer(m.message, last) { fresh.push(m.clone()) } } }
     let skip = if fresh.len() > 10 { fresh.len() - 10 } else { 0 }
@@ -282,14 +282,14 @@ priv fn is_newer(id: str, last: Option<str>) -> bool {
     id.len() > l.len() || (id.len() == l.len() && std.Ord.cmp(id, l) == .Greater)
 }
 
-priv struct Saved { priv chat: storage.memory.View, priv seen: storage.memory.View, priv meta: Option<Meta> }
+priv struct Saved { priv chat: db.memory.View, priv seen: db.memory.View, priv meta: Option<Meta> }
 
 priv fn save_message(e: Engine, kind: str, parts: Vec<str>, date: str, given: Option<Meta>) -> Saved needs { sql.Db } fails { sql.Error } {
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
             let meta = admit_history(given)?
             for index in 0..parts.len() {
-                storage.memory.insert_message(storage.memory.MemoryRow {
+                db.memory.insert_message(db.memory.MemoryRow {
                     i: e.count + index.to_i64(),
                     kind: kind.clone(),
                     text: parts[index].clone(),
@@ -411,17 +411,17 @@ priv fn roots(count: i64) -> str {
 
 /// Opens part of memory: the two lines under a summary, or a page of one message from character `at`.
 pub fn zoom(id: i64, n: i64, at: i64) -> str needs { sql.Db, std.sys.Fs } fails { shared.Problem } {
-    let count = storage.memory.count() catch { _ => fail database() }
+    let count = db.memory.count() catch { _ => fail database() }
     if n < 1 || n & (n - 1) != 0 || id < 0 || id % n != 0 || id > count - n {
         fail shared.problem("No line $id+$n: n is a power of 2, id a multiple of n. The tree's roots: ${roots(count)}.")
     }
     if n == 1 { return zoom_leaf(id, at.to_u64())? }
     let level: i64 = 0
     while 1i64 << level < n { level += 1 }
-    let (a, b) = children(storage.memory.Part { l: level, i: id / n })
+    let (a, b) = children(db.memory.Part { l: level, i: id / n })
     let lines: Vec<str> = []
     for p in [a, b] {
-        let text = storage.memory.node(p) catch { _ => fail database() }
+        let text = db.memory.node(p) catch { _ => fail database() }
         lines.push("${ref(p)}|${shared.escape(flat(text ?? "(not summarized yet: zoom it)"))}")
     }
     std.text.join(lines, "\n")
@@ -432,7 +432,7 @@ priv fn zoom_leaf(id: i64, at: u64) -> str needs { sql.Db, std.sys.Fs } fails { 
     let m = item.row
     let size = shared.char_count(m.text)
     let page = m.text[char_offset(m.text, at)..char_offset(m.text, at + 30000)].clone()
-    let zone = storage.settings.timezone() catch { _ => fail database() }
+    let zone = db.settings.timezone() catch { _ => fail database() }
     let time = local_date(m.date, zone)?
     let body = if m.kind == "work" && item.meta.is_none() {
         shared.escape(page)

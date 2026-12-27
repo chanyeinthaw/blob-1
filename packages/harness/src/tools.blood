@@ -24,7 +24,7 @@ priv fn zoom_tool(p: std.json.Value) -> environment.Shown needs { sql.Db, shared
     }
     let .Some(id) = given.as_str() else { fail shared.problem("Expected memory ID") }
     let digits = id.strip_prefix("i") ?? ""
-    if !digits.is_empty() && digits.skip_bytes(0, { b => b >= '0' && b <= '9' }) == digits.len() { return shown(storage.inbox.messages(std.text.parse_i64(digits) ?? 0)? ?? "Unknown inbox batch") }
+    if !digits.is_empty() && digits.skip_bytes(0, { b => b >= '0' && b <= '9' }) == digits.len() { return shown(db.inbox.messages(std.text.parse_i64(digits) ?? 0)? ?? "Unknown inbox batch") }
     shown(task_transcript(id, at)?)
 }
 

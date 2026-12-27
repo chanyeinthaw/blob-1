@@ -327,9 +327,9 @@ priv fn create(l: Local, c: Creation) needs { native.Ffi, native.Http, native.Pr
     let config = c.config.clone()
     let _ = configure(l, mut config)?
     provide { native.Assets.Embedded, native.Crypto.Live, secrets.Keyring.Memory, native.Sqlite(database(l), false) } {
-        storage.database.init()?
+        db.schema.init()?
         // One left by a first try that failed later on opens with the same key.
-        let fresh = storage.secrets.app_key()?.is_none()
+        let fresh = db.secrets.app_key()?.is_none()
         secrets.unlock(c.key, if fresh { .Some(c.password.clone()) } else { .None }, fresh) catch { shared.Problem { .. } => fail shared.problem("This Mac already has a Blob-1 with another encryption key"), _ => ? }
     }
     save_key(l, c.key)?

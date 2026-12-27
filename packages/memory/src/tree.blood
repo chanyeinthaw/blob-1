@@ -1,22 +1,22 @@
 /// The summary tree. Leaf `i` stands for message `i`; a node at level `l` covers `2^l` messages.
 namespace memory
 
-priv fn start(p: storage.memory.Part) -> i64 { p.i << p.l }
-priv fn end(p: storage.memory.Part) -> i64 { (p.i + 1) << p.l }
+priv fn start(p: db.memory.Part) -> i64 { p.i << p.l }
+priv fn end(p: db.memory.Part) -> i64 { (p.i + 1) << p.l }
 
 /// How many messages must be summarized before this node can be: its own position for a leaf.
-priv fn context(p: storage.memory.Part) -> i64 { if p.l == 0 { p.i } else { end(p) } }
+priv fn context(p: db.memory.Part) -> i64 { if p.l == 0 { p.i } else { end(p) } }
 
 /// Older context first, then the larger node.
-priv fn order(a: storage.memory.Part, b: storage.memory.Part) -> std.Ordering {
+priv fn order(a: db.memory.Part, b: db.memory.Part) -> std.Ordering {
     std.Ord.cmp((context(a), 0 - a.l, a.i), (context(b), 0 - b.l, b.i))
 }
 
 /// How prompts name a node: `first message+count`.
-pub fn ref(p: storage.memory.Part) -> str { "${start(p)}+${1i64 << p.l}" }
+pub fn ref(p: db.memory.Part) -> str { "${start(p)}+${1i64 << p.l}" }
 
-priv fn children(p: storage.memory.Part) -> (storage.memory.Part, storage.memory.Part) {
-    (storage.memory.Part { l: p.l - 1, i: p.i * 2 }, storage.memory.Part { l: p.l - 1, i: p.i * 2 + 1 })
+priv fn children(p: db.memory.Part) -> (db.memory.Part, db.memory.Part) {
+    (db.memory.Part { l: p.l - 1, i: p.i * 2 }, db.memory.Part { l: p.l - 1, i: p.i * 2 + 1 })
 }
 
 /// Turns every run of white space that holds a newline into one space.
@@ -129,10 +129,10 @@ pub fn pages(text: str) -> Vec<str> {
     out
 }
 
-priv fn render_line(p: storage.memory.Part, text: str) -> str { "${ref(p)}|${shared.escape(flat(text))}" }
+priv fn render_line(p: db.memory.Part, text: str) -> str { "${ref(p)}|${shared.escape(flat(text))}" }
 
 /// Shows a view as prompts carry it. `before` leaves out anything from that message on.
-pub fn render(view: storage.memory.View, nodes: Map<storage.memory.Part, str>, before: Option<i64>) -> str {
+pub fn render(view: db.memory.View, nodes: Map<db.memory.Part, str>, before: Option<i64>) -> str {
     let lines: Vec<str> = []
     for p in view.parts {
         if before is .Some(limit) && end(p) > limit { break }
@@ -144,17 +144,17 @@ pub fn render(view: storage.memory.View, nodes: Map<storage.memory.Part, str>, b
     "<chat>\n${std.text.join(lines, "\n")}\n</chat>"
 }
 
-priv fn view_end(parts: Vec<storage.memory.Part>) -> i64 { if parts.is_empty() { 0 } else { end(parts[parts.len() - 1]) } }
+priv fn view_end(parts: Vec<db.memory.Part>) -> i64 { if parts.is_empty() { 0 } else { end(parts[parts.len() - 1]) } }
 
 /// The pair of neighbours whose shared parent saves the most for its age.
-priv fn best_pair(parts: Vec<storage.memory.Part>, nodes: Map<storage.memory.Part, str>, until: i64) -> Option<u64> {
+priv fn best_pair(parts: Vec<db.memory.Part>, nodes: Map<db.memory.Part, str>, until: i64) -> Option<u64> {
     let best: f64 = 0.0
     let selected: Option<u64> = .None
     for index in 0..parts.len() {
         let p = parts[index]
         if index + 1 == parts.len() || p.i % 2 != 0 || p.l >= 63 { continue }
         let right = parts[index + 1]
-        if right.l != p.l || right.i != p.i + 1 || !nodes.contains(storage.memory.Part { l: p.l + 1, i: p.i / 2 }) { continue }
+        if right.l != p.l || right.i != p.i + 1 || !nodes.contains(db.memory.Part { l: p.l + 1, i: p.i / 2 }) { continue }
         let score = (until + 1 - start(p)).to_f64() / (1i64 << p.l).to_f64()
         if score > best {
             best = score
@@ -164,18 +164,18 @@ priv fn best_pair(parts: Vec<storage.memory.Part>, nodes: Map<storage.memory.Par
     selected
 }
 
-priv fn node_size(nodes: Map<storage.memory.Part, str>, p: storage.memory.Part) -> i64 {
+priv fn node_size(nodes: Map<db.memory.Part, str>, p: db.memory.Part) -> i64 {
     match nodes.get_view(p) { .Some(text) => text.len().to_i64(), .None => 0 }
 }
 
 /// Grows a view to `until` messages. Once its text passes `high` bytes, it merges neighbours until
 /// half of that is left. Small gains wait for `next`, so a prompt's cached start changes rarely.
-pub fn refit(view: storage.memory.View, nodes: Map<storage.memory.Part, str>, until: i64, high: i64, next: bool) -> storage.memory.View {
-    let grown: Vec<storage.memory.Part> = [p for p in view.parts if end(p) <= until]
-    for i in view_end(grown)..until { grown.push(storage.memory.Part { l: 0, i }) }
+pub fn refit(view: db.memory.View, nodes: Map<db.memory.Part, str>, until: i64, high: i64, next: bool) -> db.memory.View {
+    let grown: Vec<db.memory.Part> = [p for p in view.parts if end(p) <= until]
+    for i in view_end(grown)..until { grown.push(db.memory.Part { l: 0, i }) }
     let original: i64 = 0
     for p in grown { original += node_size(nodes, p) }
-    if original <= high && !(next && view.batch) { return storage.memory.View { parts: grown, batch: view.batch } }
+    if original <= high && !(next && view.batch) { return db.memory.View { parts: grown, batch: view.batch } }
     let half = high / 2
     let parts = grown.clone()
     let current = original
@@ -183,11 +183,11 @@ pub fn refit(view: storage.memory.View, nodes: Map<storage.memory.Part, str>, un
         let .Some(index) = best_pair(parts, nodes, until) else { break }
         let left = parts[index]
         let right = parts[index + 1]
-        let parent = storage.memory.Part { l: left.l + 1, i: left.i / 2 }
+        let parent = db.memory.Part { l: left.l + 1, i: left.i / 2 }
         current += node_size(nodes, parent) - node_size(nodes, left) - node_size(nodes, right)
         parts[index] = parent
         let _ = parts.remove(index + 1) ?? parent
     }
     let apply = next || current <= std.num.max(half, original - high)
-    storage.memory.View { batch: (if apply { current } else { original }) > half, parts: if apply { parts } else { grown } }
+    db.memory.View { batch: (if apply { current } else { original }) > half, parts: if apply { parts } else { grown } }
 }

@@ -8,7 +8,7 @@ priv fn reminder_at(w: World, id: str) -> Option<u64> {
 
 /// Checks what the agent was told in one beat. After trouble with the database, work may wait for the next beat.
 /// Without the model, only inbox messages may wait.
-pub fn check_events(mut w: World, events: Vec<storage.events.Event>, now: i64, trouble: Trouble) needs { std.sys.Fs } fails { simulation.Broken } {
+pub fn check_events(mut w: World, events: Vec<db.events.Event>, now: i64, trouble: Trouble) needs { std.sys.Fs } fails { simulation.Broken } {
     let checkins: u64 = 0
     for e in events {
         w.seen = e.id
@@ -31,7 +31,7 @@ pub fn check_events(mut w: World, events: Vec<storage.events.Event>, now: i64, t
     w.checked = now
 }
 
-priv fn check_reminder(mut w: World, e: storage.events.Event, now: i64) needs { std.sys.Fs } fails { simulation.Broken } {
+priv fn check_reminder(mut w: World, e: db.events.Event, now: i64) needs { std.sys.Fs } fails { simulation.Broken } {
     let .Some(i) = reminder_at(w, e.name) else { fail simulation.broken("a removed or finished reminder stays quiet", "\"${e.payload}\" was told again") }
     let r = w.reminders[i].clone()
     if r.due > now { fail simulation.broken("a reminder is told when it is due", "\"${r.text}\" came ${r.due - now} s early") }
@@ -44,7 +44,7 @@ priv fn check_reminder(mut w: World, e: storage.events.Event, now: i64) needs { 
     }
 }
 
-priv fn check_checkin(mut w: World, e: storage.events.Event, now: i64, trouble: Trouble) fails { simulation.Broken } {
+priv fn check_checkin(mut w: World, e: db.events.Event, now: i64, trouble: Trouble) fails { simulation.Broken } {
     for x in w.watches {
         let is_over = x.until > 0 && x.until <= now
         if is_over && e.payload.contains(x.text) { fail simulation.broken("a watch that ended is not mentioned", "\"${x.text}\" ended ${now - x.until} s ago") }

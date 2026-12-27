@@ -95,7 +95,7 @@ priv fn tend(stamp: i64, path: str) needs { native.Ffi, State, attention.Batches
                 // So that a pause is known afterwards.
                 if now - desk.saved_at > 20_000 && State.connection(w.id) == .Online {
                     desk.saved_at = now
-                    storage.slack.set_last(w.id, now / 1000) catch { e => shared.Log.warn("Cannot note Slack's time: $e") }
+                    db.slack.set_last(w.id, now / 1000) catch { e => shared.Log.warn("Cannot note Slack's time: $e") }
                 }
                 std.tasks.sleep(std.time.millis(100)) catch { std.tasks.Cancelled { .. } => return }
             }

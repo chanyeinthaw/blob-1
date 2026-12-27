@@ -55,11 +55,11 @@ priv fn chat_system_role(model: str) -> str {
     if numbered || model.starts_with("gpt-5") || model.starts_with("codex-") || model.starts_with("computer-use") { "developer" } else { "system" }
 }
 
-priv fn data_url(image: storage.sessions.Image) -> str {
+priv fn data_url(image: db.sessions.Image) -> str {
     "data:${image.mime};base64,${std.enc.base64_str(image.data, .Standard)}"
 }
 
-priv fn chat_user(text: str, images: Vec<storage.sessions.Image>) -> str {
+priv fn chat_user(text: str, images: Vec<db.sessions.Image>) -> str {
     if images.is_empty() { return std.json.encode(text) }
     let content: Vec<ChatContent> = [.Text { text: text.clone() }]
     for i in images { content.push(.Image { image_url: ImageUrl { url: data_url(i), detail: "auto" } }) }

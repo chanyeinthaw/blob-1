@@ -1,6 +1,6 @@
 /// Every SQL query, grouped by the feature that owns the tables.
 Package {
-    name: "storage"
+    name: "db"
     src: "src"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [

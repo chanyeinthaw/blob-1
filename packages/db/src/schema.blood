@@ -1,5 +1,5 @@
 /// Creates the tables and upgrades databases written by older versions, including the Rust one.
-namespace storage.database
+namespace db.schema
 
 @derive(sql.Row)
 priv struct Named { priv name: str }

@@ -125,7 +125,7 @@ pub fn play(run: simulation.Run) -> simulation.Diary needs { sql.Db, native.Asse
     let w = World {}
     try {
         try {
-            storage.database.init()?
+            db.schema.init()?
             memory.open()?
         } catch { _ => fail unexpected("Cannot prepare memory") }
         while diary.goes_on() {

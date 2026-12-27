@@ -28,16 +28,16 @@ pub fn is_on() -> bool needs { State } { State.token().is_some() }
 priv fn is_id(s: str) -> bool { is_digits(s) && s.len() >= 15 && s.len() <= 22 }
 
 priv fn save(c: Config) -> Config needs { sql.Db, State, std.sys.Clock } fails { sql.Error } {
-    storage.extensions.set(ME, CONFIG, std.json.encode(c), shared.now())?
+    db.extensions.set(ME, CONFIG, std.json.encode(c), shared.now())?
     State.set_config(c)
     c.clone()
 }
 
 priv fn load() needs { sql.Db, State } fails { sql.Error, shared.Problem } {
-    let .Some(text) = storage.extensions.get(ME, CONFIG)? else { return State.set_config(Config { servers: .Some([]) }) }
+    let .Some(text) = db.extensions.get(ME, CONFIG)? else { return State.set_config(Config { servers: .Some([]) }) }
     let c = std.json.decode<Config>(text) catch { _ => fail shared.problem("they are damaged") }
     // How channels are watched was Discord's own once.
-    if storage.settings.attention()?.is_empty() { attention.save(std.json.decode<attention.Settings>(text) ?? attention.Settings {})? }
+    if db.settings.attention()?.is_empty() { attention.save(std.json.decode<attention.Settings>(text) ?? attention.Settings {})? }
     let owner = or_text(c.owner_user_id, "").trim()
     let copy_to = or_text(c.copy_to, "").trim()
     State.set_config(Config {
@@ -52,22 +52,22 @@ priv fn load() needs { sql.Db, State } fails { sql.Error, shared.Problem } {
 priv fn move_token() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
-            if storage.extensions.get(ME, MOVED)?.is_some() { return }
-            match storage.secrets.get(OLD_TOKEN)? {
-                .Some(sealed) => storage.secrets.put_bot_token(ME, sealed)?,
-                .None => storage.secrets.remove_bot_token(ME)?,
+            if db.extensions.get(ME, MOVED)?.is_some() { return }
+            match db.secrets.get(OLD_TOKEN)? {
+                .Some(sealed) => db.secrets.put_bot_token(ME, sealed)?,
+                .None => db.secrets.remove_bot_token(ME)?,
             }
-            storage.extensions.set(ME, MOVED, "true", shared.now())?
+            db.extensions.set(ME, MOVED, "true", shared.now())?
         }
     }?
 }
 
 /// Saves the bot's token, or removes it. `supervise` then connects with it.
 pub fn set_token(token: Option<str>) needs { sql.Db, native.Crypto, secrets.Keyring, std.sys.Random } fails { sql.Error, shared.Problem } {
-    let .Some(given) = token else { return storage.secrets.remove_bot_token(ME)? }
+    let .Some(given) = token else { return db.secrets.remove_bot_token(ME)? }
     let text = given.trim()
     if text.is_empty() || text.contains(" ") || text.contains("\n") { fail shared.problem("Paste the bot token from the Discord developer portal") }
-    storage.secrets.put_bot_token(ME, secrets.seal(text)?)?
+    db.secrets.put_bot_token(ME, secrets.seal(text)?)?
 }
 
 priv fn distinct_ids(ids: Vec<str>) -> Vec<str> {
@@ -202,7 +202,7 @@ pub struct Status {
 /// What the settings page shows. `refresh` reads servers and members again.
 pub fn status(refresh: bool) -> Status needs { sql.Db, State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
     let c = State.config()
-    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: storage.secrets.bot_token(ME)?.is_some(), owner_user_id: c.owner_user_id.clone(), copy_to: c.copy_to.clone(), allowed_user_ids: c.allowed_user_ids.clone(), answer: c.answer.clone(), reply: c.reply.clone(), server_levels: c.servers.clone() ?? [], channel_levels: c.channels.clone(), silent_servers: c.silent.clone(), invite_url: .None, guilds: [], channels: [], people: [] }
+    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: db.secrets.bot_token(ME)?.is_some(), owner_user_id: c.owner_user_id.clone(), copy_to: c.copy_to.clone(), allowed_user_ids: c.allowed_user_ids.clone(), answer: c.answer.clone(), reply: c.reply.clone(), server_levels: c.servers.clone() ?? [], channel_levels: c.channels.clone(), silent_servers: c.silent.clone(), invite_url: .None, guilds: [], channels: [], people: [] }
     match State.connection() {
         .Off => (),
         .Connecting => out.connection = "connecting",
@@ -395,7 +395,7 @@ pub fn catch_up() needs { sql.Db, native.Assets, native.Http, native.Variables, 
 
 /// The saved token, empty when there is none that can be used. Nothing when the database does not answer.
 priv fn saved_token(path: str) -> Option<str> needs { native.Ffi, native.Crypto, secrets.Keyring, shared.Log } {
-    try { provide { native.Sqlite(path, false) } { .Some(secrets.open(storage.secrets.bot_token(ME)? ?? "")?) } } catch {
+    try { provide { native.Sqlite(path, false) } { .Some(secrets.open(db.secrets.bot_token(ME)? ?? "")?) } } catch {
         shared.Problem { message, .. } => {
             shared.Log.error("Cannot open the Discord token: $message")
             .Some("")

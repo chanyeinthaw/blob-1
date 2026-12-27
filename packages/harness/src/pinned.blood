@@ -18,16 +18,16 @@ priv fn pin_expiry(raw: str) -> Option<i64> needs { std.sys.Clock } fails { shar
 
 priv fn pin_tool(p: std.json.Value) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error, shared.Problem } {
     match shared.text_field(p, "action") {
-        "list" => std.json.encode(storage.events.pins(shared.now())?),
+        "list" => std.json.encode(db.events.pins(shared.now())?),
         "remove" => {
             let ids = std.json.decode<Vec<i64>>(shared.field(p, "ids").encode()) ?? []
             if ids.is_empty() { fail shared.problem("Provide the pin IDs to remove") }
-            std.json.encode(Removed { removed: storage.events.unpin(ids)? })
+            std.json.encode(Removed { removed: db.events.unpin(ids)? })
         },
         "add" => {
             let text = shared.text_field(p, "text").trim().clone()
             if text.is_empty() { fail shared.problem("Provide the instruction text") }
-            std.json.encode(storage.events.pin(text, pin_expiry(shared.text_field(p, "until"))?)?)
+            std.json.encode(db.events.pin(text, pin_expiry(shared.text_field(p, "until"))?)?)
         },
         _ => fail shared.problem("Unknown pin action"),
     }
@@ -41,7 +41,7 @@ priv fn iso(seconds: i64) -> str {
 
 priv fn pinned_context() -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let lines: Vec<str> = []
-    for p in storage.events.pins(shared.now())? {
+    for p in db.events.pins(shared.now())? {
         let until = match p.until { .Some(at) => " until=\"${iso(at)}\"", .None => "" }
         lines.push("<pin id=\"${p.id}\"$until>${shared.escape(p.text)}</pin>")
     }

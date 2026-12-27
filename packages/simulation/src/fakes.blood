@@ -297,12 +297,12 @@ pub layer NoActions: shared.Actions {
 pub fn prepare_model() needs { sql.Db, native.Assets } fails { Broken } {
     let bad = broken("nothing fails unexpectedly", "Cannot prepare the database")
     try {
-        storage.database.init()?
-        storage.models.put_provider("p", "openai-completions", "http://model.test", .None)?
-        storage.models.put_model("p", "m", .None, .None)?
-        storage.models.enable("p", "m")?
-        storage.models.ensure_slots()?
-        storage.models.set_slot("default", .Some("p"), .Some("m"), .None)?
+        db.schema.init()?
+        db.models.put_provider("p", "openai-completions", "http://model.test", .None)?
+        db.models.put_model("p", "m", .None, .None)?
+        db.models.enable("p", "m")?
+        db.models.ensure_slots()?
+        db.models.set_slot("default", .Some("p"), .Some("m"), .None)?
     } catch { _ => fail bad }
     if (llm.slots() catch { _ => fail bad }).main.is_none() { fail bad }
 }

@@ -9,8 +9,8 @@ pub struct Checkin { pub every: i64, pub days: Vec<str>, pub start_hour: i64, pu
 @std.Json(rename_all: "camelCase")
 pub struct Calendar {
     pub timezone: str
-    pub schedules: Vec<storage.automation.ScheduleItem>
-    pub watches: Vec<storage.automation.WatchItem>
+    pub schedules: Vec<db.automation.ScheduleItem>
+    pub watches: Vec<db.automation.WatchItem>
     pub checkin: Option<Checkin>
     pub next_checkin: Option<i64>
 }
@@ -37,9 +37,9 @@ pub fn next_checkin(c: Checkin, tz: time.TimeZone, after: i64) -> Option<i64> {
 }
 
 pub fn calendar() -> Calendar needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
-    let zone = storage.settings.timezone()?
+    let zone = db.settings.timezone()?
     let tz = shared.zone(zone)?
-    let row = storage.automation.checkin()?
+    let row = db.automation.checkin()?
     let checkin: Option<Checkin> = .None
     if row is .Some(c) {
         let days: Vec<str> = []
@@ -52,8 +52,8 @@ pub fn calendar() -> Calendar needs { sql.Db, std.sys.Clock, std.sys.Fs } fails 
     }
     Calendar {
         timezone: zone,
-        schedules: storage.automation.schedules()?,
-        watches: storage.automation.watches()?,
+        schedules: db.automation.schedules()?,
+        watches: db.automation.watches()?,
         next_checkin: match checkin { .Some(c) => next_checkin(c, tz, shared.now()), .None => Option<i64>.None },
         checkin,
     }
@@ -68,28 +68,28 @@ priv fn is_weekday(day: str) -> bool {
 pub fn add_schedule(text: str, kind: str, when: str, timezone: Option<str>) needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
     if text.trim().is_empty() { fail shared.problem("Task cannot be empty") }
     let named = timezone ?? ""
-    let zone = if named.is_empty() { storage.settings.timezone()? } else { named }
+    let zone = if named.is_empty() { db.settings.timezone()? } else { named }
     let tz = shared.zone(zone)?
     let is_cron = kind == "cron"
     let due = if is_cron { next_cron(when, zone, shared.now())? } else { local_time(when, tz)? }
-    storage.automation.schedule(text, if is_cron { .None } else { .Some(when.clone()) }, if is_cron { .Some(when.clone()) } else { .None }, zone, due)?
+    db.automation.schedule(text, if is_cron { .None } else { .Some(when.clone()) }, if is_cron { .Some(when.clone()) } else { .None }, zone, due)?
 }
 
 pub fn add_watch(text: str, until: Option<str>) needs { sql.Db, std.sys.Fs } fails { sql.Error, shared.Problem } {
     if text.trim().is_empty() { fail shared.problem("Watch cannot be empty") }
     let when = until ?? ""
-    let end: Option<i64> = if when.is_empty() { .None } else { .Some(local_time(when, shared.zone(storage.settings.timezone()?)?)?) }
-    storage.automation.watch(text, end)?
+    let end: Option<i64> = if when.is_empty() { .None } else { .Some(local_time(when, shared.zone(db.settings.timezone()?)?)?) }
+    db.automation.watch(text, end)?
 }
 
 pub fn set_checkin(c: Checkin) needs { sql.Db } fails { sql.Error } {
-    storage.automation.set_checkin(storage.automation.Checkin { every: c.every, days: std.text.join(c.days, ","), start_hour: c.start_hour, end_hour: c.end_hour })?
+    db.automation.set_checkin(db.automation.Checkin { every: c.every, days: std.text.join(c.days, ","), start_hour: c.start_hour, end_hour: c.end_hour })?
 }
 
 /// Every run between two times, up to 200 for each schedule.
 pub fn occurrences(from: i64, to: i64) -> Occurrences needs { sql.Db, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let out: Vec<Occurrence> = []
-    for s in storage.automation.schedules()? {
+    for s in db.automation.schedules()? {
         let is_cron = s.kind == "cron"
         let at = if is_cron { next_cron(s.when, s.timezone, from - 1)? } else { s.next_due }
         for _ in 0..200 {

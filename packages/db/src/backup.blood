@@ -1,4 +1,4 @@
-namespace storage.backup
+namespace db.backup
 
 @derive(sql.Row, std.Json)
 @std.Json(rename_all: "camelCase")
@@ -46,7 +46,7 @@ pub fn snapshot(file: str) needs { sql.Db } fails { sql.Error } {
 }
 
 pub fn builtin_extension_ids() -> Vec<str> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"select id from extensions where origin='builtin'".query_as<storage.Name>()?
+    let rows = sql"select id from extensions where origin='builtin'".query_as<db.Name>()?
     [r.id.clone() for r in rows]
 }
 

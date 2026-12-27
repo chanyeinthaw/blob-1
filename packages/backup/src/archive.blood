@@ -35,13 +35,13 @@ priv fn write_archive(out: str) needs { sql.Db, native.Archives, secrets.Keyring
     let temp = make_temp("/tmp")?
     defer remove_temp(temp)
     let copy = "$temp/agent.db"
-    storage.backup.snapshot(copy)?
+    db.backup.snapshot(copy)?
     let sha256 = native.Archives.digest(copy) catch { e => fail from_native(e) }
     let database = Database { path: "agent.db", sha256, size: size_of(copy)? }
     let list = "$temp/manifest.json"
     let manifest = std.json.encode(Manifest { version: FORMAT, created_at: .Some(shared.now()), app_version: .Some(shared.VERSION), databases: [database] })
     std.sys.Fs.write(list, shared.bytes(manifest)) catch { e => fail from_io("Cannot write the backup", e) }
-    let skip = storage.backup.builtin_extension_ids()?
+    let skip = db.backup.builtin_extension_ids()?
     skip.push(".sdk")
     let folders: Vec<native.ArchiveFolder> = [native.ArchiveFolder { name: "extensions", skip }]
     for name in DOCUMENTS { folders.push(native.ArchiveFolder { name: name.clone(), skip: [] }) }
@@ -77,7 +77,7 @@ pub fn make() -> Archive needs { sql.Db, native.Archives, secrets.Keyring, share
 }
 
 priv fn is_valid_database(path: str) -> bool needs { native.Ffi } {
-    let answer: Option<bool> = try { provide { native.Sqlite(path, true) } { storage.backup.is_valid()? } }
+    let answer: Option<bool> = try { provide { native.Sqlite(path, true) } { db.backup.is_valid()? } }
     answer ?? false
 }
 

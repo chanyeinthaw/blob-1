@@ -165,7 +165,7 @@ priv fn act_on(t: Tab, e: Engine, action: str, p: std.json.Value) -> environment
         },
         "screenshot" => {
             let _ = w.settle()?
-            return environment.Shown { text: "Tab ${t.id}", images: [storage.sessions.Image { mime: "image/jpeg", data: w.picture(shared.field(p, "full_page").as_bool() ?? false)? }] }
+            return environment.Shown { text: "Tab ${t.id}", images: [db.sessions.Image { mime: "image/jpeg", data: w.picture(shared.field(p, "full_page").as_bool() ?? false)? }] }
         },
         "evaluate" => {
             let v = w.evaluate(shared.text_field(p, "expression"))?.encode()

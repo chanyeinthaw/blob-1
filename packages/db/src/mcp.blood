@@ -1,4 +1,4 @@
-namespace storage.mcp
+namespace db.mcp
 
 @derive(sql.Row, std.Json)
 pub struct Server {

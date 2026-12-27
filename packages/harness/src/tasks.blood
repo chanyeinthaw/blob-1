@@ -9,7 +9,7 @@ priv struct ListedTask { priv id: str, priv provider: str, priv model: str, priv
 
 /// Queues an event for the memory harness.
 priv fn report(source: str, name: str, payload: str, reply: Option<str>) needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
-    let _ = storage.events.add(source, name, payload, reply, shared.now())?
+    let _ = db.events.add(source, name, payload, reply, shared.now())?
     shared.Changes.publish("events")
 }
 
@@ -19,8 +19,8 @@ priv fn end_run(name: str, status: str, text: str, reply: Option<str>) needs { s
         provide { sql.InTx(tx.id()) } {
             // What the task was told but never read, for when it goes on.
             read_texts(name)?
-            storage.sessions.end_run(name)?
-            storage.sessions.log_end(name, status, shared.now())?
+            db.sessions.end_run(name)?
+            db.sessions.log_end(name, status, shared.now())?
             report("task:$status", name, text, reply)?
         }
     }?
@@ -28,7 +28,7 @@ priv fn end_run(name: str, status: str, text: str, reply: Option<str>) needs { s
 
 /// Tells the memory harness of tasks that a restart cut off. Call it once, before anything runs.
 pub fn report_lost() needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
-    for r in storage.sessions.runs()? { end_run(r.id, "failed", "The server restarted before this task ended. Tell it to go on, or start it again.", r.reply)? }
+    for r in db.sessions.runs()? { end_run(r.id, "failed", "The server restarted before this task ended. Tell it to go on, or start it again.", r.reply)? }
 }
 
 priv fn launch(t: Running) needs { shared.Changes, Board } {
@@ -37,7 +37,7 @@ priv fn launch(t: Running) needs { shared.Changes, Board } {
     shared.Changes.publish("chat")
 }
 
-priv fn new_task(name: str, title: str, choice: storage.sessions.Slot, reply: Option<str>, in_app: bool) -> Running needs { std.sys.Clock } {
+priv fn new_task(name: str, title: str, choice: db.sessions.Slot, reply: Option<str>, in_app: bool) -> Running needs { std.sys.Clock } {
     let now = shared.now()
     Running { name: name.clone(), title: title.clone(), choice: choice.clone(), reply: reply.clone(), in_app, started: now, activity: now }
 }
@@ -53,7 +53,7 @@ priv fn spawn_tasks(p: std.json.Value, in_app: bool) -> str needs { sql.Db, memo
         // Its report would pass for one the owner asked for.
         if !in_app && is_from_app(s.r#for)? { fail shared.problem("Use the token of the message you are working on") }
         if (s.provider.clone() ?? "").is_empty() != (s.model.clone() ?? "").is_empty() { fail shared.problem("Specify both provider and model") }
-        let choice = storage.sessions.Slot { provider: s.provider.clone() ?? main.provider.clone(), model: s.model.clone() ?? main.model.clone(), reasoning: s.reasoning.clone() ?? main.reasoning.clone() }
+        let choice = db.sessions.Slot { provider: s.provider.clone() ?? main.provider.clone(), model: s.model.clone() ?? main.model.clone(), reasoning: s.reasoning.clone() ?? main.reasoning.clone() }
         let is_known = false
         for x in all.providers { if x.id == choice.provider { for m in x.models { is_known = is_known || m.id == choice.model } } }
         if !is_known { fail shared.problem("Unknown task model") }
@@ -64,10 +64,10 @@ priv fn spawn_tasks(p: std.json.Value, in_app: bool) -> str needs { sql.Db, memo
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
             for i in 0..ready.len() {
-                storage.sessions.create(ready[i].name, ready[i].choice, "$view\n\nYour task:\n\n${specs[i].task}")?
-                storage.sessions.start_run(ready[i].name, ready[i].reply)?
-                storage.sessions.set_title(ready[i].name, ready[i].title)?
-                storage.sessions.log_start(ready[i].name, ready[i].started)?
+                db.sessions.create(ready[i].name, ready[i].choice, "$view\n\nYour task:\n\n${specs[i].task}")?
+                db.sessions.start_run(ready[i].name, ready[i].reply)?
+                db.sessions.set_title(ready[i].name, ready[i].title)?
+                db.sessions.log_start(ready[i].name, ready[i].started)?
             }
         }
     }?
@@ -78,14 +78,14 @@ priv fn spawn_tasks(p: std.json.Value, in_app: bool) -> str needs { sql.Db, memo
 priv fn tell_task(p: std.json.Value, in_app: bool) -> str needs { sql.Db, shared.Changes, Board, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let name = shared.text_field(p, "task")
     let text = shared.text_field(p, "text")
-    let .Some(choice) = storage.sessions.choice(name)? else { fail shared.problem("Unknown task") }
-    storage.sessions.add_text(name, text)?
+    let .Some(choice) = db.sessions.choice(name)? else { fail shared.problem("Unknown task") }
+    db.sessions.add_text(name, text)?
     if Board.steer(name, in_app) { return "Sent to $name" }
     // One that is just ending starts again once it is off the board.
     while Board.get(name).is_some() { std.tasks.sleep(std.time.millis(10)) catch { _ => fail shared.problem("Cancelled") } }
-    storage.sessions.start_run(name, .None)?
-    storage.sessions.log_start(name, shared.now())?
-    launch(Running { has_news: true, ..new_task(name, storage.sessions.title(name)?, choice, .None, in_app) })
+    db.sessions.start_run(name, .None)?
+    db.sessions.log_start(name, shared.now())?
+    launch(Running { has_news: true, ..new_task(name, db.sessions.title(name)?, choice, .None, in_app) })
     "Sent to $name"
 }
 
@@ -114,7 +114,7 @@ pub fn stop_for_owner(name: str) needs { sql.Db, shared.Changes, Board, std.sys.
 
 priv fn list_tasks() -> str needs { sql.Db, Board } fails { sql.Error } {
     let out: Vec<ListedTask> = []
-    for c in storage.sessions.choices()? {
+    for c in db.sessions.choices()? {
         let step = match Board.get(c.id) { .Some(t) => t.step.clone(), .None => "idle" }
         out.push(ListedTask { id: c.id.clone(), provider: c.provider.clone(), model: c.model.clone(), reasoning: c.reasoning.clone(), step })
     }
@@ -201,7 +201,7 @@ pub fn work(name: str) needs { sql.Db, native.Assets, native.Crypto, native.Http
 }
 
 priv fn attempt_task(path: str, name: str) -> Outcome needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Process, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
-    try { provide { native.Sqlite(path, false) } { if storage.settings.code_mode()? { attempt_code(path, name) } else { attempt(name) } } } catch {
+    try { provide { native.Sqlite(path, false) } { if db.settings.code_mode()? { attempt_code(path, name) } else { attempt(name) } } } catch {
         e => {
             Board.end(name)
             Outcome { status: "failed", text: "Database error: $e" }

@@ -74,21 +74,21 @@ priv fn set_checkin_tool(c: Call) -> str needs { sql.Db, shared.Actions, std.sys
 @derive(std.Json)
 priv struct ShownCheckin { priv timezone: str, priv checkin: Option<Checkin> }
 @derive(std.Json)
-priv struct ShownSchedules { priv timezone: str, priv schedules: Vec<storage.automation.ScheduleItem> }
+priv struct ShownSchedules { priv timezone: str, priv schedules: Vec<db.automation.ScheduleItem> }
 @derive(std.Json)
-priv struct ShownWatches { priv watches: Vec<storage.automation.WatchItem> }
+priv struct ShownWatches { priv watches: Vec<db.automation.WatchItem> }
 
 priv fn settings_tool(c: Call) -> str needs { sql.Db, native.Assets, shared.Actions, std.sys.Clock, std.sys.Fs } fails { sql.Error, native.Failure, shared.Problem } {
     match c.text("action") {
         "set_timezone" => shared.Actions.run("general.setTimezone", c.args.encode())?,
-        "show" => std.json.encode(storage.settings.general()?),
+        "show" => std.json.encode(db.settings.general()?),
         "checkin_show" => {
             let now = calendar()?
             std.json.encode(ShownCheckin { timezone: now.timezone.clone(), checkin: now.checkin.clone() })
         },
         "checkin_set" => set_checkin_tool(c)?,
         "checkin_off" => shared.Actions.run("checkin.clear", "{}")?,
-        "status" => std.json.encode(storage.settings.usage((c.number("since_hours", 24.0) / 24.0).ceil().to_i64(), shared.now())?),
+        "status" => std.json.encode(db.settings.usage((c.number("since_hours", 24.0) / 24.0).ceil().to_i64(), shared.now())?),
         _ => fail shared.problem("Unsupported settings action"),
     }
 }
@@ -113,7 +113,7 @@ priv fn watch_tool(c: Call) -> str needs { sql.Db, shared.Actions } fails { sql.
     match c.text("action") {
         "add" => shared.Actions.run("watches.add", "{\"text\":${std.json.encode(c.text("text"))},\"until\":${c.raw("until")}}")?,
         "remove" => shared.Actions.run("watches.remove", c.args.encode())?,
-        "list" => std.json.encode(ShownWatches { watches: storage.automation.watches()? }),
+        "list" => std.json.encode(ShownWatches { watches: db.automation.watches()? }),
         _ => fail shared.problem("Unsupported watch action"),
     }
 }
@@ -130,33 +130,33 @@ pub fn run_tool(name: str, args: str) -> str needs { sql.Db, native.Assets, shar
 }
 
 /// Queues a check-in with the watches and the inbox. All of it is saved, or none, so a failure can be repeated.
-priv fn check_in(watches: Vec<storage.automation.WatchItem>, now: i64) needs { sql.Db, llm.Language, shared.Log, std.sys.Clock } fails { sql.Error } {
+priv fn check_in(watches: Vec<db.automation.WatchItem>, now: i64) needs { sql.Db, llm.Language, shared.Log, std.sys.Clock } fails { sql.Error } {
     // A channel whose summary fails waits for the next check-in.
-    for c in storage.inbox.waiting_channels(now)? { let _ = gather(c)? }
-    let batches = storage.inbox.unheard()?
+    for c in db.inbox.waiting_channels(now)? { let _ = gather(c)? }
+    let batches = db.inbox.unheard()?
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
             let lines: Vec<str> = []
             for w in watches { if (w.until ?? now + 1) > now { lines.push("<watch id=\"${w.id}\">${shared.escape(w.text)}</watch>") } }
             let inbox: Vec<str> = []
             for b in batches {
-                storage.inbox.hear(b.id)?
+                db.inbox.hear(b.id)?
                 inbox.push("<inbox id=\"i${b.id}\">${shared.escape("[${full_place(b.server, b.location)}] ${b.summary}")}</inbox>")
             }
             lines.push(std.text.join(inbox, "\n"))
-            let _ = storage.events.add("checkin", iso_now(), std.text.join(lines, "\n"), .None, shared.now())?
-            storage.automation.expire(now)?
+            let _ = db.events.add("checkin", iso_now(), std.text.join(lines, "\n"), .None, shared.now())?
+            db.automation.expire(now)?
         }
     }?
 }
 
 /// Moves a due job on and queues its event, unless another tick already did.
-priv fn fire(s: storage.automation.ScheduleItem, next: Option<i64>, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+priv fn fire(s: db.automation.ScheduleItem, next: Option<i64>, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
-            let claimed = match next { .Some(at) => storage.automation.advance(at, s.id, s.next_due)?, .None => storage.automation.finish(s.id, s.next_due)? }
+            let claimed = match next { .Some(at) => db.automation.advance(at, s.id, s.next_due)?, .None => db.automation.finish(s.id, s.next_due)? }
             if claimed {
-                let _ = storage.events.add("scheduled", s.id, s.text, .Some("{\"due\":${s.next_due},\"timezone\":${std.json.encode(s.timezone)}}"), now)?
+                let _ = db.events.add("scheduled", s.id, s.text, .Some("{\"due\":${s.next_due},\"timezone\":${std.json.encode(s.timezone)}}"), now)?
             }
             claimed
         }

@@ -16,7 +16,7 @@ priv fn failure_of(descriptor: Option<str>) -> Option<str> {
 }
 
 /// The kind of the main chat's last reply when that was a failure, or "".
-pub fn last_failure() -> str needs { sql.Db } fails { sql.Error } { failure_of(storage.messenger.last_descriptor()?) ?? "" }
+pub fn last_failure() -> str needs { sql.Db } fails { sql.Error } { failure_of(db.messenger.last_descriptor()?) ?? "" }
 
 @derive(std.Json, Eq)
 @std.Json(rename_all: "camelCase")
@@ -86,7 +86,7 @@ priv fn names_of(json: Option<str>) -> Vec<str> fails { shared.Problem } {
     std.json.decode<Vec<str>>(text) catch { _ => fail shared.problem("Invalid stored images") }
 }
 
-priv fn show_message(m: storage.messenger.WebMessage) -> ChatMessage fails { shared.Problem } {
+priv fn show_message(m: db.messenger.WebMessage) -> ChatMessage fails { shared.Problem } {
     let quote: Option<ShownQuote> = .None
     if m.quote_id is .Some(id) && m.quote_bot is .Some(bot) && m.quote_home is .Some(home) && m.quote_text is .Some(text) && m.quote_created_at is .Some(at) {
         quote = .Some(ShownQuote { id, bot: bot != 0, home: home != 0, title: m.quote_title.clone(), text: text.clone(), created_at: at })
@@ -153,7 +153,7 @@ priv fn preview(text: str, limit: u64) -> str {
 priv fn trimmed(text: Option<str>) -> str { (text.clone() ?? "").trim().clone() }
 priv fn or_else(text: str, fallback: str) -> str { if text.is_empty() { fallback.clone() } else { text.clone() } }
 
-priv fn show_notification(m: storage.messenger.InboxMessage) -> InboxItem fails { shared.Problem } {
+priv fn show_notification(m: db.messenger.InboxMessage) -> InboxItem fails { shared.Problem } {
     InboxItem {
         id: m.id,
         kind: "notify",
@@ -187,8 +187,8 @@ priv fn show_thread(id: i64, title: Option<str>, starter: str, latest: str, at: 
     }
 }
 
-priv fn show_unread(t: storage.messenger.UnreadThread, archived: bool) -> InboxItem { show_thread(t.id, t.title, t.starter_text, t.latest_text, t.latest_at, t.reply_count, t.unread_count, archived) }
-priv fn show_match(t: storage.messenger.ThreadMatch) -> InboxItem { show_thread(t.id, t.title, t.starter_text, t.latest_text, t.latest_at, t.reply_count, t.unread_count, t.dismissed_id >= t.latest_id) }
+priv fn show_unread(t: db.messenger.UnreadThread, archived: bool) -> InboxItem { show_thread(t.id, t.title, t.starter_text, t.latest_text, t.latest_at, t.reply_count, t.unread_count, archived) }
+priv fn show_match(t: db.messenger.ThreadMatch) -> InboxItem { show_thread(t.id, t.title, t.starter_text, t.latest_text, t.latest_at, t.reply_count, t.unread_count, t.dismissed_id >= t.latest_id) }
 
 /// A message to store. `descriptor` adds a form.
 pub struct NewWebMessage {
@@ -206,11 +206,11 @@ pub struct NewWebMessage {
 priv fn save_all(m: NewWebMessage, text: str, title: Option<str>, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
-            let id = storage.messenger.save_message(storage.messenger.NewMessage { bot: if m.is_bot { 1 } else { 0 }, text: text.clone(), now, home: if m.is_home { 1 } else { 0 }, quote_id: m.quote_id, title: title.clone(), thread_id: m.thread_id })?
-            if !m.images.is_empty() { storage.messenger.attach_images(id, std.json.encode(m.images))? }
-            if !m.files.is_empty() { storage.messenger.attach_files(id, std.json.encode(m.files))? }
-            if m.descriptor is .Some(d) { storage.events.attach_surface(id, d, .None)? }
-            if !m.is_bot && !m.is_home { storage.messenger.mark_chat_read(m.thread_id ?? 0, id)? }
+            let id = db.messenger.save_message(db.messenger.NewMessage { bot: if m.is_bot { 1 } else { 0 }, text: text.clone(), now, home: if m.is_home { 1 } else { 0 }, quote_id: m.quote_id, title: title.clone(), thread_id: m.thread_id })?
+            if !m.images.is_empty() { db.messenger.attach_images(id, std.json.encode(m.images))? }
+            if !m.files.is_empty() { db.messenger.attach_files(id, std.json.encode(m.files))? }
+            if m.descriptor is .Some(d) { db.events.attach_surface(id, d, .None)? }
+            if !m.is_bot && !m.is_home { db.messenger.mark_chat_read(m.thread_id ?? 0, id)? }
             id
         }
     }?
@@ -243,7 +243,7 @@ priv fn notify(id: i64, text: str, title: Option<str>, m: NewWebMessage) needs {
         heading = or_else(title ?? "", "Blob-1")
         url = "/inbox/$id"
     } else if m.thread_id is .Some(thread) {
-        let starter = storage.messenger.message(thread)?
+        let starter = db.messenger.message(thread)?
         heading = or_else(trimmed(match starter { .Some(s) => s.title.clone(), .None => Option<str>.None }), "Thread reply")
         url = "/t/$thread"
     }
@@ -283,7 +283,7 @@ priv fn notify_message(p: std.json.Value) -> str needs { sql.Db, native.Crypto, 
 priv fn page_size(limit: Option<i64>) -> i64 { std.num.max(1i64, std.num.min(limit ?? 50, 200i64)) }
 
 /// The newest `size` rows, oldest first.
-priv fn show_page(rows: Vec<storage.messenger.WebMessage>, size: i64) -> MessagePage fails { shared.Problem } {
+priv fn show_page(rows: Vec<db.messenger.WebMessage>, size: i64) -> MessagePage fails { shared.Problem } {
     let count = std.num.min(rows.len(), size.to_u64())
     let messages: Vec<ChatMessage> = []
     for i in 0..count { messages.push(show_message(rows[count - 1 - i])?) }
@@ -292,17 +292,17 @@ priv fn show_page(rows: Vec<storage.messenger.WebMessage>, size: i64) -> Message
 
 pub fn web_history(before: Option<i64>, limit: Option<i64>) -> ChatPage needs { sql.Db } fails { sql.Error, shared.Problem } {
     let size = page_size(limit)
-    let page = show_page(storage.messenger.history(before ?? NEWEST, size + 1)?, size)?
-    ChatPage { messages: page.messages.clone(), has_more: page.has_more, last_read_id: last_read(0)?, unread_count: storage.messenger.unread_main_chat_count()? }
+    let page = show_page(db.messenger.history(before ?? NEWEST, size + 1)?, size)?
+    ChatPage { messages: page.messages.clone(), has_more: page.has_more, last_read_id: last_read(0)?, unread_count: db.messenger.unread_main_chat_count()? }
 }
 
 /// The main chat after the message `after`, oldest first. `has_more` says whether later ones are left.
 pub fn web_history_after(after: i64, limit: Option<i64>) -> ChatPage needs { sql.Db } fails { sql.Error, shared.Problem } {
     let size = page_size(limit)
-    let rows = storage.messenger.history_after(after, size + 1)?
+    let rows = db.messenger.history_after(after, size + 1)?
     let messages: Vec<ChatMessage> = []
     for i in 0..std.num.min(rows.len(), size.to_u64()) { messages.push(show_message(rows[i])?) }
-    ChatPage { messages, has_more: rows.len() > size.to_u64(), last_read_id: last_read(0)?, unread_count: storage.messenger.unread_main_chat_count()? }
+    ChatPage { messages, has_more: rows.len() > size.to_u64(), last_read_id: last_read(0)?, unread_count: db.messenger.unread_main_chat_count()? }
 }
 
 /// Messages of the chat and its threads that contain `query`, newest first.
@@ -310,29 +310,29 @@ pub fn web_search(query: str, before: Option<i64>, limit: Option<i64>) -> Messag
     let wanted = std.text.lower(query.trim())
     if wanted.is_empty() { return MessagePage { messages: [], has_more: false } }
     let size = page_size(limit)
-    let rows = storage.messenger.search_chat(wanted, before ?? NEWEST, size + 1)?
+    let rows = db.messenger.search_chat(wanted, before ?? NEWEST, size + 1)?
     let messages: Vec<ChatMessage> = []
     for i in 0..std.num.min(rows.len(), size.to_u64()) { messages.push(show_message(rows[i])?) }
     MessagePage { messages, has_more: rows.len() > size.to_u64() }
 }
 
 /// The newest follow-ups the owner sent to the message `id`.
-pub fn web_follow_ups(id: i64) -> MessagePage needs { sql.Db } fails { sql.Error, shared.Problem } { show_page(storage.messenger.follow_ups(id)?, 50)? }
+pub fn web_follow_ups(id: i64) -> MessagePage needs { sql.Db } fails { sql.Error, shared.Problem } { show_page(db.messenger.follow_ups(id)?, 50)? }
 
 priv fn last_read(thread: i64) -> i64 needs { sql.Db } fails { sql.Error } {
-    match storage.messenger.read_cursor(thread)? { .Some(c) => c.last_read_id, .None => 0i64 }
+    match db.messenger.read_cursor(thread)? { .Some(c) => c.last_read_id, .None => 0i64 }
 }
 
 pub fn web_thread_history(thread: i64, before: Option<i64>, limit: Option<i64>) -> MessagePage needs { sql.Db } fails { sql.Error, shared.Problem } {
     let size = page_size(limit)
-    show_page(storage.messenger.thread_history(thread, before ?? NEWEST, size + 1)?, size)?
+    show_page(db.messenger.thread_history(thread, before ?? NEWEST, size + 1)?, size)?
 }
 
 /// A thread with the message that started it. `id` may also be one of its replies.
 pub fn web_thread(id: i64, before: Option<i64>, limit: Option<i64>) -> ThreadPage needs { sql.Db } fails { sql.Error, shared.Problem } {
     let missing = shared.problem("Thread not found")
-    let .Some(found) = storage.messenger.chat_message(id)? else { fail missing }
-    let starter = if found.thread_id is .Some(parent) { storage.messenger.chat_message(parent)? } else { Option.Some(found.clone()) }
+    let .Some(found) = db.messenger.chat_message(id)? else { fail missing }
+    let starter = if found.thread_id is .Some(parent) { db.messenger.chat_message(parent)? } else { Option.Some(found.clone()) }
     let .Some(s) = starter else { fail missing }
     let page = web_thread_history(s.id, before, limit)?
     ThreadPage { starter: show_message(s)?, messages: page.messages.clone(), has_more: page.has_more, last_read_id: last_read(s.id)? }
@@ -341,19 +341,19 @@ pub fn web_thread(id: i64, before: Option<i64>, limit: Option<i64>) -> ThreadPag
 /// Moves the owner's place in the chat or a thread forward. `dismiss` also takes the thread out of the inbox.
 pub fn mark_chat_read(thread: Option<i64>, up_to: i64, dismiss: bool) needs { sql.Db, shared.Changes } fails { sql.Error } {
     let key = thread ?? 0
-    let c = storage.messenger.read_cursor(key)? ?? storage.messenger.ReadCursor { last_read_id: 0, dismissed_id: 0 }
+    let c = db.messenger.read_cursor(key)? ?? db.messenger.ReadCursor { last_read_id: 0, dismissed_id: 0 }
     let should_dismiss = dismiss && thread.is_some()
     if c.last_read_id >= up_to && (!should_dismiss || c.dismissed_id >= up_to) { return }
-    if should_dismiss { storage.messenger.dismiss_thread(key, up_to)? } else { storage.messenger.mark_chat_read(key, up_to)? }
+    if should_dismiss { db.messenger.dismiss_thread(key, up_to)? } else { db.messenger.mark_chat_read(key, up_to)? }
     shared.Changes.publish("chat")
     if thread.is_some() { shared.Changes.publish("inbox") }
 }
 
-priv fn inbox_unread() -> i64 needs { sql.Db } fails { sql.Error } { storage.messenger.unread_inbox_count()? + storage.messenger.unread_thread_count()? }
+priv fn inbox_unread() -> i64 needs { sql.Db } fails { sql.Error } { db.messenger.unread_inbox_count()? + db.messenger.unread_thread_count()? }
 
 pub fn web_unread() -> Unread needs { sql.Db } fails { sql.Error } {
     let latest: Option<Preview> = .None
-    if storage.messenger.latest_bot_notification()? is .Some(m) {
+    if db.messenger.latest_bot_notification()? is .Some(m) {
         let (kind, title, url) = if m.home != 0 {
             ("notify", or_else(trimmed(m.title), "Blob-1"), "/inbox/${m.id}")
         } else if m.thread_id is .Some(thread) {
@@ -363,7 +363,7 @@ pub fn web_unread() -> Unread needs { sql.Db } fails { sql.Error } {
         }
         latest = .Some(Preview { id: m.id, body: or_else(preview(m.text, 140), "New message"), kind, title, url })
     }
-    Unread { main_unread: storage.messenger.unread_main_chat_count()?, inbox_unread: inbox_unread()?, latest }
+    Unread { main_unread: db.messenger.unread_main_chat_count()?, inbox_unread: inbox_unread()?, latest }
 }
 
 priv fn newest_first(mut items: Vec<InboxItem>) { items.sort_by { a, b => std.Ord.cmp((0 - a.created_at, 0 - a.id), (0 - b.created_at, 0 - b.id)) } }
@@ -374,8 +374,8 @@ pub fn web_inbox(before: Option<i64>, limit: Option<i64>, status: str, query: st
     let items: Vec<InboxItem> = []
     let wanted = std.text.lower(query.trim())
     if !wanted.is_empty() {
-        for t in storage.messenger.search_inbox_threads(wanted, size)? { items.push(show_match(t)) }
-        for m in storage.messenger.search_inbox_notify(wanted, size)? { items.push(show_notification(m)?) }
+        for t in db.messenger.search_inbox_threads(wanted, size)? { items.push(show_match(t)) }
+        for m in db.messenger.search_inbox_notify(wanted, size)? { items.push(show_notification(m)?) }
         newest_first(mut items)
         items.truncate(size.to_u64())
         return InboxPage { items, has_more: false, unread_count: inbox_unread()? }
@@ -383,9 +383,9 @@ pub fn web_inbox(before: Option<i64>, limit: Option<i64>, status: str, query: st
     let from = before ?? NEWEST
     let is_done = status == "done"
     if from == NEWEST {
-        for t in (if is_done { storage.messenger.done_threads()? } else { storage.messenger.inbox_threads()? }) { items.push(show_unread(t, is_done)) }
+        for t in (if is_done { db.messenger.done_threads()? } else { db.messenger.inbox_threads()? }) { items.push(show_unread(t, is_done)) }
     }
-    let rows = if is_done { storage.messenger.done_inbox(from, size + 1)? } else { storage.messenger.inbox(from, size + 1)? }
+    let rows = if is_done { db.messenger.done_inbox(from, size + 1)? } else { db.messenger.inbox(from, size + 1)? }
     let has_more = rows.len() > size.to_u64()
     rows.truncate(size.to_u64())
     for m in rows { items.push(show_notification(m)?) }
@@ -394,8 +394,8 @@ pub fn web_inbox(before: Option<i64>, limit: Option<i64>, status: str, query: st
 }
 
 pub fn web_inbox_item(id: i64) -> Option<InboxItem> needs { sql.Db } fails { sql.Error, shared.Problem } {
-    if storage.messenger.inbox_item(id)? is .Some(m) { return .Some(show_notification(m)?) }
-    match storage.messenger.unread_thread_by_id(id)? { .Some(t) => .Some(show_match(t)), .None => .None }
+    if db.messenger.inbox_item(id)? is .Some(m) { return .Some(show_notification(m)?) }
+    match db.messenger.unread_thread_by_id(id)? { .Some(t) => .Some(show_match(t)), .None => .None }
 }
 
 /// What to do with an inbox item.
@@ -410,19 +410,19 @@ pub enum Mark {
 }
 
 pub fn mark_inbox(id: i64, mark: Mark) needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
-    let .Some(m) = storage.messenger.message(id)? else { return }
+    let .Some(m) = db.messenger.message(id)? else { return }
     if m.home != 0 {
         match mark {
-            .Seen => storage.messenger.mark_inbox_seen(id, shared.now())?,
-            .Done => storage.messenger.mark_inbox_read(id, shared.now())?,
-            .Open => storage.messenger.reopen_inbox(id)?,
+            .Seen => db.messenger.mark_inbox_seen(id, shared.now())?,
+            .Done => db.messenger.mark_inbox_read(id, shared.now())?,
+            .Open => db.messenger.reopen_inbox(id)?,
         }
     } else {
-        let last = std.num.max(id, storage.messenger.thread_max_id(id)?)
+        let last = std.num.max(id, db.messenger.thread_max_id(id)?)
         match mark {
-            .Seen => storage.messenger.mark_chat_read(id, last)?,
-            .Done => storage.messenger.dismiss_thread(id, last)?,
-            .Open => storage.messenger.reopen_thread(id)?,
+            .Seen => db.messenger.mark_chat_read(id, last)?,
+            .Done => db.messenger.dismiss_thread(id, last)?,
+            .Open => db.messenger.reopen_thread(id)?,
         }
         shared.Changes.publish("chat")
     }
@@ -430,8 +430,8 @@ pub fn mark_inbox(id: i64, mark: Mark) needs { sql.Db, shared.Changes, std.sys.C
 }
 
 pub fn finish_inbox() needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
-    storage.messenger.mark_all_inbox_read(shared.now())?
-    storage.messenger.dismiss_all_threads()?
+    db.messenger.mark_all_inbox_read(shared.now())?
+    db.messenger.dismiss_all_threads()?
     shared.Changes.publish("inbox")
     shared.Changes.publish("chat")
 }

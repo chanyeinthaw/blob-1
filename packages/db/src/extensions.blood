@@ -1,5 +1,5 @@
 /// What the built-in features keep, as text under a key. Each has a row of its own among the extensions.
-namespace storage.extensions
+namespace db.extensions
 
 @derive(sql.Row, std.Json)
 pub struct Entry { pub key: str, pub value: str, pub updated_at: i64 }

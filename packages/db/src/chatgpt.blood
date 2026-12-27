@@ -1,6 +1,6 @@
 /// The ChatGPT accounts whose plans Blob-1 may use, each a provider of its own. Tokens and the pending sign-in are
 /// sealed.
-namespace storage.chatgpt
+namespace db.chatgpt
 
 /// What every sign-in shares.
 @derive(sql.Row)

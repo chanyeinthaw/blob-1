@@ -126,7 +126,7 @@ priv fn work(mut w: World, steps: Vec<Step>, statement: u64) -> str needs { sql.
 
 /// After a database failure either end is right, as long as it is told.
 priv fn last_status(name: str, seen: i64) -> str needs { sql.Db } {
-    for e in storage.events.pending(seen) ?? [] { if e.name == name && e.source == "task:done" { return "done" } }
+    for e in db.events.pending(seen) ?? [] { if e.name == name && e.source == "task:done" { return "done" } }
     "failed"
 }
 

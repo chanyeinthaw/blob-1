@@ -1,5 +1,5 @@
 /// The owner's latest exchanges across every messenger.
-namespace storage.conversation
+namespace db.conversation
 
 @derive(std.Json, Eq)
 pub struct Line { pub where: str, pub author: Option<str>, pub text: str }

@@ -10,8 +10,8 @@ use std::sync::{LazyLock, Mutex};
 
 fn asset(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "schema.sql" => include_bytes!("../../packages/storage/src/schema.sql"),
-        "identity.txt" => include_bytes!("../../packages/storage/src/identity.txt"),
+        "schema.sql" => include_bytes!("../../packages/db/src/schema.sql"),
+        "identity.txt" => include_bytes!("../../packages/db/src/identity.txt"),
         "memory.txt" => include_bytes!("../../packages/harness/src/prompts/memory.txt"),
         "task.txt" => include_bytes!("../../packages/harness/src/prompts/task.txt"),
         "codemode.txt" => include_bytes!("../../packages/harness/src/prompts/codemode.txt"),

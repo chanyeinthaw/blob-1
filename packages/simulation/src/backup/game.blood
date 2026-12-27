@@ -53,11 +53,11 @@ priv fn describe(a: Act, w: World) -> simulation.Move {
 }
 
 priv fn write_note(w: World, text: str) needs { native.Ffi } fails { sql.Error } {
-    provide { native.Sqlite(w.database(), false) } { storage.automation.watch(text, .None)? }
+    provide { native.Sqlite(w.database(), false) } { db.automation.watch(text, .None)? }
 }
 
 priv fn read_notes(path: str) -> Vec<str> needs { native.Ffi } fails { sql.Error } {
-    provide { native.Sqlite(path, false) } { [x.text.clone() for x in storage.automation.watches()?] }
+    provide { native.Sqlite(path, false) } { [x.text.clone() for x in db.automation.watches()?] }
 }
 
 /// The secret in the database, which shows that the key belongs to it.
@@ -199,7 +199,7 @@ priv fn begin(w: World) needs { native.Ffi, native.Assets, native.Crypto, native
         std.sys.Fs.make_dir_all(w.data())?
         std.sys.Fs.make_dir_all("${w.root}/copies")?
         provide { native.Sqlite(w.database(), false) } {
-            storage.database.init()?
+            db.schema.init()?
             secrets.unlock(w.now.key, .Some("password"), true)?
             secrets.save("NAME", "value")?
         }

@@ -128,12 +128,12 @@ priv fn lookup_web(method: str, a: LookupArgs, place_json: str, limit: i64) -> s
             if thread is .Some(id) { std.json.encode(web_thread_history(id, before, .Some(limit))?) } else { std.json.encode(web_history(before, .Some(limit))?) }
         },
         "search" => {
-            let scope: storage.messenger.Scope = if place.is_none() { .Everywhere } else if thread is .Some(id) { .Thread(id) } else { .MainChat }
-            std.json.encode(storage.messenger.search(query, limit, scope)?)
+            let scope: db.messenger.Scope = if place.is_none() { .Everywhere } else if thread is .Some(id) { .Thread(id) } else { .MainChat }
+            std.json.encode(db.messenger.search(query, limit, scope)?)
         },
         _ => {
-            let out: Vec<storage.messenger.RawMessage> = []
-            if storage.messenger.message(web_id(a.message.clone() ?? "")?)? is .Some(m) { out.push(m.clone()) }
+            let out: Vec<db.messenger.RawMessage> = []
+            if db.messenger.message(web_id(a.message.clone() ?? "")?)? is .Some(m) { out.push(m.clone()) }
             std.json.encode(out)
         },
     }
@@ -146,7 +146,7 @@ priv fn web_channels(query: str, has_server: bool, limit: i64) -> str needs { sq
         let place = web_place(.None)
         out.push(WebChannel { name: "Web chat", to: "d${destination("web", place)?}", thread: false, place })
     }
-    for t in storage.messenger.threads(limit)? {
+    for t in db.messenger.threads(limit)? {
         let name = thread_label(t.text, t.title, t.id)
         if !std.text.lower(name).contains(query) { continue }
         let place = web_place(.Some(t.id))

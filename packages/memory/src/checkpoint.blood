@@ -8,25 +8,25 @@ pub const RESERVE: i64 = 16384
 priv const MARKER: str = "[Earlier messages omitted]\n\n"
 priv const CALLS: str = "[Assistant tool calls]: "
 
-pub struct Checkpoint { pub content: str, pub details: storage.sessions.Details }
+pub struct Checkpoint { pub content: str, pub details: db.sessions.Details }
 
 priv fn units(s: str) -> i64 { shared.utf16_len(s).to_i64() }
 priv fn div_up(n: i64, by: i64) -> i64 { (n + by - 1) / by }
 priv fn estimate(s: str) -> i64 { div_up(units(s), 4) }
 
-priv fn cost(m: storage.sessions.Entry) -> i64 {
+priv fn cost(m: db.sessions.Entry) -> i64 {
     let name = if m.role == "tool_call" { units(m.tool_name ?? "") } else { 0 }
     div_up(units(m.content) + name, 4)
 }
 
 /// How many tokens a transcript takes. `usage` is what the provider last reported, up to its boundary.
-pub fn tokens(messages: [storage.sessions.Entry], system: str, usage: Option<storage.sessions.Usage>) -> i64 {
+pub fn tokens(messages: [db.sessions.Entry], system: str, usage: Option<db.sessions.Usage>) -> i64 {
     let (total, from) = match usage { .Some(u) => (u.tokens, u.boundary), .None => (estimate(system), 0i64) }
     for i in from.to_u64()..messages.len() { total += cost(messages[i]) }
     total
 }
 
-priv fn part(m: storage.sessions.Entry) -> Option<str> {
+priv fn part(m: db.sessions.Entry) -> Option<str> {
     let s = m.content
     match m.role {
         "user" => if s.is_empty() { .None } else { .Some("[User]: $s") },
@@ -41,7 +41,7 @@ priv fn part(m: storage.sessions.Entry) -> Option<str> {
     }
 }
 
-priv fn render_parts(messages: [storage.sessions.Entry], from: u64) -> str {
+priv fn render_parts(messages: [db.sessions.Entry], from: u64) -> str {
     let text = ""
     let in_calls = false
     for i in from..messages.len() {
@@ -61,7 +61,7 @@ priv fn render_parts(messages: [storage.sessions.Entry], from: u64) -> str {
 }
 
 /// The earliest message from which the rest fits in `available` units.
-priv fn select(messages: [storage.sessions.Entry], from: u64, available: i64) -> u64 {
+priv fn select(messages: [db.sessions.Entry], from: u64, available: i64) -> u64 {
     let length: i64 = 0
     let selected = messages.len()
     let next_call = false
@@ -81,7 +81,7 @@ priv fn select(messages: [storage.sessions.Entry], from: u64, available: i64) ->
 }
 
 /// Summarizes messages. Drops the older half of what remains each time the model says it is too long.
-priv fn summarize(messages: [storage.sessions.Entry], prefix: str, suffix: str, window: i64, choice: storage.sessions.Slot) -> str needs { llm.Language } fails { shared.Problem } {
+priv fn summarize(messages: [db.sessions.Entry], prefix: str, suffix: str, window: i64, choice: db.sessions.Slot) -> str needs { llm.Language } fails { shared.Problem } {
     let from: u64 = 0
     loop {
         let available = (std.num.max(0i64, window - RESERVE) - estimate(SYSTEM)) * 4 - units(prefix) - units(suffix)
@@ -105,7 +105,7 @@ priv fn summarize(messages: [storage.sessions.Entry], prefix: str, suffix: str, 
 }
 
 /// A checkpoint may start at a user or assistant message, or at the first of a group of tool calls.
-priv fn is_valid_cut(messages: [storage.sessions.Entry], i: u64) -> bool {
+priv fn is_valid_cut(messages: [db.sessions.Entry], i: u64) -> bool {
     match messages[i].role {
         "user" | "assistant" => true,
         "tool_call" => i == 0 || messages[i - 1].role != "tool_call",
@@ -114,7 +114,7 @@ priv fn is_valid_cut(messages: [storage.sessions.Entry], i: u64) -> bool {
 }
 
 /// Where to cut so that about `keep` tokens stay.
-priv fn choose_boundary(messages: [storage.sessions.Entry], keep: i64) -> Option<u64> {
+priv fn choose_boundary(messages: [db.sessions.Entry], keep: i64) -> Option<u64> {
     let valid: Vec<u64> = [i for i in 0..messages.len() if is_valid_cut(messages, i)]
     if valid.is_empty() { return .None }
     let total: i64 = 0
@@ -146,7 +146,7 @@ priv struct Edit { priv old_text: str, priv new_text: str }
 priv struct EditArgs { priv path: str, priv edits: Vec<Edit> }
 
 /// The file a tool call names, when its arguments are valid.
-priv fn file_path(m: storage.sessions.Entry) -> Option<str> {
+priv fn file_path(m: db.sessions.Entry) -> Option<str> {
     match m.tool_name ?? "" {
         "read" => { let a = std.json.decode<ReadArgs>(m.content) catch { std.json.Bad { .. } => return .None }; .Some(a.path) },
         "write" => { let a = std.json.decode<WriteArgs>(m.content) catch { std.json.Bad { .. } => return .None }; .Some(a.path) },
@@ -156,7 +156,7 @@ priv fn file_path(m: storage.sessions.Entry) -> Option<str> {
 }
 
 /// The files a stretch of a transcript read and changed, on top of the checkpoint it starts with.
-priv fn details(entries: [storage.sessions.Entry], first_kept: i64) -> storage.sessions.Details {
+priv fn details(entries: [db.sessions.Entry], first_kept: i64) -> db.sessions.Details {
     let read: std.BTreeSet<str> = std.BTreeSet.new()
     let modified: std.BTreeSet<str> = std.BTreeSet.new()
     if entries.len() > 0 && entries[0].details is .Some(d) {
@@ -168,14 +168,14 @@ priv fn details(entries: [storage.sessions.Entry], first_kept: i64) -> storage.s
         let .Some(path) = file_path(m) else { continue }
         let _ = if m.tool_name == .Some("read") { read.insert(path) } else { modified.insert(path) }
     }
-    storage.sessions.Details {
+    db.sessions.Details {
         first_kept,
         read_files: [f.clone() for f in read.to_vec_cloned() if !modified.contains(f)],
         modified_files: modified.to_vec_cloned(),
     }
 }
 
-priv fn summarize_history(first: storage.sessions.Entry, history: [storage.sessions.Entry], window: i64, choice: storage.sessions.Slot) -> str needs { llm.Language } fails { shared.Problem } {
+priv fn summarize_history(first: db.sessions.Entry, history: [db.sessions.Entry], window: i64, choice: db.sessions.Slot) -> str needs { llm.Language } fails { shared.Problem } {
     let had = first.role == "summary"
     if history.len() == 0 { return if had { first.content.clone() } else { "No prior history." } }
     let instructions = if had { "<previous-summary>\n${first.content}\n</previous-summary>\n\n$UPDATE" } else { INITIAL }
@@ -184,7 +184,7 @@ priv fn summarize_history(first: storage.sessions.Entry, history: [storage.sessi
 
 /// Summarizes the older part of a transcript, or returns nothing when that would not help.
 /// `forced` keeps at most half of it, for a provider that already refused the prompt.
-pub fn checkpoint(messages: [storage.sessions.Entry], window: i64, summary_window: i64, forced: bool, choice: storage.sessions.Slot) -> Option<Checkpoint> needs { llm.Language } fails { shared.Problem } {
+pub fn checkpoint(messages: [db.sessions.Entry], window: i64, summary_window: i64, forced: bool, choice: db.sessions.Slot) -> Option<Checkpoint> needs { llm.Language } fails { shared.Problem } {
     let keep = std.num.max(1i64, std.num.min(20000i64, (window - RESERVE) / 2))
     if forced { keep = std.num.max(1i64, std.num.min(keep, tokens(messages, "", .None) / 2)) }
     let .Some(cut) = choose_boundary(messages, keep) else { return .None }

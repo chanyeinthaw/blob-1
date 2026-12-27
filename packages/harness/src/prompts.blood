@@ -41,7 +41,7 @@ priv fn open_context(kind: str, task: Option<str>) -> Context needs { sql.Db, na
     let is_chat = kind == "chat"
     let chat_skills = if is_chat { skill_list(all, ["both", "chat"], false) } else { "" }
     let servers = [s.id.clone() for s in mcp.list()? if s.status == "connected"]
-    let owner = storage.settings.instructions() catch { native.Failure { message, .. } => fail shared.problem(message), _ => ? }
+    let owner = db.settings.instructions() catch { native.Failure { message, .. } => fail shared.problem(message), _ => ? }
     let fields: Map<str, str> = Map.new()
     fields.insert("instructions", owner.text.clone())
     fields.insert("workspace", shared.Settings.workspace())

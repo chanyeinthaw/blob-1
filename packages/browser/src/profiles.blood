@@ -17,7 +17,7 @@ pub struct Status {
 
 pub fn status() -> Status needs { sql.Db, State, shared.Settings, std.sys.Fs } fails { sql.Error } {
     let names: Vec<str> = [DEFAULT.clone()]
-    for p in storage.browser.profiles()? { names.push(p.name.clone()) }
+    for p in db.browser.profiles()? { names.push(p.name.clone()) }
     Status { version: version(), size: SIZE.clone(), install: asks().install, profiles: [ProfileInfo { name: n.clone(), is_running: State.engine(n).is_some() } for n in names] }
 }
 
@@ -25,7 +25,7 @@ pub fn status() -> Status needs { sql.Db, State, shared.Settings, std.sys.Fs } f
 priv fn find_profile(name: str) -> str needs { sql.Db } fails { sql.Error, shared.Problem } {
     let wanted = std.text.lower(name.trim())
     if wanted.is_empty() || wanted == DEFAULT { return DEFAULT.clone() }
-    let all = storage.browser.profiles()?
+    let all = db.browser.profiles()?
     for p in all { if std.text.lower(p.name) == wanted { return p.name.clone() } }
     let names: Vec<str> = [DEFAULT.clone()]
     for p in all { names.push(p.name.clone()) }
@@ -38,8 +38,8 @@ pub fn add_profile(name: str) needs { sql.Db, std.sys.Clock } fails { sql.Error,
     let wanted = std.text.lower(plain)
     let taken = shared.problem("There is a profile with this name already")
     if wanted == DEFAULT { fail taken }
-    for p in storage.browser.profiles()? { if std.text.lower(p.name) == wanted { fail taken } }
-    storage.browser.add_profile(plain, shared.now())?
+    for p in db.browser.profiles()? { if std.text.lower(p.name) == wanted { fail taken } }
+    db.browser.add_profile(plain, shared.now())?
 }
 
 /// Forgets everything a profile holds: sign-ins, cookies and history.
@@ -57,7 +57,7 @@ pub fn remove_profile(name: str) needs { sql.Db, State, native.Links, native.Pro
     let profile = find_profile(name)?
     if profile == DEFAULT { fail shared.problem("This profile stays. It can be cleared") }
     clear_profile(profile)?
-    storage.browser.remove_profile(profile)?
+    db.browser.remove_profile(profile)?
 }
 
 /// Puts cookies of another browser into a profile. Returns how many Chrome took.

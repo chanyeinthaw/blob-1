@@ -1,5 +1,5 @@
 /// Events waiting for the memory harness, pinned instructions and web surfaces.
-namespace storage.events
+namespace db.events
 
 @derive(sql.Row, std.Json)
 pub struct Event { pub id: i64, pub source: str, pub name: str, pub payload: str, pub for_token: Option<str> }
@@ -27,7 +27,7 @@ pub fn pin(text: str, until: Option<i64>) -> Pin needs { sql.Db } fails { sql.Er
 /// Removes pins and returns the ids that existed.
 pub fn unpin(ids: Vec<i64>) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
     if ids.is_empty() { return [] }
-    let rows = sql"delete from pinned where id in ${sql.list(ids)} returning id".returning_all<storage.Id>()?
+    let rows = sql"delete from pinned where id in ${sql.list(ids)} returning id".returning_all<db.Id>()?
     [r.id for r in rows]
 }
 
