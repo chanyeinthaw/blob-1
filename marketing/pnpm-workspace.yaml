@@ -1,0 +1,8 @@
+# Its own workspace, so the app's lockfile and builds never see it.
+packages:
+  - .
+
+allowBuilds:
+  esbuild: true
+  sharp: true
+  workerd: true
