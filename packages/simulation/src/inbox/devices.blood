@@ -1,0 +1,91 @@
+/// Pretend phones and browsers with their push service.
+namespace simulation.inbox
+
+@derive(Copy, Eq)
+pub enum Health { Fine, Broken, Gone }
+
+priv struct Device { priv id: str, priv health: Health = .Fine, priv got: Vec<str> = [] }
+
+pub shareable service Devices {
+    fn set(id: str, health: Health)
+    fn health(id: str) -> Health
+    /// Takes a message, and answers with a status.
+    fn deliver(id: str, text: str) -> i64
+    /// What arrived since the last call.
+    fn collect(id: str) -> Vec<str>
+}
+
+priv fn device_at(mut all: Vec<Device>, id: str) -> u64 {
+    for i in 0..all.len() { if all[i].id == id { return i } }
+    all.push(Device { id: id.clone() })
+    all.len() - 1
+}
+
+pub layer Devices.Live: Devices {
+    let devices: std.sync.Mutex<Vec<Device>> = std.sync.Mutex.new(Vec.new<Device>())
+    fn set(id: str, health: Health) {
+        devices.with { d =>
+            let i = device_at(mut d, id)
+            d[i].health = health
+        }
+    }
+    fn health(id: str) -> Health {
+        devices.with { d =>
+            let i = device_at(mut d, id)
+            d[i].health
+        }
+    }
+    fn deliver(id: str, text: str) -> i64 {
+        devices.with { d =>
+            let i = device_at(mut d, id)
+            match d[i].health {
+                .Fine => {
+                    d[i].got.push(text.clone())
+                    201i64
+                },
+                .Broken => 500i64,
+                .Gone => 410i64,
+            }
+        }
+    }
+    fn collect(id: str) -> Vec<str> {
+        devices.with { d =>
+            let i = device_at(mut d, id)
+            let out = d[i].got.clone()
+            d[i].got = []
+            out
+        }
+    }
+}
+
+pub layer DeviceHttp: native.Http needs { Devices } {
+    fn send(request: native.HttpRequest) -> native.HttpResponse fails { native.Failure } {
+        let parts = request.url.split("/")
+        native.HttpResponse { status: Devices.deliver(parts[parts.len() - 1], shared.text(request.body)), url: request.url.clone(), headers: [], body: [] }
+    }
+    fn open(_request: native.HttpRequest) -> native.HttpStream fails { native.Failure } { fail native.Failure { code: 3, message: "Nothing streams here" } }
+    fn chunk(_stream: u64) -> Vec<u8> fails { native.Failure } { [] }
+    fn close(_stream: u64) {}
+}
+
+/// Leaves messages readable. The real one is tested in `native`.
+pub layer PlainPush: native.PushCrypto {
+    fn keys() -> native.PushKeys fails { native.Failure } { native.PushKeys { public: [4u8 for _ in 0..65], private: [1u8, 2, 3] } }
+    fn sign(_private: Vec<u8>, _text: str) -> Vec<u8> fails { native.Failure } { [9u8, 9] }
+    fn encrypt(_browser: Vec<u8>, _auth: Vec<u8>, text: str) -> Vec<u8> fails { native.Failure } { shared.bytes(text) }
+}
+
+/// Chores wait until the game does them.
+pub layer HeldChores: messenger.Chores {
+    let held: std.sync.Mutex<Vec<messenger.Chore>> = std.sync.Mutex.new(Vec.new<messenger.Chore>())
+    fn queue(move chore: messenger.Chore) { held.with { h => h.push(chore.clone()) } }
+    fn next() -> Option<messenger.Chore> {
+        held.with { h =>
+            if h.is_empty() { return Option<messenger.Chore>.None }
+            let first = h[0].clone()
+            h = h.slice(1, h.len())
+            Option.Some(first)
+        }
+    }
+    fn close() {}
+}

@@ -1,0 +1,13 @@
+namespace simulation.inbox
+
+priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.os.Libc, std.sys.Host } fails { sql.Error } {
+    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Faults.Live, simulation.Errors.Live, simulation.KeptLog, simulation.EchoModel, simulation.KeyBox.Live, simulation.BoxedKeyring, Devices.Live, DeviceHttp, PlainPush, HeldChores, messenger.Presence.Live, shared.Changes.None, shared.Settings.Fixed("/nowhere", "/nowhere", "/nowhere", .Some("https://blob.test")), native.Assets.Embedded, native.Crypto.Live, native.Sqlite(":memory:", false) } { play(run) }
+}
+
+test "inbox: the owner sees what they are not done with, and hears of it once" {
+    provide { native.Ffi, std.os.Libc, std.sys.Host } {
+        let diaries: Vec<simulation.Diary> = []
+        for run in simulation.runs(1) { diaries.push(play_one(run)?) }
+        assert simulation.report("inbox", diaries)
+    }
+}
