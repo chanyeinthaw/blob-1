@@ -305,46 +305,42 @@ pub fn open_page(mut s: App) needs { Rust } {
     }
 }
 
-/// Sends a reply to the feature whose method it answers.
-fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
-    // Its popover says why it failed, and it is asked every second.
-    if reply.method == "chat.tasks" {
-        tasks_reply(mut s, reply)
-        return updates_counted(mut s)
-    }
-    if reply.method.starts_with("updates.") { return updates_reply(mut s, reply) }
-    if reply.ctx == "catchup" || reply.method.starts_with("catchup.") { return catchup_reply(mut s, reply) }
-    if reply.ctx == "gpt" { return gpt_reply(mut s, reply) }
-    if reply.ctx == "setup" { return setup_reply(mut s, reply) }
-    if reply.method == "chat.search" { return search_reply(mut s, reply) }
-    if reply.method == "chat.stopTask" { return tasks_stopped(mut s) }
-    if reply.method.starts_with("browser.") { return browser_reply(mut s, reply) }
-    if reply.method == "discord.link" { return chips_reply(mut s, reply) }
-    let area = reply.method.split(".")[0].clone()
-    if !reply.ok { notify(mut s, reply.body) }
-    match area {
-        "chat" => {
-            if reply.method == "chat.send" && reply.ctx == "inbox" { inbox_reply(mut s, reply) } else { chat_reply(mut s, reply) }
+/// Hands a reply to whoever asked.
+fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs, std.sys.Stdio, ui.desktop.DesktopSys } {
+    // These say themselves why something failed, or ask again soon.
+    let is_told = reply.to is .Badge | .Browser | .CatchUp | .ChatGpt | .Chips | .Search | .Setup | .Tasks | .Updates
+    if !reply.ok && !is_told { notify(mut s, reply.body) }
+    match reply.to {
+        .Attention => attention_reply(mut s, reply),
+        .Backups => backups_reply(mut s, reply),
+        .Badge => unread_arrived(mut s, reply),
+        .Browser => browser_reply(mut s, reply),
+        .CatchUp => catchup_reply(mut s, reply),
+        .Chat => {
+            chat_reply(mut s, reply)
             chips_scan(mut s)
         },
-        "inbox" => {
+        .ChatGpt => gpt_reply(mut s, reply),
+        .Chips => chips_reply(mut s, reply),
+        .Discord => discord_reply(mut s, reply),
+        .General => general_reply(mut s, reply),
+        .Inbox => {
             inbox_reply(mut s, reply)
             inbox_pictures(mut s)
             chips_scan(mut s)
         },
-        "schedules" | "watches" | "checkin" => schedules_reply(mut s, reply),
-        "general" | "usage" | "push" => general_reply(mut s, reply),
-        "models" | "providers" => models_reply(mut s, reply),
-        "skills" => skills_reply(mut s, reply),
-        "attention" => attention_reply(mut s, reply),
-        "discord" => discord_reply(mut s, reply),
-        "slack" => slack_reply(mut s, reply),
-        "webhooks" => webhooks_reply(mut s, reply),
-        "share" => sharing_reply(mut s, reply),
-        "mcp" => mcp_reply(mut s, reply),
-        "secrets" => secrets_reply(mut s, reply),
-        "backups" | "security" => backups_reply(mut s, reply),
-        _ => (),
+        .Mcp => mcp_reply(mut s, reply),
+        .Models => models_reply(mut s, reply),
+        .Schedules => schedules_reply(mut s, reply),
+        .Search => search_reply(mut s, reply),
+        .Secrets => secrets_reply(mut s, reply),
+        .Setup => setup_reply(mut s, reply),
+        .Sharing => sharing_reply(mut s, reply),
+        .Skills => skills_reply(mut s, reply),
+        .Slack => slack_reply(mut s, reply),
+        .Tasks => tasks_reply(mut s, reply),
+        .Updates => updates_reply(mut s, reply),
+        .Webhooks => webhooks_reply(mut s, reply),
     }
 }
 
@@ -496,7 +492,7 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                 s.was_connected = true
                 open_page(mut s)
                 updates_connected(mut s)
-                net_call(mut s.net, "models.get", "", "{}")
+                net_call(mut s.net, .Models, "models.get", "", "{}")
                 chat_resume(mut s)
                 inbox_resume(mut s)
             },
@@ -508,10 +504,13 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                 if s.auth is .SignedIn { let _ = net_http(mut s.net, "GET", "/api/session", "", std.bytes.of_str(""), .Session { step: "state-quiet" }) }
             },
             .Replied { reply } => {
-                if reply.ctx == "badge" { unread_arrived(mut s, reply) } else { route_reply(mut s, reply) }
+                let had_cards = has_cards(s)
+                route_reply(mut s, reply)
+                // The pills over the composer take room from the messages.
+                if has_cards(s) != had_cards && !s.away_main { s.asks.push(.ScrollToEnd) }
             },
             .Changed { topic } => {
-                if topic == "models" { net_call(mut s.net, "models.get", "", "{}") }
+                if topic == "models" { net_call(mut s.net, .Models, "models.get", "", "{}") }
                 open_page(mut s)
                 check_unread(mut s)
             },
@@ -653,7 +652,7 @@ fn focus_moved(mut s: App, text_box: bool) needs { Rust } {
     if text_box { close_menus(mut s) }
     models_blur(mut s)
     if s.page is .General && s.general.changed && !s.general.saving && s.caret.field == "instructions" {
-        net_call(mut s.net, "general.setInstructions", "", "{\"text\":${std.json.encode(s.general.draft)}}")
+        net_call(mut s.net, .General, "general.setInstructions", "", "{\"text\":${std.json.encode(s.general.draft)}}")
         s.general.saving = true
     }
 }
@@ -968,6 +967,69 @@ fn counting(s: App) -> bool {
     s.notice_left > 0 || !(s.updates.step is .Nothing) || s.tasks.open || s.chat.copied_left > 0 || (s.auth is .SignedIn && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
 }
 
+/// Gives a new window its typefaces and pictures.
+priv fn dress(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, assets: str) needs { std.sys.Fs, ui.WindowHost } {
+    register_fonts(mut r, assets)
+    let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.set_min_size(900.0, 640.0) }
+    // Twice the 12 pt it is drawn at, for Retina screens.
+    let mark = blob_pixels(24)
+    let chatgpt = chatgpt_pixels()
+    let opencode = opencode_pixels()
+    let _ = r.with_window(ui.app.MAIN) { mut sh =>
+        s.mark = sh.upload_image(mark.view_of(), 24, 24)
+        s.logos = ProviderLogos { chatgpt: sh.upload_image(chatgpt.view_of(), 40, 40), opencode: sh.upload_image(opencode.view_of(), 40, 40) }
+    }
+    r.invalidate_all()
+}
+
+priv fn clipboard(mut r: ui.app.Runner<ui.app.Main, Msg>) -> str needs { ui.WindowHost } {
+    let text = ""
+    let _ = r.with_window(ui.app.MAIN) { mut sh => text = sh.clipboard_read() ?? "" }
+    text
+}
+
+/// Does what an update asked of the window.
+priv fn do_ask(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, mut typist: Typist, mut driver: Driver, ask: Ask) needs { Rust, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.desktop.DesktopSys } {
+    match ask {
+        .Menu { items } => {
+            if menu_choice(items) is .Some(next) {
+                s.asks.push(next.clone())
+                r.wake_now()
+            }
+        },
+        .Shortcut { letter } => { let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.post_event(7, 1, letter.byte(0).to_i32(), 0) } },
+        .Upload { path, rgba, w, h } => {
+            let id = ui.ImageId.none()
+            let _ = r.with_window(ui.app.MAIN) { mut sh => id = sh.upload_image(rgba.view_of(), w, h) }
+            picture_uploaded(mut s, path, id, w, h)
+            r.invalidate_all()
+        },
+        .PagePicture { rgba, w, h } => {
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                s.hand.image = if s.hand.image.is_none() { sh.upload_image(rgba.view_of(), w, h) } else { sh.replace_image(s.hand.image, rgba.view_of(), w, h) }
+            }
+            r.invalidate_all()
+        },
+        .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.clipboard_write(text) } },
+        .Paste => typist.types(clipboard(mut r)),
+        .PagePaste => handoff_paste(mut s, clipboard(mut r)),
+        .OpenUrl { url } => open_url(url),
+        .PickFolder => { if pick_folder() is .Some(path) { local_folder(mut s, path) } },
+        .SaveText { name, text } => {
+            if pick_saved(name) is .Some(path) { std.sys.write_text(path, text) catch { _ => notify(mut s, "Cannot save $path") } }
+        },
+        .PickFiles { what } => {
+            let given = driver.take_picks()
+            if !given.is_empty() { picked(mut s, what.clone(), given) } else if std.os.target() is .MacOs { picked(mut s, what.clone(), pick_files()) } else {
+                files_open(mut s, what.clone())
+                r.invalidate_all()
+            }
+        },
+        // The scroller took the others.
+        _ => (),
+    }
+}
+
 /// Runs the window until it closes. With `menu_only` it starts put away, with just the menu bar's icon.
 ///
 /// For screenshots and checks: `BLOB_1_SERVER` and `BLOB_1_PASSWORD` sign in without typing,
@@ -985,12 +1047,7 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
     let assets = env_var("BLOB_1_ASSETS")
     // The typefaces: in the bundle, else where the build script leaves them.
     if assets.is_empty() { assets = if bundle.is_empty() { "apps/desktop/bin/assets" } else { "$bundle/Resources/assets" } }
-    let shot = env_var("BLOB_1_SHOT")
-    let script = env_var("BLOB_1_SCRIPT")
-    let steps = if script.is_empty() { [] } else { script.split(";") }
-    if !shot.is_empty() { steps.push("shot $shot") }
-    let driven = !steps.is_empty()
-    let next_step: u64 = 0
+    let driver = Driver.of(env_var("BLOB_1_SCRIPT"), env_var("BLOB_1_SHOT"))
 
     let s = App { net: Net {}, home }
     s.local.profile = profile
@@ -1025,35 +1082,14 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let registered = false
-    let quiet: u64 = 0
-    let to_end: u64 = 0
-    // Files the next panel returns, set by a script.
-    let picks: Vec<str> = []
-    // Where each conversation stood when earlier messages were asked for.
-    let places: Vec<f32> = []
-    let restore: u64 = 0
-    let restore_at: u64 = 0
-    let jump: f32 = 0.0
-    let jumping: u64 = 0
+    let scroller = Scroller {}
+    let typist = Typist {}
+    let cursor = Cursor {}
     let focus: u64 = 0
-    // What is left of a paste, as key events.
-    let pasting: Vec<Posted> = []
-    let pasted: u64 = 0
     let auto = !s.password.is_empty()
-    let tops: Vec<f32> = []
-    let restore_top: u64 = 0
-    let focus_last: u64 = 0
-    let resize_cursor = false
-    let hand_cursor = false
-    // When a script's `wait` is over.
-    let resume_at: u64 = 0
-    let tall_cursor = false
     // What the menu bar shows.
     let shown_menu = ""
     let put_away = menu_only
-    let timing: u64 = 0
-    let hour_at: f32 = 0.0
-    let minute_at: f32 = 0.0
     loop {
         let open = r.next(
             mut s,
@@ -1071,7 +1107,7 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
                 if s.hand.rough { sh.every("look", std.time.millis(80), .Handoff { m: .Look }) }
                 if s.hand.lost { sh.every("page-retry", std.time.seconds(1), .Handoff { m: .Retry }) }
                 if !s.waited { sh.every("waited", std.time.millis(150), .Waited) }
-                if driven { sh.every("drive", std.time.millis(100), .Ignore) }
+                if driver.is_on() { sh.every("drive", std.time.millis(100), .Ignore) }
             },
             |_id, s, mut v| { draw(s, mut v) },
             |mut s, move msg, mut cmds| { update(mut s, msg, mut cmds) },
@@ -1090,15 +1126,7 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
             }
         }
         if !registered && r.is_open(ui.app.MAIN) {
-            register_fonts(mut r, assets)
-            let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.set_min_size(900.0, 640.0) }
-            // Twice the 12 pt it is drawn at, for Retina screens.
-            let mark = blob_pixels(24)
-            let _ = r.with_window(ui.app.MAIN) { mut sh => s.mark = sh.upload_image(mark.view_of(), 24, 24) }
-            let chatgpt = chatgpt_pixels()
-            let opencode = opencode_pixels()
-            let _ = r.with_window(ui.app.MAIN) { mut sh => s.logos = ProviderLogos { chatgpt: sh.upload_image(chatgpt.view_of(), 40, 40), opencode: sh.upload_image(opencode.view_of(), 40, 40) } }
-            r.invalidate_all()
+            dress(mut s, mut r, assets)
             registered = true
         }
         if r.window(ui.app.MAIN) is .Some(info) && (info.w != s.width || info.h != s.height) && info.w > 0.0 {
@@ -1119,144 +1147,16 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
             auto = false
             submit(mut s)
         }
-        let uploads: Vec<(str, ui.ImageId, u64, u64)> = []
-        let chosen_asks: Vec<Ask> = []
-        for ask in s.asks {
-            match ask {
-                .Menu { items } => {
-                    if menu_choice(items) is .Some(next) {
-                        chosen_asks.push(next.clone())
-                        r.wake_now()
-                    }
-                },
-                .Shortcut { letter } => { let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.post_event(7, 1, letter.byte(0).to_i32(), 0) } },
-                .Upload { path, rgba, w, h } => {
-                    let id = ui.ImageId.none()
-                    let _ = r.with_window(ui.app.MAIN) { mut sh => id = sh.upload_image(rgba.view_of(), w, h) }
-                    uploads.push((path.clone(), id, w, h))
-                },
-                .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.clipboard_write(text) } },
-                .PagePicture { rgba, w, h } => {
-                    let _ = r.with_window(ui.app.MAIN) { mut sh =>
-                        s.hand.image = if s.hand.image.is_none() { sh.upload_image(rgba.view_of(), w, h) } else { sh.replace_image(s.hand.image, rgba.view_of(), w, h) }
-                    }
-                    r.invalidate_all()
-                },
-                .PagePaste => {
-                    let text = ""
-                    let _ = r.with_window(ui.app.MAIN) { mut sh => text = sh.clipboard_read() ?? "" }
-                    handoff_paste(mut s, text)
-                },
-                .OpenUrl { url } => open_url(url),
-                .PickFolder => { if pick_folder() is .Some(path) { local_folder(mut s, path) } },
-                .SaveText { name, text } => {
-                    if pick_saved(name) is .Some(path) { std.sys.write_text(path, text) catch { _ => notify(mut s, "Cannot save $path") } }
-                },
-                .PickFiles { what } => {
-                    if !picks.is_empty() {
-                        let chosen = picks.clone()
-                        picks.clear()
-                        picked(mut s, what.clone(), chosen)
-                    } else if std.os.target() is .MacOs {
-                        picked(mut s, what.clone(), pick_files())
-                    } else {
-                        files_open(mut s, what.clone())
-                        r.invalidate_all()
-                    }
-                },
-                .HoldPlace => places = r.tail_gaps(),
-                .HoldTop => tops = r.tail_offsets(),
-                .RestoreTop => restore_top = 3,
-                .FocusLast => focus_last = 2,
-                .RestorePlace { thread } => {
-                    restore = 3
-                    restore_at = if thread { 1 } else { 0 }
-                },
-                .ScrollTo { offset } => {
-                    jump = offset
-                    jumping = 2
-                },
-                .ScrollToEnd => to_end = 3,
-                .HoldBottom { on } => r.hold_tails(on),
-                .ShowTime { hour, minute } => {
-                    // Three rows of 28 points stay above the chosen one.
-                    hour_at = hour.to_f64().to_f32() * 28.0 - 84.0
-                    minute_at = minute.to_f64().to_f32() * 28.0 - 84.0
-                    timing = 2
-                },
-                .Paste => {
-                    let text = ""
-                    let _ = r.with_window(ui.app.MAIN) { mut sh => text = sh.clipboard_read() ?? "" }
-                    for c in text.chars() {
-                        // A newline goes in as Shift+Enter, so it never sends.
-                        let newline = c == '\n'
-                        pasting.push(Posted { kind: 7, mods: if newline { 2 } else { 0 }, a: if newline { 13 } else { c.to_i32() } })
-                    }
-                },
-            }
-        }
-        s.asks = chosen_asks
-        if pasted < pasting.len() {
-            let _ = r.with_window(ui.app.MAIN) { mut sh =>
-                let end = if pasting.len() - pasted > 64 { pasted + 64 } else { pasting.len() }
-                for i in pasted..end { let _ = sh.post_event(pasting[i].kind, pasting[i].mods, pasting[i].a, 0) }
-                pasted = end
-            }
-            r.wake_now()
-        } else if pasted > 0 {
-            pasting.clear()
-            pasted = 0
-        }
-        for u in uploads {
-            let (path, id, w, h) = u
-            picture_uploaded(mut s, path, id, w, h)
-        }
-        if !uploads.is_empty() { r.invalidate_all() }
-        // Rows must be laid out before there is an end to go to.
-        if to_end > 0 {
-            to_end -= 1
-            r.scroll_to_end()
-        }
-        if restore > 0 {
-            restore -= 1
-            if restore_at < places.len() { r.scroll_to_gap(restore_at, places[restore_at]) }
-        }
-        if restore_top > 0 {
-            restore_top -= 1
-            if !tops.is_empty() { let _ = r.scroll_tail_to(0, tops[0]) }
-        }
-        if focus_last > 0 {
-            focus_last -= 1
-            if focus_last == 0 { r.focus_last_field() }
-        }
-        if s.show_caret > 0 {
-            s.show_caret -= 1
-            let _ = r.show_caret()
-        }
-        // Tried until the page it is for has been laid out, then once more as its data arrives.
-        if jumping > 0 && r.scroll_tail_to(0, jump) { jumping -= 1 }
-        if timing > 0 {
-            let marked = r.tail_gaps().len()
-            if marked >= 2 {
-                let hours = r.scroll_tail_to(marked - 2, hour_at)
-                if r.scroll_tail_to(marked - 1, minute_at) && hours { timing -= 1 }
-            }
-        }
+        // Doing one may ask for more, which waits for the next turn.
+        for ask in std.mem.replace<Vec<Ask>>(mut s.asks, []) { if !scroller.takes(mut r, ask) { do_ask(mut s, mut r, mut typist, mut driver, ask) } }
+        typist.goes_on(mut r)
+        scroller.goes_on(mut s, mut r)
         if r.window(ui.app.MAIN) is .Some(info) && info.focused != s.alerts.focused { focus_changed(mut s, info.focused) }
         if s.alerts.raised && clicked_alert() is .Some(identifier) {
             alert_clicked(mut s, identifier)
             r.invalidate_all()
         }
-        // Set only as the pointer arrives or leaves, so other cursors are left alone.
-        let resizing = s.page is .Chat && s.chat.open.thread != 0 && (s.chat.over_split || s.chat.dragging)
-        let linking = s.chat.over_link
-        let heightening = s.over_corner || s.corner.is_some()
-        if resizing != resize_cursor || linking != hand_cursor || heightening != tall_cursor {
-            tall_cursor = heightening
-            resize_cursor = resizing
-            hand_cursor = linking
-            let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.set_cursor(if heightening { .ResizeNS } else if resizing { .ResizeEW } else if linking { .Pointer } else { .Default }) }
-        }
+        cursor.follows(s, mut r)
         let (focused, text_box) = r.focused_control()
         if focused != focus {
             focus = focused
@@ -1271,47 +1171,12 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
         let away_main = !inbox && !gaps.is_empty() && gaps[0] > 240.0
         let at: u64 = if inbox { 0 } else { 1 }
         let away_thread = gaps.len() > at && gaps[at] > 240.0
-        if (s.page is .Chat || inbox) && (away_main != s.away_main || away_thread != s.away_thread) && to_end == 0 {
+        if (s.page is .Chat || inbox) && (away_main != s.away_main || away_thread != s.away_thread) && !scroller.is_ending() {
             s.away_main = away_main
             s.away_thread = away_thread
             r.invalidate_all()
         }
-        if driven {
-            // With no screen there is no frame clock, so send the ticks a display would.
-            let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.post_event(1, 0, 0, 0) }
-            quiet = if s.net.calls.is_empty() && s.net.jobs.len() <= (if s.net.page == 0 { 1 } else { 2 }) && !(s.auth is .Checking) && !s.busy { quiet + 1 } else { 0 }
-            if quiet > 12 && std.sys.Clock.now() >= resume_at {
-                quiet = 0
-                if next_step == steps.len() { break }
-                let step = steps[next_step].trim()
-                next_step += 1
-                if step.starts_with("wait ") { resume_at = std.sys.Clock.now() + (std.text.parse_u64(step[5..step.len()].trim()) ?? 0) * 1_000_000 }
-                if step.starts_with("drop ") || step.starts_with("drag-over ") {
-                    let words = step.split(" ")
-                    let report = ""
-                    let dropping = step.starts_with("drop ")
-                    let at: u64 = 0
-                    for word in words {
-                        if at == 1 { report = if dropping { "D $word 0" } else { "O $word 0" } }
-                        if at == 2 { report = "$report\n$word" }
-                        at += 1
-                    }
-                    drag_report(mut s, report)
-                    r.invalidate_all()
-                } else if step.starts_with("pinch ") {
-                    handoff_pinched(mut s, (std.text.parse_u64(step[6..].trim()) ?? 1000).to_u32())
-                } else if step.starts_with("shot ") {
-                    let file = step[5..step.len()].clone()
-                    let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.screenshot(file) }
-                } else {
-                    if step.starts_with("pick ") { picks = [step[5..step.len()].clone()] }
-                    let events = step_events(step)
-                    let _ = r.with_window(ui.app.MAIN) { mut sh =>
-                        for e in events { let _ = sh.post_event(e.kind, e.mods, e.a, e.b) }
-                    }
-                }
-            }
-        }
+        if driver.is_on() && !driver.goes_on(mut s, mut r) { break }
     }
     0
 }

@@ -51,17 +51,22 @@ pub fn tasks_update(mut s: App, m: TasksMsg) needs { Rust } {
         .Stop { id } => {
             if s.tasks.stopping == id { return }
             s.tasks.stopping = id.clone()
-            net_call(mut s.net, "chat.stopTask", "", "{\"id\":${std.json.encode(id)}}")
+            net_call(mut s.net, .Tasks, "chat.stopTask", "", "{\"id\":${std.json.encode(id)}}")
         },
     }
 }
 
 /// Asks what is running, while the popover is open.
 pub fn tasks_refresh(mut s: App) needs { Rust } {
-    if s.tasks.open { net_call(mut s.net, "chat.tasks", "", "{}") }
+    if s.tasks.open { net_call(mut s.net, .Tasks, "chat.tasks", "", "{}") }
 }
 
-pub fn tasks_reply(mut s: App, reply: Reply) {
+pub fn tasks_reply(mut s: App, reply: Reply) needs { Rust } {
+    // A task that had just ended cannot be stopped, and the new list says so.
+    if reply.method == "chat.stopTask" {
+        s.tasks.stopping = ""
+        return tasks_refresh(mut s)
+    }
     s.tasks.loaded = true
     // A server from before this call refuses it.
     s.tasks.failed = !reply.ok
@@ -69,12 +74,6 @@ pub fn tasks_reply(mut s: App, reply: Reply) {
     let list = std.json.decode<RunningList>(reply.body) catch { std.json.Bad { .. } => { s.tasks.failed = true; return } }
     s.tasks.running = list.tasks.clone()
     s.tasks.at = s.now
-}
-
-/// A task that had just ended cannot be stopped, and the new list says so.
-pub fn tasks_stopped(mut s: App) needs { Rust } {
-    s.tasks.stopping = ""
-    tasks_refresh(mut s)
 }
 
 /// How many are at work, as far as the last list says.

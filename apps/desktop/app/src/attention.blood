@@ -36,12 +36,12 @@ pub enum AttentionMsg {
     SaveImportant,
 }
 
-pub fn attention_open(mut s: App) needs { Rust } { net_call(mut s.net, "attention.get", "", "{}") }
+pub fn attention_open(mut s: App) needs { Rust } { net_call(mut s.net, .Attention, "attention.get", "", "{}") }
 
 priv fn attention_set(mut s: App, name: str, value: str) needs { Rust } {
     s.attention.busy = true
     s.attention.error = ""
-    net_call(mut s.net, "attention.set", "", "{\"$name\":$value}")
+    net_call(mut s.net, .Attention, "attention.set", "", "{\"$name\":$value}")
 }
 
 pub fn attention_update(mut s: App, m: AttentionMsg) needs { Rust } {

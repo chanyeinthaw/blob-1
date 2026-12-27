@@ -84,22 +84,22 @@ pub enum BrowserMsg {
     TakeCookies,
 }
 
-pub fn browser_asks(mut s: App) needs { Rust } { net_call(mut s.net, "browser.asks", "", "{}") }
+pub fn browser_asks(mut s: App) needs { Rust } { net_call(mut s.net, .Browser, "browser.asks", "", "{}") }
 
-pub fn browser_open(mut s: App) needs { Rust } { net_call(mut s.net, "browser.status", "", "{}") }
+pub fn browser_open(mut s: App) needs { Rust } { net_call(mut s.net, .Browser, "browser.status", "", "{}") }
 
 pub fn browser_answer(mut s: App, id: str, yes: bool) needs { Rust } {
     if s.browser.busy { return }
     s.browser.busy = true
     s.browser.error = ""
-    net_call(mut s.net, "browser.answer", "", "{\"id\":${std.json.encode(id)},\"yes\":$yes}")
+    net_call(mut s.net, .Browser, "browser.answer", "", "{\"id\":${std.json.encode(id)},\"yes\":$yes}")
 }
 
 priv fn browser_change(mut s: App, what: str, payload: str) needs { Rust } {
     if s.browser.busy { return }
     s.browser.busy = true
     s.browser.error = ""
-    net_call(mut s.net, "browser.$what", "", payload)
+    net_call(mut s.net, .Browser, "browser.$what", "", payload)
 }
 
 pub fn browser_dialog(s: App) -> bool { s.browser.adding || s.browser.uninstalling || !s.browser.clearing.is_empty() || !s.browser.removing.is_empty() || s.browser.import.open }
@@ -206,7 +206,7 @@ priv fn import_from(mut s: App, at: u64) {
 priv fn send_cookies(mut s: App, profile: str) needs { Rust } {
     let cookies = s.browser.import.cookies.clone()
     s.browser.import.cookies = ""
-    net_call(mut s.net, "browser.importCookies", "", "{\"profile\":${std.json.encode(profile)},\"cookies\":$cookies}")
+    net_call(mut s.net, .Browser, "browser.importCookies", "", "{\"profile\":${std.json.encode(profile)},\"cookies\":$cookies}")
 }
 
 priv fn import_failed(mut s: App, why: str) {
@@ -225,7 +225,7 @@ pub fn cookies_arrived(mut s: App, what: str, ok: bool, body: str) needs { Rust 
     if what == "cookies" {
         s.browser.import.cookies = body.clone()
         if !s.browser.import.to.is_empty() { return send_cookies(mut s, s.browser.import.to.clone()) }
-        return net_call(mut s.net, "browser.addProfile", "import", "{\"name\":${std.json.encode(import_name(s))}}")
+        return net_call(mut s.net, .Browser, "browser.addProfile", "import", "{\"name\":${std.json.encode(import_name(s))}}")
     }
     s.browser.import.sources = std.json.decode<Vec<CookieSource>>(body) catch { std.json.Bad { .. } => return import_failed(mut s, "The browsers cannot be read") }
     s.browser.import.loaded = true

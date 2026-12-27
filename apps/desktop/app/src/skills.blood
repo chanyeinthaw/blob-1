@@ -64,17 +64,17 @@ pub enum SkillsMsg {
 }
 
 pub fn skills_open(mut s: App) needs { Rust } {
-    net_call(mut s.net, "skills.list", "", "{}")
+    net_call(mut s.net, .Skills, "skills.list", "", "{}")
     if !s.skills.open.is_empty() { skill_read(mut s) }
 }
 
 priv fn skill_read(mut s: App) needs { Rust } {
-    net_call(mut s.net, "skills.read", s.skills.open, "{\"name\":${std.json.encode(s.skills.open)}}")
+    net_call(mut s.net, .Skills, "skills.read", s.skills.open, "{\"name\":${std.json.encode(s.skills.open)}}")
 }
 
 priv fn skill_action(mut s: App, method: str, payload: str) needs { Rust } {
     s.skills.busy = true
-    net_call(mut s.net, method, "action", payload)
+    net_call(mut s.net, .Skills, method, "", payload)
 }
 
 /// Splits a pasted `…/tree/<ref>/<folder>` address into the address and the folder.
@@ -146,7 +146,7 @@ pub fn skills_update(mut s: App, m: SkillsMsg, mut cmds: ui.Cmds<Msg>) needs { R
             if s.skills.finding || s.skills.url.trim().is_empty() { return }
             s.skills.finding = true
             s.skills.error = ""
-            net_call(mut s.net, "skills.githubPreview", "", "{\"url\":${std.json.encode(s.skills.url.trim())},\"path\":${std.json.encode(s.skills.path.trim())}}")
+            net_call(mut s.net, .Skills, "skills.githubPreview", "", "{\"url\":${std.json.encode(s.skills.url.trim())},\"path\":${std.json.encode(s.skills.path.trim())}}")
         },
         .Toggle { folder } => {
             s.skills.error = ""
@@ -176,7 +176,7 @@ pub fn skills_update(mut s: App, m: SkillsMsg, mut cmds: ui.Cmds<Msg>) needs { R
             for f in preview.skills { if s.skills.selected.contains(f.folder) { folders.push(f.folder.clone()) } }
             s.skills.finding = true
             s.skills.error = ""
-            net_call(mut s.net, "skills.githubImport", "", "{\"repo\":${std.json.encode(preview.repo)},\"commit\":${std.json.encode(preview.commit)},\"folders\":${std.json.encode(folders)}}")
+            net_call(mut s.net, .Skills, "skills.githubImport", "", "{\"repo\":${std.json.encode(preview.repo)},\"commit\":${std.json.encode(preview.commit)},\"folders\":${std.json.encode(folders)}}")
         },
     }
 }

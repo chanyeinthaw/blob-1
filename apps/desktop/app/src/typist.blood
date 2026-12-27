@@ -1,0 +1,46 @@
+/// Pasting into a text box, and the shape of the pointer.
+namespace app
+
+/// Types a text as key events, a piece each turn, so that a long one does not hold up the window.
+pub struct Typist { priv keys: Vec<Posted> = [], priv done: u64 = 0 }
+
+priv const KEYS_A_TURN: u64 = 64
+
+pub fn Typist.types(mut t: Typist, text: str) {
+    for c in text.chars() {
+        // A newline goes in as Shift+Enter, so it never sends.
+        let newline = c == '\n'
+        t.keys.push(Posted { kind: 7, mods: if newline { 2 } else { 0 }, a: if newline { 13 } else { c.to_i32() } })
+    }
+}
+
+pub fn Typist.goes_on(mut t: Typist, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    if t.done < t.keys.len() {
+        let end = std.num.min(t.done + KEYS_A_TURN, t.keys.len())
+        post(mut r, t.keys.slice(t.done, end))
+        t.done = end
+        r.wake_now()
+    } else if t.done > 0 {
+        t.keys.clear()
+        t.done = 0
+    }
+}
+
+pub fn post(mut r: ui.app.Runner<ui.app.Main, Msg>, events: Vec<Posted>) needs { ui.WindowHost } {
+    let _ = r.with_window(ui.app.MAIN) { mut sh => for e in events { let _ = sh.post_event(e.kind, e.mods, e.a, e.b) } }
+}
+
+@derive(Copy, Eq)
+priv enum Shape { Plain, Hand, Split, Tall }
+
+/// The pointer over what the app draws itself.
+pub struct Cursor { priv shown: Shape = .Plain }
+
+/// Set only as the pointer arrives or leaves, so other cursors are left alone.
+pub fn Cursor.follows(mut c: Cursor, s: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    let is_split = s.page is .Chat && s.chat.open.thread != 0 && (s.chat.over_split || s.chat.dragging)
+    let next = if s.over_corner || s.corner.is_some() { Shape.Tall } else if is_split { Shape.Split } else if s.chat.over_link { Shape.Hand } else { Shape.Plain }
+    if next == c.shown { return }
+    c.shown = next
+    let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.set_cursor(match next { .Tall => .ResizeNS, .Split => .ResizeEW, .Hand => .Pointer, .Plain => .Default }) }
+}

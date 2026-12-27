@@ -87,19 +87,19 @@ pub enum SlackMsg {
     Remove,
 }
 
-pub fn slack_open(mut s: App) needs { Rust } { net_call(mut s.net, "slack.status", "", "{}") }
+pub fn slack_open(mut s: App) needs { Rust } { net_call(mut s.net, .Slack, "slack.status", "", "{}") }
 
 priv fn slack_change(mut s: App, method: str, payload: str) needs { Rust } {
     s.slack.busy = true
     s.slack.error = ""
-    net_call(mut s.net, method, "", payload)
+    net_call(mut s.net, .Slack, method, "", payload)
 }
 
 priv fn slack_prepare(mut s: App) needs { Rust } {
     s.slack.app = .None
     s.slack.copied = false
     s.slack.error = ""
-    net_call(mut s.net, "slack.prepare", if s.slack.as_owner { "owner" } else { "bot" }, "{\"asOwner\":${s.slack.as_owner}}")
+    net_call(mut s.net, .Slack, "slack.prepare", if s.slack.as_owner { "owner" } else { "bot" }, "{\"asOwner\":${s.slack.as_owner}}")
 }
 
 priv fn can_connect(s: App) -> bool {

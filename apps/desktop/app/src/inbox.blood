@@ -153,12 +153,12 @@ priv fn ib_selected_entry(s: App) -> Option<InboxEntry> {
 priv fn ib_search(mut s: App) needs { Rust } {
     let q = s.inbox.query.trim()
     if q.is_empty() { return }
-    net_call(mut s.net, "inbox.list", "search", "{\"limit\":100,\"status\":\"all\",\"query\":${std.json.encode(q)}}")
+    net_call(mut s.net, .Inbox, "inbox.list", "search", "{\"limit\":100,\"status\":\"all\",\"query\":${std.json.encode(q)}}")
 }
 
 priv fn ib_load_thread(mut s: App, id: i64) needs { Rust } {
     if s.chat.open.thread != id { s.chat.open = Pane { thread: id } }
-    net_call(mut s.net, "chat.thread", "latest", "{\"threadId\":$id,\"limit\":60}")
+    net_call(mut s.net, .Chat, "chat.thread", "latest", "{\"threadId\":$id,\"limit\":60}")
 }
 
 /// Which composer the open inbox entry has, as `picked` names it; "" for none.
@@ -176,8 +176,8 @@ pub fn inbox_picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sy
 }
 
 pub fn inbox_open(mut s: App) needs { Rust } {
-    net_call(mut s.net, "inbox.list", "open", "{\"limit\":50}")
-    if s.inbox.archive { net_call(mut s.net, "inbox.list", "done", "{\"limit\":100,\"status\":\"done\"}") }
+    net_call(mut s.net, .Inbox, "inbox.list", "open", "{\"limit\":50}")
+    if s.inbox.archive { net_call(mut s.net, .Inbox, "inbox.list", "done", "{\"limit\":100,\"status\":\"done\"}") }
     ib_search(mut s)
     if s.inbox.selected != 0 {
         if ib_selected_entry(s) is .Some(e) && e.thread { ib_load_thread(mut s, e.id) } else { ib_follow_ups(mut s) }
@@ -189,12 +189,12 @@ priv struct IbWireSent { priv messages: Vec<WireMessage> = [] }
 
 priv fn ib_follow_ups(mut s: App) needs { Rust } {
     let id = s.inbox.selected
-    if id != 0 { net_call(mut s.net, "inbox.followUps", "$id", "{\"id\":$id}") }
+    if id != 0 { net_call(mut s.net, .Inbox, "inbox.followUps", "$id", "{\"id\":$id}") }
 }
 
 priv fn ib_older(mut s: App) needs { Rust } {
     let n = s.inbox.open.len()
-    if n > 0 { net_call(mut s.net, "inbox.list", "older", "{\"before\":${s.inbox.open[n - 1].id},\"limit\":50}") }
+    if n > 0 { net_call(mut s.net, .Inbox, "inbox.list", "older", "{\"before\":${s.inbox.open[n - 1].id},\"limit\":50}") }
 }
 
 /// Asks again for earlier notifications that the lost connection was still waiting for.
@@ -284,10 +284,10 @@ pub fn inbox_reply(mut s: App, reply: Reply) needs { Rust } {
                     if e.thread && e.unread > 0 && s.page is .Inbox && s.alerts.focused {
                         for i in 0..s.inbox.open.len() { if s.inbox.open[i].id == id { s.inbox.open[i].unread = 0; s.inbox.open[i].read = true } }
                         if s.inbox.unread > 0 { s.inbox.unread -= 1 }
-                        net_call(mut s.net, "inbox.seen", "", "{\"id\":$id}")
+                        net_call(mut s.net, .Inbox, "inbox.seen", "", "{\"id\":$id}")
                     }
                 } else {
-                    net_call(mut s.net, "inbox.get", "item", "{\"id\":$id}")
+                    net_call(mut s.net, .Inbox, "inbox.get", "item", "{\"id\":$id}")
                 }
             }
         },
@@ -329,9 +329,9 @@ priv fn ib_select_entry(mut s: App, id: i64) needs { Rust } {
         if e.thread { ib_load_thread(mut s, id) } else { ib_follow_ups(mut s) }
     } else {
         ib_follow_ups(mut s)
-        net_call(mut s.net, "inbox.get", "item", "{\"id\":$id}")
+        net_call(mut s.net, .Inbox, "inbox.get", "item", "{\"id\":$id}")
     }
-    net_call(mut s.net, "inbox.seen", "", "{\"id\":$id}")
+    net_call(mut s.net, .Inbox, "inbox.seen", "", "{\"id\":$id}")
 }
 
 /// Marks an entry done and moves the selection to its neighbour.
@@ -349,7 +349,7 @@ priv fn ib_finish(mut s: App, id: i64) needs { Rust } {
     s.inbox.open = kept
     for i in 0..s.inbox.found.len() { if s.inbox.found[i].id == id { s.inbox.found[i].archived = true } }
     for i in 0..s.inbox.remote.len() { if s.inbox.remote[i].id == id { s.inbox.remote[i].archived = true } }
-    net_call(mut s.net, "inbox.read", "", "{\"id\":$id}")
+    net_call(mut s.net, .Inbox, "inbox.read", "", "{\"id\":$id}")
     if s.inbox.selected == id && !s.inbox.archive && s.inbox.query.trim().is_empty() { ib_select_entry(mut s, next) }
 }
 
@@ -359,7 +359,7 @@ priv fn ib_reopen(mut s: App, id: i64) needs { Rust } {
     s.inbox.done = kept
     for i in 0..s.inbox.found.len() { if s.inbox.found[i].id == id { s.inbox.found[i].archived = false } }
     for i in 0..s.inbox.remote.len() { if s.inbox.remote[i].id == id { s.inbox.remote[i].archived = false } }
-    net_call(mut s.net, "inbox.reopen", "", "{\"id\":$id}")
+    net_call(mut s.net, .Inbox, "inbox.reopen", "", "{\"id\":$id}")
 }
 
 pub fn inbox_update(mut s: App, m: InboxMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
@@ -372,7 +372,7 @@ pub fn inbox_update(mut s: App, m: InboxMsg, mut cmds: ui.Cmds<Msg>) needs { Rus
         },
         .ToggleArchive => {
             s.inbox.archive = !s.inbox.archive
-            if s.inbox.archive { net_call(mut s.net, "inbox.list", "done", "{\"limit\":100,\"status\":\"done\"}") }
+            if s.inbox.archive { net_call(mut s.net, .Inbox, "inbox.list", "done", "{\"limit\":100,\"status\":\"done\"}") }
         },
         .Query { text } => {
             s.inbox.query = text.clone()
@@ -391,7 +391,7 @@ pub fn inbox_update(mut s: App, m: InboxMsg, mut cmds: ui.Cmds<Msg>) needs { Rus
             s.inbox.has_more = false
             s.inbox.unread = 0
             ib_select_entry(mut s, 0)
-            net_call(mut s.net, "inbox.readAll", "", "{}")
+            net_call(mut s.net, .Inbox, "inbox.readAll", "", "{}")
         },
         .FollowUp { text } => {
             s.inbox.follow_up = text.clone()
@@ -410,7 +410,7 @@ pub fn inbox_update(mut s: App, m: InboxMsg, mut cmds: ui.Cmds<Msg>) needs { Rus
             s.inbox.replied = true
             // Chat restores its own draft from here if a send fails; hand it back unchanged.
             s.chat.main.sent_text = s.chat.main.draft.clone()
-            net_call(mut s.net, "chat.send", "inbox", payload)
+            net_call(mut s.net, .Inbox, "chat.send", "", payload)
         },
         .AttachFollowUp => s.asks.push(.PickFiles { what: "inbox-follow" }),
         .UnattachFollowUp { index } => {

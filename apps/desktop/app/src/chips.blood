@@ -47,7 +47,7 @@ priv fn ask(mut s: App, blocks: Vec<MdBlock>) needs { Rust } {
             for c in s.chips { asked = asked || c.url == span.dest }
             if asked { continue }
             s.chips.push(Chip { url: span.dest.clone() })
-            net_call(mut s.net, "discord.link", span.dest, "{\"guildId\":\"${at.guild}\",\"channelId\":\"${at.channel}\"}")
+            net_call(mut s.net, .Chips, "discord.link", span.dest, "{\"guildId\":\"${at.guild}\",\"channelId\":\"${at.channel}\"}")
         }
     }
 }

@@ -160,12 +160,12 @@ priv const TIMEOUTS: [u64; 4] = [60, 120, 300, 600]
 priv const RANGE_DAYS: [u64; 3] = [1, 7, 30]
 
 priv fn fetch_usage(mut s: App) needs { Rust } {
-    net_call(mut s.net, "usage.get", "", "{\"days\":${s.general.days}}")
+    net_call(mut s.net, .General, "usage.get", "", "{\"days\":${s.general.days}}")
 }
 
 pub fn general_open(mut s: App) needs { Rust } {
-    net_call(mut s.net, "general.get", "", "{}")
-    net_call(mut s.net, "push.status", "", "{}")
+    net_call(mut s.net, .General, "general.get", "", "{}")
+    net_call(mut s.net, .General, "push.status", "", "{}")
     fetch_usage(mut s)
 }
 
@@ -193,19 +193,19 @@ pub fn general_reply(mut s: App, reply: Reply) needs { Rust } {
             s.general.saving = false
             if reply.ok {
                 s.general.changed = false
-                net_call(mut s.net, "general.get", "", "{}")
+                net_call(mut s.net, .General, "general.get", "", "{}")
             }
         },
         "general.setTimezone" | "general.setCodeMode" => {
             s.general.saving = false
-            net_call(mut s.net, "general.get", "", "{}")
+            net_call(mut s.net, .General, "general.get", "", "{}")
         },
         "push.status" => {
             if !reply.ok { return }
             let push = std.json.decode<GeneralWirePush>(reply.body) catch { std.json.Bad { .. } => return }
             s.general.timeout = push.inactive_timeout_seconds
         },
-        "push.setInactiveTimeout" => net_call(mut s.net, "push.status", "", "{}"),
+        "push.setInactiveTimeout" => net_call(mut s.net, .General, "push.status", "", "{}"),
         "usage.get" => {
             if !reply.ok { return }
             let usage = std.json.decode<GeneralWireUsage>(reply.body) catch {
@@ -242,14 +242,14 @@ pub fn general_update(mut s: App, m: GeneralMsg, mut cmds: ui.Cmds<Msg>) needs {
         .Save => {
             if s.general.saving || !s.general.changed { return }
             s.general.saving = true
-            net_call(mut s.net, "general.setInstructions", "", "{\"text\":${std.json.encode(s.general.draft)}}")
+            net_call(mut s.net, .General, "general.setInstructions", "", "{\"text\":${std.json.encode(s.general.draft)}}")
         },
         .AskReset => s.general.confirm_reset = true,
         .CloseReset => s.general.confirm_reset = false,
         .Reset => {
             s.general.confirm_reset = false
             s.general.saving = true
-            net_call(mut s.net, "general.resetInstructions", "", "{}")
+            net_call(mut s.net, .General, "general.resetInstructions", "", "{}")
         },
         .ZoneToggle => {
             s.general.zone_open = !s.general.zone_open
@@ -261,11 +261,11 @@ pub fn general_update(mut s: App, m: GeneralMsg, mut cmds: ui.Cmds<Msg>) needs {
             if zone == s.general.zone { return }
             s.general.zone = zone.clone()
             s.general.saving = true
-            net_call(mut s.net, "general.setTimezone", "", "{\"timezone\":${std.json.encode(zone)}}")
+            net_call(mut s.net, .General, "general.setTimezone", "", "{\"timezone\":${std.json.encode(zone)}}")
         },
         .CodeMode { on } => {
             s.general.code_mode = .Some(on)
-            net_call(mut s.net, "general.setCodeMode", "", "{\"enabled\":$on}")
+            net_call(mut s.net, .General, "general.setCodeMode", "", "{\"enabled\":$on}")
         },
         .TimeoutToggle => {
             s.general.timeout_open = !s.general.timeout_open
@@ -274,7 +274,7 @@ pub fn general_update(mut s: App, m: GeneralMsg, mut cmds: ui.Cmds<Msg>) needs {
         .TimeoutPick { index } => {
             if index >= 4 { return }
             s.general.timeout = TIMEOUTS[index]
-            net_call(mut s.net, "push.setInactiveTimeout", "", "{\"seconds\":${s.general.timeout}}")
+            net_call(mut s.net, .General, "push.setInactiveTimeout", "", "{\"seconds\":${s.general.timeout}}")
         },
         .Range { index } => {
             if index >= 3 || RANGE_DAYS[index] == s.general.days { return }

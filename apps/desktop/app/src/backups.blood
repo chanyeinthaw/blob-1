@@ -139,7 +139,7 @@ pub enum BackupsMsg {
     CloseMenus,
 }
 
-priv fn backups_get(mut s: App) needs { Rust } { net_call(mut s.net, "backups.get", "", "{}") }
+priv fn backups_get(mut s: App) needs { Rust } { net_call(mut s.net, .Backups, "backups.get", "", "{}") }
 
 pub fn backups_open(mut s: App) needs { Rust } {
     backups_get(mut s)
@@ -148,7 +148,7 @@ pub fn backups_open(mut s: App) needs { Rust } {
 
 priv fn backups_list(mut s: App) needs { Rust } {
     s.backups.listing = true
-    net_call(mut s.net, "backups.list", "", "{}")
+    net_call(mut s.net, .Backups, "backups.list", "", "{}")
 }
 
 /// 32 random bytes as hex, or empty when the system has none to give.
@@ -190,7 +190,7 @@ priv fn backups_save(mut s: App) needs { Rust } {
     let secret = s.backups.secret_key.trim()
     if !secret.is_empty() { payload = "${payload[0..payload.len() - 1]},\"secretAccessKey\":${std.json.encode(secret)}}" }
     s.backups.saving = true
-    net_call(mut s.net, "backups.set", "", payload)
+    net_call(mut s.net, .Backups, "backups.set", "", payload)
 }
 
 pub fn backups_update(mut s: App, m: BackupsMsg, mut cmds: ui.Cmds<Msg>) needs { Rust, std.sys.Fs } {
@@ -230,14 +230,14 @@ pub fn backups_update(mut s: App, m: BackupsMsg, mut cmds: ui.Cmds<Msg>) needs {
         .Run => {
             if s.backups.running || s.backups.disabling { return }
             s.backups.running = true
-            net_call(mut s.net, "backups.run", "", "{}")
+            net_call(mut s.net, .Backups, "backups.run", "", "{}")
         },
         .AskClear => s.backups.clearing = true,
         .CancelClear => s.backups.clearing = false,
         .Clear => {
             s.backups.clearing = false
             s.backups.disabling = true
-            net_call(mut s.net, "backups.disable", "", "{}")
+            net_call(mut s.net, .Backups, "backups.disable", "", "{}")
         },
         .List => backups_list(mut s),
         .Download => {
@@ -263,12 +263,12 @@ pub fn backups_update(mut s: App, m: BackupsMsg, mut cmds: ui.Cmds<Msg>) needs {
         .Rekey => {
             if s.backups.rekeying || s.backups.rekey_current.is_empty() || s.backups.rekey_new.is_empty() { return }
             s.backups.rekeying = true
-            net_call(mut s.net, "security.rekey", "", "{\"currentKey\":${std.json.encode(s.backups.rekey_current)},\"newKey\":${std.json.encode(s.backups.rekey_new)}}")
+            net_call(mut s.net, .Backups, "security.rekey", "", "{\"currentKey\":${std.json.encode(s.backups.rekey_current)},\"newKey\":${std.json.encode(s.backups.rekey_new)}}")
         },
         .SetPassword => {
             if s.backups.changing || s.backups.password_current.is_empty() || s.backups.password_new.is_empty() { return }
             s.backups.changing = true
-            net_call(mut s.net, "security.setPassword", "", "{\"currentPassword\":${std.json.encode(s.backups.password_current)},\"newPassword\":${std.json.encode(s.backups.password_new)}}")
+            net_call(mut s.net, .Backups, "security.setPassword", "", "{\"currentPassword\":${std.json.encode(s.backups.password_current)},\"newPassword\":${std.json.encode(s.backups.password_new)}}")
         },
     }
 }

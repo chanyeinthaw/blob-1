@@ -60,7 +60,7 @@ pub fn picker_update(mut s: App, m: PickerMsg) needs { Rust, std.sys.Fs, std.sys
     match m {
         .Toggle => {
             s.picker = Picker { open: !s.picker.open }
-            if s.picker.open { net_call(mut s.net, "models.get", "", "{}") }
+            if s.picker.open { net_call(mut s.net, .Models, "models.get", "", "{}") }
         },
         .Close => s.picker.open = false,
         .Query { text } => s.picker.query = text.clone(),

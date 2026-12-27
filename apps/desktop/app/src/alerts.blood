@@ -33,7 +33,7 @@ pub struct Alerts {
 
 /// Asks for the unread counts; `unread_arrived` takes the answer.
 pub fn check_unread(mut s: App) needs { Rust } {
-    net_call(mut s.net, "chat.unread", "badge", "{}")
+    net_call(mut s.net, .Badge, "chat.unread", "", "{}")
 }
 
 /// Updates the badges, and alerts about a new message while the window is not in front.

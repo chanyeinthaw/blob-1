@@ -142,7 +142,7 @@ pub fn local_open(mut s: App) needs { Rust } {
 }
 
 /// Asks what is at work, which the menu bar shows and a restart would cut off.
-pub fn count_tasks(mut s: App) needs { Rust } { if on_this_mac(s) && s.connected { net_call(mut s.net, "chat.tasks", "", "{}") } }
+pub fn count_tasks(mut s: App) needs { Rust } { if on_this_mac(s) && s.connected { net_call(mut s.net, .Tasks, "chat.tasks", "", "{}") } }
 
 /// Keeps the encryption key this Mac opens its server with.
 pub fn local_keep_key(mut s: App, key: str) needs { Rust } { local_run(mut s, "save-key", key) }

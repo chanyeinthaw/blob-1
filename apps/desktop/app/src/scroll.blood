@@ -1,0 +1,86 @@
+/// Where the lists stand. An update asks to go somewhere before the rows it is about are laid out, so each wish is
+/// kept until it can come true.
+namespace app
+
+pub struct Scroller {
+    /// Turns left in which to go to the end of every conversation.
+    priv to_end: u64 = 0
+    /// How far each conversation stood from its end when earlier messages were asked for.
+    priv gaps: Vec<f32> = []
+    priv put_back: u64 = 0
+    priv put_back_at: u64 = 0
+    /// How far each stood from its top, for rows added below.
+    priv tops: Vec<f32> = []
+    priv put_back_top: u64 = 0
+    priv jump: f32 = 0.0
+    priv jumping: u64 = 0
+    /// The time picker's two columns.
+    priv timing: u64 = 0
+    priv hour_at: f32 = 0.0
+    priv minute_at: f32 = 0.0
+    priv focusing: u64 = 0
+}
+
+pub fn Scroller.is_ending(w: Scroller) -> bool { w.to_end > 0 }
+
+/// Notes a wish about scrolling. False for any other.
+pub fn Scroller.takes(mut w: Scroller, mut r: ui.app.Runner<ui.app.Main, Msg>, ask: Ask) -> bool {
+    match ask {
+        .HoldPlace => w.gaps = r.tail_gaps(),
+        .HoldTop => w.tops = r.tail_offsets(),
+        .RestoreTop => w.put_back_top = 3,
+        .FocusLast => w.focusing = 2,
+        .RestorePlace { thread } => {
+            w.put_back = 3
+            w.put_back_at = if thread { 1 } else { 0 }
+        },
+        .ScrollTo { offset } => {
+            w.jump = offset
+            w.jumping = 2
+        },
+        .ScrollToEnd => w.to_end = 3,
+        .HoldBottom { on } => r.hold_tails(on),
+        .ShowTime { hour, minute } => {
+            // Three rows of 28 points stay above the chosen one.
+            w.hour_at = hour.to_f64().to_f32() * 28.0 - 84.0
+            w.minute_at = minute.to_f64().to_f32() * 28.0 - 84.0
+            w.timing = 2
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// Moves what was laid out since. Runs once a turn.
+pub fn Scroller.goes_on(mut w: Scroller, mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>) {
+    // Rows must be laid out before there is an end to go to.
+    if w.to_end > 0 {
+        w.to_end -= 1
+        r.scroll_to_end()
+    }
+    if w.put_back > 0 {
+        w.put_back -= 1
+        if w.put_back_at < w.gaps.len() { r.scroll_to_gap(w.put_back_at, w.gaps[w.put_back_at]) }
+    }
+    if w.put_back_top > 0 {
+        w.put_back_top -= 1
+        if !w.tops.is_empty() { let _ = r.scroll_tail_to(0, w.tops[0]) }
+    }
+    if w.focusing > 0 {
+        w.focusing -= 1
+        if w.focusing == 0 { r.focus_last_field() }
+    }
+    if s.show_caret > 0 {
+        s.show_caret -= 1
+        let _ = r.show_caret()
+    }
+    // Tried until the page it is for has been laid out, then once more as its data arrives.
+    if w.jumping > 0 && r.scroll_tail_to(0, w.jump) { w.jumping -= 1 }
+    if w.timing > 0 {
+        let marked = r.tail_gaps().len()
+        if marked >= 2 {
+            let hours = r.scroll_tail_to(marked - 2, w.hour_at)
+            if r.scroll_tail_to(marked - 1, w.minute_at) && hours { w.timing -= 1 }
+        }
+    }
+}

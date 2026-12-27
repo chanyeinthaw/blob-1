@@ -252,18 +252,18 @@ pub fn schedules_open(mut s: App) needs { Rust } {
         s.schedules.placed = true
         s.asks.push(.ScrollTo { offset: 7.0 * HOUR_H })
     }
-    net_call(mut s.net, "schedules.get", "", "{}")
+    net_call(mut s.net, .Schedules, "schedules.get", "", "{}")
 }
 
 priv fn occurrences(mut s: App) needs { Rust } {
     let (first, n) = grid(s)
     s.schedules.events = []
-    net_call(mut s.net, "schedules.occurrences", "$first", "{\"from\":${(first - 1) * 86400},\"to\":${(first + n.to_i64() + 1) * 86400}}")
+    net_call(mut s.net, .Schedules, "schedules.occurrences", "$first", "{\"from\":${(first - 1) * 86400},\"to\":${(first + n.to_i64() + 1) * 86400}}")
 }
 
 priv fn act(mut s: App, method: str, payload: str) needs { Rust } {
     s.schedules.busy = true
-    net_call(mut s.net, method, "", payload)
+    net_call(mut s.net, .Schedules, method, "", payload)
 }
 
 pub fn schedules_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {

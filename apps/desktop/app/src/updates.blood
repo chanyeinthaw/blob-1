@@ -75,7 +75,7 @@ pub fn updates_tick(mut s: App) needs { Rust } {
         if s.now > s.updates.until { return updates_fail(mut s, "${server_name(s, s.net.server)} did not come back", true) }
         if s.connected && s.now >= s.updates.ask_at {
             s.updates.ask_at = s.now + 3
-            net_call(mut s.net, "updates.get", "", "{}")
+            net_call(mut s.net, .Updates, "updates.get", "", "{}")
         }
     }
     if s.local.program.is_empty() || s.now < s.updates.check_at || !(s.updates.step is .Nothing) { return }
@@ -96,7 +96,7 @@ pub fn updates_connected(mut s: App) needs { Rust } {
         s.updates.server = ""
         s.updates.can_install = false
     }
-    net_call(mut s.net, "updates.get", "", "{}")
+    net_call(mut s.net, .Updates, "updates.get", "", "{}")
 }
 
 priv fn updates_fail(mut s: App, why: str, by_server: bool) {
@@ -111,7 +111,7 @@ priv fn updates_go(mut s: App) needs { Rust } {
     s.updates.error = ""
     if server_behind(s) && s.connected {
         s.updates.step = .Server
-        net_call(mut s.net, "updates.install", "", "{\"version\":${std.json.encode(s.updates.latest)}}")
+        net_call(mut s.net, .Updates, "updates.install", "", "{\"version\":${std.json.encode(s.updates.latest)}}")
     } else if app_behind(s) {
         s.updates.step = .App
         local_run(mut s, "update", s.updates.latest)
@@ -130,7 +130,7 @@ pub fn updates_update(mut s: App, m: UpdatesMsg) needs { Rust } {
             s.updates.with_app = app_behind(s)
             if !s.connected { return updates_go(mut s) }
             s.updates.step = .Counting
-            net_call(mut s.net, "chat.tasks", "", "{}")
+            net_call(mut s.net, .Updates, "chat.tasks", "", "{}")
         },
         .Confirm => {
             s.updates.pinned = false
@@ -152,7 +152,7 @@ pub fn updates_update(mut s: App, m: UpdatesMsg) needs { Rust } {
 }
 
 /// The list of tasks is here.
-pub fn updates_counted(mut s: App) needs { Rust } {
+priv fn updates_counted(mut s: App) needs { Rust } {
     if !(s.updates.step is .Counting) { return }
     if tasks_at_work(s) > 0 && (server_behind(s) || on_this_mac(s)) {
         s.updates.step = .Asking
@@ -161,6 +161,11 @@ pub fn updates_counted(mut s: App) needs { Rust } {
 }
 
 pub fn updates_reply(mut s: App, reply: Reply) needs { Rust } {
+    // It asked how many tasks it would cut off.
+    if reply.method == "chat.tasks" {
+        tasks_reply(mut s, reply)
+        return updates_counted(mut s)
+    }
     if reply.method == "updates.install" {
         if !(s.updates.step is .Server) { return }
         if !reply.ok { return updates_fail(mut s, reply.body, true) }

@@ -69,7 +69,7 @@ pub fn gpt_update(mut s: App, m: GptMsg) needs { Rust } {
             if s.gpt.busy { return }
             s.gpt = ChatGpt { busy: true, id: id.clone() }
             match net_callback(mut s.net) {
-                .Ok(port) => net_call(mut s.net, "providers.startChatgpt", "gpt", "{\"port\":$port${if id.is_empty() { "" } else { ",\"id\":${std.json.encode(id)}" }}}"),
+                .Ok(port) => net_call(mut s.net, .ChatGpt, "providers.startChatgpt", "", "{\"port\":$port${if id.is_empty() { "" } else { ",\"id\":${std.json.encode(id)}" }}}"),
                 .Err(why) => s.gpt = ChatGpt { error: why.clone(), id: id.clone() },
             }
         },
@@ -90,7 +90,7 @@ pub fn gpt_returned(mut s: App, ok: bool, body: str) needs { Rust } {
     }
     s.gpt.waiting = false
     s.gpt.busy = true
-    net_call(mut s.net, "providers.finishChatgpt", "gpt", "{\"address\":${std.json.encode(body)}}")
+    net_call(mut s.net, .ChatGpt, "providers.finishChatgpt", "", "{\"address\":${std.json.encode(body)}}")
 }
 
 @derive(std.Json)
@@ -171,7 +171,7 @@ pub fn setup_update(mut s: App, m: SetupMsg) needs { Rust } {
             let key = if s.setup.key.trim().is_empty() { "" } else { ",\"apiKey\":${std.json.encode(s.setup.key.trim())}" }
             s.setup.busy = true
             s.setup.error = ""
-            net_call(mut s.net, "providers.add", "setup", "{\"id\":\"${p.id}\",\"api\":\"$api\",\"baseUrl\":${std.json.encode(url)}$key}")
+            net_call(mut s.net, .Setup, "providers.add", "", "{\"id\":\"${p.id}\",\"api\":\"$api\",\"baseUrl\":${std.json.encode(url)}$key}")
         },
         .Menu { role } => {
             s.setup.menu = if s.setup.menu == role { "" } else { role.clone() }
@@ -182,11 +182,11 @@ pub fn setup_update(mut s: App, m: SetupMsg) needs { Rust } {
         .Role { role, value } => {
             let method = match role { "main" => "models.setMain", "utility" => "models.setUtility", _ => "models.setCompaction" }
             if value.is_empty() {
-                net_call(mut s.net, method, "setup", "{}")
+                net_call(mut s.net, .Setup, method, "", "{}")
                 return
             }
             let cut = value.find("/") catch { std.NotFound { .. } => return }
-            net_call(mut s.net, method, "setup", "{${model_ref(value[0..cut], value[cut + 1..value.len()])},\"reasoning\":\"${if role == "utility" { "low" } else { "medium" }}\"}")
+            net_call(mut s.net, .Setup, method, "", "{${model_ref(value[0..cut], value[cut + 1..value.len()])},\"reasoning\":\"${if role == "utility" { "low" } else { "medium" }}\"}")
         },
         .Back => {
             s.setup.choosing = false
@@ -209,7 +209,7 @@ pub fn setup_reply(mut s: App, reply: Reply) needs { Rust } {
     }
     if reply.method == "providers.add" {
         // Its models also show whether the key works.
-        return net_call(mut s.net, "providers.refresh", "setup", "{\"id\":\"${PRESETS[s.setup.preset].id}\"}")
+        return net_call(mut s.net, .Setup, "providers.refresh", "", "{\"id\":\"${PRESETS[s.setup.preset].id}\"}")
     }
     if reply.method == "providers.refresh" {
         s.setup.busy = false

@@ -100,14 +100,14 @@ pub enum DiscordMsg {
 }
 
 pub fn discord_open(mut s: App) needs { Rust } {
-    net_call(mut s.net, "discord.status", "", "{}")
+    net_call(mut s.net, .Discord, "discord.status", "", "{}")
 }
 
 priv fn change(mut s: App, method: str, payload: str) needs { Rust } {
     s.discord.busy = true
     s.discord.error = ""
     s.discord.open = ""
-    net_call(mut s.net, method, "", payload)
+    net_call(mut s.net, .Discord, method, "", payload)
 }
 
 priv fn allow_list(mut s: App, ids: Vec<str>) needs { Rust } {
@@ -130,7 +130,7 @@ pub fn discord_update(mut s: App, m: DiscordMsg, mut cmds: ui.Cmds<Msg>) needs {
             if s.discord.busy { return }
             s.discord.busy = true
             s.discord.error = ""
-            net_call(mut s.net, "discord.status", "refresh", "{\"refresh\":true}")
+            net_call(mut s.net, .Discord, "discord.status", "refresh", "{\"refresh\":true}")
         },
         .Token { text } => {
             s.discord.token = text.clone()

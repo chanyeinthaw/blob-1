@@ -59,9 +59,14 @@ pub struct Pending {
     pub job: Job
 }
 
+/// Who takes the reply to a call.
+@derive(Copy, Eq)
+pub enum Asker { Attention, Backups, Badge, Browser, CatchUp, Chat, ChatGpt, Chips, Discord, General, Inbox, Mcp, Models, Schedules, Search, Secrets, Setup, Sharing, Skills, Slack, Tasks, Updates, Webhooks }
+
 /// A call over the WebSocket waiting for its reply.
 pub struct Call {
     pub id: u64
+    pub from: Asker
     pub method: str
     pub ctx: str
 }
@@ -69,6 +74,7 @@ pub struct Call {
 /// An answer to a call: `body` is the payload's JSON, or the error's text when `ok` is false.
 pub struct Reply {
     pub ok: bool
+    pub to: Asker
     pub method: str
     pub ctx: str
     pub body: str
@@ -245,11 +251,11 @@ pub fn net_presence(mut net: Net, state: str) needs { Rust } {
     if net.socket != 0 { send_frame(mut net, "{\"type\":\"presence\",\"state\":\"$state\"}") }
 }
 
-/// Calls a dashboard method. `payload` is the request's JSON; the reply reaches the feature named
-/// by the method, with `ctx` to say what it was about.
-pub fn net_call(mut net: Net, method: str, ctx: str, payload: str) needs { Rust } {
+/// Calls a dashboard method. `payload` is the request's JSON. The reply reaches `from`, with `ctx` to say what it
+/// was about.
+pub fn net_call(mut net: Net, from: Asker, method: str, ctx: str, payload: str) needs { Rust } {
     net.next_call += 1
-    net.calls.push(Call { id: net.next_call, method: method.clone(), ctx: ctx.clone() })
+    net.calls.push(Call { id: net.next_call, from, method: method.clone(), ctx: ctx.clone() })
     let frame = "{\"id\":\"${net.next_call}\",\"type\":${std.json.encode(method)},\"payload\":$payload}"
     if net.socket == 0 {
         net.queued.push(frame)
@@ -293,8 +299,8 @@ priv fn heard(mut net: Net, text: str, mut events: Vec<Event>) {
     if frame.r#type == "changed" { return events.push(.Changed { topic: frame.topic.clone() }) }
     for i in 0..net.calls.len() {
         if "${net.calls[i].id}" != frame.id { continue }
-        let reply = Reply { ok: frame.ok, method: net.calls[i].method.clone(), ctx: net.calls[i].ctx.clone(), body: if frame.ok { frame.payload.clone() } else { frame.error.clone() } }
-        let _ = net.calls.swap_remove(i) ?? Call { id: 0, method: "", ctx: "" }
+        let reply = Reply { ok: frame.ok, to: net.calls[i].from, method: net.calls[i].method.clone(), ctx: net.calls[i].ctx.clone(), body: if frame.ok { frame.payload.clone() } else { frame.error.clone() } }
+        let _ = net.calls.swap_remove(i) ?? Call { id: 0, from: .Badge, method: "", ctx: "" }
         events.push(.Replied { reply })
         return
     }

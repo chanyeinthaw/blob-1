@@ -32,7 +32,7 @@ pub enum SharingMsg {
 }
 
 pub fn sharing_open(mut s: App) needs { Rust } {
-    net_call(mut s.net, "share.list", "", "{}")
+    net_call(mut s.net, .Sharing, "share.list", "", "{}")
 }
 
 pub fn sharing_draw(s: App, mut v: ui.View<Msg>) {
@@ -107,7 +107,7 @@ pub fn sharing_update(mut s: App, m: SharingMsg, mut cmds: ui.Cmds<Msg>) needs {
         .Remove => {
             s.sharing.busy = true
             s.sharing.error = ""
-            net_call(mut s.net, "share.remove", "", "{\"id\":${std.json.encode(s.sharing.removing)}}")
+            net_call(mut s.net, .Sharing, "share.remove", "", "{\"id\":${std.json.encode(s.sharing.removing)}}")
             s.sharing.removing = ""
         },
     }

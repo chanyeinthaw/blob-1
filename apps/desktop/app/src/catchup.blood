@@ -87,11 +87,11 @@ pub fn catchup_unread(s: App) -> u64 { std.num.max(s.catchup.overview.unread, 0i
 priv fn cu_list(mut s: App, before: i64) needs { Rust } {
     let channel = if s.catchup.channel.is_empty() { "null" } else { std.json.encode(s.catchup.channel) }
     let start = if before > 0 { "\"before\":$before," } else { "" }
-    net_call(mut s.net, "catchup.list", if before > 0 { "older" } else { s.catchup.channel }, "{$start\"limit\":40,\"channelId\":$channel}")
+    net_call(mut s.net, .CatchUp, "catchup.list", if before > 0 { "older" } else { s.catchup.channel }, "{$start\"limit\":40,\"channelId\":$channel}")
 }
 
 pub fn catchup_open(mut s: App) needs { Rust } {
-    net_call(mut s.net, "catchup.overview", "", "{}")
+    net_call(mut s.net, .CatchUp, "catchup.overview", "", "{}")
     if s.inbox.filter == 3 { cu_list(mut s, 0) }
 }
 
@@ -165,11 +165,11 @@ pub fn catchup_update(mut s: App, m: CatchUpMsg) needs { Rust } {
             if was_open { s.catchup.opened.retain { o => o.id != id }; return }
             s.catchup.opened.push(CuOpened { id, messages: .None })
             wait_again(mut s)
-            net_call(mut s.net, "catchup.messages", "$id", "{\"id\":$id}")
+            net_call(mut s.net, .CatchUp, "catchup.messages", "$id", "{\"id\":$id}")
             for i in 0..s.catchup.items.len() {
                 if s.catchup.items[i].id != id || s.catchup.items[i].read { continue }
                 s.catchup.items[i].read = true
-                net_call(mut s.net, "catchup.markRead", "", "{\"id\":$id}")
+                net_call(mut s.net, .CatchUp, "catchup.markRead", "", "{\"id\":$id}")
             }
         },
         .Older => {
@@ -181,12 +181,12 @@ pub fn catchup_update(mut s: App, m: CatchUpMsg) needs { Rust } {
         },
         .Brief => {
             s.catchup.briefing = true
-            net_call(mut s.net, "catchup.brief", "", "{}")
+            net_call(mut s.net, .CatchUp, "catchup.brief", "", "{}")
         },
         .CloseBrief => s.catchup.brief = .None,
         .ReadAll { up_to } => {
             s.catchup.brief = .None
-            net_call(mut s.net, "catchup.markRead", "", "{\"upToId\":$up_to}")
+            net_call(mut s.net, .CatchUp, "catchup.markRead", "", "{\"upToId\":$up_to}")
         },
         .Ask { id } => {
             s.catchup.asking = id
@@ -200,7 +200,7 @@ pub fn catchup_update(mut s: App, m: CatchUpMsg) needs { Rust } {
             for i in s.catchup.items {
                 if i.id != s.catchup.asking { continue }
                 s.catchup.sending = true
-                net_call(mut s.net, "chat.send", "catchup", "{\"text\":${std.json.encode("About the messages i${i.id} in ${i.channel}: $question")}}")
+                net_call(mut s.net, .CatchUp, "chat.send", "", "{\"text\":${std.json.encode("About the messages i${i.id} in ${i.channel}: $question")}}")
                 return
             }
         },

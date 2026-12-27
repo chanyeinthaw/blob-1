@@ -31,21 +31,21 @@ pub fn search_update(mut s: App, m: SearchMsg) needs { Rust } {
             s.search.query = text.clone()
             s.search.answered = false
             let wanted = text.trim()
-            if wanted.is_empty() { s.search.found = [] } else { net_call(mut s.net, "chat.search", wanted, "{\"query\":${std.json.encode(wanted)},\"limit\":50}") }
+            if wanted.is_empty() { s.search.found = [] } else { net_call(mut s.net, .Search, "chat.search", wanted, "{\"query\":${std.json.encode(wanted)},\"limit\":50}") }
         },
         .Open { id, thread } => {
             if thread != 0 {
                 s.search.open = false
                 return chat_show_thread(mut s, thread)
             }
-            net_call(mut s.net, "chat.history", "found $id", "{\"before\":${id + 1},\"limit\":40}")
+            net_call(mut s.net, .Chat, "chat.history", "found $id", "{\"before\":${id + 1},\"limit\":40}")
         },
         .Later => {
             let n = s.chat.past.messages.len()
             if n == 0 || s.chat.past.loading_later { return }
             s.chat.past.loading_later = true
             s.asks.push(.HoldTop)
-            net_call(mut s.net, "chat.history", "later", "{\"after\":${s.chat.past.messages[n - 1].id},\"limit\":40}")
+            net_call(mut s.net, .Chat, "chat.history", "later", "{\"after\":${s.chat.past.messages[n - 1].id},\"limit\":40}")
         },
     }
 }

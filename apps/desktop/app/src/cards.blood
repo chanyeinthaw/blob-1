@@ -46,7 +46,7 @@ pub enum CardsMsg {
 }
 
 pub fn cards_load(mut s: App) needs { Rust } {
-    net_call(mut s.net, "secrets.cards", "", "{}")
+    net_call(mut s.net, .Secrets, "secrets.cards", "", "{}")
     browser_asks(mut s)
 }
 
@@ -83,7 +83,7 @@ pub fn cards_update(mut s: App, m: CardsMsg) needs { Rust } {
             }
             if title.is_empty() { return }
             s.cards.busy = true
-            net_call(mut s.net, "secrets.answer", title, "{\"id\":${std.json.encode(s.cards.open)},\"values\":${std.json.encode(values)}}")
+            net_call(mut s.net, .Secrets, "secrets.answer", title, "{\"id\":${std.json.encode(s.cards.open)},\"values\":${std.json.encode(values)}}")
         },
         .Dismiss { id } => cards_send(mut s, "secrets.dismiss", id, ""),
         .Show { id } => cards_send(mut s, "secrets.show", id, "show"),
@@ -101,7 +101,7 @@ priv fn cards_send(mut s: App, method: str, id: str, ctx: str) needs { Rust } {
     if s.cards.busy { return }
     s.cards.busy = true
     for c in s.cards.shares { if c.id == id { s.cards.shown_title = c.title.clone() } }
-    net_call(mut s.net, method, ctx, "{\"id\":${std.json.encode(id)}}")
+    net_call(mut s.net, .Secrets, method, ctx, "{\"id\":${std.json.encode(id)}}")
 }
 
 pub fn cards_reply(mut s: App, reply: Reply) needs { Rust } {

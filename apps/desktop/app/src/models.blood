@@ -109,14 +109,14 @@ pub enum ModelsMsg {
 }
 
 pub fn models_open(mut s: App) needs { Rust } {
-    net_call(mut s.net, "models.get", "", "{}")
-    net_call(mut s.net, "providers.list", "", "{}")
+    net_call(mut s.net, .Models, "models.get", "", "{}")
+    net_call(mut s.net, .Models, "providers.list", "", "{}")
 }
 
 priv fn mutate(mut s: App, method: str, payload: str) needs { Rust } {
     s.models.busy = true
     s.models.menu = ""
-    net_call(mut s.net, method, "mutate", payload)
+    net_call(mut s.net, .Models, method, "", payload)
 }
 
 priv fn model_ref(provider: str, model: str) -> str {
@@ -221,7 +221,7 @@ pub fn models_update(mut s: App, m: ModelsMsg, mut cmds: ui.Cmds<Msg>) needs { R
             s.models.saving = true
             s.models.add_error = ""
             // With no models named, ask the new provider what it has once it is saved.
-            net_call(mut s.net, "providers.add", if listed.is_empty() && s.models.new_api != "decision" { id.clone() } else { "" }, payload)
+            net_call(mut s.net, .Models, "providers.add", if listed.is_empty() && s.models.new_api != "decision" { id.clone() } else { "" }, payload)
         },
         .OpenKey { id } => {
             s.models.key_for = id.clone()
@@ -236,9 +236,9 @@ pub fn models_update(mut s: App, m: ModelsMsg, mut cmds: ui.Cmds<Msg>) needs { R
             let id = std.json.encode(s.models.key_for)
             let key = s.models.key_draft.trim()
             if key.is_empty() {
-                net_call(mut s.net, "providers.clearKey", "key", "{\"id\":$id}")
+                net_call(mut s.net, .Models, "providers.clearKey", "", "{\"id\":$id}")
             } else {
-                net_call(mut s.net, "providers.setKey", "key", "{\"id\":$id,\"apiKey\":${std.json.encode(key)}}")
+                net_call(mut s.net, .Models, "providers.setKey", "", "{\"id\":$id,\"apiKey\":${std.json.encode(key)}}")
             }
         },
     }
@@ -267,7 +267,7 @@ pub fn models_reply(mut s: App, reply: Reply) needs { Rust } {
                 return
             }
             s.models.adding = false
-            if !reply.ctx.is_empty() { net_call(mut s.net, "providers.refresh", "added", "{\"id\":${std.json.encode(reply.ctx)}}") }
+            if !reply.ctx.is_empty() { net_call(mut s.net, .Models, "providers.refresh", "", "{\"id\":${std.json.encode(reply.ctx)}}") }
         },
         "providers.setKey" | "providers.clearKey" => {
             s.models.key_saving = false

@@ -83,13 +83,13 @@ pub enum McpMsg {
     Submit,
 }
 
-priv fn mcp_list(mut s: App) needs { Rust } { net_call(mut s.net, "mcp.list", "", "{}") }
+priv fn mcp_list(mut s: App) needs { Rust } { net_call(mut s.net, .Mcp, "mcp.list", "", "{}") }
 
 pub fn mcp_open(mut s: App) needs { Rust } { mcp_list(mut s) }
 
 priv fn mcp_action(mut s: App, method: str, payload: str) needs { Rust } {
     s.mcp.busy = true
-    net_call(mut s.net, method, "action", payload)
+    net_call(mut s.net, .Mcp, method, "", payload)
 }
 
 /// One `KEY=VALUE` or `Name: Value` per line as a JSON object, or `.None` when a line is wrong.
@@ -141,7 +141,7 @@ priv fn submit_server(mut s: App) needs { Rust } {
     payload.push("}")
     s.mcp.saving = true
     s.mcp.add_error = ""
-    net_call(mut s.net, "mcp.add", "", payload)
+    net_call(mut s.net, .Mcp, "mcp.add", "", payload)
 }
 
 pub fn mcp_update(mut s: App, m: McpMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {

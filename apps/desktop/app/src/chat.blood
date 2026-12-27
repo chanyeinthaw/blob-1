@@ -157,21 +157,21 @@ priv fn ready(w: WireMessage) -> Message {
 }
 
 priv fn history(mut s: App) needs { Rust } {
-    net_call(mut s.net, "chat.history", "latest", "{\"limit\":60}")
+    net_call(mut s.net, .Chat, "chat.history", "latest", "{\"limit\":60}")
 }
 
 priv fn thread_page(mut s: App) needs { Rust } {
-    net_call(mut s.net, "chat.thread", "latest", "{\"threadId\":${s.chat.open.thread},\"limit\":60}")
+    net_call(mut s.net, .Chat, "chat.thread", "latest", "{\"threadId\":${s.chat.open.thread},\"limit\":60}")
 }
 
 /// Asks for the messages before the first one shown.
 priv fn older_page(mut s: App, thread: bool) needs { Rust } {
     if thread {
-        net_call(mut s.net, "chat.thread", "older", "{\"threadId\":${s.chat.open.thread},\"before\":${s.chat.open.messages[0].id},\"limit\":60}")
+        net_call(mut s.net, .Chat, "chat.thread", "older", "{\"threadId\":${s.chat.open.thread},\"before\":${s.chat.open.messages[0].id},\"limit\":60}")
     } else if s.chat.past.found != 0 {
-        net_call(mut s.net, "chat.history", "past", "{\"before\":${s.chat.past.messages[0].id},\"limit\":40}")
+        net_call(mut s.net, .Chat, "chat.history", "past", "{\"before\":${s.chat.past.messages[0].id},\"limit\":40}")
     } else {
-        net_call(mut s.net, "chat.history", "older", "{\"before\":${s.chat.main.messages[0].id},\"limit\":60}")
+        net_call(mut s.net, .Chat, "chat.history", "older", "{\"before\":${s.chat.main.messages[0].id},\"limit\":60}")
     }
 }
 
@@ -198,7 +198,7 @@ pub fn chat_dropped(mut s: App) {
 pub fn chat_open(mut s: App) needs { Rust } {
     history(mut s)
     // For the header's model picker.
-    net_call(mut s.net, "models.get", "", "{}")
+    net_call(mut s.net, .Models, "models.get", "", "{}")
     cards_load(mut s)
     if s.chat.open.thread != 0 { thread_page(mut s) }
 }
@@ -224,7 +224,7 @@ priv fn mark_read(mut s: App, thread: bool) needs { Rust } {
     if last <= read { return }
     let id = if thread { "${s.chat.open.thread}" } else { "null" }
     if thread { s.chat.open.read_to = last } else { s.chat.main.read_to = last }
-    net_call(mut s.net, "chat.markRead", "", "{\"threadId\":$id,\"upToId\":$last}")
+    net_call(mut s.net, .Chat, "chat.markRead", "", "{\"threadId\":$id,\"upToId\":$last}")
 }
 
 /// Puts a fetched page into `pane`; true when something new arrived at the end.
@@ -395,7 +395,7 @@ priv fn send(mut s: App, thread: bool) needs { Rust } {
     }
     if thread { s.chat.open.messages.push(pending) } else { s.chat.main.messages.push(pending) }
     scroll_newest(mut s, thread)
-    net_call(mut s.net, "chat.send", if thread { "thread" } else { "main" }, payload)
+    net_call(mut s.net, .Chat, "chat.send", if thread { "thread" } else { "main" }, payload)
 }
 
 /// The last thing the owner said in a pane, which a failed reply was answering.

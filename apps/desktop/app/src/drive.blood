@@ -105,3 +105,57 @@ pub fn step_events(step: str) -> Vec<Posted> {
     }
     out
 }
+
+/// Goes through a script while the app runs.
+pub struct Driver {
+    priv steps: Vec<str> = []
+    priv next: u64 = 0
+    /// For how many turns nothing has been loading.
+    priv quiet: u64 = 0
+    /// When a `wait` is over.
+    priv resume_at: u64 = 0
+    /// Files the next panel returns.
+    priv picks: Vec<str> = []
+}
+
+/// `shot` is a file for one more picture at the end.
+pub fn Driver.of(script: str, shot: str) -> Driver {
+    let steps: Vec<str> = if script.is_empty() { [] } else { script.split(";") }
+    if !shot.is_empty() { steps.push("shot $shot") }
+    Driver { steps }
+}
+
+pub fn Driver.is_on(d: Driver) -> bool { !d.steps.is_empty() }
+
+pub fn Driver.take_picks(mut d: Driver) -> Vec<str> { std.mem.replace<Vec<str>>(mut d.picks, []) }
+
+/// Does the next step once the network has been quiet. False after the last one.
+pub fn Driver.goes_on(mut d: Driver, mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { Rust, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    // With no screen there is no frame clock, so send the ticks a display would.
+    post(mut r, [Posted { kind: 1 }])
+    // A socket always waits for the next frame.
+    let sockets: u64 = if s.net.page == 0 { 1 } else { 2 }
+    let is_quiet = s.net.calls.is_empty() && s.net.jobs.len() <= sockets && !(s.auth is .Checking) && !s.busy
+    d.quiet = if is_quiet { d.quiet + 1 } else { 0 }
+    if d.quiet <= 12 || std.sys.Clock.now() < d.resume_at { return true }
+    d.quiet = 0
+    if d.next == d.steps.len() { return false }
+    let step = d.steps[d.next].trim().clone()
+    d.next += 1
+    let words = step.split(" ")
+    let rest = if words.len() > 1 { step[words[0].len() + 1..].trim().clone() } else { "" }
+    match words[0][0..] {
+        "wait" => d.resume_at = std.sys.Clock.now() + (std.text.parse_u64(rest) ?? 0) * 1_000_000,
+        "drop" | "drag-over" => {
+            let x = if words.len() > 1 { words[1].clone() } else { "" }
+            let file = if words.len() > 2 { "\n${words[2]}" } else { "" }
+            drag_report(mut s, "${if words[0] == "drop" { "D" } else { "O" }} $x 0$file")
+            r.invalidate_all()
+        },
+        "pinch" => handoff_pinched(mut s, (std.text.parse_u64(rest) ?? 1000).to_u32()),
+        "shot" => { let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.screenshot(rest) } },
+        "pick" => d.picks = [rest],
+        _ => post(mut r, step_events(step)),
+    }
+    true
+}
