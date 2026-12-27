@@ -1,0 +1,195 @@
+/// The owner signs in with one ChatGPT account and another, and the agent uses them for days.
+namespace simulation.accounts
+
+/// An account Blob-1 has. After a database failure its tokens may be lost, and only signing in again helps.
+priv struct Known { priv provider: str, priv sub: str, priv is_lost: bool = false }
+
+/// The page that is open in the owner's browser.
+priv struct SignIn { priv address: str, priv provider: str, priv started: i64 }
+
+/// `strays` are people whose sign-in OpenAI granted and Blob-1 did not take. `is_lossy` is after the database failed,
+/// when a token may have been lost on its way there.
+priv struct World { priv known: Vec<Known> = [], priv sign_in: Option<SignIn> = .None, priv clients: Map<str, str>, priv count: u64 = 0, priv strays: Set<str>, priv is_lossy: bool = false }
+
+@derive(Copy, Eq)
+priv enum Twist { None, WrongState, Denied, NoPlan, Forged, WrongNonce, WrongAudience, OldPage }
+
+@derive(Copy, Eq)
+priv enum Trouble { None, Network, Database }
+
+priv enum Act {
+    Start { again: Option<u64> },
+    Finish { sub: str, twist: Twist, trouble: Trouble, at: u64 },
+    Use { index: u64, trouble: Trouble, at: u64 },
+    End { sub: str },
+    Remove { index: u64, trouble: Trouble },
+    Wait { seconds: i64 },
+}
+
+priv const PEOPLE: [str; 3] = ["ann", "ben", "eve"]
+
+priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
+    let trouble = match r.below(30) { 0 | 1 | 2 => Trouble.Network, 3 => Trouble.Database, _ => Trouble.None }
+    let at = 1 + r.below(8)
+    let kind = simulation.weighted(mut r, [2, 6, 9, 1, 1, 4])
+    if w.known.is_empty() && (kind == 2 || kind == 4) { return .Start { again: .None } }
+    match kind {
+        0 => .Start { again: if w.known.is_empty() || r.below(2) == 0 { .None } else { .Some(r.below(w.known.len())) } },
+        1 => if w.sign_in.is_none() { .Start { again: .None } } else { .Finish { sub: PEOPLE[r.below(3)].clone(), twist: match r.below(14) { 0 => .WrongState, 1 => .Denied, 2 => .NoPlan, 3 => .Forged, 4 => .WrongNonce, 5 => .WrongAudience, 6 => .OldPage, _ => .None }, trouble, at } },
+        2 => .Use { index: r.below(w.known.len()), trouble, at },
+        3 => .End { sub: PEOPLE[r.below(3)].clone() },
+        4 => .Remove { index: r.below(w.known.len()), trouble },
+        _ => .Wait { seconds: 1 + r.below(6000).to_i64() },
+    }
+}
+
+priv fn named(t: Trouble, at: u64) -> str { match t { .None => "", .Network => ", and the network is down", .Database => ", and database statement $at fails" } }
+
+priv fn describe(w: World, a: Act) -> simulation.Move {
+    match a {
+        .Start { again } => simulation.Move { who: "owner", does: "opens the sign-in${match again { .Some(i) => " of ${w.known[i].provider} again", .None => "" }}" },
+        .Finish { sub, twist, trouble, at } => simulation.Move { who: sub.clone(), does: "signs in${match twist { .None => "", .WrongState => ", with another page's address", .Denied => ", and says no", .NoPlan => ", without the plan", .Forged => ", with a forged token", .WrongNonce => ", with an old token", .WrongAudience => ", with another app's token", .OldPage => ", and nobody knows the code" }}${named(trouble, at)}" },
+        .Use { index, trouble, at } => simulation.Move { who: "agent", does: "uses ${w.known[index].provider}${named(trouble, at)}" },
+        .End { sub } => simulation.Move { who: sub.clone(), does: "ends every sign-in at OpenAI" },
+        .Remove { index, trouble } => simulation.Move { who: "owner", does: "removes ${w.known[index].provider}${named(trouble, 1)}" },
+        .Wait { seconds } => simulation.Move { who: "time", does: "passes, ${simulation.length(seconds)}" },
+    }
+}
+
+priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing fails unexpectedly", what) }
+
+@derive(sql.Row)
+priv struct Text { priv text: str }
+
+priv fn check(mut w: World) needs { sql.Db, OpenAi } fails { simulation.Broken } {
+    for c in OpenAi.complaints() {
+        // A token that was lost with the database is tried again, and nobody can know.
+        if !w.is_lossy { fail simulation.broken("each token is used as OpenAI wants it", c) }
+    }
+    let accounts = db.chatgpt.accounts() catch { _ => fail unexpected("Cannot read the accounts") }
+    let shown = (llm.models() catch { _ => fail unexpected("Cannot list the models") }).providers
+    if accounts.len() != w.known.len() { fail simulation.broken("each account is there once", "${w.known.len()} are signed in, and there are ${accounts.len()}") }
+    for k in w.known {
+        let mine: Option<db.chatgpt.Account> = .None
+        for a in accounts { if a.provider == k.provider { mine = .Some(a.clone()) } }
+        let .Some(a) = mine else { fail simulation.broken("an account keeps its provider", "${k.provider} is gone") }
+        if a.subject != k.sub { fail simulation.broken("an account keeps its person", "${k.provider} was ${k.sub} and is ${a.subject}") }
+        let is_shown = false
+        for p in shown { is_shown = is_shown || p.id == k.provider && p.account == .Some("${k.sub}@mail.test") }
+        if !is_shown { fail simulation.broken("the owner sees whose account it is", k.provider) }
+    }
+    let secrets_in = sql"select coalesce(access_token,'')||coalesce(refresh_token,'') text from chatgpt_accounts union all select coalesce(pending,'') from chatgpt".query_as<Text>() catch { _ => fail unexpected("Cannot read the tokens") }
+    for t in secrets_in { if t.text.contains("access-") || t.text.contains("refresh-") || t.text.contains("verifier") { fail simulation.broken("tokens are sealed", "One is readable") } }
+}
+
+priv fn trip(t: Trouble, at: u64) needs { simulation.Faults } { match t { .Network => simulation.Faults.break_model(), .Database => simulation.Faults.break_database(at), .None => () } }
+
+priv fn make(mut w: World, act: Act) -> str needs { sql.Db, native.Crypto, native.Http, native.Variables, secrets.Keyring, shared.Log, simulation.Faults, simulation.Time, OpenAi, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+    let now = simulation.Time.now()
+    match act {
+        .Start { again } => {
+            let provider = match again { .Some(i) => w.known[i].provider.clone(), .None => "" }
+            let address = llm.start_chatgpt(.None, if provider.is_empty() { .None } else { .Some(provider.clone()) }) catch { _ => fail unexpected("A sign-in cannot start") }
+            w.sign_in = .Some(SignIn { address, provider, started: now })
+            "ok: opens the sign-in"
+        },
+        .Finish { sub, twist, trouble, at } => {
+            let .Some(s) = w.sign_in.clone() else { return "ok: nothing" }
+            let query = s.address[(s.address.find("?") ?? 0u64) + 1..].clone()
+            w.count += 1
+            let asked = field(query, "client_id")
+            // OpenAI makes a client for each person and installation, once.
+            if asked == "dynamic_agent_client" {
+                asked = w.clients.get_cloned(sub) ?? "client-$sub"
+                w.clients.insert(sub.clone(), asked.clone())
+            }
+            let code = "code-${w.count}"
+            if twist != .OldPage { OpenAi.write(Code { code: code.clone(), sub: sub.clone(), client: asked.clone(), nonce: if twist == .WrongNonce { "other" } else { field(query, "nonce") }, may_use_plan: twist != .NoPlan, is_forged: twist == .Forged, audience: if twist == .WrongAudience { "other" } else { "" } }) }
+            let state = if twist == .WrongState { "other" } else { field(query, "state") }
+            let address = "${field(query, "redirect_uri")}?${if twist == .Denied { "error=access_denied" } else { "code=$code" }}&state=$state&client_id=$asked"
+            trip(trouble, at)
+            let done: Option<bool> = try { llm.finish_chatgpt(address)?; true }
+            let did_fail = simulation.Faults.settle()
+            let owner_of = ""
+            for k in w.known { if k.provider == s.provider { owner_of = k.sub.clone() } }
+            let should = twist == .None && now - s.started <= 1800 && (s.provider.is_empty() || owner_of == sub)
+            if done.is_some() && !should { fail simulation.broken("only a sign-in that is right is taken", "$sub got in") }
+            if done.is_none() && should && !did_fail { fail simulation.broken("a sign-in that is right is taken", "$sub did not get in") }
+            // One that OpenAI granted and Blob-1 did not take is of no use to anyone, and ends by itself.
+            if done.is_none() { let _ = w.strays.insert(sub.clone()) }
+            if did_fail && trouble == .Database {
+                w.is_lossy = true
+                simulation.Time.set(now + 31)
+            }
+            let saved: Option<str> = .None
+            for a in db.chatgpt.accounts() catch { _ => fail unexpected("Cannot read the accounts") } { if a.subject == sub { saved = .Some(a.provider.clone()) } }
+            if should && saved is .Some(provider) {
+                let is_known = false
+                for i in 0..w.known.len() { if w.known[i].sub == sub {
+                    is_known = true
+                    if w.known[i].provider != provider { fail simulation.broken("signing in with an account that is there renews it", "$sub moved from ${w.known[i].provider} to $provider") }
+                    if done.is_some() { w.known[i].is_lost = false }
+                } }
+                if !is_known { w.known.push(Known { provider, sub: sub.clone() }) }
+            }
+            if done.is_some() { w.sign_in = .None }
+            check(mut w)?
+            if done.is_some() { "ok: signs in" } else if should { "failed: signs in" } else { "refused: signs in" }
+        },
+        .Use { index, trouble, at } => {
+            let k = w.known[index].clone()
+            let could = OpenAi.is_open(k.sub)
+            trip(trouble, at)
+            let count: Option<i64> = try llm.refresh(.Some(k.provider.clone()))
+            let did_fail = simulation.Faults.settle()
+            if did_fail {
+                if trouble == .Database {
+                    w.is_lossy = true
+                    w.known[index].is_lost = true
+                    // Who comes next waits this long for a renewal that died.
+                    simulation.Time.set(now + 31)
+                }
+            }
+            check(mut w)?
+            if count.is_none() && could && !did_fail && !k.is_lost && !w.strays.contains(k.sub) { fail simulation.broken("an account that is signed in works", k.provider) }
+            if count.is_some() && count != .Some(1) { fail simulation.broken("only the models of the plan are offered", "$count") }
+            if count.is_some() { "ok: uses an account" } else if did_fail { "failed: uses an account" } else { "refused: uses an account" }
+        },
+        .End { sub } => {
+            OpenAi.end(sub)
+            "ok: ends its sign-ins"
+        },
+        .Remove { index, trouble } => {
+            if trouble == .Network { simulation.Faults.break_model() }
+            let k = w.known[index].clone()
+            llm.remove_provider(k.provider) catch { _ => fail unexpected("Cannot remove ${k.provider}") }
+            if simulation.Faults.settle() { let _ = w.strays.insert(k.sub.clone()) }
+            if !w.strays.contains(k.sub) && !k.is_lost && OpenAi.is_open(k.sub) { fail simulation.broken("a sign-in that Blob-1 forgets is ended at OpenAI too", k.sub) }
+            w.known.retain { x => x.provider != k.provider }
+            if w.sign_in is .Some(s) && s.provider == k.provider { w.sign_in = .None }
+            check(mut w)?
+            "ok: removes an account"
+        },
+        .Wait { seconds } => {
+            simulation.Time.set(now + seconds)
+            "ok: time passes"
+        },
+    }
+}
+
+pub fn play(run: simulation.Run) -> simulation.Diary needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Variables, secrets.Keyring, shared.Log, simulation.Faults, simulation.KeyBox, simulation.Time, OpenAi, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World { clients: Map.new(), strays: Set.new() }
+    try {
+        simulation.prepare_model()?
+        simulation.KeyBox.hold([7u8 for _ in 0..32], "key")
+        while diary.goes_on() {
+            let act = choose(mut r, w)
+            diary.starts(simulation.Time.now(), describe(w, act))
+            let outcome = make(mut w, act)?
+            diary.ends(outcome)
+        }
+    } catch { e => diary.breaks(e) }
+    diary
+}

@@ -1,0 +1,125 @@
+/// A pretend OpenAI: it signs people in, gives each refresh token out for one use, and lists models.
+namespace simulation.accounts
+
+/// What a person allowed. A refresh token is spent once it was used.
+priv struct Grant { priv sub: str, priv client: str, priv refresh: str, priv access: str, priv until: i64, priv is_spent: bool = false, priv is_over: bool = false }
+
+/// What waits behind the code in an address.
+pub struct Code { pub code: str, pub sub: str, pub client: str, pub nonce: str, pub may_use_plan: bool = true, pub is_forged: bool = false, pub audience: str = "" }
+
+pub shareable service OpenAi {
+    fn write(code: Code)
+    /// Answers a request for tokens.
+    fn exchange(form: str, now: i64) -> (i64, str)
+    fn revoke(refresh: str)
+    /// Whether a token may list models. One that ran out must not even be sent.
+    fn admit(access: str, now: i64) -> bool
+    /// Ends every sign-in of a person, as they can in their settings.
+    fn end(sub: str)
+    /// Whether a person has a sign-in that could go on.
+    fn is_open(sub: str) -> bool
+    /// What must never happen, since the last time this was asked.
+    fn complaints() -> Vec<str>
+}
+
+priv struct Office { priv codes: Vec<Code> = [], priv grants: Vec<Grant> = [], priv complaints: Vec<str> = [], priv count: u64 = 0 }
+
+priv fn field(form: str, name: str) -> str { std.url.query_param(form, name) ?? "" }
+
+priv fn url64(text: str) -> str { std.enc.base64_str(shared.bytes(text), .Standard).replace("+", "-").replace("/", "_").replace("=", "") }
+
+priv fn issue(mut o: Office, sub: str, client: str, now: i64) -> Grant {
+    o.count += 1
+    let g = Grant { sub: sub.clone(), client: client.clone(), refresh: "refresh-${o.count}", access: "access-${o.count}", until: now + 3600 }
+    o.grants.push(g.clone())
+    g
+}
+
+priv fn by_code(mut o: Office, form: str, now: i64) -> (i64, str) {
+    let found: Option<Code> = .None
+    for c in o.codes { if c.code == field(form, "code") { found = .Some(c.clone()) } }
+    let .Some(c) = found else { return (400, "{\"error\":\"invalid_grant\"}") }
+    o.codes.retain { x => x.code != c.code }
+    if field(form, "client_id") != c.client || field(form, "code_verifier").is_empty() { return (400, "{\"error\":\"invalid_client\"}") }
+    let g = issue(mut o, c.sub, c.client, now)
+    let claims = "{\"iss\":\"https://auth.openai.com\",\"aud\":\"${if c.audience.is_empty() { c.client[0..] } else { c.audience[0..] }}\",\"exp\":${now + 600},\"nonce\":\"${c.nonce}\",\"sub\":\"${c.sub}\",\"email\":\"${c.sub}@mail.test\"}"
+    let token = "${url64("{\"alg\":\"RS256\",\"kid\":\"k\"}")}.${url64(claims)}.${url64(if c.is_forged { "forged" } else { "signed" })}"
+    (200, "{\"access_token\":\"${g.access}\",\"refresh_token\":\"${g.refresh}\",\"id_token\":\"$token\",\"expires_in\":3600,\"scope\":\"openid${if c.may_use_plan { " chatgpt.tokens.use.direct" } else { "" }}\"}")
+}
+
+priv fn by_refresh(mut o: Office, form: str, now: i64) -> (i64, str) {
+    let refresh = field(form, "refresh_token")
+    for i in 0..o.grants.len() {
+        let g = o.grants[i].clone()
+        if g.refresh != refresh { continue }
+        if g.is_over { return (400, "{\"error\":\"invalid_grant\"}") }
+        if g.is_spent {
+            o.complaints.push("$refresh was used twice")
+            return (400, "{\"error\":\"refresh_token_reused\"}")
+        }
+        if field(form, "client_id") != g.client { return (400, "{\"error\":\"invalid_client\"}") }
+        o.grants[i].is_spent = true
+        let next = issue(mut o, g.sub, g.client, now)
+        return (200, "{\"access_token\":\"${next.access}\",\"refresh_token\":\"${next.refresh}\",\"expires_in\":3600}")
+    }
+    (400, "{\"error\":\"invalid_grant\"}")
+}
+
+pub layer OpenAi.Live: OpenAi {
+    let office: std.sync.Mutex<Office> = std.sync.Mutex.new(Office {})
+    fn write(code: Code) { office.with { o => o.codes.push(code.clone()) } }
+    fn exchange(form: str, now: i64) -> (i64, str) { office.with { o => if field(form, "grant_type") == "refresh_token" { by_refresh(mut o, form, now) } else { by_code(mut o, form, now) } } }
+    fn revoke(refresh: str) { office.with { o => for i in 0..o.grants.len() { if o.grants[i].refresh == refresh { o.grants[i].is_over = true } } } }
+    fn admit(access: str, now: i64) -> bool {
+        office.with { o =>
+            for i in 0..o.grants.len() {
+                if o.grants[i].access != access { continue }
+                if o.grants[i].until <= now { o.complaints.push("$access was sent after it ran out") }
+                return !o.grants[i].is_over && o.grants[i].until > now
+            }
+            o.complaints.push("\"$access\" is no token of ours")
+            false
+        }
+    }
+    fn end(sub: str) { office.with { o => for i in 0..o.grants.len() { if o.grants[i].sub == sub { o.grants[i].is_over = true } } } }
+    fn is_open(sub: str) -> bool {
+        office.with { o =>
+            for g in o.grants { if g.sub == sub && !g.is_over && !g.is_spent { return true } }
+            false
+        }
+    }
+    fn complaints() -> Vec<str> { office.with { o => std.mem.replace<Vec<str>>(mut o.complaints, []) } }
+}
+
+priv fn answer_with(status: i64, body: str) -> native.HttpResponse { native.HttpResponse { status, url: "", headers: [], body: shared.bytes(body) } }
+
+/// OpenAI over the network, which breaks when the simulation says so.
+pub layer OpenAiHttp: native.Http needs { OpenAi, simulation.Faults, simulation.Time } {
+    fn send(request: native.HttpRequest) -> native.HttpResponse fails { native.Failure } {
+        if simulation.Faults.is_model_broken() { fail native.Failure { code: 3, message: "The network is down" } }
+        let now = simulation.Time.now()
+        let form = std.text.from_utf8_lossy(request.body)
+        if request.url.ends_with("/oauth/token") {
+            let (status, body) = OpenAi.exchange(form, now)
+            return answer_with(status, body)
+        }
+        if request.url.ends_with("/oauth/revoke") {
+            OpenAi.revoke(field(form, "token"))
+            return answer_with(200, "{}")
+        }
+        if request.url.ends_with("/jwks.json") { return answer_with(200, "{\"keys\":[{\"kid\":\"k\",\"n\":\"AQAB\",\"e\":\"AQAB\"}]}") }
+        let token = ""
+        for h in request.headers { if h.0 == "authorization" { token = h.1.replace("Bearer ", "") } }
+        if !OpenAi.admit(token, now) { return answer_with(401, "{}") }
+        answer_with(200, "{\"models\":[{\"slug\":\"gpt-6-sol\",\"visibility\":\"list\"},{\"slug\":\"hidden\",\"visibility\":\"hide\"}]}")
+    }
+    fn open(_request: native.HttpRequest) -> native.HttpStream fails { native.Failure } { fail native.Failure { code: 3, message: "Nothing streams" } }
+    fn chunk(_stream: u64) -> Vec<u8> fails { native.Failure } { [] }
+    fn close(_stream: u64) {}
+}
+
+/// The real cipher, and signatures that say themselves whether they are good.
+pub layer PlainSignatures: native.Crypto needs { native.Crypto } {
+    fn is_signed(_modulus: [u8], _exponent: [u8], _message: [u8], signature: [u8]) -> bool fails { native.Failure } { std.text.from_utf8_lossy(signature) == "signed" }
+    ..
+}
