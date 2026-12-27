@@ -1,4 +1,4 @@
-import type { AuthState } from '@blob-1/contracts'
+import { type AuthState, PROTOCOL } from '@blob-1/contracts'
 import { Context, Effect, Layer, Schema } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http'
 
@@ -12,7 +12,21 @@ export class SessionError extends Schema.TaggedError<SessionError>()('SessionErr
 
 const SessionReply = Schema.Struct({
   state: Schema.Literals(['setup', 'locked', 'unauthenticated', 'authenticated']),
+  protocol: Schema.optional(Schema.Int),
 })
+
+const RELOADED_KEY = 'blob1.reloadedFor'
+
+/**
+ * Loads the page again when it is from another version than the server, which then sends the matching one. Once per
+ * version, in case something between them keeps an old copy.
+ */
+export function agreeOn(protocol: number | undefined) {
+  if (protocol === undefined || protocol === PROTOCOL) return
+  if (sessionStorage.getItem(RELOADED_KEY) === String(protocol)) return
+  sessionStorage.setItem(RELOADED_KEY, String(protocol))
+  location.reload()
+}
 
 const TokenReply = Schema.Struct({
   token: Schema.String,
@@ -82,6 +96,7 @@ const makeSessionLive = Effect.gen(function* () {
     const body = yield* HttpClientResponse.schemaBodyJson(SessionReply)(response).pipe(
       Effect.mapError(() => new SessionError()),
     )
+    agreeOn(body.protocol)
     return body.state
   })
 

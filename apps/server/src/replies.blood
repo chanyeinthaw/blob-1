@@ -48,7 +48,7 @@ pub struct SkillList { pub skills: Vec<SkillView> }
 @derive(std.Json)
 pub struct SkillDetail { pub name: str, pub description: str, pub source: str, pub content: str, pub files: Vec<str> }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct Count { pub count: i64 }
 @derive(std.Json)
 pub struct Url { pub url: str }

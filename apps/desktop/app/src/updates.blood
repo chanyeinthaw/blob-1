@@ -45,6 +45,8 @@ pub struct Updates {
 }
 
 pub enum UpdatesMsg {
+    /// Look for a release now.
+    Look,
     Begin,
     Confirm,
     AppOnly,
@@ -79,6 +81,15 @@ pub fn updates_tick(mut s: App) needs { Rust } {
     s.updates.check_at = s.now + EVERY
     local_run(mut s, "latest", "")
 }
+
+/// Looks for a release at once.
+pub fn updates_look(mut s: App) needs { Rust } {
+    s.updates.check_at = 0
+    updates_tick(mut s)
+}
+
+/// Whether there is an update to show: one that waits, goes on or failed.
+pub fn updates_shown(s: App) -> bool { updates_wait(s) || !(s.updates.step is .Nothing) || !s.updates.error.is_empty() }
 
 /// Looks sooner for one who comes back to the app.
 pub fn updates_focused(mut s: App) needs { Rust } {
@@ -119,6 +130,7 @@ priv fn updates_go(mut s: App) needs { Rust } {
 
 pub fn updates_update(mut s: App, m: UpdatesMsg) needs { Rust } {
     match m {
+        .Look => updates_look(mut s),
         .Begin => {
             s.updates.error = ""
             s.updates.pinned = false

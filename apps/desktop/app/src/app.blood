@@ -81,6 +81,8 @@ pub enum Auth {
     Setup,
     Locked,
     SignedOut,
+    /// Signed in, but this app and the server speak different protocols, so one has to be updated first.
+    Outdated,
     SignedIn,
 }
 
@@ -127,6 +129,8 @@ pub enum Ask {
 pub struct App {
     pub net: Net
     pub auth: Auth = .Checking
+    /// What the server said it speaks, or 0 for one from before there was a number.
+    pub protocol: i64 = 0
     pub page: Page = .Chat
     pub password: str = ""
     pub app_key: str = ""
@@ -391,14 +395,19 @@ pub fn check_session(mut s: App) needs { Rust } {
 }
 
 @derive(std.Json)
-priv struct SessionReply { priv state: str = "", priv token: str = "", priv error: str = "" }
+priv struct SessionReply { priv state: str = "", priv token: str = "", priv error: str = "", priv protocol: i64 = 0 }
 
 fn signed_in(mut s: App) needs { Rust } {
-    s.auth = .SignedIn
     s.password = ""
     s.app_key = ""
     s.auth_error = ""
     net_connect(mut s.net)
+    if s.protocol != server.PROTOCOL {
+        // The server can still say what it runs, and update itself.
+        s.auth = .Outdated
+        return updates_look(mut s)
+    }
+    s.auth = .SignedIn
     check_unread(mut s)
     open_page(mut s)
 }
@@ -428,12 +437,28 @@ fn session_answer(mut s: App, step: str, result: HttpResult) needs { Rust, std.s
         forget_pages(mut s)
         return
     }
+    if step == "state" { s.protocol = body.protocol }
     match body.state {
         "authenticated" => signed_in(mut s),
         "setup" => s.auth = .Setup,
         "locked" => s.auth = .Locked,
         _ => s.auth = .SignedOut,
     }
+}
+
+/// Asks whether the session and the protocol still hold, without leaving the page.
+fn check_quietly(mut s: App) needs { Rust } {
+    let _ = net_http(mut s.net, "GET", "/api/session", "", std.bytes.of_str(""), .Session { step: "state-quiet" })
+}
+
+fn still_signed_in(mut s: App, result: HttpResult) needs { Rust } {
+    let body = std.json.decode<SessionReply>(std.text.from_utf8_lossy(result.body.view_of())) catch { std.json.Bad { .. } => return }
+    if body.state != "authenticated" {
+        s.auth = .SignedOut
+        return net_disconnect(mut s.net)
+    }
+    s.protocol = body.protocol
+    if (s.protocol == server.PROTOCOL) != (s.auth is .SignedIn) { signed_in(mut s) }
 }
 
 /// Drops what was read from the server, so the next person to sign in sees none of it.
@@ -500,10 +525,14 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
     for event in net_arrived(mut s.net) {
         match event {
             .Connected => {
+                let is_back = s.was_connected
                 s.connected = true
                 s.was_connected = true
-                open_page(mut s)
                 updates_connected(mut s)
+                // It may have been updated meanwhile.
+                if is_back || s.auth is .Outdated { check_quietly(mut s) }
+                if !(s.auth is .SignedIn) { continue }
+                open_page(mut s)
                 net_call(mut s.net, .Models, "models.get", "", "{}")
                 chat_resume(mut s)
                 inbox_resume(mut s)
@@ -513,7 +542,7 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                 // Frames still queued will be sent; with none, a send in flight is lost.
                 if s.net.queued.is_empty() { chat_dropped(mut s) }
                 // A refused socket usually means the session ended.
-                if s.auth is .SignedIn { let _ = net_http(mut s.net, "GET", "/api/session", "", std.bytes.of_str(""), .Session { step: "state-quiet" }) }
+                if s.auth is .SignedIn { check_quietly(mut s) }
             },
             .Replied { reply } => {
                 let had_cards = has_cards(s)
@@ -522,6 +551,7 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                 if has_cards(s) != had_cards && !s.away_main { s.asks.push(.ScrollToEnd) }
             },
             .Changed { topic } => {
+                if !(s.auth is .SignedIn) { continue }
                 if topic == "models" { net_call(mut s.net, .Models, "models.get", "", "{}") }
                 open_page(mut s)
                 check_unread(mut s)
@@ -530,10 +560,7 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
             .Session { step, result } => {
                 if step != "state-quiet" {
                     session_answer(mut s, step, result)
-                } else if result.status == 200 && !std.text.from_utf8_lossy(result.body.view_of()).contains("\"authenticated\":true") {
-                    s.auth = .SignedOut
-                    net_disconnect(mut s.net)
-                }
+                } else if result.status == 200 { still_signed_in(mut s, result) }
             },
             .Http { what, ctx, result } => route_http(mut s, what, ctx, result),
             .Program { what, ok, body } => if what.starts_with("cookie") { cookies_arrived(mut s, what, ok, body) } else if what == "latest" || what == "update" { updates_arrived(mut s, what, ok, body) } else { local_arrived(mut s, what, ok, body) },
@@ -564,7 +591,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Tick => {
             if s.notice_left > 0 { s.notice_left -= 1 }
             if s.notice_left == 0 { s.notice = "" }
-            if s.auth is .SignedIn && !s.connected { net_connect(mut s.net) }
+            if s.auth is .SignedIn | .Outdated && !s.connected { net_connect(mut s.net) }
             chat_tick(mut s)
             tasks_refresh(mut s)
             updates_tick(mut s)
@@ -801,8 +828,21 @@ pub fn content_width(s: App) -> f32 {
     s.width - 48.0 - (if is_settings(s.page) { 236.0 } else { 0.0 }) - 10.0
 }
 
+/// The app and the server cannot work together until one is updated.
+fn outdated_screen(s: App, mut v: ui.View<Msg>) {
+    v.col("outdated", ui.Box { w: .Fill, h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+        logo(s, mut v, 24.0)
+        line(mut v, "title", "Update to go on", 13.5, SEMIBOLD, FOREGROUND, 22.0)
+        line(mut v, "why", "This app and ${server_name(s, s.net.server)} are on versions that don't work together.", 12.5, SANS, MUTED_FOREGROUND, 18.0)
+        if updates_shown(s) { updates_popover(s, mut v) }
+        if updates_wait(s) { button(mut v, "update", "Update", 0, .Primary, true, .Updates { m: .Begin }) } else if !updates_shown(s) { button(mut v, "look", "Look for an update", 0, .Outline, true, .Updates { m: .Look }) }
+        server_line(s, mut v)
+    }
+}
+
 fn auth_screen(s: App, mut v: ui.View<Msg>) {
     if !(s.local.step is .Off) { return local_setup(s, mut v) }
+    if s.auth is .Outdated { return outdated_screen(s, mut v) }
     let stopped = s.auth is .Unreachable && !s.changing && on_this_mac(s)
     let title = match s.auth {
         .Setup => "Set up Blob-1",
@@ -976,7 +1016,7 @@ fn bundle() -> str needs { std.sys.Process } {
 
 /// A toast or a copied mark running out, a connection being retried, or the bot typing.
 fn counting(s: App) -> bool {
-    s.notice_left > 0 || !(s.updates.step is .Nothing) || s.tasks.open || s.chat.copied_left > 0 || (s.auth is .SignedIn && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
+    s.notice_left > 0 || !(s.updates.step is .Nothing) || s.tasks.open || s.chat.copied_left > 0 || (s.auth is .SignedIn | .Outdated && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
 }
 
 /// Gives a new window its typefaces and pictures.

@@ -78,6 +78,7 @@ struct BlobApp: App {
                 case .noServer: ServerForm()
                 case .signedOut: PasswordForm()
                 case .elsewhere: LockedNotice()
+                case .outdated: OutdatedNotice()
                 case .signedIn: SetupGate().id(server.address)
                 }
             }

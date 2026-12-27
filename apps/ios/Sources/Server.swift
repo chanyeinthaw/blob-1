@@ -44,7 +44,10 @@ private nonisolated final class Opened: NSObject, URLSessionWebSocketDelegate {
 /// for everything else.
 @MainActor @Observable
 final class Server {
-    enum Phase { case connecting, noServer, signedOut, elsewhere, signedIn }
+    /// What this app speaks. Keep it equal to `PROTOCOL` in `apps/server/src/replies.blood`.
+    private static let speaks = 1
+
+    enum Phase { case connecting, noServer, signedOut, elsewhere, outdated, signedIn }
 
     private(set) var phase: Phase = .connecting
     private(set) var isConnected = false
@@ -70,7 +73,7 @@ final class Server {
 
     // MARK: Signing in
 
-    private struct Session: Decodable { let state: String }
+    private struct Session: Decodable { let state: String; let `protocol`: Int? }
     private struct Login: Decodable { let token: String }
     private struct Problem: Decodable { let error: String }
 
@@ -87,9 +90,13 @@ final class Server {
     /// Asks the server whether the token still works. An unreachable server keeps a signed-in app open.
     func check() async {
         do {
-            let state = try JSONDecoder().decode(Session.self, from: try await http("GET", "/api/session")).state
-            switch state {
+            let session = try JSONDecoder().decode(Session.self, from: try await http("GET", "/api/session"))
+            switch session.state {
             case "authenticated":
+                guard session.protocol == Self.speaks else {
+                    drop()
+                    return phase = .outdated
+                }
                 phase = .signedIn
                 connect()
             case "unauthenticated":
@@ -340,7 +347,7 @@ final class Server {
         isActive = active
         if active {
             attempts = 0
-            if phase == .signedIn { await check() }
+            if phase == .signedIn || phase == .outdated { await check() }
         } else {
             if let socket { try? await socket.send(.string(#"{"type":"presence","state":"idle"}"#)) }
             // iOS cuts the connection in the background anyway.

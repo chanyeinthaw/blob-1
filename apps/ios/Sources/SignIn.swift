@@ -91,3 +91,19 @@ struct LockedNotice: View {
         }
     }
 }
+
+/// The app and the server cannot work together until one is updated.
+struct OutdatedNotice: View {
+    @Environment(Server.self) private var server
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Update to Go On", systemImage: "arrow.up.circle")
+        } description: {
+            Text("This app and \(server.host) are on versions that don't work together.")
+        } actions: {
+            Button("Try Again") { Task { await server.check() } }.buttonStyle(.glassProminent)
+            Button("Change Server") { server.changeServer() }
+        }
+    }
+}

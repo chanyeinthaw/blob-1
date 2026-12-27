@@ -3,11 +3,13 @@ import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http'
 
 import { ApiError, type DataChange, Transport } from './api.ts'
 import { getDesktopBridge, serverUrl, wsServerUrl } from './serverUrl.ts'
+import { agreeOn } from './session.ts'
 import { ChangeFrame, type PresenceState, ReplyFrame, type RequestFrame } from '@blob-1/contracts'
 
 const decodeServerFrame = Schema.decodeUnknownSync(Schema.Union([ChangeFrame, ReplyFrame]))
 const SessionStateReply = Schema.Struct({
   state: Schema.optional(Schema.String),
+  protocol: Schema.optional(Schema.Int),
 })
 const PRESENCE_THROTTLE_MS = 15_000
 
@@ -104,15 +106,15 @@ const makeWsTransport = Effect.gen(function* () {
   window.addEventListener('touchstart', reportActivity, { passive: true })
   window.addEventListener('wheel', reportActivity, { passive: true })
 
-  const checkSessionUnauthorized = (current: WebSocket) =>
+  const checkSession = (current: WebSocket) =>
     http.get(serverUrl('/api/session')).pipe(
       Effect.provideService(HttpClient.TracerPropagationEnabled, false),
       Effect.flatMap(HttpClientResponse.schemaBodyJson(SessionStateReply)),
       Effect.tap(body =>
         Effect.sync(() => {
-          if (!stopped && socket === current) {
-            setUnauthorized(body.state !== 'authenticated')
-          }
+          if (stopped || socket !== current) return
+          setUnauthorized(body.state !== 'authenticated')
+          agreeOn(body.protocol)
         }),
       ),
       Effect.ignore,
@@ -129,6 +131,8 @@ const makeWsTransport = Effect.gen(function* () {
         return
       }
       opened = true
+      // The server may have been updated while it was away.
+      if (everOpened) runFork(Effect.forkIn(checkSession(current), scope))
       if (everOpened || needsResync) {
         needsResync = false
         PubSub.publishUnsafe(changes, { type: 'resync' })
@@ -180,7 +184,7 @@ const makeWsTransport = Effect.gen(function* () {
         }
         pending.clear()
       }
-      runFork(Effect.forkIn(checkSessionUnauthorized(current), scope))
+      runFork(Effect.forkIn(checkSession(current), scope))
       if (!stopped) {
         const delay = Math.min(1000 * 2 ** attempts, 30_000)
         attempts = Math.min(attempts + 1, 5)

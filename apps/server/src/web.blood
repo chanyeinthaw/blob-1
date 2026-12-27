@@ -120,7 +120,7 @@ priv fn route(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi,
         "GET /api/instance" => return json_answer(200, std.json.encode(Instance.id())),
         "GET /api/session" => {
             let state = secrets.state(session)?
-            let out = json_answer(200, "{\"state\":\"${state.name()}\",\"authenticated\":${state == .Authenticated}}")
+            let out = json_answer(200, "{\"state\":\"${state.name()}\",\"authenticated\":${state == .Authenticated},\"protocol\":$PROTOCOL}")
             return if state == .Authenticated { with_session(out, session) } else { out }
         },
         "POST /api/setup" => {
