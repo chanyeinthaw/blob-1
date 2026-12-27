@@ -41,6 +41,8 @@ priv fn by_code(mut o: Office, form: str, now: i64) -> (i64, str) {
     let .Some(c) = found else { return (400, "{\"error\":\"invalid_grant\"}") }
     o.codes.retain { x => x.code != c.code }
     if field(form, "client_id") != c.client || field(form, "code_verifier").is_empty() { return (400, "{\"error\":\"invalid_client\"}") }
+    // Signing in again with the same client replaces the session before.
+    for i in 0..o.grants.len() { if o.grants[i].sub == c.sub && o.grants[i].client == c.client { o.grants[i].is_over = true } }
     let g = issue(mut o, c.sub, c.client, now)
     let claims = "{\"iss\":\"https://auth.openai.com\",\"aud\":\"${if c.audience.is_empty() { c.client[0..] } else { c.audience[0..] }}\",\"exp\":${now + 600},\"nonce\":\"${c.nonce}\",\"sub\":\"${c.sub}\",\"email\":\"${c.sub}@mail.test\"}"
     let token = "${url64("{\"alg\":\"RS256\",\"kid\":\"k\"}")}.${url64(claims)}.${url64(if c.is_forged { "forged" } else { "signed" })}"

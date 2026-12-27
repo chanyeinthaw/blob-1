@@ -130,9 +130,10 @@ priv fn make(mut w: World, act: Act) -> str needs { sql.Db, native.Crypto, nativ
                     if w.known[i].provider != provider { fail simulation.broken("signing in with an account that is there renews it", "$sub moved from ${w.known[i].provider} to $provider") }
                     if done.is_some() { w.known[i].is_lost = false }
                 } }
-                if !is_known { w.known.push(Known { provider, sub: sub.clone() }) }
+                if !is_known { w.known.push(Known { provider: provider.clone(), sub: sub.clone() }) }
             }
-            if done.is_some() { w.sign_in = .None }
+            // With the account saved it is over, though something later may have failed.
+            if done.is_some() || did_fail && saved.is_some() { w.sign_in = .None }
             check(mut w)?
             if done.is_some() { "ok: signs in" } else if should { "failed: signs in" } else { "refused: signs in" }
         },
