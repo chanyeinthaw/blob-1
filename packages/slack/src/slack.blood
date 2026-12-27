@@ -214,8 +214,7 @@ priv fn on_message(w: Workspace, mut desk: Desk, m: Message, is_late: bool) need
     if w.config.owner_user_id == .Some(author.clone()) { attention.owner_wrote(messenger_of(w.id), channel) }
     if !w.config.replies { return if !is_private(channel, m) { set_aside(w, channel, m) } }
     if !is_addressed {
-        let is_ignored = match rules(messenger_of(w.id)) { .Some(r) => attention.level_of(r, room_of(w, channel)) == "ignore", .None => true }
-        if is_late || is_ignored || State.options().answer == "mention" { return set_aside(w, channel, m) }
+        if is_late || State.options().answer == "mention" { return set_aside(w, channel, m) }
         let now = now_ms()
         for i in 0..desk.bursts.len() {
             if desk.bursts[i].channel != channel { continue }

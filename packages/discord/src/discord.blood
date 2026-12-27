@@ -415,9 +415,7 @@ priv fn on_message(raw: Message, bot: attention.Me) needs { sql.Db, State, atten
     }
     if c.owner_user_id == .Some(m.author.id.clone()) { attention.owner_wrote(ME, m.channel_id) }
     if m.guild_id is .Some(g) && c.silent.contains(g) { return set_aside(a) }
-    // An ignored channel is no conversation to join uninvited.
-    let is_ignored = match m.guild_id { .Some(g) => attention.level_of(rules_of(c), room_of(g, m.channel_id)) == "ignore", .None => false }
-    if !is_for_bot(m, bot) && (c.answer == "mention" || is_ignored) { return set_aside(a) }
+    if !is_for_bot(m, bot) && c.answer == "mention" { return set_aside(a) }
     let earlier: Result<Vec<contracts.Missed>, Refusal> = try history(m.channel_id, .Some(m.id.clone()), 10, a.is_thread)
     if earlier is .Ok(found) { a.history = .Some(found.clone()) }
     if !is_for_bot(m, bot) { return Bursts.add(a, now_ms()) }

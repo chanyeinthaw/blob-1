@@ -87,7 +87,8 @@ pub fn important_prompt(s: Settings) -> str {
     if own.is_empty() { "" } else { "# What the owner calls important\n\nWeigh this when you decide whether to notify them, and what to tell them first.\n\n$own" }
 }
 
-/// How a server or a channel is watched: `wake`, `store` or `ignore`.
+/// How a server or a channel is watched: `wake`, `store` or `ignore`. It is about what others write there: the
+/// owner and those they allow are answered at every level.
 @derive(std.Json, Eq)
 pub struct Level { pub id: str, pub level: str }
 
