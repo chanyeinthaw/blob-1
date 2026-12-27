@@ -1,5 +1,4 @@
 import { Api } from '@blob-1/client/api'
-import { getDesktopBridge } from '@blob-1/client/serverUrl'
 import { PushInactiveTimeout } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
@@ -87,11 +86,9 @@ const NotifMessage = UiSchema.TaggedEnum({
 })
 
 const CheckBrowserPushCommand = Command.make('general/CheckBrowserPush', {}, () =>
-  getDesktopBridge() !== null
-    ? Effect.succeed(NotifMessage.CheckedBrowserPush({ pushSubscribed: false }))
-    : Effect.promise(() => getActivePushSubscription().catch(() => null)).pipe(
-        Effect.map(sub => NotifMessage.CheckedBrowserPush({ pushSubscribed: sub !== null })),
-      ),
+  Effect.promise(() => getActivePushSubscription().catch(() => null)).pipe(
+    Effect.map(sub => NotifMessage.CheckedBrowserPush({ pushSubscribed: sub !== null })),
+  ),
 )
 
 export class ToggleDesktopNotifications extends Command.Service<ToggleDesktopNotifications>()(
@@ -340,14 +337,13 @@ export const NotificationsRow = Html.component({
       ),
   },
   view: (h, model) => {
-    const isDesktop = getDesktopBridge() !== null
     const pushData = AsyncResult.isSuccess(h.queries.push) ? h.queries.push.value : null
     const subscriptionCount = pushData?.subscriptionCount ?? 0
     const inactiveTimeoutSeconds =
       model.pendingTimeout ?? pushData?.inactiveTimeoutSeconds ?? DEFAULT_INACTIVE_TIMEOUT
 
     return h.div.class('divide-y divide-border').children(
-      isDesktop ? null : renderBrowserNotificationsRow(h, model, subscriptionCount),
+      renderBrowserNotificationsRow(h, model, subscriptionCount),
       isIphone() ? renderIphoneAppRow(h, model.iphoneApp) : null,
       h.div
         .class('flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between')

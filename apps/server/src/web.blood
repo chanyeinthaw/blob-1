@@ -69,7 +69,7 @@ priv fn header(q: native.WebRequest, name: str) -> str {
     ""
 }
 
-/// The session from the cookie, or from the desktop app's bearer token.
+/// The session from the cookie, or from the bearer token of the Mac and iPhone apps.
 priv fn session_of(q: native.WebRequest) -> str {
     let auth = header(q, "authorization").trim()
     if auth.len() > 7 && std.text.lower(auth[0..7]) == "bearer " { return auth[7..].trim() }
@@ -88,29 +88,14 @@ priv fn empty(status: i64) -> native.Answer { native.Answer { status } }
 
 priv fn redirect(to: str) -> native.Answer { native.Answer { status: 302, headers: [("location", to.clone())] } }
 
-/// The desktop app loads its pages from its own address.
-priv fn is_desktop(origin: str) -> bool { origin == "blob1://app" || origin == "blob1-dev://app" }
-
 priv fn answer_request(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, slack.State, browser.State, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, shared.Log } {
-    let origin = header(q, "origin")
-    let out = if q.method == "OPTIONS" && is_desktop(origin) {
-        empty(204)
-    } else {
-        route(q) catch {
-            shared.Problem { message, status } => json_answer(status.to_i64(), "{\"error\":${std.json.encode(message)}}"),
-            e => {
-                shared.Log.error("Database error: $e")
-                json_answer(500, "{\"error\":\"Database error\"}")
-            },
-        }
+    route(q) catch {
+        shared.Problem { message, status } => json_answer(status.to_i64(), "{\"error\":${std.json.encode(message)}}"),
+        e => {
+            shared.Log.error("Database error: $e")
+            json_answer(500, "{\"error\":\"Database error\"}")
+        },
     }
-    if is_desktop(origin) {
-        out.headers.push(("access-control-allow-origin", origin))
-        out.headers.push(("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS"))
-        out.headers.push(("access-control-allow-headers", "authorization, content-type, b3, traceparent, tracestate"))
-        out.headers.push(("vary", "origin"))
-    }
-    out
 }
 
 priv fn route(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, slack.State, browser.State, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {

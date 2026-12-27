@@ -1,5 +1,4 @@
 import { Api } from '@blob-1/client/api'
-import { serverUrl } from '@blob-1/client/serverUrl'
 import { McpServerStatus } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
@@ -187,7 +186,7 @@ const NavigateOauthCommand = Command.make(
   { args: { id: Schema.String } },
   ({ id }) =>
     Effect.sync(() => {
-      window.location.href = serverUrl(`/api/mcp/login?server=${encodeURIComponent(id)}`)
+      window.location.href = `/api/mcp/login?server=${encodeURIComponent(id)}`
     }),
 )
 

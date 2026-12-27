@@ -2,8 +2,6 @@ import { type AuthState, PROTOCOL } from '@blob-1/contracts'
 import { Context, Effect, Layer, Schema } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http'
 
-import { getDesktopBridge, serverUrl } from './serverUrl.ts'
-
 export class AuthFailure extends Schema.TaggedError<AuthFailure>()('AuthFailure', {
   message: Schema.String,
 }) {}
@@ -28,10 +26,6 @@ export function agreeOn(protocol: number | undefined) {
   location.reload()
 }
 
-const TokenReply = Schema.Struct({
-  token: Schema.String,
-})
-
 const ErrorBody = Schema.Struct({ error: Schema.String })
 
 export interface SessionService {
@@ -46,29 +40,6 @@ export interface SessionService {
 }
 
 export class Session extends Context.Service<Session, SessionService>()('@blob-1/client/session') {}
-
-const persistDesktopToken = Effect.fnUntraced(function* (
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  const bridge = getDesktopBridge()
-  if (!bridge) return
-  const decoded = yield* HttpClientResponse.schemaBodyJson(TokenReply)(response).pipe(Effect.option)
-  if (decoded._tag === 'Some') {
-    yield* Effect.tryPromise({
-      try: () => bridge.saveToken(decoded.value.token),
-      catch: () => new SessionError(),
-    })
-  }
-})
-
-const clearDesktopToken = Effect.fnUntraced(function* () {
-  const bridge = getDesktopBridge()
-  if (!bridge) return
-  yield* Effect.tryPromise({
-    try: () => bridge.saveToken(null),
-    catch: () => new SessionError(),
-  })
-})
 
 const readError = Effect.fnUntraced(function* (
   response: HttpClientResponse.HttpClientResponse,
@@ -91,7 +62,7 @@ const makeSessionLive = Effect.gen(function* () {
     )
 
   const state: Effect.Effect<AuthState, SessionError> = Effect.gen(function* () {
-    const response = yield* execute(HttpClientRequest.get(serverUrl('/api/session')))
+    const response = yield* execute(HttpClientRequest.get('/api/session'))
     if (!isOkStatus(response.status)) return yield* new SessionError()
     const body = yield* HttpClientResponse.schemaBodyJson(SessionReply)(response).pipe(
       Effect.mapError(() => new SessionError()),
@@ -102,19 +73,16 @@ const makeSessionLive = Effect.gen(function* () {
 
   const setup = Effect.fn('Session.setup')(function* (password: string, appKey: string) {
     const response = yield* execute(
-      HttpClientRequest.post(serverUrl('/api/setup')).pipe(
+      HttpClientRequest.post('/api/setup').pipe(
         HttpClientRequest.bodyJsonUnsafe({ password, appKey }),
       ),
     )
     if (!isOkStatus(response.status)) return yield* readError(response, 'Setup failed.')
-    yield* persistDesktopToken(response)
   })
 
   const unlock = Effect.fn('Session.unlock')(function* (appKey: string) {
     const response = yield* execute(
-      HttpClientRequest.post(serverUrl('/api/unlock')).pipe(
-        HttpClientRequest.bodyJsonUnsafe({ appKey }),
-      ),
+      HttpClientRequest.post('/api/unlock').pipe(HttpClientRequest.bodyJsonUnsafe({ appKey })),
     )
     if (!isOkStatus(response.status)) return yield* readError(response, 'Wrong encryption key.')
     const decoded = yield* HttpClientResponse.schemaBodyJson(SessionReply)(response).pipe(
@@ -125,19 +93,15 @@ const makeSessionLive = Effect.gen(function* () {
 
   const signIn = Effect.fn('Session.signIn')(function* (password: string) {
     const response = yield* execute(
-      HttpClientRequest.post(serverUrl('/api/login')).pipe(
-        HttpClientRequest.bodyJsonUnsafe({ password }),
-      ),
+      HttpClientRequest.post('/api/login').pipe(HttpClientRequest.bodyJsonUnsafe({ password })),
     )
     if (!isOkStatus(response.status))
       return yield* readError(response, 'Wrong password. Try again.')
-    yield* persistDesktopToken(response)
   })
 
   const signOut: Effect.Effect<void, SessionError> = Effect.gen(function* () {
-    const response = yield* execute(HttpClientRequest.post(serverUrl('/api/logout')))
+    const response = yield* execute(HttpClientRequest.post('/api/logout'))
     if (!isOkStatus(response.status)) return yield* new SessionError()
-    yield* clearDesktopToken()
   })
 
   return Session.of({ state, setup, unlock, signIn, signOut })

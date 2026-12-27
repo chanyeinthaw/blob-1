@@ -1,4 +1,3 @@
-import { serverUrl } from '@blob-1/client/serverUrl'
 import { Effect, Schema, Stream } from 'effect'
 import { Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
@@ -102,7 +101,7 @@ export const ChatImageGallery = Html.component({
                     .attrs({
                       draggable: 'false',
                       loading: 'lazy',
-                      src: serverUrl('/api/images/' + item),
+                      src: '/api/images/' + item,
                       alt: 'Attached image',
                     })
                     .class('max-h-40 max-w-full rounded-xl object-contain sm:max-w-52'),
@@ -150,7 +149,7 @@ export const ChatImageGallery = Html.component({
                             h.img
                               .attrs({
                                 draggable: 'false',
-                                src: serverUrl('/api/images/' + current),
+                                src: '/api/images/' + current,
                                 alt: 'Attached image',
                               })
                               .class(

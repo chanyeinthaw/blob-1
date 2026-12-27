@@ -1,11 +1,10 @@
 import { Api } from '@blob-1/client/api'
-import { getDesktopBridge } from '@blob-1/client/serverUrl'
 import { Session } from '@blob-1/client/session'
 import { type ChatPage, UnreadSummary } from '@blob-1/contracts'
-import { Effect, Layer, Queue, Schema, Stream } from 'effect'
+import { Effect, Layer, Schema } from 'effect'
 import { KeyValueStore } from 'effect/persistence'
 import { AsyncResult } from 'effect/reactivity'
-import { Command, Component, Head, Router, Subscription, UiSchema } from 'effect/ui'
+import { Command, Component, Head, Router, UiSchema } from 'effect/ui'
 import { Html, HtmlHead } from 'effect/ui/html'
 import { Tooltip } from 'effect/ui/kit'
 
@@ -13,12 +12,11 @@ import { BlobTile } from '~/components/BlobMark'
 import { CalendarClockIcon, InboxIcon, MessageSquareIcon, SettingsIcon } from '~/components/icons'
 import { PageError, ReconnectingBanner, focusRingClassName } from '~/components/layout/Page'
 import { AttachPhoneMenu, PhoneMenu } from '~/components/layout/Phone'
-import { AttachViewportShell, DesktopUpdateButton, SignOutButton } from '~/components/layout/Shell'
+import { AttachViewportShell, SignOutButton } from '~/components/layout/Shell'
 import { tooltipPopupClass, topLayerResetClass } from '~/components/ui/styles'
 import { CatchUpPage } from '~/features/inbox/CatchUpPage'
 import { InboxPage } from '~/features/inbox/InboxPage'
 import { SchedulesPage } from '~/features/schedules/SchedulesPage'
-import { ServerConnectScreen } from '~/features/session/ServerConnectScreen'
 import { SetupPage } from '~/features/setup/SetupPage'
 import { SignInScreen } from '~/features/session/SignInScreen'
 import { SettingsLayout, type SettingsSection } from '~/features/settings/SettingsLayout'
@@ -28,7 +26,6 @@ import {
   CLEAN_FAVICON,
   formatTabTitle,
   showBrowserNotification,
-  syncDesktopUnreadCount,
 } from '~/lib/notifications'
 import {
   AuthenticatedQueryLayer,
@@ -140,10 +137,6 @@ const AppMessage = UiSchema.TaggedEnum({
   SessionChecked: { authenticated: Schema.Boolean },
   Authenticated: {},
   BecameUnauthorized: {},
-  OpenedServerPrompt: {},
-  ServerConnected: {},
-  CancelledServerPrompt: {},
-  DesktopNavigateRequested: { url: Schema.String },
 })
 
 export class CheckAppSession extends Command.Service<CheckAppSession>()('app/CheckSession', {
@@ -184,17 +177,6 @@ export class DisconnectAppApi extends Command.Service<DisconnectAppApi>()('app/D
   )
 }
 
-export class NavigateUrl extends Command.Service<NavigateUrl>()('app/NavigateUrl', {
-  args: { url: Schema.String },
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const router = yield* Router.Router
-      return ({ url }) => router.navigate(url).pipe(Effect.asVoid)
-    }),
-  )
-}
-
 const WorkspaceMessage = UiSchema.TaggedEnum({
   ModelsSettled: { hasMain: Schema.Boolean },
   RetryModels: {},
@@ -223,12 +205,6 @@ class RetryModelsQuery extends Command.Service<RetryModelsQuery>()('app/RetryMod
     }),
   )
 }
-
-const SyncDesktopBadgeCommand = Command.make(
-  'app/SyncDesktopBadge',
-  { args: { count: Schema.Int } },
-  ({ count }) => Effect.sync(() => syncDesktopUnreadCount(count)),
-)
 
 class MaybeNotifyBrowser extends Command.Service<MaybeNotifyBrowser>()('app/MaybeNotifyBrowser', {
   args: {
@@ -367,7 +343,6 @@ const AuthenticatedWorkspaceInner = Html.component({
         PrefetchWorkspaceQueries.make().pipe(Command.asNoop),
       ),
     UnreadUpdated: ($, { summary }) => {
-      const total = summary.mainUnread + summary.inboxUnread
       const latest = summary.latest
       const latestId = latest?.id ?? 0
       const prevSeen = $.model.lastSeenNotifId
@@ -376,11 +351,8 @@ const AuthenticatedWorkspaceInner = Html.component({
         lastSeenNotifId: prevSeen === null ? latestId : Math.max(prevSeen, latestId),
       })
       return shouldNotify && latest !== null
-        ? next.run(
-            SyncDesktopBadgeCommand.make({ count: total }).pipe(Command.asNoop),
-            MaybeNotifyBrowser.make({ latest }).pipe(Command.asNoop),
-          )
-        : next.run(SyncDesktopBadgeCommand.make({ count: total }).pipe(Command.asNoop))
+        ? next.run(MaybeNotifyBrowser.make({ latest }).pipe(Command.asNoop))
+        : next
     },
     ConnectionChanged: ($, { connected }) =>
       $.evolve({
@@ -437,34 +409,6 @@ const AuthenticatedWorkspace = Component.provide(
   { local: true },
 )
 
-const desktopSwitchServerSubscription = Subscription.make(
-  'desktop-switch-server',
-  Stream.callback<typeof AppMessage.Type>(
-    Effect.fnUntraced(function* (queue) {
-      const desktop = getDesktopBridge()
-      if (!desktop) return
-      const unsub = desktop.onSwitchServer(() => {
-        Queue.offerUnsafe(queue, AppMessage.OpenedServerPrompt())
-      })
-      yield* Effect.addFinalizer(() => Effect.sync(unsub))
-    }),
-  ),
-)
-
-const desktopNavigateSubscription = Subscription.make(
-  'desktop-navigate',
-  Stream.callback<typeof AppMessage.Type>(
-    Effect.fnUntraced(function* (queue) {
-      const desktop = getDesktopBridge()
-      if (!desktop) return
-      const unsub = desktop.onNavigate(url => {
-        Queue.offerUnsafe(queue, AppMessage.DesktopNavigateRequested({ url }))
-      })
-      yield* Effect.addFinalizer(() => Effect.sync(unsub))
-    }),
-  ),
-)
-
 export const App = Html.component({
   name: 'App',
   props: Schema.Struct({
@@ -472,32 +416,23 @@ export const App = Html.component({
   }),
   model: Schema.Struct({
     route: AppRoute,
-    serverPrompt: Schema.Boolean,
     authStatus: Schema.Literals(['checking', 'authenticated', 'unauthenticated']),
     sessionEpoch: Schema.Int,
   }),
   message: AppMessage,
 }).make({
   init: $ => {
-    const desktop = getDesktopBridge()
-    const needsServerUrl = desktop !== null && desktop.getServerUrlSync() === null
-    const signedIn = !needsServerUrl && isConfirmedSignedIn()
-    const base = $.set({
+    return $.set({
       route: $.props.route,
-      serverPrompt: needsServerUrl,
-      authStatus: signedIn ? 'authenticated' : 'checking',
+      authStatus: isConfirmedSignedIn() ? 'authenticated' : 'checking',
       sessionEpoch: 0,
-    })
-    return needsServerUrl ? base : base.run(CheckAppSession.make())
+    }).run(CheckAppSession.make())
   },
   head: () => [Head.title('Blob-1')],
   subscriptions: $ => {
-    const isDesktop = getDesktopBridge() !== null
-    const authed = !$.model.serverPrompt && $.model.authStatus === 'authenticated'
+    const authed = $.model.authStatus === 'authenticated'
     return [
       Router.subscription(AppRoute, $.model.route, route => AppMessage.RouteChanged({ route })),
-      isDesktop ? desktopSwitchServerSubscription : false,
-      isDesktop ? desktopNavigateSubscription : false,
       authed ? unauthorizedSubscription(AppMessage.BecameUnauthorized()) : false,
     ]
   },
@@ -538,17 +473,6 @@ export const App = Html.component({
             AppNavigation.Login.replace().pipe(Command.asNoop),
           )
     },
-    OpenedServerPrompt: $ => $.evolve({ serverPrompt: true }),
-    CancelledServerPrompt: $ => $.evolve({ serverPrompt: false }),
-    ServerConnected: $ => {
-      clearSignedIn()
-      return $.evolve({
-        serverPrompt: false,
-        authStatus: 'checking',
-        sessionEpoch: $.model.sessionEpoch + 1,
-      }).run(DisconnectAppApi.make().pipe(Command.asNoop), CheckAppSession.make())
-    },
-    DesktopNavigateRequested: ($, { url }) => $.run(NavigateUrl.make({ url }).pipe(Command.asNoop)),
     SessionChecked: ($, { authenticated }) => {
       if (!authenticated) {
         const next = $.evolve({
@@ -568,51 +492,26 @@ export const App = Html.component({
     },
   },
   view: (h, model) => {
-    const isMacDesktop =
-      getDesktopBridge() !== null && /\bMacintosh\b/i.test(globalThis.navigator?.userAgent ?? '')
     return h.div
-      .attrs(isMacDesktop ? { 'data-desktop-macos': 'true' } : {})
-      .class(isMacDesktop ? 'app-shell flex flex-col bg-shelf' : 'app-shell flex')
+      .class('app-shell flex')
       .onMount(AttachViewportShell())
-      .children(
-        isMacDesktop ? h.div.class('desktop-titlebar').attrs({ 'aria-hidden': 'true' }) : null,
-        renderRootContent(h, model),
-      )
+      .children(renderRootContent(h, model))
   },
 })
-
-function renderServerConnect(h: Html.H<typeof AppMessage.Type>) {
-  const currentUrl = getDesktopBridge()?.getServerUrlSync() ?? ''
-  return ServerConnectScreen(h, {
-    key: 'server-connect',
-    props: {
-      initialUrl: currentUrl,
-      canCancel: currentUrl.length > 0,
-    },
-    onEmit: {
-      Connected: () => AppMessage.ServerConnected(),
-      Cancelled: () => AppMessage.CancelledServerPrompt(),
-    },
-  })
-}
 
 function renderRootContent(
   h: Html.H<typeof AppMessage.Type>,
   model: {
     readonly route: AppRoute
-    readonly serverPrompt: boolean
     readonly authStatus: 'checking' | 'authenticated' | 'unauthenticated'
     readonly sessionEpoch: number
   },
 ) {
-  if (model.serverPrompt) return renderServerConnect(h)
-
   if (model.route._tag === 'Login' || model.authStatus === 'unauthenticated') {
     return SignInScreen(h, {
       key: 'signin',
       onEmit: {
         Authenticated: () => AppMessage.Authenticated(),
-        RequestedSwitchServer: () => AppMessage.OpenedServerPrompt(),
       },
     })
   }
@@ -736,9 +635,7 @@ function renderIconRail(
 
   return h.nav
     .attrs({ 'aria-label': 'Primary' })
-    .class(
-      'desktop-rail hidden w-12 shrink-0 flex-col items-center bg-shelf pt-[3px] pb-2.5 md:flex',
-    )
+    .class('hidden w-12 shrink-0 flex-col items-center bg-shelf pt-[3px] pb-2.5 md:flex')
     .children(
       RailLink(h, {
         key: 'rail-logo',
@@ -783,7 +680,6 @@ function renderIconRail(
         }),
       ),
       h.div.class('mt-auto flex flex-col items-center gap-1.5').children(
-        DesktopUpdateButton(h, { key: 'rail-update', props: {} }),
         RailLink(h, {
           key: 'rail-settings',
           props: {

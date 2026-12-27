@@ -1,4 +1,4 @@
-import { wsServerUrl } from '@blob-1/client/serverUrl'
+import { socketUrl } from '@blob-1/client/socketUrl'
 import { Schema } from 'effect'
 
 import { cn } from '~/lib/utils'
@@ -510,7 +510,7 @@ export function openScreen(
   }
 
   const connect = () => {
-    const mine = new WebSocket(wsServerUrl(`/api/browser/view?ask=${encodeURIComponent(ask)}`))
+    const mine = new WebSocket(socketUrl(`/api/browser/view?ask=${encodeURIComponent(ask)}`))
     socket = mine
     sent = 0
     mine.addEventListener('open', () => {

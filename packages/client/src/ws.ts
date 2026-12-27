@@ -2,7 +2,7 @@ import { Duration, Effect, Fiber, Layer, PubSub, Schema, Stream, SubscriptionRef
 import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http'
 
 import { ApiError, type DataChange, Transport } from './api.ts'
-import { getDesktopBridge, serverUrl, wsServerUrl } from './serverUrl.ts'
+import { socketUrl } from './socketUrl.ts'
 import { agreeOn } from './session.ts'
 import { ChangeFrame, type PresenceState, ReplyFrame, type RequestFrame } from '@blob-1/contracts'
 
@@ -95,9 +95,6 @@ const makeWsTransport = Effect.gen(function* () {
     sendPresence('idle')
   }
 
-  const desktop = getDesktopBridge()
-  const unsubscribeDesktopPresence = desktop?.onPresenceChange(state => sendPresence(state))
-
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('online', onOnline)
   window.addEventListener('pagehide', onPageHide)
@@ -107,7 +104,7 @@ const makeWsTransport = Effect.gen(function* () {
   window.addEventListener('wheel', reportActivity, { passive: true })
 
   const checkSession = (current: WebSocket) =>
-    http.get(serverUrl('/api/session')).pipe(
+    http.get('/api/session').pipe(
       Effect.provideService(HttpClient.TracerPropagationEnabled, false),
       Effect.flatMap(HttpClientResponse.schemaBodyJson(SessionStateReply)),
       Effect.tap(body =>
@@ -121,7 +118,7 @@ const makeWsTransport = Effect.gen(function* () {
     )
 
   const connect = () => {
-    const current = new WebSocket(wsServerUrl('/ws?changes=1'))
+    const current = new WebSocket(socketUrl('/ws?changes=1'))
     socket = current
     let opened = false
 
@@ -141,15 +138,7 @@ const makeWsTransport = Effect.gen(function* () {
       attempts = 0
       setUnauthorized(false)
       setConnected(true)
-      if (desktop) {
-        void desktop
-          .getPresence()
-          .then(state => sendPresence(state))
-          .catch(() => sendPresence(document.visibilityState === 'visible' ? 'active' : 'idle'))
-        void desktop.checkWebUpdate().catch(() => {})
-      } else {
-        sendPresence(document.visibilityState === 'visible' ? 'active' : 'idle')
-      }
+      sendPresence(document.visibilityState === 'visible' ? 'active' : 'idle')
       for (const { frame } of pending.values()) {
         sendFrame(frame)
       }
@@ -233,7 +222,6 @@ const makeWsTransport = Effect.gen(function* () {
 
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
-      unsubscribeDesktopPresence?.()
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('online', onOnline)
       window.removeEventListener('pagehide', onPageHide)

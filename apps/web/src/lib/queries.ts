@@ -1,5 +1,4 @@
 import { Api, ApiError } from '@blob-1/client/api'
-import { serverUrl } from '@blob-1/client/serverUrl'
 import { requests, type RequestPayload, type RequestType } from '@blob-1/contracts'
 import { Effect, Layer, Option, Schema, Stream } from 'effect'
 import { KeyValueStore } from 'effect/persistence'
@@ -32,7 +31,7 @@ const apiLayerFor = <K extends RequestType>(type: K) =>
     return (args: RequestPayload<K>) => api.request(type, args)
   })
 
-export const queryPersistPrefix = (): string => `blob1:q:${serverUrl('')}`
+export const queryPersistPrefix = (): string => `blob1:q:${''}`
 
 export const clearPersistedQueries: Effect.Effect<void, never, KeyValueStore.KeyValueStore> =
   Effect.gen(function* () {

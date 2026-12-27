@@ -6,7 +6,7 @@ import { Effect, Layer } from 'effect'
 import { Router } from 'effect/ui'
 import { BrowserHost, BrowserRouter } from 'effect/ui/html'
 
-import { App, CheckAppSession, DisconnectAppApi, NavigateUrl } from '~/App'
+import { App, CheckAppSession, DisconnectAppApi } from '~/App'
 import { PerformSignOut } from '~/components/layout/Shell'
 import {
   DisableS3Backup,
@@ -91,7 +91,6 @@ import { AppRoute } from '~/routes'
 const AllCommandsLayer = Layer.mergeAll(
   CheckAppSession.layer,
   DisconnectAppApi.layer,
-  NavigateUrl.layer,
   PerformSignOut.layer,
   LoadAuthState.layer,
   SubmitSetup.layer,

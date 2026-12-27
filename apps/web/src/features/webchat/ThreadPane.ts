@@ -1,5 +1,4 @@
 import { Api, ApiError } from '@blob-1/client/api'
-import { serverUrl } from '@blob-1/client/serverUrl'
 import { ChatImage, ChatMessage, ThreadPage } from '@blob-1/contracts'
 import { Duration, Effect, Schema } from 'effect'
 import { HttpClient, HttpClientRequest } from 'effect/http'
@@ -55,7 +54,7 @@ export const uploadChatImage = Effect.fn('Chat.uploadImage')(function* (file: Fi
     try: () => file.arrayBuffer().then(buf => new Uint8Array(buf)),
     catch: () => new ApiError({ message: 'Could not upload ' + file.name }),
   })
-  const request = HttpClientRequest.post(serverUrl('/api/images')).pipe(
+  const request = HttpClientRequest.post('/api/images').pipe(
     HttpClientRequest.bodyUint8Array(bytes, file.type || 'application/octet-stream'),
   )
   const response = yield* http
