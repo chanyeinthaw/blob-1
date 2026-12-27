@@ -26,7 +26,7 @@ final class Conversation {
 
     /// Loads the threads in view that changed since they were last kept, so they can be read offline.
     func keepThreads(_ server: Server) async {
-        for message in messages.suffix(60).filter({ ($0.replyCount ?? 0) > 0 }).suffix(10) {
+        for message in messages.suffix(60).filter({ $0.replyCount > 0 }).suffix(10) {
             let name = Self.keptName(thread: message.id)
             if let kept = server.kept(name, as: ChatPage.self), (kept.messages.last?.createdAt ?? 0) >= (message.lastReplyAt ?? 0) { continue }
             guard (try? await server.call("chat.thread", PageRequest(threadId: message.id), as: ChatPage.self, keep: name)) != nil else { return }
@@ -52,7 +52,7 @@ final class Conversation {
         let kept = isJoined ? messages.filter { $0.id < first } : []
         if kept.isEmpty { hasMore = page.hasMore }
         messages = kept + page.messages
-        tasks = page.workingTasks ?? 0
+        tasks = page.workingTasks
         typingUntil = page.typingThreadId == thread ? page.typingUntil.map(Date.init(timeIntervalSince1970:)) ?? .distantPast : .distantPast
         isLoaded = true
     }
@@ -75,7 +75,7 @@ final class Conversation {
 
     /// The threads among the messages loaded, latest reply first.
     var threads: [Message] {
-        messages.filter { ($0.replyCount ?? 0) > 0 }.sorted { ($0.lastReplyAt ?? 0) > ($1.lastReplyAt ?? 0) }
+        messages.filter { $0.replyCount > 0 }.sorted { ($0.lastReplyAt ?? 0) > ($1.lastReplyAt ?? 0) }
     }
 
     var canSend: Bool {
@@ -95,7 +95,7 @@ final class Conversation {
     /// Says the last thing again, after a failed reply.
     func retry(_ server: Server) async {
         guard sending == nil, let last = messages.last(where: { !$0.bot }) else { return }
-        _ = await post(server, text: last.text, images: last.images ?? [], quote: nil)
+        _ = await post(server, text: last.text, images: last.images, quote: nil)
     }
 
     private func post(_ server: Server, text: String, images: [String], quote: Int?) async -> Bool {

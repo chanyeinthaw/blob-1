@@ -143,7 +143,7 @@ struct MessageRow: View {
             if let quote = message.quote {
                 Label("\(quote.who): \(quote.line)", systemImage: "arrowshape.turn.up.left").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
-            if let images = message.images, !images.isEmpty { Pictures(ids: images) }
+            if !message.images.isEmpty { Pictures(ids: message.images) }
             if let failure = message.failed {
                 Failure(kind: failure, text: message.text, retry: isLatest ? { Task { await chat.retry(server) } } : nil)
             } else if !message.text.isEmpty {
@@ -156,12 +156,12 @@ struct MessageRow: View {
                     Bubble(text: message.text)
                 }
             }
-            if let replies = message.replyCount, replies > 0, chat.thread == nil {
+            if message.replyCount > 0, chat.thread == nil {
                 Button { navigator.openThread(message.id) } label: {
                     HStack(spacing: 6) {
-                        Text("\(replies) repl\(replies == 1 ? "y" : "ies")").fontWeight(.semibold)
+                        Text("\(message.replyCount) repl\(message.replyCount == 1 ? "y" : "ies")").fontWeight(.semibold)
                         if let last = message.lastReplyAt { Text(Date(timeIntervalSince1970: last), format: .relative(presentation: .named)).foregroundStyle(Color.secondary) }
-                        if message.unreadCount ?? 0 > 0 { Circle().fill(.brand).frame(width: 8, height: 8) }
+                        if message.unreadCount > 0 { Circle().fill(.brand).frame(width: 8, height: 8) }
                     }
                     .font(.footnote)
                 }

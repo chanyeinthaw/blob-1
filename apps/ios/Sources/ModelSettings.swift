@@ -11,7 +11,7 @@ struct ModelSlot: Decodable, Hashable {
 struct ModelInfo: Decodable, Identifiable, Hashable {
     let id: String
     /// What the provider calls it, or a readable form of its id. Older servers send none.
-    var name: String?
+    var name: String
     var context: Int?
     var limit: Int?
     let images: Bool
@@ -21,13 +21,13 @@ struct ModelInfo: Decodable, Identifiable, Hashable {
 struct ModelProvider: Decodable, Identifiable, Hashable {
     let id: String
     /// Older servers send neither of these.
-    var name: String?
+    var name: String
     /// Who is signed in, for ChatGPT.
     var account: String?
     let api: String
     let models: [ModelInfo]
 
-    var title: String { name ?? id }
+    var title: String { name }
     var icon: ProviderIcon { ProviderIcon(id: id, api: api, isAccount: account != nil) }
 }
 
@@ -79,7 +79,7 @@ struct Models: Decodable {
 struct ProviderList: Decodable {
     struct Item: Decodable, Identifiable {
         let id: String
-        var name: String?
+        var name: String
         let api: String
         let baseUrl: String
         let apiKey: String
@@ -87,7 +87,7 @@ struct ProviderList: Decodable {
         /// Who is signed in, for ChatGPT.
         var account: String?
 
-        var title: String { name ?? id }
+        var title: String { name }
         var status: String {
             if account != nil { return apiKey == "set" ? "Signed in" : "Signed out" }
             return apiKey == "set" ? "Key saved" : "No key"
@@ -222,10 +222,10 @@ private struct ProviderPage: View {
                 }
             }
             Section("Models") {
-                let shown = (all.providers.first { $0.id == id }?.models ?? []).filter { query.isEmpty || "\($0.id) \($0.name ?? "")".localizedCaseInsensitiveContains(query) }
+                let shown = (all.providers.first { $0.id == id }?.models ?? []).filter { query.isEmpty || "\($0.id) \($0.name)".localizedCaseInsensitiveContains(query) }
                 ForEach(shown) { model in
                     NavigationLink { ModelPage(provider: id, id: model.id, models: models) } label: {
-                        LabeledContent(model.name ?? model.id, value: model.enabled ? "On" : "Off")
+                        LabeledContent(model.name, value: model.enabled ? "On" : "Off")
                     }
                     .swipeActions {
                         Button(model.enabled ? "Turn Off" : "Turn On") { change("models.setEnabled", ["provider": .text(id), "model": .text(model.id), "enabled": .flag(!model.enabled)]) }.tint(.brand)

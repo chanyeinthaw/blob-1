@@ -294,7 +294,7 @@ struct McpList: Decodable {
         let id: String
         let transport: String
         var command: String?
-        var args: [String]?
+        var args: [String]
         var url: String?
         let enabled: Bool
         let auth: String
@@ -303,7 +303,7 @@ struct McpList: Decodable {
         var toolCount: Int?
         var inCodeMode: Bool?
 
-        var target: String { url ?? ([command ?? ""] + (args ?? [])).joined(separator: " ") }
+        var target: String { url ?? ([command ?? ""] + args).joined(separator: " ") }
         var needsLogin: Bool { enabled && transport == "http" && (status == "needs-login" || (auth == "oauth" && status != "connected")) }
 
         var state: String {

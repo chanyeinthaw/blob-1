@@ -20,13 +20,13 @@ struct Quote: Decodable, Hashable {
 struct Message: Decodable, Identifiable, Hashable {
     let id: Int
     let bot: Bool
-    var images: [String]?
+    var images: [String] = []
     var failure: String?
     let text: String
     var threadId: Int?
     var threadTitle: String?
-    var replyCount: Int?
-    var unreadCount: Int?
+    var replyCount: Int = 0
+    var unreadCount: Int = 0
     var lastReplyAt: Double?
     var quote: Quote?
     let createdAt: Double
@@ -54,8 +54,8 @@ struct ChatPage: Decodable {
     var starter: Message?
     let messages: [Message]
     let hasMore: Bool
-    var lastReadId: Int?
-    var workingTasks: Int?
+    var lastReadId: Int
+    var workingTasks: Int
     var typingUntil: Double?
     var typingThreadId: Int?
 }
@@ -72,7 +72,7 @@ struct InboxItem: Decodable, Identifiable, Hashable {
     let kind: String
     let bot: Bool
     var title: String?
-    var images: [String]?
+    var images: [String]
     var files: [Attachment]?
     var failure: String?
     let text: String
@@ -80,7 +80,7 @@ struct InboxItem: Decodable, Identifiable, Hashable {
     var readAt: Double?
     let replyCount: Int
     var unreadCount: Int?
-    var archived: Bool?
+    var archived: Bool
 
     var date: Date { Date(timeIntervalSince1970: createdAt) }
     var isThread: Bool { kind == "thread" }

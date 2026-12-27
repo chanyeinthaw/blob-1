@@ -56,7 +56,7 @@ struct InboxPlace: View {
                     .swipeActions(allowsFullSwipe: true) {
                         if status == "open", query.isEmpty {
                             Button("Done", systemImage: "checkmark") { act("inbox.read", item) }.tint(.green)
-                        } else if item.archived == true || status == "done" {
+                        } else if item.archived || status == "done" {
                             Button("Reopen", systemImage: "tray.and.arrow.up") { act("inbox.reopen", item) }.tint(.brand)
                         }
                     }
@@ -223,7 +223,7 @@ struct InboxDetail: View {
         .toolbar {
             if let item {
                 ToolbarItem(placement: .topBarTrailing) {
-                    let isDone = item.archived == true
+                    let isDone = item.archived
                     Button(isDone ? "Reopen" : "Done", systemImage: isDone ? "tray.and.arrow.up" : "checkmark") {
                         Task {
                             try? await server.run(isDone ? "inbox.reopen" : "inbox.read", IdRequest(id: id))
@@ -271,7 +271,7 @@ struct InboxDetail: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text(item.date, format: .dateTime.weekday(.wide).day().month(.wide).hour().minute()).font(.footnote).foregroundStyle(.secondary)
                 if let failure = item.failure { Failure(kind: failure, text: item.text) } else { Markdown(item.text) }
-                if let images = item.images, !images.isEmpty { Pictures(ids: images) }
+                if !item.images.isEmpty { Pictures(ids: item.images) }
                 ForEach(item.files ?? [], content: attachment)
                 if !followUps.isEmpty { Divider() }
                 ForEach(followUps) { MessageRow(message: $0, chat: chat) }

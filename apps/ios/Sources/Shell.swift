@@ -170,7 +170,7 @@ struct SideMenu: View {
                                 HStack {
                                     Text(thread.heading).lineLimit(1)
                                     Spacer(minLength: 6)
-                                    if thread.unreadCount ?? 0 > 0 { Circle().fill(.brand).frame(width: 8, height: 8) }
+                                    if thread.unreadCount > 0 { Circle().fill(.brand).frame(width: 8, height: 8) }
                                 }
                                 .padding(.horizontal, 14).padding(.vertical, 10)
                                 .contentShape(.rect)
