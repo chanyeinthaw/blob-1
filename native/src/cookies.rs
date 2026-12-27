@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 const CHROMES: &[(&str, &str, &str)] = &[
     ("Chrome", "Google/Chrome", "Chrome Safe Storage"),
     ("Arc", "Arc/User Data", "Arc Safe Storage"),
+    ("Ardia", "com.ardia.browser/Chromium", "Ardia Safe Storage"),
     ("Brave", "BraveSoftware/Brave-Browser", "Brave Safe Storage"),
     ("Chromium", "Chromium", "Chromium Safe Storage"),
     ("Dia", "Dia/User Data", "Dia Safe Storage"),
