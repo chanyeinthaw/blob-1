@@ -1,0 +1,315 @@
+/// The owner adds and removes providers and gives their models roles, while providers change what they offer.
+namespace simulation.model_moves
+
+/// Pretend providers, each at an address of its own.
+priv struct Shop { priv id: str, priv offers: Vec<str> = [], priv is_down: bool = false, priv heard: str = "" }
+
+pub shareable service Shops {
+    fn stock(id: str, offers: Vec<str>)
+    fn set_down(id: str, is_down: bool)
+    fn look(id: str) -> (Vec<str>, bool)
+    /// The key it was last shown.
+    fn heard(id: str) -> str
+    fn ask(id: str, key: str) -> Option<Vec<str>>
+}
+
+priv fn shop_at(mut all: Vec<Shop>, id: str) -> u64 {
+    for i in 0..all.len() { if all[i].id == id { return i } }
+    all.push(Shop { id: id.clone() })
+    all.len() - 1
+}
+
+pub layer Shops.Live: Shops {
+    let shops: std.sync.Mutex<Vec<Shop>> = std.sync.Mutex.new(Vec.new<Shop>())
+    fn stock(id: str, offers: Vec<str>) {
+        shops.with { s =>
+            let i = shop_at(mut s, id)
+            s[i].offers = offers.clone()
+        }
+    }
+    fn set_down(id: str, is_down: bool) {
+        shops.with { s =>
+            let i = shop_at(mut s, id)
+            s[i].is_down = is_down
+        }
+    }
+    fn look(id: str) -> (Vec<str>, bool) {
+        shops.with { s =>
+            let i = shop_at(mut s, id)
+            (s[i].offers.clone(), s[i].is_down)
+        }
+    }
+    fn heard(id: str) -> str {
+        shops.with { s =>
+            let i = shop_at(mut s, id)
+            s[i].heard.clone()
+        }
+    }
+    fn ask(id: str, key: str) -> Option<Vec<str>> {
+        shops.with { s =>
+            let i = shop_at(mut s, id)
+            s[i].heard = key.clone()
+            if s[i].is_down { Option<Vec<str>>.None } else { Option.Some(s[i].offers.clone()) }
+        }
+    }
+}
+
+pub layer ShopHttp: native.Http needs { Shops } {
+    fn send(request: native.HttpRequest) -> native.HttpResponse fails { native.Failure } {
+        let rest = request.url[8..].clone()
+        let id = rest.split(".test")[0].clone()
+        let key = ""
+        for h in request.headers { if h.0 == "authorization" { key = h.1.strip_prefix("Bearer ") ?? "" } }
+        let .Some(offers) = Shops.ask(id, key) else { return native.HttpResponse { status: 503, url: request.url.clone(), headers: [], body: [] } }
+        native.HttpResponse { status: 200, url: request.url.clone(), headers: [], body: shared.bytes("{\"data\":[${std.text.join(["{\"id\":\"$o\"}" for o in offers], ",")}]}") }
+    }
+    fn open(_request: native.HttpRequest) -> native.HttpStream fails { native.Failure } { fail native.Failure { code: 3, message: "Nothing streams here" } }
+    fn chunk(_stream: u64) -> Vec<u8> fails { native.Failure } { [] }
+    fn close(_stream: u64) {}
+}
+
+priv struct Model { priv id: str, priv limit: Option<i64> = .None, priv is_enabled: bool = false, priv has_images: bool = false }
+priv struct Provider { priv id: str, priv key: str = "", priv models: Vec<Model> = [] }
+priv struct World { priv providers: Vec<Provider> = [], priv slots: Vec<(str, str)>, priv keys: u64 = 0 }
+
+priv enum Act {
+    Stock { id: str, offers: Vec<str> },
+    Down { id: str, on: bool },
+    Add { id: str, has_key: bool, names: Vec<str> },
+    Key { id: str, is_cleared: bool },
+    Remove { id: str },
+    Refresh { only: Option<str> },
+    Slot { name: str, id: str, model: str },
+    Clear { name: str },
+    Enable { id: str, model: str, on: bool },
+    Images { id: str, model: str, on: bool },
+    Limit { id: str, model: str, limit: i64 },
+}
+
+priv const IDS: [str; 3] = ["alpha", "beta", "gamma"]
+priv const MODELS: [str; 4] = ["m1", "m2", "m3", "m4"]
+priv const SLOTS: [str; 4] = ["default", "utility", "compaction", "decision"]
+
+priv fn some_models(mut r: std.rand.Rng) -> Vec<str> { [m.clone() for m in MODELS if r.below(3) > 0] }
+
+priv fn choose(mut r: std.rand.Rng) -> Act {
+    let id = IDS[r.below(3)].clone()
+    let model = MODELS[r.below(4)].clone()
+    let on = r.below(3) > 0
+    match simulation.weighted(mut r, [3, 2, 4, 2, 2, 5, 6, 1, 3, 2, 2]) {
+        0 => .Stock { id, offers: some_models(mut r) },
+        1 => .Down { id, on: r.below(3) == 0 },
+        2 => .Add { id, has_key: on, names: if r.below(2) == 0 { [] } else { some_models(mut r) } },
+        3 => .Key { id, is_cleared: r.below(3) == 0 },
+        4 => .Remove { id },
+        5 => .Refresh { only: if on { .Some(id) } else { .None } },
+        6 => .Slot { name: SLOTS[r.below(4)].clone(), id, model },
+        7 => .Clear { name: SLOTS[r.below(4)].clone() },
+        8 => .Enable { id, model, on },
+        9 => .Images { id, model, on },
+        _ => .Limit { id, model, limit: 1000 + r.below(9).to_i64() },
+    }
+}
+
+priv fn describe(a: Act, fault: u64) -> simulation.Move {
+    let (who, does) = match a {
+        .Stock { id, offers } => (id.clone(), "offers ${if offers.is_empty() { "nothing" } else { std.text.join(offers, ", ") }}"),
+        .Down { id, on } => (id.clone(), if on { "goes down" } else { "is up" }),
+        .Add { id, has_key, names } => ("owner", "saves $id ${if has_key { "with a key" } else { "without a key" }}${if names.is_empty() { "" } else { " and ${std.text.join(names, ", ")}" }}"),
+        .Key { id, is_cleared } => ("owner", "${if is_cleared { "clears" } else { "changes" }} the key of $id"),
+        .Remove { id } => ("owner", "removes $id"),
+        .Refresh { only } => ("owner", "asks ${only ?? "everyone"} for models"),
+        .Slot { name, id, model } => ("owner", "makes $model of $id the $name"),
+        .Clear { name } => ("owner", "leaves the $name empty"),
+        .Enable { id, model, on } => ("owner", "${if on { "enables" } else { "disables" }} $model of $id"),
+        .Images { id, model, on } => ("owner", "${if on { "shows" } else { "hides" }} images to $model of $id"),
+        .Limit { id, model, limit } => ("owner", "limits $model of $id to $limit"),
+    }
+    simulation.Move { who, does: "$does${if fault > 0 { ", but the database refuses statement $fault" } else { "" }}" }
+}
+
+priv fn index_of(w: World, id: str) -> Option<u64> {
+    for i in 0..w.providers.len() { if w.providers[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Where a model is, by provider and place.
+priv fn find_model(w: World, id: str, model: str) -> Option<(u64, u64)> {
+    let .Some(i) = index_of(w, id) else { return .None }
+    for k in 0..w.providers[i].models.len() { if w.providers[i].models[k].id == model { return .Some((i, k)) } }
+    .None
+}
+
+priv fn drop_roles(mut w: World) {
+    for k in 0..w.slots.len() {
+        if w.slots[k].1.is_empty() { continue }
+        let is_there = false
+        for p in w.providers { for m in p.models { is_there = is_there || "${p.id}/${m.id}" == w.slots[k].1 } }
+        if !is_there { w.slots[k].1 = "" }
+    }
+}
+
+priv fn take_offers(mut w: World, i: u64, offers: Vec<str>) {
+    let next: Vec<Model> = []
+    for o in offers {
+        let kept = Model { id: o.clone() }
+        for m in w.providers[i].models { if m.id == o { kept = m.clone() } }
+        next.push(kept)
+    }
+    w.providers[i].models = next
+    drop_roles(mut w)
+}
+
+priv fn give(mut w: World, name: str, value: str) { for k in 0..w.slots.len() { if w.slots[k].0 == name { w.slots[k].1 = value.clone() } } }
+
+priv fn ask(a: Act, key: str) -> Option<()> needs { sql.Db, native.Http, native.Crypto, secrets.Keyring, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    try {
+        match a {
+            .Add { id, names, .. } => llm.add_provider(id, "completions", "https://$id.test/v1", if key.is_empty() { .None } else { .Some(key.clone()) }, names)?,
+            .Key { id, is_cleared } => if is_cleared { db.models.clear_key(id)? } else { llm.set_key(id, key)? },
+            .Remove { id } => llm.remove_provider(id)?,
+            .Refresh { only } => { let _ = llm.refresh(only)? },
+            .Slot { name, id, model } => llm.set_slot(name, .Some(id.clone()), .Some(model.clone()), .None)?,
+            .Clear { name } => llm.set_slot(name, .None, .None, .None)?,
+            .Enable { id, model, on } => if on { db.models.enable(id, model)? } else { db.models.disable(id, model)? },
+            .Images { id, model, on } => if on { db.models.enable_images(id, model)? } else { db.models.disable_images(id, model)? },
+            .Limit { id, model, limit } => db.models.set_limit(.Some(limit), id, model)?,
+            _ => (),
+        }
+    }
+}
+
+priv fn slot_text(s: Option<db.sessions.Slot>) -> str { match s { .Some(x) => "${x.provider}/${x.model}", .None => "" } }
+
+priv fn check(w: World) needs { sql.Db } fails { simulation.Broken } {
+    let m = llm.models() catch { _ => fail simulation.broken("nothing fails unexpectedly", "The models cannot be listed") }
+    let roles = [("default", slot_text(m.main)), ("utility", slot_text(m.utility)), ("compaction", slot_text(m.compaction)), ("decision", match m.decision { .Some(d) => "${d.provider}/${d.model}", .None => "" })]
+    for i in 0..4 { if roles[i].1 != w.slots[i].1 { fail simulation.broken("a role has the model it was given, while that is there", "The ${roles[i].0} is \"${roles[i].1}\", and not \"${w.slots[i].1}\"") } }
+    let shown: Vec<str> = []
+    for p in m.providers { for x in p.models { shown.push("${p.id}/${x.id} ${x.limit ?? 0} ${x.enabled} ${x.images}") } }
+    let wanted: Vec<str> = []
+    for p in w.providers { for x in p.models { wanted.push("${p.id}/${x.id} ${x.limit ?? 0} ${x.is_enabled} ${x.has_images}") } }
+    shown.sort_by { a, b => a.cmp(b) }
+    wanted.sort_by { a, b => a.cmp(b) }
+    if shown != wanted || m.providers.len() != w.providers.len() { fail simulation.broken("the owner sees what providers offer and what they chose", "Listed: ${std.text.join(shown, ", ")}. Expected: ${std.text.join(wanted, ", ")}") }
+}
+
+priv fn make(mut w: World, a: Act, fault: u64) -> str needs { sql.Db, native.Http, native.Crypto, Shops, simulation.Faults, secrets.Keyring, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+    let next = w.clone()
+    let key = ""
+    let can = true
+    let what = match a {
+        .Stock { id, offers } => {
+            Shops.stock(id, offers)
+            "a provider changes"
+        },
+        .Down { id, on } => {
+            Shops.set_down(id, on)
+            "a provider changes"
+        },
+        .Add { id, has_key, names } => {
+            if has_key {
+                next.keys += 1
+                key = "key-${next.keys}"
+            }
+            if index_of(next, id).is_none() { next.providers.push(Provider { id: id.clone() }) }
+            let i = index_of(next, id) ?? 0u64
+            if has_key { next.providers[i].key = key.clone() }
+            if !names.is_empty() { take_offers(mut next, i, names) }
+            "saves a provider"
+        },
+        .Key { id, is_cleared } => {
+            next.keys += 1
+            key = "key-${next.keys}"
+            if index_of(next, id) is .Some(i) { next.providers[i].key = if is_cleared { "" } else { key.clone() } }
+            "changes a key"
+        },
+        .Remove { id } => {
+            // One with a role stays, unless it is the last.
+            let has_role = false
+            for s in w.slots { has_role = has_role || s.1.starts_with("$id/") }
+            can = !has_role || w.providers.len() == 1
+            if can {
+                next.providers.retain { p => p.id != id }
+                drop_roles(mut next)
+            }
+            "removes a provider"
+        },
+        .Refresh { only } => {
+            for id in IDS {
+                if !can || (only is .Some(o) && o != id) { continue }
+                let .Some(i) = index_of(next, id) else { continue }
+                let (offers, is_down) = Shops.look(id)
+                if is_down { can = false } else { take_offers(mut next, i, offers) }
+            }
+            "asks for models"
+        },
+        .Slot { name, id, model } => {
+            can = false
+            if find_model(w, id, model) is .Some(at) {
+                can = true
+                next.providers[at.0].models[at.1].is_enabled = true
+                give(mut next, name, "$id/$model")
+            }
+            "gives a role"
+        },
+        .Clear { name } => {
+            give(mut next, name, "")
+            "empties a role"
+        },
+        .Enable { id, model, on } => {
+            can = !on
+            if find_model(w, id, model) is .Some(at) {
+                can = true
+                next.providers[at.0].models[at.1].is_enabled = on
+            }
+            "switches a model"
+        },
+        .Images { id, model, on } => {
+            can = !on
+            if find_model(w, id, model) is .Some(at) {
+                can = true
+                next.providers[at.0].models[at.1].has_images = on
+            }
+            "switches images"
+        },
+        .Limit { id, model, limit } => {
+            if find_model(w, id, model) is .Some(at) { next.providers[at.0].models[at.1].limit = .Some(limit) }
+            "limits a model"
+        },
+    }
+    if fault > 0 { simulation.Faults.break_database(fault) }
+    let is_done = ask(a, key).is_some()
+    let did_fail = simulation.Faults.settle()
+    if is_done && !can { fail simulation.broken("what cannot be is refused", what) }
+    if !is_done && can && !did_fail { fail simulation.broken("nothing fails unexpectedly", "It was refused: $what") }
+    // Asking everyone keeps what came before the one that failed.
+    if is_done || (a is .Refresh { .. } && !did_fail) { w = next }
+    if a is .Refresh { only } && !did_fail {
+        for p in w.providers {
+            let is_asked = if only is .Some(o) { o == p.id } else { can }
+            if is_asked && Shops.heard(p.id) != p.key { fail simulation.broken("a provider gets its own key", "${p.id} heard \"${Shops.heard(p.id)}\", and not \"${p.key}\"") }
+        }
+    }
+    check(w)?
+    "${if is_done { "ok" } else if did_fail { "failed" } else { "refused" }}: $what"
+}
+
+pub fn play(run: simulation.Run) -> simulation.Diary needs { sql.Db, native.Assets, native.Http, native.Crypto, Shops, simulation.Faults, simulation.KeyBox, simulation.Time, secrets.Keyring, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World { slots: [(s.clone(), "") for s in SLOTS] }
+    try {
+        db.schema.init() catch { _ => fail simulation.broken("nothing fails unexpectedly", "Cannot prepare the database") }
+        simulation.KeyBox.hold([7u8 for _ in 0..32], "key")
+        while diary.goes_on() {
+            let act = choose(mut r)
+            // Asking everyone may stop anywhere, which says little.
+            let fault = if r.below(7) == 0 && !(act is .Refresh { only: .None }) { 1 + r.below(7) } else { 0 }
+            diary.starts(simulation.Time.now(), describe(act, fault))
+            let outcome = make(mut w, act, fault)?
+            diary.ends(outcome)
+        }
+    } catch { e => diary.breaks(e) }
+    diary
+}

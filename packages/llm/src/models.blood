@@ -241,21 +241,28 @@ pub fn remove_provider(id: str) needs { sql.Db, native.Http, native.Crypto, secr
     let used: Vec<str> = []
     for slot in [s.main, s.compaction, s.utility] { if slot is .Some(x) { used.push(x.provider.clone()) } }
     if s.decision is .Some(d) { used.push(d.provider.clone()) }
-    if used.contains(id) {
-        for p in db.models.providers()? { if p.id != id { fail shared.problem("Provider is used by a model slot") } }
-        // With the last provider gone, the owner sets the models up again.
-        db.models.clear_slots()?
-    }
+    let is_used = used.contains(id)
+    if is_used { for p in db.models.providers()? { if p.id != id { fail shared.problem("Provider is used by a model slot") } } }
     leave_chatgpt(id)?
-    db.models.remove_provider(id)?
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            // With the last provider gone, the owner sets the models up again.
+            if is_used { db.models.clear_slots()? }
+            db.models.remove_provider(id)?
+        }
+    }?
 }
 
 /// Points `default`, `utility`, `compaction` or `decision` at a model, or clears it.
 pub fn set_slot(name: str, provider: Option<str>, model: Option<str>, reasoning: Option<str>) needs { sql.Db } fails { sql.Error, shared.Problem } {
     if (provider ?? "").is_empty() != (model ?? "").is_empty() { fail shared.problem("Select a provider and model together") }
-    db.models.ensure_slots()?
-    db.models.set_slot(name, provider, model, reasoning)?
-    if provider is .Some(p) && model is .Some(m) && !m.is_empty() { db.models.enable(p, m)? }
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            db.models.ensure_slots()?
+            db.models.set_slot(name, provider, model, reasoning)?
+            if provider is .Some(p) && model is .Some(m) && !m.is_empty() { db.models.enable(p, m)? }
+        }
+    }?
 }
 
 @derive(std.Json)
