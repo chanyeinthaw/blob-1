@@ -2,44 +2,6 @@
 /// the Discord page shares.
 namespace app
 
-@derive(std.Json)
-priv struct GeneralWireInstructions { priv text: str = "", priv isDefault: bool = true }
-
-@derive(std.Json)
-priv struct GeneralWirePage {
-    priv instructions: GeneralWireInstructions
-    priv timezone: str = "UTC"
-    priv codeMode: Option<bool> = .None
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct GeneralWirePush { priv subscription_count: u64 = 0, priv inactive_timeout_seconds: u64 = 60 }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct GeneralWireBucket {
-    priv kind: str = ""
-    priv provider: str = ""
-    priv model: str = ""
-    priv calls: u64 = 0
-    priv input_tokens: u64 = 0
-    priv cached_tokens: u64 = 0
-    priv output_tokens: u64 = 0
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct GeneralWireTotals { priv calls: u64 = 0, priv input_tokens: u64 = 0, priv cached_tokens: u64 = 0, priv output_tokens: u64 = 0 }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct GeneralWireUsage {
-    priv totals: GeneralWireTotals
-    priv by_kind: Vec<GeneralWireBucket> = []
-    priv by_model: Vec<GeneralWireBucket> = []
-}
-
 /// One line of the usage breakdown.
 pub struct UsageRow {
     pub label: str
@@ -169,23 +131,25 @@ pub fn general_open(mut s: App) needs { Rust } {
     fetch_usage(mut s)
 }
 
-priv fn usage_row(b: GeneralWireBucket, by_kind: bool) -> UsageRow {
-    let label = if !by_kind { b.model.clone() } else if b.kind == "chat" { "Chat" } else if b.kind == "task" { "Task" } else if b.kind == "utility" { "Utility" } else { "Compaction" }
-    UsageRow { label, sublabel: if by_kind { "" } else { b.provider.clone() }, calls: b.calls, input: b.input_tokens, cached: b.cached_tokens, output: b.output_tokens }
+priv fn kind_row(b: db.settings.KindBucket) -> UsageRow {
+    let label = match b.kind { "chat" => "Chat", "task" => "Task", "utility" => "Utility", _ => "Compaction" }
+    UsageRow { label: label.clone(), sublabel: "", calls: b.calls.to_u64(), input: b.input_tokens.to_u64(), cached: b.cached_tokens.to_u64(), output: b.output_tokens.to_u64() }
+}
+
+priv fn model_row(b: db.settings.ModelBucket) -> UsageRow {
+    UsageRow { label: b.model.clone(), sublabel: b.provider.clone(), calls: b.calls.to_u64(), input: b.input_tokens.to_u64(), cached: b.cached_tokens.to_u64(), output: b.output_tokens.to_u64() }
 }
 
 pub fn general_reply(mut s: App, reply: Reply) needs { Rust } {
     match reply.method {
         "general.get" => {
             if !reply.ok { return }
-            let page = std.json.decode<GeneralWirePage>(reply.body) catch {
-                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to general.get"),
-            }
+            let .Some(page) = read<db.settings.General>(mut s, reply) else { return }
             s.general.loaded = true
             s.general.text = page.instructions.text.clone()
-            s.general.is_default = page.instructions.isDefault
+            s.general.is_default = page.instructions.is_default
             s.general.zone = page.timezone.clone()
-            s.general.code_mode = page.codeMode
+            s.general.code_mode = .Some(page.code_mode)
             if !s.general.changed { s.general.draft = s.general.text.clone() }
             s.general.changed = s.general.draft != s.general.text
         },
@@ -202,26 +166,20 @@ pub fn general_reply(mut s: App, reply: Reply) needs { Rust } {
         },
         "push.status" => {
             if !reply.ok { return }
-            let push = std.json.decode<GeneralWirePush>(reply.body) catch { std.json.Bad { .. } => return }
-            s.general.timeout = push.inactive_timeout_seconds
+            let .Some(push) = read<messenger.PushStatus>(mut s, reply) else { return }
+            s.general.timeout = push.inactive_timeout_seconds.to_u64()
         },
         "push.setInactiveTimeout" => net_call(mut s.net, .General, "push.status", "", "{}"),
         "usage.get" => {
             if !reply.ok { return }
-            let usage = std.json.decode<GeneralWireUsage>(reply.body) catch {
-                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to usage.get"),
-            }
+            let .Some(usage) = read<db.settings.UsageSummary>(mut s, reply) else { return }
             s.general.usage_loaded = true
-            s.general.calls = usage.totals.calls
-            s.general.input = usage.totals.input_tokens
-            s.general.cached = usage.totals.cached_tokens
-            s.general.output = usage.totals.output_tokens
-            let kinds: Vec<UsageRow> = []
-            for b in usage.by_kind { kinds.push(usage_row(b, true)) }
-            let models: Vec<UsageRow> = []
-            for b in usage.by_model { models.push(usage_row(b, false)) }
-            s.general.by_kind = kinds
-            s.general.by_model = models
+            s.general.calls = usage.totals.calls.to_u64()
+            s.general.input = usage.totals.input_tokens.to_u64()
+            s.general.cached = usage.totals.cached_tokens.to_u64()
+            s.general.output = usage.totals.output_tokens.to_u64()
+            s.general.by_kind = [kind_row(b) for b in usage.by_kind]
+            s.general.by_model = [model_row(b) for b in usage.by_model]
         },
         _ => (),
     }

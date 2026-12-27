@@ -1,29 +1,11 @@
 /// What the background tasks are doing, in a panel beside the chat, where a thread would be.
 namespace app
 
-@derive(std.Json)
-priv struct RunningTask {
-    priv id: str = ""
-    priv title: str = ""
-    priv provider: str = ""
-    priv model: str = ""
-    priv reasoning: str = ""
-    priv step: str = ""
-    priv tokens: i64 = 0
-    priv seconds: i64 = 0
-    /// "running", "done", "failed", "stopped", or "" when it was not recorded.
-    priv status: str = ""
-    priv ago: i64 = 0
-}
-
-@derive(std.Json)
-priv struct RunningList { priv tasks: Vec<RunningTask> = [] }
-
 pub struct Tasks {
     pub open: bool = false
     priv loaded: bool = false
     priv failed: bool = false
-    priv running: Vec<RunningTask> = []
+    priv running: Vec<harness.ShownTask> = []
     /// When `running` arrived, which its ages count from.
     priv at: i64 = 0
     /// The task being stopped.
@@ -71,7 +53,7 @@ pub fn tasks_reply(mut s: App, reply: Reply) needs { Rust } {
     // A server from before this call refuses it.
     s.tasks.failed = !reply.ok
     if !reply.ok { return }
-    let list = std.json.decode<RunningList>(reply.body) catch { std.json.Bad { .. } => { s.tasks.failed = true; return } }
+    let .Some(list) = read<server.RunningTasks>(mut s, reply) else { return s.tasks.failed = true }
     s.tasks.running = list.tasks.clone()
     s.tasks.at = s.now
 }
@@ -83,7 +65,7 @@ pub fn tasks_at_work(s: App) -> u64 {
     n
 }
 
-priv fn is_live(task: RunningTask) -> bool { task.status == "running" || task.status.is_empty() && !task.step.is_empty() }
+priv fn is_live(task: harness.ShownTask) -> bool { task.status == "running" || task.status.is_empty() && !task.step.is_empty() }
 
 priv fn spent(tokens: i64) -> str {
     if tokens < 1000 { return "$tokens tokens" }
@@ -137,7 +119,7 @@ pub fn tasks_panel(s: App, mut v: ui.View<Msg>) {
 priv fn outcome(status: str) -> str { match status { "done" => "Done", "failed" => "Failed", "stopped" => "Stopped", _ => "Ended" } }
 
 /// A running task stands out; an ended one is muted and marked with how it went.
-priv fn task_row(s: App, mut v: ui.View<Msg>, task: RunningTask, live: bool, i: u64) {
+priv fn task_row(s: App, mut v: ui.View<Msg>, task: harness.ShownTask, live: bool, i: u64) {
     v.row_ix(i, ui.Box { w: .Fill, gap: 8.0, pad: pad(12.0, 8.0, 12.0, 8.0) }) { mut v =>
         v.col("mark", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
             if task.status == "done" {

@@ -1,58 +1,15 @@
 /// Catch Up: the Inbox's last tab. What channels said that nobody sent to Blob-1, summarized.
 namespace app
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct CuWireItem {
-    priv id: i64 = 0
-    priv server: str = ""
-    priv channel: str = ""
-    priv url: str = ""
-    priv count: i64 = 0
-    priv last_date: str = ""
-    priv summary: str = ""
-    priv woke: bool = false
-    priv told_id: Option<i64> = .None
-    priv read: bool = false
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct CuWirePage { priv items: Vec<CuWireItem> = [], priv has_more: bool = false }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct CuPlace { priv server: str = "", priv channel_id: str = "", priv channel: str = "", priv unread: i64 = 0 }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct CuOverview {
-    priv places: Vec<CuPlace> = []
-    priv unread: i64 = 0
-    priv messages: i64 = 0
-    priv channels: i64 = 0
-    priv woke: i64 = 0
-    priv told: i64 = 0
-    priv since: Option<i64> = .None
-}
-
-@derive(std.Json)
-priv struct CuMessage { priv author: str = "", priv date: str = "", priv text: str = "" }
-@derive(std.Json)
-priv struct CuWireMessages { priv messages: Vec<CuMessage> = [] }
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct CuWireBrief { priv text: str = "", priv up_to_id: i64 = 0 }
-
 /// An item whose messages are shown; none while they load.
-priv struct CuOpened { priv id: i64, priv messages: Option<Vec<CuMessage>> }
+priv struct CuOpened { priv id: i64, priv messages: Option<Vec<automation.CaughtMessage>> }
 
 priv struct CuBrief { priv blocks: Vec<MdBlock>, priv up_to: i64 }
 
 pub struct CatchUp {
     priv loaded: bool = false
-    priv overview: CuOverview = CuOverview {}
-    priv items: Vec<CuWireItem> = []
+    priv overview: automation.CaughtOverview = automation.CaughtOverview { places: [], unread: 0, messages: 0, channels: 0, woke: 0, told: 0, since: .None }
+    priv items: Vec<automation.CaughtItem> = []
     /// The summary of each item, ready to draw.
     priv texts: Vec<Vec<MdBlock>> = []
     priv has_more: bool = false
@@ -107,9 +64,9 @@ pub fn catchup_reply(mut s: App, reply: Reply) needs { Rust } {
     }
     let bad = "Unexpected reply to ${reply.method}"
     match reply.method {
-        "catchup.overview" => s.catchup.overview = std.json.decode<CuOverview>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, bad) },
+        "catchup.overview" => { if read<automation.CaughtOverview>(mut s, reply) is .Some(found) { s.catchup.overview = found } },
         "catchup.list" => {
-            let page = std.json.decode<CuWirePage>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, bad) }
+            let .Some(page) = read<automation.CaughtPage>(mut s, reply) else { return }
             if reply.ctx == "older" {
                 s.catchup.loading_older = false
                 for i in page.items { s.catchup.items.push(i.clone()) }
@@ -128,11 +85,11 @@ pub fn catchup_reply(mut s: App, reply: Reply) needs { Rust } {
             s.catchup.loaded = true
         },
         "catchup.messages" => {
-            let found = std.json.decode<CuWireMessages>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, bad) }
+            let .Some(found) = read<server.CaughtMessages>(mut s, reply) else { return }
             for i in 0..s.catchup.opened.len() { if "${s.catchup.opened[i].id}" == reply.ctx { s.catchup.opened[i].messages = .Some(found.messages.clone()) } }
         },
         "catchup.brief" => {
-            let b = std.json.decode<CuWireBrief>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, bad) }
+            let .Some(b) = read<automation.Brief>(mut s, reply) else { return }
             s.catchup.briefing = false
             s.catchup.brief = .Some(CuBrief { blocks: parse_markdown(if b.text.is_empty() { "Nothing new." } else { b.text }), up_to: b.up_to_id })
         },
@@ -273,7 +230,7 @@ priv fn cu_summary(s: App, mut v: ui.View<Msg>, width: f32) {
     }
 }
 
-priv fn cu_tag(mut v: ui.View<Msg>, item: CuWireItem) {
+priv fn cu_tag(mut v: ui.View<Msg>, item: automation.CaughtItem) {
     if !item.woke && item.told_id.is_none() { return }
     let is_told = item.told_id.is_some()
     let st = v.style(ui.Style { radius: 5.0, bg: .Some(if is_told { rgba(PRIMARY, 0.1) } else { rgb(SECONDARY) }) })
@@ -286,7 +243,7 @@ priv fn cu_tag(mut v: ui.View<Msg>, item: CuWireItem) {
 /// Reads the summaries of the items there are.
 priv fn cu_format(mut s: App) { s.catchup.texts = [parse_markdown(if i.summary.is_empty() { "Summarizing…" } else { i.summary }) for i in s.catchup.items] }
 
-priv fn cu_item(s: App, mut v: ui.View<Msg>, item: CuWireItem, text: Vec<MdBlock>, width: f32) {
+priv fn cu_item(s: App, mut v: ui.View<Msg>, item: automation.CaughtItem, text: Vec<MdBlock>, width: f32) {
     let shown: Option<CuOpened> = .None
     for o in s.catchup.opened { if o.id == item.id { shown = .Some(o.clone()) } }
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center }) { mut v =>

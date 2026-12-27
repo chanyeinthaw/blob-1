@@ -1,40 +1,6 @@
 /// Web chat and its threads, as `apps/web/src/features/webchat` draws them.
 namespace app
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct WireQuote { priv id: i64 = 0, priv bot: bool = false, priv home: bool = false, priv title: Option<str> = .None, priv text: str = "" }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct WireMessage {
-    priv id: i64 = 0
-    priv bot: bool = false
-    priv images: Vec<str> = []
-    priv failure: Option<str> = .None
-    priv text: str = ""
-    priv thread_id: Option<i64> = .None
-    priv thread_title: Option<str> = .None
-    priv reply_count: Option<u64> = .None
-    priv unread_count: Option<u64> = .None
-    priv last_reply_at: Option<i64> = .None
-    priv quote: Option<WireQuote> = .None
-    priv created_at: i64 = 0
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct WirePage {
-    priv starter: Option<WireMessage> = .None
-    priv messages: Vec<WireMessage> = []
-    priv has_more: bool = false
-    priv last_read_id: Option<i64> = .None
-    priv working: bool = false
-    priv working_tasks: Option<u64> = .None
-    priv typing_until: Option<i64> = .None
-    priv typing_thread_id: Option<i64> = .None
-}
-
 /// A message ready to draw.
 pub struct Message {
     pub id: i64
@@ -134,7 +100,7 @@ pub enum ChatMsg {
     Split { ratio: f32, y: f32 },
 }
 
-priv fn ready(w: WireMessage) -> Message {
+priv fn ready(w: messenger.ChatMessage) -> Message {
     let m = Message { id: w.id, bot: w.bot, text: w.text.clone(), blocks: if w.bot { parse_markdown(w.text) } else { [] }, images: w.images.clone(), at: w.created_at }
     if w.failure is .Some(kind) { m.failure = kind.clone() }
     // Failures stored before the server marked them carry its model client's name, and only
@@ -143,8 +109,8 @@ priv fn ready(w: WireMessage) -> Message {
         let lower = std.text.lower(w.text)
         m.failure = if lower.contains("overloaded") { "overloaded" } else if lower.contains("transporterror") { "unreachable" } else { "other" }
     }
-    m.replies = w.reply_count ?? 0
-    m.unread = w.unread_count ?? 0
+    m.replies = w.reply_count.to_u64()
+    m.unread = w.unread_count.to_u64()
     m.last_reply = w.last_reply_at ?? 0
     m.thread = w.thread_id ?? 0
     m.thread_title = (w.thread_title ?? "").clone()
@@ -228,7 +194,7 @@ priv fn mark_read(mut s: App, thread: bool) needs { Rust } {
 }
 
 /// Puts a fetched page into `pane`; true when something new arrived at the end.
-priv fn take_page(mut pane: Pane, page: WirePage, older: bool) -> bool {
+priv fn take_page(mut pane: Pane, page: server.Conversation, older: bool) -> bool {
     let fresh: Vec<Message> = []
     for w in page.messages { fresh.push(ready(w.clone())) }
     let before = if pane.messages.len() > 0 { pane.messages[pane.messages.len() - 1].id } else { 0 }
@@ -249,9 +215,9 @@ priv fn take_page(mut pane: Pane, page: WirePage, older: bool) -> bool {
     for m in fresh { kept.push(m.clone()) }
     pane.messages = kept
     pane.loaded = true
-    if pane.boundary < 0 { pane.boundary = page.last_read_id ?? 0 }
-    pane.read_to = page.last_read_id ?? 0
-    pane.tasks = page.working_tasks ?? (if page.working { 1 } else { 0 })
+    if pane.boundary < 0 { pane.boundary = page.last_read_id }
+    pane.read_to = page.last_read_id
+    pane.tasks = page.working_tasks.to_u64()
     let typing_here = (page.typing_thread_id ?? 0) == pane.thread
     pane.typing_until = if typing_here { page.typing_until ?? 0 } else { 0 }
     let last = if pane.messages.len() > 0 { pane.messages[pane.messages.len() - 1].id } else { 0 }
@@ -272,10 +238,15 @@ pub fn chat_reply(mut s: App, reply: Reply) needs { Rust } {
         return chat_open(mut s)
     }
     if !(reply.method == "chat.history" || reply.method == "chat.thread") { return }
-    let page = std.json.decode<WirePage>(reply.body) catch {
-        std.json.Bad { .. } => return notify(mut s, "Unexpected reply to ${reply.method}"),
+    if !reply.ok {
+        s.chat.main.loading_older = false
+        s.chat.open.loading_older = false
+        s.chat.past.loading_older = false
+        s.chat.past.loading_later = false
+        return
     }
-    if reply.ctx.starts_with("found ") || reply.ctx == "past" || reply.ctx == "later" { return past_reply(mut s, reply.ctx, reply.ok, page) }
+    let .Some(page) = read<server.Conversation>(mut s, reply) else { return }
+    if reply.ctx.starts_with("found ") || reply.ctx == "past" || reply.ctx == "later" { return past_reply(mut s, reply.ctx, page) }
     let older = reply.ctx == "older"
     let thread = reply.method == "chat.thread"
     if older {
@@ -283,7 +254,6 @@ pub fn chat_reply(mut s: App, reply: Reply) needs { Rust } {
         if !(if thread { s.chat.open.loading_older } else { s.chat.main.loading_older }) { return }
         if thread { s.chat.open.loading_older = false } else { s.chat.main.loading_older = false }
     }
-    if !reply.ok { return }
     if thread {
         let .Some(starter) = page.starter else { return }
         if starter.id != s.chat.open.thread { return }
@@ -302,18 +272,18 @@ pub fn chat_reply(mut s: App, reply: Reply) needs { Rust } {
     for p in paths { want_picture(mut s, p) }
 }
 
-/// The messages in a page of history or of search results.
+/// The messages that a search found.
 pub fn messages_in(body: str) -> Vec<Message> {
-    let page = std.json.decode<WirePage>(body) catch { std.json.Bad { .. } => return [] }
+    let page = std.json.decode<messenger.MessagePage>(body) catch { std.json.Bad { .. } => return [] }
     let out: Vec<Message> = []
     for w in page.messages { out.push(ready(w.clone())) }
     out
 }
 
 /// A page of the chat around a found message: the first, which ends at it, or one before or after.
-priv fn past_reply(mut s: App, ctx: str, ok: bool, page: WirePage) needs { Rust } {
+priv fn past_reply(mut s: App, ctx: str, page: server.Conversation) needs { Rust } {
     let fresh: Vec<Message> = []
-    if ok { for w in page.messages { fresh.push(ready(w.clone())) } }
+    for w in page.messages { fresh.push(ready(w.clone())) }
     for m in fresh { for i in m.images { want_picture(mut s, "/api/images/$i") } }
     let n = fresh.len()
     if ctx.starts_with("found ") {

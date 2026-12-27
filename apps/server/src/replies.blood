@@ -1,0 +1,56 @@
+/// What calls answer with when no package has the whole of it. The Mac app reads these same types, and
+/// `packages/contracts` describes them for the web and the iPhone app.
+namespace server
+
+/// Raise this in `packages/contracts/src/protocol.ts` and `apps/ios/Sources/Server.swift` too, when a call or its
+/// reply changes so that an older app or server could not go on. They then ask for an update first.
+pub const PROTOCOL: i64 = 1
+
+/// The main chat, or a thread with its `starter`, and what the agent is doing.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Conversation {
+    @std.Json(omit_empty: true) pub starter: Option<messenger.ChatMessage> = .None
+    pub messages: Vec<messenger.ChatMessage>
+    pub has_more: bool
+    pub last_read_id: i64
+    /// Only the main chat's.
+    @std.Json(omit_empty: true) pub unread_count: Option<i64> = .None
+    pub working: bool
+    pub working_tasks: i64
+    pub typing_until: Option<i64>
+    pub typing_thread_id: Option<i64>
+}
+
+@derive(std.Json)
+pub struct RunningTasks { pub tasks: Vec<harness.ShownTask> }
+@derive(std.Json)
+pub struct CaughtMessages { pub messages: Vec<automation.CaughtMessage> }
+@derive(std.Json)
+pub struct InboxOne { pub item: Option<messenger.InboxItem> }
+@derive(std.Json)
+pub struct Objects { pub objects: Vec<backup.Object> }
+@derive(std.Json)
+pub struct McpServers { pub servers: Vec<mcp.ServerStatus> }
+@derive(std.Json)
+pub struct Providers { pub providers: Vec<llm.ProviderView> }
+@derive(std.Json)
+pub struct OpenLinks { pub links: Vec<db.secrets.OpenLink> }
+@derive(std.Json)
+pub struct Webhooks { pub webhooks: Vec<webhooks.Linked> }
+@derive(std.Json)
+pub struct SharedItems { pub items: Vec<share.Shared> }
+
+@derive(std.Json)
+pub struct SkillView { pub name: str, pub description: str, pub folder: str, pub source: str, pub mode: str }
+@derive(std.Json)
+pub struct SkillList { pub skills: Vec<SkillView> }
+@derive(std.Json)
+pub struct SkillDetail { pub name: str, pub description: str, pub source: str, pub content: str, pub files: Vec<str> }
+
+@derive(std.Json)
+pub struct Count { pub count: i64 }
+@derive(std.Json)
+pub struct Url { pub url: str }
+@derive(std.Json)
+pub struct Value { pub value: str }

@@ -8,40 +8,40 @@ namespace server
 /// Who can reach the server: `mac`, `network`, `tailnet`, `funnel` or `domain`.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-priv struct LocalConfig {
-    priv reach: str = "mac"
+pub struct LocalConfig {
+    pub reach: str = "mac"
     /// The person's own address, for `domain`.
-    priv domain: str = ""
-    priv workspace: str = ""
-    priv at_login: bool = true
+    pub domain: str = ""
+    pub workspace: str = ""
+    pub at_login: bool = true
     /// The port Tailscale serves on for us, or 0. Only this one is ever turned off again.
-    priv tailscale_port: i64 = 0
+    pub tailscale_port: i64 = 0
     /// The version last started, which a newer app leaves behind until it starts the server again.
-    priv version: str = ""
+    pub version: str = ""
 }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-priv struct TailscaleState {
+pub struct TailscaleState {
     /// `missing`, `off` or `ready`.
-    priv state: str
+    pub state: str
     /// Where our server is, or would be, on the tailnet.
-    priv address: str = ""
+    pub address: str = ""
 }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-priv struct LocalStatus {
+pub struct LocalStatus {
     /// Whether there is a server here at all: it has a password and a key.
-    priv installed: bool
-    priv running: bool
-    priv port: i64
-    priv config: LocalConfig
+    pub installed: bool
+    pub running: bool
+    pub port: i64
+    pub config: LocalConfig
     /// What others connect to, or "" while only this Mac can.
-    priv address: str
-    priv lan: str
-    priv version: str
-    priv tailscale: TailscaleState
+    pub address: str
+    pub lan: str
+    pub version: str
+    pub tailscale: TailscaleState
 }
 
 /// Where one profile keeps everything.
@@ -318,7 +318,7 @@ priv fn configure(l: Local, mut next: LocalConfig) -> bool needs { native.Proces
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-priv struct Creation { priv password: str, priv key: str, priv config: LocalConfig }
+pub struct Creation { pub password: str, pub key: str, pub config: LocalConfig }
 
 /// Sets up the server and starts it. The password and the key are in place before it answers
 /// anyone, so nobody else can ever be first to set them.
@@ -337,7 +337,7 @@ priv fn create(l: Local, c: Creation) needs { native.Ffi, native.Http, native.Pr
 }
 
 @derive(std.Json)
-priv struct Checked { priv ok: bool, priv why: str = "" }
+pub struct Checked { pub ok: bool, pub why: str = "" }
 
 /// The id of the server at `base`: "" when nothing answers, "?" when it is something else.
 priv fn instance_at(base: str) -> str needs { native.Http } {

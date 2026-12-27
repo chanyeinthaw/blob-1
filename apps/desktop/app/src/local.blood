@@ -3,43 +3,6 @@
 /// answers these types repeat.
 namespace app
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-pub struct LocalConfig {
-    /// `mac`, `network`, `tailnet`, `funnel` or `domain`; "" while not chosen yet.
-    pub reach: str = ""
-    pub domain: str = ""
-    pub workspace: str = ""
-    pub at_login: bool = true
-    pub tailscale_port: i64 = 0
-    /// The version last started.
-    pub version: str = ""
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-pub struct TailscaleState { pub state: str = "missing", pub address: str = "" }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-pub struct LocalStatus {
-    pub installed: bool = false
-    pub running: bool = false
-    pub port: i64 = 0
-    pub config: LocalConfig = LocalConfig {}
-    pub address: str = ""
-    pub lan: str = ""
-    pub version: str = ""
-    pub tailscale: TailscaleState = TailscaleState {}
-}
-
-@derive(std.Json)
-priv struct Checked { priv ok: bool = false, priv why: str = "" }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct Creation { priv password: str, priv key: str, priv config: LocalConfig }
-
 /// The screens of the first launch.
 @derive(Eq, Copy)
 pub enum Step { Off, Where, Reach, Address, Warnings, Protect }
@@ -55,12 +18,12 @@ pub struct Local {
     pub profile: str = ""
     /// Whether `status` has arrived.
     pub known: bool = false
-    pub status: LocalStatus = LocalStatus {}
+    pub status: server.LocalStatus = server.LocalStatus { installed: false, running: false, port: 0, config: server.LocalConfig { reach: "" }, address: "", lan: "", version: "", tailscale: server.TailscaleState { state: "missing" } }
     pub step: Step = .Off
     /// Whether the first launch's card "On this Mac" is the chosen one.
     pub here: bool = true
     /// The settings being chosen.
-    pub draft: LocalConfig = LocalConfig {}
+    pub draft: server.LocalConfig = server.LocalConfig { reach: "" }
     pub understood: bool = false
     pub key: str = ""
     pub own_key: bool = false
@@ -156,11 +119,11 @@ priv fn local_check(mut s: App, url: str) needs { Rust } {
 }
 
 /// The settings in force, to change one of.
-priv fn draft_of(s: App) -> LocalConfig { s.local.status.config.clone() }
+priv fn draft_of(s: App) -> server.LocalConfig { s.local.status.config.clone() }
 
 /// Starts the questions; from the first launch, or for a second server beside one elsewhere.
 priv fn local_begin(mut s: App) {
-    s.local.draft = LocalConfig { workspace: s.local.status.config.workspace.clone() }
+    s.local.draft = server.LocalConfig { reach: "", workspace: s.local.status.config.workspace.clone() }
     s.local.error = ""
     s.local.checked = ""
     s.local.check_error = ""
@@ -300,7 +263,7 @@ priv fn local_next(mut s: App) needs { Rust, std.sys.Fs, std.sys.Stdio } {
         },
         .Protect => {
             s.local.draft.domain = with_scheme(s.local.draft.domain)
-            local_act(mut s, "create", std.json.encode(Creation { password: s.password.clone(), key: s.local.key.clone(), config: s.local.draft.clone() }))
+            local_act(mut s, "create", std.json.encode(server.Creation { password: s.password.clone(), key: s.local.key.clone(), config: s.local.draft.clone() }))
         },
         .Off => (),
     }
@@ -330,7 +293,7 @@ pub fn local_folder(mut s: App, path: str) needs { Rust } {
 pub fn local_arrived(mut s: App, what: str, ok: bool, body: str) needs { Rust, std.sys.Fs, std.sys.Stdio } {
     if what == "check" {
         s.local.checking = false
-        let result = if ok { std.json.decode<Checked>(body) catch { std.json.Bad { .. } => Checked { why: "Unexpected answer" } } } else { Checked { why: body.clone() } }
+        let result = if ok { std.json.decode<server.Checked>(body) catch { std.json.Bad { .. } => server.Checked { ok: false, why: "Unexpected answer" } } } else { server.Checked { ok: false, why: body.clone() } }
         s.local.check_error = if result.ok { "" } else if s.local.status.config.reach == "funnel" && result.why.starts_with("Nothing") { "Nothing answers yet. A new Funnel address can take ten minutes." } else { result.why.clone() }
         return
     }
@@ -350,7 +313,7 @@ pub fn local_arrived(mut s: App, what: str, ok: bool, body: str) needs { Rust, s
         if what != "status" && s.local.step is .Off { local_open(mut s) }
         return
     }
-    let status = std.json.decode<LocalStatus>(body) catch { std.json.Bad { .. } => { s.local.error = "Unexpected answer from the server's command"; return } }
+    let status = std.json.decode<server.LocalStatus>(body) catch { std.json.Bad { .. } => { s.local.error = "Unexpected answer from the server's command"; return } }
     let first = !s.local.known
     s.local.known = true
     s.local.status = status

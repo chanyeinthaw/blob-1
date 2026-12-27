@@ -2,36 +2,11 @@
 /// `apps/web/src/features/models` draws it.
 namespace app
 
-@derive(std.Json)
-pub struct ModelSlot { pub provider: str = "", pub model: str = "", pub reasoning: str = "" }
-
-@derive(std.Json)
-pub struct ModelRow { pub id: str = "", pub name: Option<str> = .None, pub context: Option<u64> = .None, pub limit: Option<u64> = .None, pub images: bool = false, pub enabled: bool = false }
-
-@derive(std.Json)
-pub struct ModelGroup { pub id: str = "", pub name: Option<str> = .None, pub account: Option<str> = .None, pub api: str = "", pub models: Vec<ModelRow> = [] }
-
-@derive(std.Json)
-pub struct ModelsData {
-    pub main: Option<ModelSlot> = .None
-    pub compaction: Option<ModelSlot> = .None
-    pub utility: Option<ModelSlot> = .None
-    pub decision: Option<ModelSlot> = .None
-    pub providers: Vec<ModelGroup> = []
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-pub struct ProviderRow { pub id: str = "", pub name: Option<str> = .None, pub api: str = "", pub base_url: str = "", pub api_key: str = "", pub model_count: u64 = 0, pub account: Option<str> = .None }
-
-@derive(std.Json)
-pub struct ProvidersData { pub providers: Vec<ProviderRow> = [] }
-
 /// What to call a model: the provider's name for it, or its id.
-pub fn model_name(row: ModelRow) -> str { (row.name ?? row.id).clone() }
+pub fn model_name(row: llm.ModelInfo) -> str { row.name.clone() }
 
 /// The same for the model a slot points at.
-pub fn slot_name(data: ModelsData, slot: ModelSlot) -> str {
+pub fn slot_name(data: llm.Models, slot: db.sessions.Slot) -> str {
     for group in data.providers {
         if group.id != slot.provider { continue }
         for row in group.models { if row.id == slot.model { return model_name(row) } }
@@ -48,8 +23,8 @@ const MODELS_PER_PAGE: u64 = 25
 pub struct Models {
     /// 0 providers, 1 models, 2 roles.
     pub tab: u64 = 1
-    pub data: ModelsData = ModelsData {}
-    pub providers: Vec<ProviderRow> = []
+    pub data: llm.Models = llm.Models { main: .None, compaction: .None, utility: .None, decision: .None, providers: [] }
+    pub providers: Vec<llm.ProviderView> = []
     pub loaded: bool = false
     pub listed: bool = false
     pub search: str = ""
@@ -248,14 +223,15 @@ pub fn models_reply(mut s: App, reply: Reply) needs { Rust } {
     match reply.method {
         "models.get" => {
             if !reply.ok { return }
-            s.models.data = std.json.decode<ModelsData>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to models.get") }
+            let .Some(data) = read<llm.Models>(mut s, reply) else { return }
+            s.models.data = data
             s.models.loaded = true
             setup_look(mut s)
             return
         },
         "providers.list" => {
             if !reply.ok { return }
-            let data = std.json.decode<ProvidersData>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to providers.list") }
+            let .Some(data) = read<server.Providers>(mut s, reply) else { return }
             s.models.providers = data.providers.clone()
             s.models.listed = true
             return
@@ -411,7 +387,7 @@ priv fn providers_table(s: App, mut v: ui.View<Msg>, width: f32) {
             cell(mut v, "name", name_w, false) { mut v =>
                 provider_icon(s, mut v, "logo", p.id, 16.0)
                 space(mut v, "gap", 9.0, 1.0)
-                line_fill(mut v, "n", p.name.clone() ?? p.id, 13.5, MEDIUM, FOREGROUND, 20.0)
+                line_fill(mut v, "n", p.name, 13.5, MEDIUM, FOREGROUND, 20.0)
             }
             let is_plan = p.account.is_some()
             let menu = "api:${p.id}"
@@ -450,7 +426,7 @@ priv fn catalogue(s: App, mut v: ui.View<Msg>) {
     let needle = std.text.lower(s.models.search.trim())
     let total: u64 = 0
     let providers: Vec<str> = []
-    let rows: Vec<ModelRow> = []
+    let rows: Vec<llm.ModelInfo> = []
     for group in s.models.data.providers {
         if group.api == "decision" { continue }
         for row in group.models {
@@ -513,7 +489,7 @@ priv fn role_choice(s: App, value: str) -> str {
     let cut = value.find("/") catch { std.NotFound { .. } => return value.clone() }
     let id = value[0..cut].clone()
     let model = value[cut + 1..].clone()
-    let name = slot_name(s.models.data, ModelSlot { provider: id.clone(), model })
+    let name = slot_name(s.models.data, db.sessions.Slot { provider: id.clone(), model, reasoning: "" })
     for g in s.models.data.providers { if g.id == id { return "$name · ${provider_tip(g)}" } }
     "$name · $id"
 }
@@ -526,7 +502,7 @@ priv fn provider_host(url: str) -> str {
     rest[0..end].clone()
 }
 
-priv fn role_row(s: App, mut v: ui.View<Msg>, role: str, label: str, subtitle: str, mono: bool, code: u32, primary: bool, slot: Option<ModelSlot>, choices: Vec<str>, none: str, reasoning_default: str) {
+priv fn role_row(s: App, mut v: ui.View<Msg>, role: str, label: str, subtitle: str, mono: bool, code: u32, primary: bool, slot: Option<db.sessions.Slot>, choices: Vec<str>, none: str, reasoning_default: str) {
     let allow_none = !none.is_empty()
     let value = match slot { .Some(x) => "${x.provider}/${x.model}", .None => "" }
     let reasoning = match slot { .Some(x) => if x.reasoning.is_empty() { reasoning_default.clone() } else { x.reasoning.clone() }, .None => reasoning_default.clone() }
@@ -578,7 +554,7 @@ priv fn roles(s: App, mut v: ui.View<Msg>) {
     let main = s.models.data.main.clone()
     let compaction = s.models.data.compaction.clone()
     let utility = s.models.data.utility.clone()
-    let decision = s.models.data.decision.clone()
+    let decision: Option<db.sessions.Slot> = match s.models.data.decision { .Some(d) => .Some(db.sessions.Slot { provider: d.provider.clone(), model: d.model.clone(), reasoning: "" }), .None => .None }
     let decision_sub = match decision { .Some(x) => x.provider.clone(), .None => if utility.is_some() { "Uses utility" } else { "Off" } }
     card(mut v, "roles", .Fill, 0.0, pad_xy(1.0, 1.0)) { mut v =>
         role_row(s, mut v, "main", "Main", MAIN_NOTE, false, I_SPARKLES, true, main, enabled, "", "medium")

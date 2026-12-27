@@ -76,12 +76,12 @@ priv fn run_update(w: Words, f: Folders) needs { native.Assets, native.Process, 
 /// What the apps ask before they offer an update.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-priv struct Updates {
-    priv version: str
+pub struct Updates {
+    pub version: str
     /// Whether this server can replace itself: it has a launcher that starts it again.
-    priv can_install: bool
+    pub can_install: bool
     /// An update is on its way or being tried.
-    priv pending: bool
+    pub pending: bool
 }
 
 priv fn updates() -> Updates needs { native.Variables, std.sys.Fs } fails { shared.Problem } {

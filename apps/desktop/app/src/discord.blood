@@ -2,41 +2,6 @@
 /// it answers and how each server is watched.
 namespace app
 
-@derive(std.Json)
-priv struct DiscordWirePerson { priv id: str = "", priv name: str = "", priv username: str = "", priv bot: bool = false }
-
-@derive(std.Json)
-priv struct DiscordWireGuild { priv id: str = "", priv name: str = "" }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct DiscordWireChannel { priv id: str = "", priv name: str = "", priv guild_id: str = "" }
-
-@derive(std.Json)
-priv struct DiscordLevel { priv id: str = "", priv level: str = "" }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct DiscordWireStatus {
-    priv answer: str = "auto"
-    priv reply: str = "auto"
-    /// None from a server that has no levels yet.
-    priv server_levels: Option<Vec<DiscordLevel>> = .None
-    priv channel_levels: Vec<DiscordLevel> = []
-    priv silent_servers: Vec<str> = []
-    priv invite_url: Option<str> = .None
-    priv owner_user_id: Option<str> = .None
-    priv copy_to: Option<str> = .None
-    priv allowed_user_ids: Vec<str> = []
-    priv connection: str = "off"
-    priv bot_name: Option<str> = .None
-    priv error: Option<str> = .None
-    priv has_token: bool = false
-    priv guilds: Vec<DiscordWireGuild> = []
-    priv channels: Vec<DiscordWireChannel> = []
-    priv people: Vec<DiscordWirePerson> = []
-}
-
 pub struct DiscordMember {
     pub id: str
     pub name: str
@@ -56,7 +21,7 @@ pub struct Discord {
     pub allowed: Vec<str> = []
     pub servers: u64 = 0
     /// The options and levels as the server has them.
-    priv options: DiscordWireStatus = DiscordWireStatus {}
+    priv options: discord.Status = discord.Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: false, owner_user_id: .None, copy_to: .None, allowed_user_ids: [], answer: "auto", reply: "auto", server_levels: [], channel_levels: [], silent_servers: [], invite_url: .None, guilds: [], channels: [], people: [] }
     /// The server whose channels are shown.
     priv open_server: str = ""
     pub people: Vec<DiscordMember> = []
@@ -181,7 +146,7 @@ pub fn discord_update(mut s: App, m: DiscordMsg, mut cmds: ui.Cmds<Msg>) needs {
 }
 
 /// The destinations the bot can post to: off, your messages, then every server's channels by name.
-priv fn copy_choices(status: DiscordWireStatus) -> Vec<Choice> {
+priv fn copy_choices(status: discord.Status) -> Vec<Choice> {
     let out: Vec<Choice> = [Choice { value: "off", label: "Off" }]
     if status.owner_user_id is .Some(_) { out.push(Choice { value: "dm", label: "Direct message to you" }) }
     for guild in status.guilds {
@@ -220,9 +185,7 @@ pub fn discord_reply(mut s: App, reply: Reply) needs { Rust } {
         s.discord.error = reply.body.clone()
         return
     }
-    let status = std.json.decode<DiscordWireStatus>(reply.body) catch {
-        std.json.Bad { .. } => return notify(mut s, "Unexpected reply to discord.status"),
-    }
+    let .Some(status) = read<discord.Status>(mut s, reply) else { return }
     s.discord.loaded = true
     s.discord.options = status.clone()
     s.discord.connection = status.connection.clone()
@@ -394,16 +357,16 @@ priv fn reply_section(s: App, mut v: ui.View<Msg>, answer: str, reply: str, open
 priv const LEVELS: [str; 3] = ["wake", "store", "ignore"]
 priv const LEVEL_LABELS: [str; 3] = ["Wake & store", "Store only", "Ignore"]
 
-priv fn level_in(levels: Vec<DiscordLevel>, id: str) -> str {
+priv fn level_in(levels: Vec<attention.Level>, id: str) -> str {
     for l in levels { if l.id == id { return l.level.clone() } }
     ""
 }
 
 priv fn level_index(level: str) -> u64 { if level == "wake" { 0 } else if level == "ignore" { 2 } else { 1 } }
 
-priv fn server_rows(s: App, mut v: ui.View<Msg>, guild: DiscordWireGuild) {
+priv fn server_rows(s: App, mut v: ui.View<Msg>, guild: discord.Guild) {
     let o = s.discord.options
-    let level = level_index(level_in(o.server_levels.clone() ?? [], guild.id))
+    let level = level_index(level_in(o.server_levels, guild.id))
     let open = s.discord.open_server == guild.id
     let names: Vec<str> = []
     let differing: u64 = 0
@@ -474,7 +437,7 @@ pub fn discord_draw(s: App, mut v: ui.View<Msg>) {
                     if s.discord.error.is_empty() { settings_skeleton(s, mut v) }
                 } else {
                     bot_section(s, mut v)
-                    if s.discord.has_token && s.discord.options.server_levels.is_some() { server_sections(s, mut v) }
+                    if s.discord.has_token { server_sections(s, mut v) }
                 }
             }
         }

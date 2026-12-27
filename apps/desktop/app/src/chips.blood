@@ -2,10 +2,6 @@
 /// bubble when the link is into a thread. Links the bot cannot see stay as they are.
 namespace app
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct Linked { priv server: str = "", priv icon: str = "", priv channel: str = "", priv thread: bool = false }
-
 /// What is known about one address. `server` is empty until the answer, or for good.
 pub struct Chip {
     pub url: str
@@ -65,7 +61,7 @@ pub fn chips_scan(mut s: App) needs { Rust } {
 pub fn chips_reply(mut s: App, reply: Reply) needs { Rust } {
     // A server from before this call, or one without the bot, leaves the address as it is.
     if !reply.ok { return }
-    let linked = std.json.decode<Linked>(reply.body) catch { std.json.Bad { .. } => return }
+    let linked = std.json.decode<discord.Linked>(reply.body) catch { std.json.Bad { .. } => return }
     if linked.server.is_empty() { return }
     for i in 0..s.chips.len() {
         if s.chips[i].url != reply.ctx { continue }

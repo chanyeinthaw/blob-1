@@ -344,6 +344,18 @@ fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs, std.sys.Stdio
     }
 }
 
+/// What a call answered with. None when it failed, and also, with a notice, when the answer is not that.
+pub fn read<T: std.Json>(mut s: App, reply: Reply) -> Option<T> {
+    if !reply.ok { return .None }
+    let found = std.json.decode<T>(reply.body) catch {
+        std.json.Bad { .. } => {
+            notify(mut s, "Unexpected reply to ${reply.method}")
+            return .None
+        },
+    }
+    .Some(found)
+}
+
 /// Files the user chose for `what`.
 pub fn picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys.Fs } {
     if what.starts_with("chat") { chat_picked(mut s, what, paths) } else if what.starts_with("inbox") { inbox_picked(mut s, what, paths) }

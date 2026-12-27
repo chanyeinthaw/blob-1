@@ -2,25 +2,9 @@
 /// handed over and what its browser asks (`browser.blood`), as `apps/web/src/features/webchat/SecretCards.ts` draws them.
 namespace app
 
-@derive(std.Json)
-pub struct AskField { pub name: str = "", pub label: str = "", pub placeholder: str = "", pub hidden: bool = true, pub optional: bool = false }
-
-@derive(std.Json)
-pub struct AskCard { pub id: str = "", pub title: str = "", pub reason: str = "", pub url: str = "", pub fields: Vec<AskField> = [] }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-pub struct ShareCard { pub id: str = "", pub title: str = "", pub expires_at: i64 = 0 }
-
-@derive(std.Json)
-priv struct WireCards { priv asks: Vec<AskCard> = [], priv shares: Vec<ShareCard> = [] }
-
-@derive(std.Json)
-priv struct WireValue { priv value: str = "" }
-
 pub struct Cards {
-    pub asks: Vec<AskCard> = []
-    pub shares: Vec<ShareCard> = []
+    pub asks: Vec<secrets.Ask> = []
+    pub shares: Vec<secrets.Share> = []
     /// The enlarged card, or "".
     pub open: str = ""
     /// What was typed, by `id/name`.
@@ -54,7 +38,7 @@ priv fn typed_key(id: str, name: str) -> str { "$id/$name" }
 
 priv fn typed_value(s: App, id: str, name: str) -> str { (s.cards.typed.get(typed_key(id, name)) ?? "").clone() }
 
-priv fn is_ready(s: App, a: AskCard) -> bool {
+priv fn is_ready(s: App, a: secrets.Ask) -> bool {
     for f in a.fields { if !f.optional && typed_value(s, a.id, f.name).is_empty() { return false } }
     true
 }
@@ -108,9 +92,7 @@ pub fn cards_reply(mut s: App, reply: Reply) needs { Rust } {
     if reply.method == "secrets.cards" {
         // A server from before this call has none to show.
         if !reply.ok { return }
-        let page = std.json.decode<WireCards>(reply.body) catch {
-            std.json.Bad { .. } => return notify(mut s, "Unexpected reply to secrets.cards"),
-        }
+        let .Some(page) = read<secrets.Cards>(mut s, reply) else { return }
         s.cards.asks = page.asks.clone()
         s.cards.shares = page.shares.clone()
         return
@@ -126,9 +108,7 @@ pub fn cards_reply(mut s: App, reply: Reply) needs { Rust } {
         s.cards.typed.clear()
         notify(mut s, "${reply.ctx} saved")
     } else if reply.method == "secrets.show" {
-        let got = std.json.decode<WireValue>(reply.body) catch {
-            std.json.Bad { .. } => return notify(mut s, "Unexpected reply to secrets.show"),
-        }
+        let .Some(got) = read<server.Value>(mut s, reply) else { return }
         if reply.ctx == "copy" {
             s.asks.push(.Copy { text: got.value.clone() })
             notify(mut s, "Copied")
@@ -179,7 +159,7 @@ pub fn cards_draw(s: App, mut v: ui.View<Msg>, width: f32) {
     }
 }
 
-priv fn ask_pill(mut v: ui.View<Msg>, a: AskCard) {
+priv fn ask_pill(mut v: ui.View<Msg>, a: secrets.Ask) {
     let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(ACCENT)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.04 })
     v.row(a.id, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
         v.on_click(.Cards { m: .Open { id: a.id.clone() } })
@@ -189,7 +169,7 @@ priv fn ask_pill(mut v: ui.View<Msg>, a: AskCard) {
     }
 }
 
-priv fn share_pill(mut v: ui.View<Msg>, c: ShareCard) {
+priv fn share_pill(mut v: ui.View<Msg>, c: secrets.Share) {
     let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(ACCENT)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.04 })
     v.row(c.id, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: pad(10.0, 0.0, 4.0, 0.0) }) { mut v =>
         v.on_click(.Cards { m: .Open { id: c.id.clone() } })
@@ -211,7 +191,7 @@ priv fn card_head(mut v: ui.View<Msg>, code: u32, title: str, close: u32, move m
     }
 }
 
-priv fn ask_card(s: App, mut v: ui.View<Msg>, a: AskCard, width: f32) {
+priv fn ask_card(s: App, mut v: ui.View<Msg>, a: secrets.Ask, width: f32) {
     let st = card_frame(mut v)
     v.col("ask", ui.Box { style: st, w: .Fixed { pt: width }, gap: 12.0, pad: pad_xy(16.0, 12.0) }) { mut v =>
         v.on_click(.Ignore)
@@ -249,7 +229,7 @@ priv fn ask_card(s: App, mut v: ui.View<Msg>, a: AskCard, width: f32) {
     }
 }
 
-priv fn share_card(s: App, mut v: ui.View<Msg>, c: ShareCard, width: f32) {
+priv fn share_card(s: App, mut v: ui.View<Msg>, c: secrets.Share, width: f32) {
     let st = card_frame(mut v)
     v.col("share", ui.Box { style: st, w: .Fixed { pt: width }, gap: 10.0, pad: pad_xy(16.0, 12.0) }) { mut v =>
         v.on_click(.Ignore)

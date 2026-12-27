@@ -4,25 +4,6 @@ namespace app
 
 const I_TERMINAL: u32 = 0xe184
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct WireServer {
-    priv id: str = ""
-    priv transport: str = "stdio"
-    priv command: Option<str> = .None
-    priv args: Vec<str> = []
-    priv url: Option<str> = .None
-    priv enabled: bool = false
-    priv auth: str = ""
-    priv status: str = ""
-    priv error: Option<str> = .None
-    priv tool_count: Option<u64> = .None
-    priv in_code_mode: Option<bool> = .None
-}
-
-@derive(std.Json)
-priv struct WireServers { priv servers: Vec<WireServer> = [] }
-
 pub struct McpServer {
     pub id: str
     pub http: bool
@@ -200,9 +181,7 @@ pub fn mcp_reply(mut s: App, reply: Reply) needs { Rust } {
                 s.mcp.load_error = reply.body.clone()
                 return
             }
-            let page = std.json.decode<WireServers>(reply.body) catch {
-                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to mcp.list"),
-            }
+            let .Some(page) = read<server.McpServers>(mut s, reply) else { return }
             let servers: Vec<McpServer> = []
             for w in page.servers {
                 let target = match w.url {
@@ -213,7 +192,7 @@ pub fn mcp_reply(mut s: App, reply: Reply) needs { Rust } {
                         cmd.trim()
                     },
                 }
-                servers.push(McpServer { id: w.id.clone(), http: w.transport == "http", target, enabled: w.enabled, auth: w.auth.clone(), status: w.status.clone(), error: w.error.clone() ?? "", tools: w.tool_count, code: w.in_code_mode })
+                servers.push(McpServer { id: w.id.clone(), http: w.transport == "http", target, enabled: w.enabled, auth: w.auth.clone(), status: w.status.clone(), error: w.error.clone() ?? "", tools: match w.tool_count { .Some(n) => .Some(n.to_u64()), .None => Option<u64>.None }, code: w.in_code_mode })
             }
             s.mcp.servers = servers
             s.mcp.load_error = ""

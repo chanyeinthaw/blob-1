@@ -25,14 +25,14 @@ pub fn chatgpt_pixels() -> Vec<u8> { logo_pixels(CHATGPT_SHAPE) }
 pub fn opencode_pixels() -> Vec<u8> { logo_pixels(OPENCODE_SHAPE) }
 
 /// What to call a provider, by its id.
-pub fn provider_label(data: ModelsData, id: str) -> str {
-    for g in data.providers { if g.id == id { return (g.name ?? g.id).clone() } }
+pub fn provider_label(data: llm.Models, id: str) -> str {
+    for g in data.providers { if g.id == id { return g.name.clone() } }
     id.clone()
 }
 
 /// The provider's name and, for ChatGPT, whose account it is.
-pub fn provider_tip(g: ModelGroup) -> str {
-    let name = (g.name ?? g.id).clone()
+pub fn provider_tip(g: llm.ProviderModels) -> str {
+    let name = g.name.clone()
     let who = (g.account ?? "").clone()
     if who.is_empty() { name } else { "$name · $who" }
 }

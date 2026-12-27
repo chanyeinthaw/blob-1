@@ -5,54 +5,6 @@ namespace app
 const INTERVALS: [u64; 4] = [21600, 43200, 86400, 604800]
 const I_LIST: u32 = 0xe10b
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct WireConfig {
-    priv enabled: bool = false
-    priv endpoint: str = ""
-    priv r#region: str = ""
-    priv bucket: str = ""
-    priv prefix: str = ""
-    priv access_key_id: str = ""
-    priv has_secret_access_key: bool = false
-    priv path_style: bool = false
-    priv every: u64 = 86400
-    priv keep: u64 = 14
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct WireStatus {
-    priv last_backup_at: Option<i64> = .None
-    priv last_backup_key: Option<str> = .None
-    priv last_backup_size: Option<u64> = .None
-    priv last_error: Option<str> = .None
-}
-
-@derive(std.Json)
-priv struct WireBackups { priv config: Option<WireConfig> = .None, priv status: Option<WireStatus> = .None }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct WireObject { priv key: str = "", priv size: u64 = 0, priv last_modified: Option<str> = .None }
-
-@derive(std.Json)
-priv struct WireObjects { priv objects: Vec<WireObject> = [] }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct WireChange {
-    priv enabled: bool
-    priv endpoint: str
-    priv r#region: str
-    priv bucket: str
-    priv prefix: str
-    priv access_key_id: str
-    priv path_style: bool
-    priv every: u64
-    priv keep: u64
-}
-
 pub struct Snapshot {
     pub key: str
     pub size: u64
@@ -175,22 +127,21 @@ priv fn number(text: str, fallback: u64) -> u64 { std.num.parse_u64(text.trim())
 priv fn backups_save(mut s: App) needs { Rust } {
     if s.backups.saving || s.backups.disabling { return }
     let area_name = s.backups.r#region.trim()
-    let change = WireChange {
+    let secret = s.backups.secret_key.trim()
+    let change = backup.Change {
         enabled: s.backups.enabled
         endpoint: s.backups.endpoint.trim()
         r#region: if area_name.is_empty() { "auto" } else { area_name }
         bucket: s.backups.bucket.trim()
         prefix: s.backups.prefix.trim()
         access_key_id: s.backups.access_key.trim()
+        secret_access_key: if secret.is_empty() { .None } else { .Some(secret) }
         path_style: s.backups.path_style
-        every: std.num.max(3600, s.backups.every)
-        keep: number(s.backups.keep, 14)
+        every: std.num.max(3600, s.backups.every).to_f64()
+        keep: number(s.backups.keep, 14).to_f64()
     }
-    let payload = std.json.encode(change)
-    let secret = s.backups.secret_key.trim()
-    if !secret.is_empty() { payload = "${payload[0..payload.len() - 1]},\"secretAccessKey\":${std.json.encode(secret)}}" }
     s.backups.saving = true
-    net_call(mut s.net, .Backups, "backups.set", "", payload)
+    net_call(mut s.net, .Backups, "backups.set", "", std.json.encode(change))
 }
 
 pub fn backups_update(mut s: App, m: BackupsMsg, mut cmds: ui.Cmds<Msg>) needs { Rust, std.sys.Fs } {
@@ -274,7 +225,7 @@ pub fn backups_update(mut s: App, m: BackupsMsg, mut cmds: ui.Cmds<Msg>) needs {
 }
 
 /// Puts the saved configuration in the form.
-priv fn reset_form(mut s: App, c: WireConfig) {
+priv fn reset_form(mut s: App, c: backup.ConfigView) {
     s.backups.enabled = c.enabled
     s.backups.endpoint = c.endpoint.clone()
     s.backups.r#region = c.r#region.clone()
@@ -283,11 +234,11 @@ priv fn reset_form(mut s: App, c: WireConfig) {
     s.backups.access_key = c.access_key_id.clone()
     s.backups.secret_key = ""
     s.backups.path_style = c.path_style
-    s.backups.every = c.every
+    s.backups.every = c.every.to_u64()
     s.backups.keep = "${c.keep}"
 }
 
-priv fn loaded(mut s: App, page: WireBackups) {
+priv fn loaded(mut s: App, page: backup.View) {
     match page.config {
         .Some(c) => {
             s.backups.configured = true
@@ -299,12 +250,11 @@ priv fn loaded(mut s: App, page: WireBackups) {
             s.backups.has_secret = false
         },
     }
-    if page.status is .Some(status) {
-        s.backups.last_at = status.last_backup_at ?? 0
-        s.backups.last_key = status.last_backup_key.clone() ?? ""
-        s.backups.last_size = status.last_backup_size
-        s.backups.last_error = status.last_error.clone() ?? ""
-    }
+    let status = page.status
+    s.backups.last_at = status.last_backup_at ?? 0
+    s.backups.last_key = status.last_backup_key.clone() ?? ""
+    s.backups.last_size = match status.last_backup_size { .Some(n) => .Some(n.to_u64()), .None => Option<u64>.None }
+    s.backups.last_error = status.last_error.clone() ?? ""
     s.backups.load_error = ""
     s.backups.loaded = true
 }
@@ -316,9 +266,7 @@ pub fn backups_reply(mut s: App, reply: Reply) needs { Rust } {
                 s.backups.load_error = reply.body.clone()
                 return
             }
-            let page = std.json.decode<WireBackups>(reply.body) catch {
-                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to backups.get"),
-            }
+            let .Some(page) = read<backup.View>(mut s, reply) else { return }
             loaded(mut s, page)
         },
         "backups.set" => {
@@ -339,7 +287,7 @@ pub fn backups_reply(mut s: App, reply: Reply) needs { Rust } {
             s.backups.edited = false
             s.backups.listed = false
             s.backups.snapshots.clear()
-            reset_form(mut s, WireConfig { enabled: true, r#region: "auto", prefix: "blob-1" })
+            reset_form(mut s, backup.ConfigView { enabled: true, endpoint: "", r#region: "auto", bucket: "", prefix: "blob-1", access_key_id: "", has_secret_access_key: false, path_style: false, every: 86400, keep: 14 })
             backups_get(mut s)
         },
         "backups.list" => {
@@ -349,16 +297,14 @@ pub fn backups_reply(mut s: App, reply: Reply) needs { Rust } {
                 s.backups.list_error = reply.body.clone()
                 return
             }
-            let page = std.json.decode<WireObjects>(reply.body) catch {
-                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to backups.list"),
-            }
+            let .Some(page) = read<server.Objects>(mut s, reply) else { return }
             let found: Vec<Snapshot> = []
             for o in page.objects {
                 let at: i64 = match o.last_modified {
                     .Some(when) => try { std.time.parse_rfc3339(when)?.ns / 1_000_000_000 } catch { std.Malformed { .. } => 0 },
                     .None => 0,
                 }
-                found.push(Snapshot { key: o.key.clone(), size: o.size, at })
+                found.push(Snapshot { key: o.key.clone(), size: o.size.to_u64(), at })
             }
             s.backups.snapshots = found
             s.backups.list_error = ""

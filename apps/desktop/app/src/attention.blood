@@ -1,23 +1,9 @@
 /// The Attention settings page: what wakes Blob-1 in the channels it watches, and how soon.
 namespace app
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct AttentionWire {
-    priv watch: bool = true
-    priv wake_mentions: bool = true
-    priv wake_important: bool = true
-    priv important: str = ""
-    priv mention_pause: i64 = 15
-    priv pause: i64 = 120
-    priv longest_wait: i64 = 300
-    priv cooldown: i64 = 300
-    priv messages: i64 = 25
-}
-
 pub struct Attention {
     priv loaded: bool = false
-    priv saved: AttentionWire = AttentionWire {}
+    priv saved: attention.Settings = attention.Settings {}
     /// What is typed as important, and whether it differs from what is saved.
     priv important: str = ""
     priv is_changed: bool = false
@@ -68,9 +54,7 @@ pub fn attention_reply(mut s: App, reply: Reply) needs { Rust } {
         return
     }
     if reply.method != "attention.get" { return attention_open(mut s) }
-    let found = std.json.decode<AttentionWire>(reply.body) catch {
-        std.json.Bad { .. } => return notify(mut s, "Unexpected reply to attention.get"),
-    }
+    let .Some(found) = read<attention.Settings>(mut s, reply) else { return }
     s.attention.loaded = true
     if !s.attention.is_changed { s.attention.important = found.important.clone() }
     s.attention.saved = found

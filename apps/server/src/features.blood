@@ -163,14 +163,14 @@ priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
             slack.set_level(text(p, "id")?, text(p, "channelId")?, opt_text(p, "level")?)?
             OK
         },
-        "webhooks.list" => "{\"webhooks\":${std.json.encode(webhooks.list()?)}}",
+        "webhooks.list" => std.json.encode(Webhooks { webhooks: webhooks.list()? }),
         "webhooks.create" => std.json.encode(webhooks.create(text(p, "name")?)?),
         "webhooks.setEnabled" => std.json.encode(webhooks.set_enabled(text(p, "id")?, flag(p, "enabled")?)?),
         "webhooks.remove" => {
             let _ = webhooks.remove(text(p, "id")?)?
             OK
         },
-        "share.list" => "{\"items\":${std.json.encode(share.list()?)}}",
+        "share.list" => std.json.encode(SharedItems { items: share.list()? }),
         "share.remove" => {
             let _ = share.remove(text(p, "id")?)?
             OK
@@ -189,7 +189,7 @@ priv fn call_browser(name: str, p: std.json.Value) -> str needs { sql.Db, native
         "browser.addProfile" => browser.add_profile(text(p, "name")?)?,
         "browser.clearProfile" => browser.clear_profile(text(p, "name")?)?,
         "browser.removeProfile" => browser.remove_profile(text(p, "name")?)?,
-        "browser.importCookies" => return "{\"count\":${browser.import_cookies(text(p, "profile")?, shared.field(p, "cookies"))?}}",
+        "browser.importCookies" => return std.json.encode(Count { count: browser.import_cookies(text(p, "profile")?, shared.field(p, "cookies"))? }),
         _ => fail unknown(name),
     }
     OK

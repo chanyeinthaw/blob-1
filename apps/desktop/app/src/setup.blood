@@ -93,9 +93,6 @@ pub fn gpt_returned(mut s: App, ok: bool, body: str) needs { Rust } {
     net_call(mut s.net, .ChatGpt, "providers.finishChatgpt", "", "{\"address\":${std.json.encode(body)}}")
 }
 
-@derive(std.Json)
-priv struct GptPage { priv url: str = "" }
-
 pub fn gpt_reply(mut s: App, reply: Reply) needs { Rust } {
     if !reply.ok {
         net_callback_stop(mut s.net)
@@ -103,7 +100,7 @@ pub fn gpt_reply(mut s: App, reply: Reply) needs { Rust } {
         return
     }
     if reply.method == "providers.startChatgpt" {
-        let page = std.json.decode<GptPage>(reply.body) ?? GptPage {}
+        let .Some(page) = read<server.Url>(mut s, reply) else { return }
         s.gpt = ChatGpt { waiting: true, url: page.url.clone(), id: s.gpt.id.clone() }
         s.asks.push(.OpenUrl { url: page.url.clone() })
         return
@@ -236,7 +233,7 @@ priv fn talkers(s: App, none: str) -> Vec<Choice> {
 }
 
 /// A job, what it is, and which model does it. `none` is the choice of no own model, or "".
-priv fn setup_role(s: App, mut v: ui.View<Msg>, role: str, name: str, note: str, slot: Option<ModelSlot>, none: str) {
+priv fn setup_role(s: App, mut v: ui.View<Msg>, role: str, name: str, note: str, slot: Option<db.sessions.Slot>, none: str) {
     let value = match slot { .Some(x) => "${x.provider}/${x.model}", .None => "" }
     v.row(role, ui.Box { w: .Fill, gap: 14.0, align: .Start, pad: pad_xy(16.0, 12.0) }) { mut v =>
         v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>

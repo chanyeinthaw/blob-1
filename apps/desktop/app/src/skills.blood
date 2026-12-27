@@ -7,29 +7,14 @@ const I_PACKAGE_PLUS: u32 = 0xe267
 const I_FOLDER_SEARCH: u32 = 0xe33c
 const I_FILE_TEXT: u32 = 0xe0d0
 
-@derive(std.Json)
-pub struct SkillRow { pub name: str = "", pub description: str = "", pub folder: str = "", pub source: str = "", pub mode: str = "" }
-
-@derive(std.Json)
-pub struct SkillsData { pub skills: Vec<SkillRow> = [] }
-
-@derive(std.Json)
-pub struct SkillDetail { pub name: str = "", pub description: str = "", pub source: str = "", pub content: str = "", pub files: Vec<str> = [] }
-
-@derive(std.Json)
-pub struct SkillFound { pub folder: str = "", pub name: str = "", pub description: str = "", pub files: u64 = 0, pub bytes: u64 = 0, pub conflict: Option<str> = .None }
-
-@derive(std.Json)
-pub struct SkillPreview { pub repo: str = "", pub commit: str = "", pub path: str = "", pub skills: Vec<SkillFound> = [] }
-
 pub struct Skills {
-    pub rows: Vec<SkillRow> = []
+    pub rows: Vec<server.SkillView> = []
     pub loaded: bool = false
     pub search: str = ""
     pub busy: bool = false
     /// The skill whose sheet is open, or "".
     pub open: str = ""
-    pub detail: Option<SkillDetail> = .None
+    pub detail: Option<server.SkillDetail> = .None
     pub blocks: Vec<MdBlock> = []
     pub detail_error: str = ""
     /// The skill awaiting a yes to be removed, or "".
@@ -38,7 +23,7 @@ pub struct Skills {
     pub url: str = ""
     pub path: str = ""
     pub finding: bool = false
-    pub preview: Option<SkillPreview> = .None
+    pub preview: Option<skills.Preview> = .None
     pub selected: Vec<str> = []
     pub error: str = ""
 }
@@ -185,7 +170,7 @@ pub fn skills_reply(mut s: App, reply: Reply) needs { Rust } {
     match reply.method {
         "skills.list" => {
             if !reply.ok { return }
-            let data = std.json.decode<SkillsData>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to skills.list") }
+            let .Some(data) = read<server.SkillList>(mut s, reply) else { return }
             s.skills.rows = data.skills.clone()
             s.skills.loaded = true
         },
@@ -195,7 +180,7 @@ pub fn skills_reply(mut s: App, reply: Reply) needs { Rust } {
                 s.skills.detail_error = reply.body.clone()
                 return
             }
-            let data = std.json.decode<SkillDetail>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to skills.read") }
+            let .Some(data) = read<server.SkillDetail>(mut s, reply) else { return }
             s.skills.blocks = parse_markdown(data.content)
             s.skills.detail = .Some(data.clone())
         },
@@ -205,7 +190,7 @@ pub fn skills_reply(mut s: App, reply: Reply) needs { Rust } {
                 s.skills.error = reply.body.clone()
                 return
             }
-            let data = std.json.decode<SkillPreview>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to skills.githubPreview") }
+            let .Some(data) = read<skills.Preview>(mut s, reply) else { return }
             let all: Vec<str> = []
             for f in data.skills { all.push(f.folder.clone()) }
             s.skills.selected = all
@@ -234,7 +219,7 @@ priv fn mode_of(chat: bool, task: bool) -> str {
     if chat && task { "both" } else if chat { "chat" } else if task { "task" } else { "off" }
 }
 
-priv fn skill_row(s: App, mut v: ui.View<Msg>, skill: SkillRow, i: u64) {
+priv fn skill_row(s: App, mut v: ui.View<Msg>, skill: server.SkillView, i: u64) {
     let chat = skill.mode == "both" || skill.mode == "chat"
     let task = skill.mode == "both" || skill.mode == "task"
     let managed = skill.source == "managed"
@@ -267,7 +252,7 @@ priv fn skill_row(s: App, mut v: ui.View<Msg>, skill: SkillRow, i: u64) {
 priv fn skill_list(s: App, mut v: ui.View<Msg>) {
     if s.skills.rows.is_empty() { return empty_page(mut v, I_SPARKLES, "No skills yet", { mut v => button(mut v, "import", "Import", I_DOWNLOAD, .Primary, true, .Skills { m: .OpenImport }) }) }
     let needle = std.text.lower(s.skills.search.trim())
-    let shown: Vec<SkillRow> = []
+    let shown: Vec<server.SkillView> = []
     for skill in s.skills.rows {
         if needle.is_empty() || std.text.lower(skill.name).contains(needle) || std.text.lower(skill.description).contains(needle) { shown.push(skill.clone()) }
     }
@@ -330,7 +315,7 @@ priv fn skill_sheet(s: App, mut v: ui.View<Msg>) {
     v.end(move outer)
 }
 
-priv fn skill_found(s: App, mut v: ui.View<Msg>, found: SkillFound, i: u64) {
+priv fn skill_found(s: App, mut v: ui.View<Msg>, found: skills.Found, i: u64) {
     let checked = s.skills.selected.contains(found.folder)
     let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgba(ACCENT, 0.6)) })
     v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 50.0 }, gap: 12.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>

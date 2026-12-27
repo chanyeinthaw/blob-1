@@ -20,45 +20,6 @@ priv fn zones() -> Vec<str> {
     out
 }
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct SchedJob {
-    priv id: str = ""
-    priv text: str = ""
-    priv kind: str = ""
-    @std.Json(rename: "when")
-    priv spec: str = ""
-}
-
-@derive(std.Json)
-priv struct SchedWatch { priv id: str = "", priv text: str = "", priv until: Option<i64> = .None }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct SchedCheckin {
-    priv every: u64 = 1800
-    priv days: Vec<str> = []
-    priv start_hour: u64 = 9
-    priv end_hour: u64 = 22
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct SchedState {
-    priv timezone: str = "UTC"
-    priv schedules: Vec<SchedJob> = []
-    priv watches: Vec<SchedWatch> = []
-    priv checkin: Option<SchedCheckin> = .None
-    priv next_checkin: Option<i64> = .None
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct SchedOccurrence { priv schedule_id: str = "", priv at: i64 = 0 }
-
-@derive(std.Json)
-priv struct SchedPage { priv occurrences: Vec<SchedOccurrence> = [] }
-
 pub enum SchedDialog {
     None,
     AddJob,
@@ -85,13 +46,13 @@ pub struct Schedules {
     pub timezone: str = "UTC"
     /// The rules of `timezone`, once looked up; a `Vec` of one so reads borrow it.
     pub rules: Vec<time.TimeZone> = []
-    pub jobs: Vec<SchedJob> = []
-    pub watches: Vec<SchedWatch> = []
-    pub checkin: Option<SchedCheckin> = .None
+    pub jobs: Vec<db.automation.ScheduleItem> = []
+    pub watches: Vec<db.automation.WatchItem> = []
+    pub checkin: Option<automation.Checkin> = .None
     /// Minutes being typed for a check-in interval of one's own.
     pub every_draft: str = ""
     pub next_checkin: i64 = 0
-    pub events: Vec<SchedOccurrence> = []
+    pub events: Vec<automation.Occurrence> = []
     pub month: bool = false
     /// The day the calendar is turned to, in days since 1970; 0 follows today.
     pub anchor: i64 = 0
@@ -236,7 +197,7 @@ priv fn every_custom(mut s: App) needs { Rust } {
     if minutes < 5 || minutes > 10080 { return notify(mut s, "Enter 5 to 10080 minutes") }
     let .Some(c) = s.schedules.checkin else { return }
     let next = c.clone()
-    next.every = minutes.to_u64() * 60
+    next.every = minutes * 60
     s.schedules.every_draft = ""
     set_checkin(mut s, next)
 }
@@ -270,9 +231,7 @@ pub fn schedules_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
     match reply.method {
         "schedules.get" => {
             if !reply.ok { return }
-            let state = std.json.decode<SchedState>(reply.body) catch {
-                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to schedules.get"),
-            }
+            let .Some(state) = read<automation.Calendar>(mut s, reply) else { return }
             s.schedules.loaded = true
             s.schedules.timezone = state.timezone.clone()
             s.schedules.rules.clear()
@@ -291,9 +250,7 @@ pub fn schedules_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
         "schedules.occurrences" => {
             let (first, _) = grid(s)
             if !reply.ok || reply.ctx != "$first" { return }
-            let page = std.json.decode<SchedPage>(reply.body) catch {
-                std.json.Bad { .. } => return notify(mut s, "Unexpected reply to schedules.occurrences"),
-            }
+            let .Some(page) = read<automation.Occurrences>(mut s, reply) else { return }
             s.schedules.events = page.occurrences.clone()
         },
         _ => {
@@ -315,7 +272,7 @@ priv struct SchedNewJob {
 @derive(std.Json)
 priv struct SchedNewWatch { priv text: str, priv until: Option<str> }
 
-priv fn set_checkin(mut s: App, c: SchedCheckin) needs { Rust } {
+priv fn set_checkin(mut s: App, c: automation.Checkin) needs { Rust } {
     s.schedules.menu = .None
     act(mut s, "checkin.set", std.json.encode(c))
 }
@@ -364,16 +321,16 @@ pub fn schedules_update(mut s: App, m: SchedulesMsg, mut cmds: ui.Cmds<Msg>) nee
         .PickStart { hour } => {
             if s.schedules.checkin is .Some(c) {
                 let next = c.clone()
-                next.start_hour = hour
-                if next.end_hour <= hour { next.end_hour = hour + 1 }
+                next.start_hour = hour.to_i64()
+                if next.end_hour <= next.start_hour { next.end_hour = next.start_hour + 1 }
                 set_checkin(mut s, next)
             }
         },
         .PickEnd { hour } => {
             if s.schedules.checkin is .Some(c) {
                 let next = c.clone()
-                next.end_hour = hour
-                if next.start_hour >= hour { next.start_hour = hour - 1 }
+                next.end_hour = hour.to_i64()
+                if next.start_hour >= next.end_hour { next.start_hour = next.end_hour - 1 }
                 set_checkin(mut s, next)
             }
         },
@@ -382,13 +339,13 @@ pub fn schedules_update(mut s: App, m: SchedulesMsg, mut cmds: ui.Cmds<Msg>) nee
             if s.schedules.checkin.is_some() {
                 act(mut s, "checkin.clear", "{}")
             } else {
-                set_checkin(mut s, SchedCheckin { days: ["mon", "tue", "wed", "thu", "fri"] })
+                set_checkin(mut s, automation.Checkin { every: 1800, days: ["mon", "tue", "wed", "thu", "fri"], start_hour: 9, end_hour: 22 })
             }
         },
         .Every { secs } => {
             if s.schedules.checkin is .Some(c) && !s.schedules.busy {
                 let next = c.clone()
-                next.every = secs
+                next.every = secs.to_i64()
                 set_checkin(mut s, next)
             }
         },
@@ -646,9 +603,9 @@ priv fn week(s: App, mut v: ui.View<Msg>, width: f32) {
                             }
                         }
                     }
-                    if s.schedules.checkin is .Some(c) && on_day(s, day) && c.end_hour > from {
-                        let start = if c.start_hour > from { c.start_hour } else { from }
-                        v.col("checkin", ui.Box { w: .Fill, pad: pad(0.0, (start - from).to_f64().to_f32() * HOUR_H, 0.0, 0.0) }) { mut v =>
+                    if s.schedules.checkin is .Some(c) && on_day(s, day) && c.end_hour.to_u64() > from {
+                        let start = std.num.max(c.start_hour, from.to_i64())
+                        v.col("checkin", ui.Box { w: .Fill, pad: pad(0.0, (start - from.to_i64()).to_f64().to_f32() * HOUR_H, 0.0, 0.0) }) { mut v =>
                             let tint = v.style(ui.Style { bg: .Some(rgba(OK, 0.08)) })
                             v.rect("band", ui.Box { style: tint, w: .Fill, h: .Fixed { pt: (c.end_hour - start).to_f64().to_f32() * HOUR_H } })
                         }
@@ -783,13 +740,13 @@ priv fn checkins(s: App, mut v: ui.View<Msg>) {
             v.row("every", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center }) { mut v =>
                 line(mut v, "l", "Every", 12.0, SANS, MUTED_FOREGROUND, 18.0)
                 grow(mut v, "g")
-                line(mut v, "v", interval(c.every), 12.0, MONO, FOREGROUND, 18.0)
+                line(mut v, "v", interval(c.every.to_u64()), 12.0, MONO, FOREGROUND, 18.0)
             }
             v.row("presets", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
                 v.key(.Enter, ui.Mods {}, .Schedules { m: .EveryCustom })
                 let presets: [u64; 5] = [900, 1800, 3600, 7200, 14400]
                 for i in 0..presets.len() {
-                    soft_button(mut v, interval(presets[i]), interval(presets[i]), 0, 24.0, c.every == presets[i], .Schedules { m: .Every { secs: presets[i] } })
+                    soft_button(mut v, interval(presets[i]), interval(presets[i]), 0, 24.0, c.every.to_u64() == presets[i], .Schedules { m: .Every { secs: presets[i] } })
                 }
                 minutes_field(mut v, s.schedules.every_draft)
             }
@@ -806,10 +763,10 @@ priv fn checkins(s: App, mut v: ui.View<Msg>) {
             }
             line(mut v, "hours-label", "Active hours", 12.0, SANS, MUTED_FOREGROUND, 18.0)
             v.row("hours", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
-                hours_select(s, mut v, "start", 0, c.start_hour, s.schedules.menu is .Start, .Schedules { m: .Open { menu: if s.schedules.menu is .Start { .None } else { .Start } } }, |i| .Schedules { m: .PickStart { hour: i } })
+                hours_select(s, mut v, "start", 0, c.start_hour.to_u64(), s.schedules.menu is .Start, .Schedules { m: .Open { menu: if s.schedules.menu is .Start { .None } else { .Start } } }, |i| .Schedules { m: .PickStart { hour: i } })
                 // As tall as the boxes beside it, so the dash sits level with their digits.
                 v.row("between", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => line(mut v, "dash", "–", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
-                hours_select(s, mut v, "end", 1, c.end_hour, s.schedules.menu is .End, .Schedules { m: .Open { menu: if s.schedules.menu is .End { .None } else { .End } } }, |i| .Schedules { m: .PickEnd { hour: i + 1 } })
+                hours_select(s, mut v, "end", 1, c.end_hour.to_u64(), s.schedules.menu is .End, .Schedules { m: .Open { menu: if s.schedules.menu is .End { .None } else { .End } } }, |i| .Schedules { m: .PickEnd { hour: i + 1 } })
             }
         } else {
             line(mut v, "off", "Check-ins are off.", 12.0, SANS, MUTED_FOREGROUND, 20.0)
@@ -833,7 +790,7 @@ priv fn sidebar(s: App, mut v: ui.View<Msg>) {
                         line_fill(mut v, "text", job.text, 12.0, MEDIUM, FOREGROUND, 17.0)
                         v.row("when", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
                             icon(mut v, "i", if job.kind == "cron" { I_REPEAT } else { I_CLOCK }, 11.0, MUTED_FOREGROUND)
-                            line_fill(mut v, "t", job.spec, 11.0, MONO, MUTED_FOREGROUND, 17.0)
+                            line_fill(mut v, "t", job.when, 11.0, MONO, MUTED_FOREGROUND, 17.0)
                         }
                     }
                     v.row("drop", ui.Box { w: .Hug, pad: pad(0.0, 8.0, 0.0, 0.0) }) { mut v => icon_button(mut v, "b", I_TRASH, 24.0, MUTED_FOREGROUND, .Schedules { m: .AskDrop { id: job.id.clone() } }) }
@@ -949,9 +906,9 @@ priv fn job_form(s: App, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn job_named(s: App, id: str) -> SchedJob {
+priv fn job_named(s: App, id: str) -> db.automation.ScheduleItem {
     for j in s.schedules.jobs { if j.id == id { return j.clone() } }
-    SchedJob { id: "", text: "", kind: "", spec: "" }
+    db.automation.ScheduleItem { id: "", text: "", kind: "", when: "", timezone: "", next_due: 0, target: .None }
 }
 
 /// The open dialog over a shade. Its containers are opened and closed by hand: `modal` cannot
@@ -988,7 +945,7 @@ priv fn dialogs(s: App, mut v: ui.View<Msg>) {
         .Detail { id } => {
             let job = job_named(s, id)
             markdown(mut v, "text", [MdBlock { kind: .Para, spans: [Span { text: job.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - 32.0, 14.0, FOREGROUND, s.chat.lit_link)
-            line(mut v, "when", job.spec, 12.0, MONO, MUTED_FOREGROUND, 18.0)
+            line(mut v, "when", job.when, 12.0, MONO, MUTED_FOREGROUND, 18.0)
             v.row("footer", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
                 button(mut v, "close", "Close", 0, .Ghost, true, .Schedules { m: .Close })
                 button(mut v, "delete", "Delete", 0, .Danger, !s.schedules.busy, .Schedules { m: .Remove { id: job.id.clone() } })

@@ -1,13 +1,6 @@
 /// The Sharing settings page: files shared by link.
 namespace app
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct SharingWireItem { priv id: str = "", priv name: str = "", priv url: str = "", priv size: u64 = 0, priv updated_at: i64 = 0 }
-
-@derive(std.Json)
-priv struct SharingWireList { priv items: Vec<SharingWireItem> = [] }
-
 pub struct SharedFile {
     pub id: str
     pub name: str
@@ -123,11 +116,9 @@ pub fn sharing_reply(mut s: App, reply: Reply) needs { Rust } {
         s.sharing.error = reply.body.clone()
         return
     }
-    let list = std.json.decode<SharingWireList>(reply.body) catch {
-        std.json.Bad { .. } => return notify(mut s, "Unexpected reply to share.list"),
-    }
+    let .Some(list) = read<server.SharedItems>(mut s, reply) else { return }
     let items: Vec<SharedFile> = []
-    for w in list.items { items.push(SharedFile { id: w.id.clone(), name: w.name.clone(), url: w.url.clone(), size: w.size, updated: w.updated_at }) }
+    for w in list.items { items.push(SharedFile { id: w.id.clone(), name: w.name.clone(), url: w.url.clone(), size: w.size.to_u64(), updated: w.updated_at }) }
     s.sharing.items = items
     s.sharing.loaded = true
 }

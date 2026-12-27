@@ -2,28 +2,9 @@
 /// the profiles. A page the agent hands over is in `handoff.blood`.
 namespace app
 
-@derive(std.Json)
-pub struct BrowserAsk { pub id: str = "", pub kind: str = "", pub title: str = "", pub host: str = "" }
-
-@derive(std.Json)
-pub struct BrowserInstall { pub stage: str = "", pub done: f64 = 0.0, pub total: f64 = 0.0, pub error: str = "" }
-
-@derive(std.Json)
-priv struct WireAsks { priv asks: Vec<BrowserAsk> = [], priv install: BrowserInstall = BrowserInstall {}, priv size: str = "" }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-pub struct BrowserProfile { pub name: str = "", pub is_running: bool = false }
-
-@derive(std.Json)
-priv struct WireBrowser { priv version: str = "", priv size: str = "", priv install: BrowserInstall = BrowserInstall {}, priv profiles: Vec<BrowserProfile> = [] }
-
 /// A profile of a browser on this Mac, with the sites it has cookies of.
 @derive(std.Json)
 pub struct CookieSource { pub label: str = "", pub path: str = "", pub service: str = "", pub sites: Vec<str> = [] }
-
-@derive(std.Json)
-priv struct WireCount { priv count: u64 = 0 }
 
 /// Taking the sign-ins of a browser on this Mac to a profile.
 pub struct CookieImport {
@@ -44,14 +25,14 @@ pub struct CookieImport {
 }
 
 pub struct Browser {
-    pub asks: Vec<BrowserAsk> = []
-    pub install: BrowserInstall = BrowserInstall {}
+    pub asks: Vec<browser.Waiting> = []
+    pub install: browser.Progress = browser.Progress { stage: "", done: 0, total: 0, error: "" }
     /// How much the browser takes to download, in words.
     pub size: str = ""
     pub loaded: bool = false
     /// Empty when it is not installed.
     pub version: str = ""
-    pub profiles: Vec<BrowserProfile> = []
+    pub profiles: Vec<browser.ProfileInfo> = []
     pub busy: bool = false
     pub error: str = ""
     pub adding: bool = false
@@ -238,14 +219,14 @@ pub fn browser_reply(mut s: App, reply: Reply) needs { Rust } {
         "browser.asks" => {
             // A server from before this call has none to show.
             if !reply.ok { return }
-            let got = std.json.decode<WireAsks>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to browser.asks") }
+            let .Some(got) = read<browser.Asks>(mut s, reply) else { return }
             s.browser.asks = got.asks.clone()
             s.browser.install = got.install.clone()
             s.browser.size = got.size.clone()
         },
         "browser.status" => {
             if !reply.ok { return s.browser.error = problem }
-            let got = std.json.decode<WireBrowser>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to browser.status") }
+            let .Some(got) = read<browser.Status>(mut s, reply) else { return }
             s.browser.version = got.version.clone()
             s.browser.size = got.size.clone()
             s.browser.install = got.install.clone()
@@ -262,7 +243,7 @@ pub fn browser_reply(mut s: App, reply: Reply) needs { Rust } {
             s.browser.busy = false
             if !reply.ok { return s.browser.error = problem }
             if reply.method == "browser.importCookies" {
-                let got = std.json.decode<WireCount>(reply.body) catch { std.json.Bad { .. } => WireCount {} }
+                let .Some(got) = read<server.Count>(mut s, reply) else { return }
                 notify(mut s, if got.count == 1 { "1 cookie imported" } else { "${got.count} cookies imported" })
             }
             browser_close_dialogs(mut s)
@@ -274,10 +255,10 @@ pub fn browser_reply(mut s: App, reply: Reply) needs { Rust } {
 // ---- Over the composer ----
 
 /// How far the install is, or "" when there is none.
-priv fn install_progress(i: BrowserInstall) -> str {
+priv fn install_progress(i: browser.Progress) -> str {
     if i.stage == "unpacking" { return "Installing browser" }
     if i.stage != "downloading" { return "" }
-    if i.total <= 0.0 { "Downloading browser" } else { "Downloading browser ${(i.done / i.total * 100.0).to_i64()}%" }
+    if i.total <= 0 { "Downloading browser" } else { "Downloading browser ${i.done * 100 / i.total}%" }
 }
 
 /// How many pills the browser has over the composer.
@@ -317,7 +298,7 @@ pub fn browser_pill(s: App, mut v: ui.View<Msg>, i: u64) {
 
 priv fn shown_name(name: str) -> str { if name == "default" { "Default" } else { name.clone() } }
 
-priv fn profile_row(s: App, mut v: ui.View<Msg>, p: BrowserProfile) {
+priv fn profile_row(s: App, mut v: ui.View<Msg>, p: browser.ProfileInfo) {
     let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(MUTED)) })
     v.row("row", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
         line(mut v, "name", shown_name(p.name), 13.0, MEDIUM, FOREGROUND, 20.0)

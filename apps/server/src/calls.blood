@@ -86,12 +86,6 @@ priv fn call_updates(name: str, p: std.json.Value) -> str needs { native.Process
 priv fn unknown(name: str) -> shared.Problem { shared.problem("Unknown method $name") }
 
 @derive(std.Json)
-priv struct SkillView { priv name: str, priv description: str, priv folder: str, priv source: str, priv mode: str }
-@derive(std.Json)
-priv struct SkillDetail { priv name: str, priv description: str, priv source: str, priv content: str, priv files: Vec<str> }
-@derive(std.Json)
-priv struct SkillList { priv skills: Vec<SkillView> }
-@derive(std.Json)
 priv struct Import { priv repo: str, priv commit: str, priv folders: Vec<str> }
 
 /// The calls the agent's own tools make too.
@@ -161,14 +155,18 @@ priv fn call_backups(name: str, p: std.json.Value) -> str needs { sql.Db, native
         "backups.set" => backup.set(read<backup.Change>(p)?)?,
         "backups.disable" => backup.disable()?,
         "backups.run" => return std.json.encode(backup.run_now()?),
-        "backups.list" => return "{\"objects\":${std.json.encode(backup.list()?)}}",
+        "backups.list" => return std.json.encode(Objects { objects: backup.list()? }),
         _ => fail unknown(name),
     }
     OK
 }
 
 /// Two JSON objects as one.
-priv fn merged(a: str, b: str) -> str { "${a[0..a.len() - 1]},${b[1..]}" }
+/// A page of the chat, or of the thread that `starter` began.
+priv fn conversation(move starter: Option<messenger.ChatMessage>, move messages: Vec<messenger.ChatMessage>, has_more: bool, last_read_id: i64, unread_count: Option<i64>) -> str needs { harness.Board, harness.MemoryState, std.sys.Clock } {
+    let now = harness.status()
+    std.json.encode(Conversation { starter, messages, has_more, last_read_id, unread_count, working: now.working, working_tasks: now.working_tasks, typing_until: now.typing_until, typing_thread_id: now.typing_thread_id })
+}
 
 priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Crypto, native.Http, native.PushCrypto, harness.Board, harness.MemoryState, llm.Language, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
@@ -177,11 +175,14 @@ priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
                 .Some(after) => messenger.web_history_after(after, opt_int(p, "limit")?)?,
                 .None => messenger.web_history(opt_int(p, "before")?, opt_int(p, "limit")?)?,
             }
-            return merged(std.json.encode(page), std.json.encode(harness.status()))
+            return conversation(move Option<messenger.ChatMessage>.None, move page.messages.clone(), page.has_more, page.last_read_id, .Some(page.unread_count))
         },
         "chat.search" => return std.json.encode(messenger.web_search(text(p, "query")?, opt_int(p, "before")?, opt_int(p, "limit")?)?),
-        "chat.thread" => return merged(std.json.encode(messenger.web_thread(int(p, "threadId")?, opt_int(p, "before")?, opt_int(p, "limit")?)?), std.json.encode(harness.status())),
-        "chat.tasks" => return "{\"tasks\":${std.json.encode(harness.listed_tasks()?)}}",
+        "chat.thread" => {
+            let page = messenger.web_thread(int(p, "threadId")?, opt_int(p, "before")?, opt_int(p, "limit")?)?
+            return conversation(move Option.Some(page.starter.clone()), move page.messages.clone(), page.has_more, page.last_read_id, .None)
+        },
+        "chat.tasks" => return std.json.encode(RunningTasks { tasks: harness.listed_tasks()? }),
         "chat.stopTask" => harness.stop_for_owner(text(p, "id")?)?,
         "chat.send" => messenger.receive_web(read<messenger.WebInput>(p)?)?,
         "chat.markRead" => messenger.mark_chat_read(opt_int(p, "threadId")?, int(p, "upToId")?, shared.field(p, "dismiss").as_bool() ?? false)?,
@@ -193,11 +194,11 @@ priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
         },
         "catchup.list" => return std.json.encode(automation.caught_list(opt_int(p, "before")?, opt_text(p, "channelId")? ?? "", shared.field(p, "unread").as_bool() ?? false, opt_int(p, "limit")?)?),
         "catchup.overview" => return std.json.encode(automation.caught_overview()?),
-        "catchup.messages" => return "{\"messages\":${std.json.encode(automation.caught_messages(int(p, "id")?)?)}}",
+        "catchup.messages" => return std.json.encode(CaughtMessages { messages: automation.caught_messages(int(p, "id")?)? }),
         "catchup.brief" => return std.json.encode(automation.brief()?),
         "catchup.markRead" => automation.mark_caught(opt_int(p, "id")?, opt_int(p, "upToId")?, opt_text(p, "channelId")? ?? "")?,
         "inbox.followUps" => return std.json.encode(messenger.web_follow_ups(int(p, "id")?)?),
-        "inbox.get" => return "{\"item\":${std.json.encode(messenger.web_inbox_item(int(p, "id")?)?)}}",
+        "inbox.get" => return std.json.encode(InboxOne { item: messenger.web_inbox_item(int(p, "id")?)? }),
         "inbox.seen" => messenger.mark_inbox(int(p, "id")?, .Seen)?,
         "inbox.read" => messenger.mark_inbox(int(p, "id")?, .Done)?,
         "inbox.reopen" => messenger.mark_inbox(int(p, "id")?, .Open)?,
@@ -231,7 +232,7 @@ priv fn text_record(p: std.json.Value, key: str) -> str fails { shared.Problem }
 
 priv fn call_mcp(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Changes, std.sys.Random } fails { sql.Error, shared.Problem } {
     match name {
-        "mcp.list" => return "{\"servers\":${std.json.encode(mcp.list()?)}}",
+        "mcp.list" => return std.json.encode(McpServers { servers: mcp.list()? }),
         "mcp.add" => {
             let transport = text(p, "transport")?
             one_of(transport, ["stdio", "http"])?
@@ -285,18 +286,18 @@ priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, shared.
         "models.setLimit" => db.models.set_limit(opt_int(p, "limit")?, text(p, "provider")?, text(p, "model")?)?,
         "models.setEnabled" => if flag(p, "enabled")? { db.models.enable(text(p, "provider")?, text(p, "model")?)? } else { db.models.disable(text(p, "provider")?, text(p, "model")?)? },
         "models.setImages" => if flag(p, "images")? { db.models.enable_images(text(p, "provider")?, text(p, "model")?)? } else { db.models.disable_images(text(p, "provider")?, text(p, "model")?)? },
-        "providers.list" => return "{\"providers\":${std.json.encode(llm.providers()?)}}",
+        "providers.list" => return std.json.encode(Providers { providers: llm.providers()? }),
         "providers.add" => {
             let names = shared.field(p, "models")
             llm.add_provider(text(p, "id")?, check_api(text(p, "api")?)?, text(p, "baseUrl")?, opt_text(p, "apiKey")?, if names.is_null() { [] } else { read<Vec<str>>(names)? })?
         },
-        "providers.startChatgpt" => return "{\"url\":${std.json.encode(llm.start_chatgpt(opt_int(p, "port")?, opt_text(p, "id")?)?)}}",
+        "providers.startChatgpt" => return std.json.encode(Url { url: llm.start_chatgpt(opt_int(p, "port")?, opt_text(p, "id")?)? }),
         "providers.finishChatgpt" => llm.finish_chatgpt(text(p, "address")?)?,
         "providers.setApi" => llm.set_api(text(p, "id")?, check_api(text(p, "api")?)?)?,
         "providers.setKey" => llm.set_key(text(p, "id")?, text(p, "apiKey")?)?,
         "providers.clearKey" => db.models.clear_key(text(p, "id")?)?,
         "providers.remove" => llm.remove_provider(text(p, "id")?)?,
-        "providers.refresh" => return "{\"count\":${llm.refresh(opt_text(p, "id")?)?}}",
+        "providers.refresh" => return std.json.encode(Count { count: llm.refresh(opt_text(p, "id")?)? }),
         _ => fail unknown(name),
     }
     OK
@@ -309,14 +310,14 @@ priv fn call_secrets(name: str, p: std.json.Value) -> str needs { sql.Db, native
         "secrets.remove" => db.secrets.remove(text(p, "name")?)?,
         "secrets.requestLink" => return std.json.encode(secrets.request_link(text(p, "name")?, opt_text(p, "label")?)?),
         "secrets.cards" => return std.json.encode(secrets.cards()?),
-        "secrets.links" => return "{\"links\":${std.json.encode(db.secrets.open_links(shared.now())?)}}",
+        "secrets.links" => return std.json.encode(OpenLinks { links: db.secrets.open_links(shared.now())? }),
         "secrets.answer" => secrets.answer(text(p, "id")?, read<Map<str, str>>(shared.field(p, "values"))?)?,
         "secrets.dismiss" => secrets.dismiss(text(p, "id")?)?,
         "secrets.cancelLink" => secrets.cancel_link(text(p, "id")?)?,
         "secrets.show" => {
             let value = secrets.show(text(p, "id")?)?
             shared.Changes.publish("events")
-            return "{\"value\":${std.json.encode(value)}}"
+            return std.json.encode(Value { value })
         },
         "security.setPassword" => secrets.change_password(text(p, "currentPassword")?, text(p, "newPassword")?)?,
         "security.rekey" => return "{\"reencryptedRows\":${secrets.rekey(text(p, "currentKey")?, text(p, "newKey")?)?}}",

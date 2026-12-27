@@ -52,10 +52,6 @@ pub enum UpdatesMsg {
     Close,
 }
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct ServerUpdates { priv version: str = "", priv can_install: bool = false, priv pending: bool = false }
-
 /// What is put back when the app opens again after its update.
 @derive(std.Json)
 priv struct Resume { priv version: str = "", priv page: str = "", priv draft: str = "" }
@@ -176,7 +172,7 @@ pub fn updates_reply(mut s: App, reply: Reply) needs { Rust } {
     }
     // A server too old for this stays as it is.
     if !reply.ok { return }
-    let found = std.json.decode<ServerUpdates>(reply.body) catch { std.json.Bad { .. } => return }
+    let .Some(found) = read<server.Updates>(mut s, reply) else { return }
     s.updates.server = found.version.clone()
     s.updates.can_install = found.can_install
     if !(s.updates.step is .Restarting | .Server) || found.pending && server_behind(s) { return }

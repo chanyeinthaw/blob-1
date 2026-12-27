@@ -47,7 +47,7 @@ pub enum PickerMsg {
     Effort { level: str },
 }
 
-priv fn effort_of(slot: Option<ModelSlot>) -> str {
+priv fn effort_of(slot: Option<db.sessions.Slot>) -> str {
     match slot { .Some(x) => if x.reasoning.is_empty() { "medium" } else { x.reasoning.clone() }, .None => "medium" }
 }
 

@@ -1,18 +1,6 @@
 /// The Webhooks settings page.
 namespace app
 
-@derive(std.Json)
-priv struct WebhooksWireItem {
-    priv id: str = ""
-    priv name: str = ""
-    priv enabled: bool = false
-    priv expires: Option<i64> = .None
-    priv url: str = ""
-}
-
-@derive(std.Json)
-priv struct WebhooksWireList { priv webhooks: Vec<WebhooksWireItem> = [] }
-
 pub struct Hook {
     pub id: str
     pub name: str
@@ -184,9 +172,7 @@ pub fn webhooks_reply(mut s: App, reply: Reply) needs { Rust } {
         s.webhooks.error = reply.body.clone()
         return
     }
-    let list = std.json.decode<WebhooksWireList>(reply.body) catch {
-        std.json.Bad { .. } => return notify(mut s, "Unexpected reply to webhooks.list"),
-    }
+    let .Some(list) = read<server.Webhooks>(mut s, reply) else { return }
     let items: Vec<Hook> = []
     for w in list.webhooks { items.push(Hook { id: w.id.clone(), name: w.name.clone(), enabled: w.enabled, expires: w.expires ?? 0, url: w.url.clone() }) }
     s.webhooks.items = items

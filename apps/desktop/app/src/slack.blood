@@ -1,47 +1,9 @@
 /// The Slack settings page: the workspaces, how each is watched and answered in, and adding one.
 namespace app
 
-@derive(std.Json)
-priv struct SlackChannel { priv id: str = "", priv name: str = "" }
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct SlackWorkspace {
-    priv id: str = ""
-    priv name: str = ""
-    priv mode: str = ""
-    priv connection: str = ""
-    priv error: Option<str> = .None
-    priv reads_as_owner: bool = false
-    priv owner_user_id: Option<str> = .None
-    priv allowed_user_ids: Vec<str> = []
-    priv copy_to: Option<str> = .None
-    priv replies: bool = true
-    priv level: str = "store"
-    priv channel_levels: Vec<DiscordLevel> = []
-    priv channels: Vec<SlackChannel> = []
-    priv people: Vec<DiscordWirePerson> = []
-}
-
-@derive(std.Json)
-priv struct SlackWireStatus {
-    priv answer: str = "auto"
-    priv reply: str = "auto"
-    priv workspaces: Vec<SlackWorkspace> = []
-}
-
-/// An app to create in Slack.
-@derive(std.Json)
-priv struct SlackApp {
-    priv url: str = ""
-    priv mode: str = ""
-    /// What to send to someone who may install apps.
-    priv request: str = ""
-}
-
 pub struct Slack {
     priv loaded: bool = false
-    priv status: SlackWireStatus = SlackWireStatus {}
+    priv status: slack.Status = slack.Status { answer: "auto", reply: "auto", workspaces: [] }
     /// The workspace whose settings are shown.
     priv shown: str = ""
     /// The open dropdown: "answer", "reply", "owner", "copy", "allow", `w` or `c` with a workspace's or channel's
@@ -51,7 +13,7 @@ pub struct Slack {
     pub adding: bool = false
     priv as_owner: bool = true
     /// None until the server prepared it.
-    priv app: Option<SlackApp> = .None
+    priv app: Option<slack.Prepared> = .None
     priv bot_token: str = ""
     priv user_token: str = ""
     priv secret: str = ""
@@ -168,7 +130,7 @@ pub fn slack_reply(mut s: App, reply: Reply) needs { Rust } {
             s.slack.error = reply.body.clone()
             return
         }
-        s.slack.app = .Some(std.json.decode<SlackApp>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to slack.prepare") })
+        s.slack.app = read<slack.Prepared>(mut s, reply)
         return
     }
     s.slack.busy = false
@@ -185,17 +147,18 @@ pub fn slack_reply(mut s: App, reply: Reply) needs { Rust } {
         }
         return slack_open(mut s)
     }
-    s.slack.status = std.json.decode<SlackWireStatus>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to slack.status") }
+    let .Some(status) = read<slack.Status>(mut s, reply) else { return }
+    s.slack.status = status
     s.slack.loaded = true
 }
 
-priv fn slack_person(w: SlackWorkspace, id: str) -> str {
+priv fn slack_person(w: slack.WorkspaceStatus, id: str) -> str {
     for p in w.people { if p.id == id { return p.name.clone() } }
     id.clone()
 }
 
 /// People to choose from, without bots and those in `except`.
-priv fn slack_people(w: SlackWorkspace, except: Vec<str>) -> Vec<Choice> {
+priv fn slack_people(w: slack.WorkspaceStatus, except: Vec<str>) -> Vec<Choice> {
     [Choice { value: p.id.clone(), label: p.name.clone(), hint: "@${p.username}" } for p in w.people if !p.bot && !except.contains(p.id)]
 }
 
@@ -207,7 +170,7 @@ priv fn slack_picker(s: App, mut v: ui.View<Msg>, key: str, label: str, shown: s
     v.end(move row)
 }
 
-priv fn workspace_details(s: App, mut v: ui.View<Msg>, w: SlackWorkspace) {
+priv fn workspace_details(s: App, mut v: ui.View<Msg>, w: slack.WorkspaceStatus) {
     let id = w.id.clone()
     let owner = w.owner_user_id.clone() ?? ""
     divider(mut v, "d1")
@@ -265,7 +228,7 @@ priv fn workspace_details(s: App, mut v: ui.View<Msg>, w: SlackWorkspace) {
     v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v => button(mut v, "remove", "Remove Workspace", 0, .Danger, !s.slack.busy, .Slack { m: .AskRemove { id: id.clone() } }) }
 }
 
-priv fn workspace_row(s: App, mut v: ui.View<Msg>, w: SlackWorkspace) {
+priv fn workspace_row(s: App, mut v: ui.View<Msg>, w: slack.WorkspaceStatus) {
     let is_shown = s.slack.shown == w.id
     let (color, label) = match w.connection {
         "online" => (OK, if w.mode == "webhook" { "Connected · webhook" } else { "Connected · socket" }),

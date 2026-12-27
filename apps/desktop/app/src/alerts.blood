@@ -12,13 +12,6 @@ priv struct AlertPreview {
     priv url: str
 }
 
-@derive(std.Json)
-priv struct AlertUnread {
-    priv mainUnread: u64
-    priv inboxUnread: u64
-    priv latest: Option<AlertPreview> = .None
-}
-
 pub struct Alerts {
     /// The newest message already accounted for; -1 until the first answer, which alerts nothing.
     pub seen: i64 = -1
@@ -39,10 +32,10 @@ pub fn check_unread(mut s: App) needs { Rust } {
 /// Updates the badges, and alerts about a new message while the window is not in front.
 pub fn unread_arrived(mut s: App, reply: Reply) needs { ui.desktop.DesktopSys, std.sys.Stdio } {
     if !reply.ok { return }
-    let unread = std.json.decode<AlertUnread>(reply.body) catch { std.json.Bad { .. } => return }
-    s.inbox.unread = unread.inboxUnread
-    s.alerts.chat_unread = unread.mainUnread
-    badge_dock(unread.mainUnread + unread.inboxUnread)
+    let .Some(unread) = read<messenger.Unread>(mut s, reply) else { return }
+    s.inbox.unread = unread.inbox_unread.to_u64()
+    s.alerts.chat_unread = unread.main_unread.to_u64()
+    badge_dock(unread.main_unread.to_u64() + unread.inbox_unread.to_u64())
     let latest_id = match unread.latest { .Some(l) => l.id, .None => 0 }
     if s.alerts.seen >= 0 && latest_id > s.alerts.seen && !s.alerts.focused {
         if unread.latest is .Some(l) && raise_alert(l.title, l.body, "${l.id}:${l.url}") { s.alerts.raised = true }
