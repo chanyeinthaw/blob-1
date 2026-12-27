@@ -45,7 +45,7 @@ private nonisolated final class Opened: NSObject, URLSessionWebSocketDelegate {
 @MainActor @Observable
 final class Server {
     /// What this app speaks. Keep it equal to `PROTOCOL` in `apps/server/src/replies.blood`.
-    private static let speaks = 1
+    private static let speaks = 2
 
     enum Phase { case connecting, noServer, signedOut, elsewhere, outdated, signedIn }
 

@@ -103,8 +103,9 @@ priv fn start_engine(profile: str) -> Engine needs { State, native.Links, native
         std.sys.Fs.remove("$folder/DevToolsActivePort") ?? ()
     }
     let log = "$folder.log"
+    // Pages are drawn twice as sharp, because Chrome cannot send the owner anything sharper than it draws.
     let args: Vec<str> = ["-c", "log=$1; shift; exec \"$@\" >\"$log\" 2>&1", "sh", log.clone(), program(release),
-        "--remote-debugging-port=0", "--user-data-dir=$folder", "--user-agent=${user_agent(release)}", "--window-size=1280,900",
+        "--remote-debugging-port=0", "--user-data-dir=$folder", "--user-agent=${user_agent(release)}", "--window-size=1280,900", "--force-device-scale-factor=2",
         "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--use-mock-keychain", "--disable-breakpad"]
     let process = native.Process.start(native.Spawn { program: "/bin/sh", args, cwd: folder.clone() }) catch { e => fail shared.problem("The browser did not start: ${e.message}") }
     for _ in 0..400 {

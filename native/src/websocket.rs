@@ -12,7 +12,9 @@ use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 
 type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -49,15 +51,16 @@ async fn open(url: String, token: Option<String>, heartbeat: bool) -> Reply {
         request.headers_mut().insert("authorization", value);
     }
     let late = |_| Failure::new(ERR_NETWORK, "connection timed out");
-    let (stream, _) = timeout(Duration::from_secs(30), connect_async(request)).await.map_err(late)?.map_err(failed)?;
+    let (stream, _) = timeout(Duration::from_secs(30), connect_async_with_config(request, None, true)).await.map_err(late)?.map_err(failed)?;
     let (sink, source) = stream.split();
     let id = next_handle();
     links().insert(id, Arc::new(Link { source: Mutex::new(source), sink: Mutex::new(sink), closing: Notify::new(), heartbeat }));
     Ok(id.to_le_bytes().to_vec())
 }
 
-/// Answers `[1][text]`, or `[0][close code: u16]` once closed, where 0 means no code.
-async fn read(link: Arc<Link>) -> Reply {
+/// Answers `[1][text]`, or `[0][close code: u16]` once closed, where 0 means no code. Bytes are passed over
+/// unless they are pictures of a page, which come as `[2]` and what `drawn` answers.
+async fn read(link: Arc<Link>, has_pictures: bool) -> Reply {
     let closed = |code: u16| [&[0u8][..], &code.to_le_bytes()].concat();
     let mut source = link.source.lock().await;
     let mut pinged = false;
@@ -78,6 +81,9 @@ async fn read(link: Arc<Link>) -> Reply {
         match message {
             Some(Ok(Message::Text(text))) => return Ok([&[1u8][..], text.as_bytes()].concat()),
             Some(Ok(Message::Close(frame))) => return Ok(closed(frame.map_or(0, |f| f.code.into()))),
+            Some(Ok(Message::Binary(data))) if has_pictures => {
+                return tokio::task::spawn_blocking(move || drawn(&data)).await.map_err(|e| Failure::new(ERR_INTERNAL, e.to_string()))?;
+            }
             Some(Ok(_)) => {}
             Some(Err(_)) | None => return Ok(closed(0)),
         }
@@ -107,7 +113,30 @@ pub unsafe extern "C" fn blob_websocket_open_as(url: *const u8, url_len: usize, 
 /// Job: waits for the next text message.
 #[unsafe(no_mangle)]
 pub extern "C" fn blob_websocket_read(id: u64) -> u64 {
-    reply(|| job::start(read(find(id)?)))
+    reply(|| job::start(read(find(id)?, false)))
+}
+
+/// Job: like `blob_websocket_read`, on a link that shows a page of the browser.
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_page_read(id: u64) -> u64 {
+    reply(|| job::start(read(find(id)?, true)))
+}
+
+/// A picture of a page as `[2][its width and height: u32][pixels: RGBA]`. It comes with the page's own width
+/// and height, two bytes each, and then as a JPEG.
+fn drawn(data: &[u8]) -> Reply {
+    let bad = |e: String| Failure::new(ERR_INTERNAL, e);
+    let jpeg = data.get(4..).ok_or_else(|| bad("a picture without a size".into()))?;
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+    decoder.decode_headers().map_err(|e| bad(e.to_string()))?;
+    let (w, h) = decoder.dimensions().ok_or_else(|| bad("a picture without a size".into()))?;
+    let mut out = vec![0; 9 + w * h * 4];
+    out[0] = 2;
+    out[1..5].copy_from_slice(&(w as u32).to_le_bytes());
+    out[5..9].copy_from_slice(&(h as u32).to_le_bytes());
+    decoder.decode_into(&mut out[9..]).map_err(|e| bad(e.to_string()))?;
+    Ok(out)
 }
 
 /// Job: sends a text message.

@@ -50,6 +50,7 @@ pub shareable service Server {
     /// Every request needs one answer.
     fn answer(id: u64, answer: Answer)
     fn send(socket: u64, text: str)
+    fn send_bytes(socket: u64, data: Vec<u8>)
     fn close(socket: u64, code: u32)
 }
 
@@ -57,6 +58,7 @@ pub shareable service Server {
 priv enum Order {
     Answer { id: u64, answer: Answer },
     Send { id: u64, text: str },
+    SendBytes { id: u64, data: Vec<u8> },
     Close { id: u64, code: u32 },
 }
 
@@ -90,6 +92,7 @@ pub layer Server.Live: Server needs { Ffi, std.os.Libc, std.sys.Clock, std.sys.F
     fn next() -> Arrival { arrivals.recv() ?? .Stopped }
     fn answer(id: u64, answer: Answer) { give_order(orders, .Answer { id, answer: with_asset(answer) }) }
     fn send(socket: u64, text: str) { give_order(orders, .Send { id: socket, text: text.clone() }) }
+    fn send_bytes(socket: u64, data: Vec<u8>) { give_order(orders, .SendBytes { id: socket, data: data.clone() }) }
     fn close(socket: u64, code: u32) { give_order(orders, .Close { id: socket, code }) }
 }
 

@@ -13,14 +13,6 @@ type Field = typeof Field.Type
 
 const Said = Schema.Union([
   Schema.Struct({
-    t: Schema.Literal('frame'),
-    s: Schema.Finite,
-    w: Schema.Finite,
-    h: Schema.Finite,
-    data: Schema.String,
-  }),
-  Schema.Struct({ t: Schema.Literal('still'), data: Schema.String }),
-  Schema.Struct({
     t: Schema.Literal('page'),
     url: Schema.String,
     title: Schema.String,
@@ -75,6 +67,8 @@ const icon = (paths: string, className = 'size-4') => {
   return box
 }
 
+/** How many pixels a point of the page is to have. The server draws at most 2. */
+const density = () => (window.devicePixelRatio > 1 ? 2 : 1)
 const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high)
 const modifiersOf = (e: {
   readonly altKey: boolean
@@ -125,11 +119,6 @@ const segClass = (on: boolean) =>
 const keyClass =
   'grid h-10 min-w-10 flex-none place-items-center rounded-[8px] bg-secondary px-3 text-[13px] font-medium text-foreground active:bg-accent aria-pressed:bg-primary aria-pressed:text-primary-foreground'
 
-const picture = async (data: string) => {
-  const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0))
-  return createImageBitmap(new Blob([raw], { type: 'image/jpeg' }))
-}
-
 export interface Screen {
   readonly go: (to: 'back' | 'reload') => void
   readonly close: () => void
@@ -149,8 +138,7 @@ export function openScreen(
   // ---- Its parts
 
   const page = el('canvas', 'absolute left-0 top-0 block')
-  const sharp = el('canvas', 'absolute block')
-  const world = el('div', 'absolute left-0 top-0 origin-top-left', page, sharp)
+  const world = el('div', 'absolute left-0 top-0 origin-top-left', page)
   const cursor = el(
     'div',
     'pointer-events-none absolute left-0 top-0 z-10 drop-shadow-[0_1px_1.5px_rgba(0,0,0,0.5)]',
@@ -231,9 +219,9 @@ export function openScreen(
   let at: Point = { x: 0, y: 0 }
   let pointer: Point = { x: 0, y: 0 }
   let fields: ReadonlyArray<Field> = []
-  let isDirty = false
-  let stillClip: { x: number; y: number; w: number; h: number } | null = null
-  let stillTimer = 0
+  /** How many pictures came, and which of them is shown. */
+  let came = 0
+  let shown = 0
   let retry = 0
   let copying: ((text: string) => void) | null = null
   let isCommand = false
@@ -261,7 +249,6 @@ export function openScreen(
     cursor.style.transform = `translate(${at.x + pointer.x * zoom - 3}px, ${at.y + pointer.y * zoom - 2}px)`
     cursor.hidden = mode !== 'pad'
     zoomLabel.textContent = `${Math.round((zoom / least()) * 100)}%`
-    askStill()
   }
 
   const toPage = (p: Point): Point => {
@@ -274,7 +261,6 @@ export function openScreen(
     const to = clamp(next, least(), MOST_ZOOM * least())
     at = { x: at.x + fixed.x * (zoom - to), y: at.y + fixed.y * (zoom - to) }
     zoom = to
-    isDirty = true
     place()
   }
 
@@ -284,53 +270,25 @@ export function openScreen(
     return toPage({ x: box.left + box.width / 2, y: box.top + box.height / 2 })
   }
 
-  /** Once the page is at rest, a picture as sharp as the screen takes the place of the video's. */
-  const askStill = () => {
-    clearTimeout(stillTimer)
-    stillTimer = window.setTimeout(() => {
-      const scale = Math.min(4, window.devicePixelRatio * zoom)
-      if (!isDirty || size.w === 0 || scale <= 1.05) return
-      const x = Math.max(0, -at.x / zoom)
-      const y = Math.max(0, -at.y / zoom)
-      const w = Math.min(size.w - x, stage.clientWidth / zoom)
-      const h = Math.min(size.h - y, stage.clientHeight / zoom)
-      if (w < 1 || h < 1) return
-      isDirty = false
-      stillClip = { x, y, w, h }
-      send({ t: 'still', ...stillClip, scale })
-    }, 160)
-  }
-
-  const showFrame = async (frame: Extract<Said, { readonly t: 'frame' }>) => {
-    const image = await picture(frame.data)
-    send({ t: 'ack', s: frame.s })
-    // The first after a new size can still have the old shape.
-    if (Math.abs(image.width / image.height - frame.w / frame.h) > 0.01) return image.close()
-    if (page.width !== image.width || page.height !== image.height) {
-      page.width = image.width
-      page.height = image.height
-    }
-    page.style.width = `${frame.w}px`
-    page.style.height = `${frame.h}px`
-    page.getContext('2d')?.drawImage(image, 0, 0)
-    image.close()
-    sharp.hidden = true
-    stillClip = null
-    isDirty = true
-    askStill()
-  }
-
-  const showStill = async (data: string) => {
-    const clip = stillClip
-    if (clip === null || data === '') return
-    const image = await picture(data)
-    // The page moved on while the picture was made.
-    if (stillClip === clip) {
-      sharp.width = image.width
-      sharp.height = image.height
-      sharp.style.cssText = `left:${clip.x}px;top:${clip.y}px;width:${clip.w}px;height:${clip.h}px`
-      sharp.getContext('2d')?.drawImage(image, 0, 0)
-      sharp.hidden = false
+  /** Shows a picture: the page's width and height, two bytes each, and a JPEG. */
+  const showPicture = async (data: ArrayBuffer) => {
+    came += 1
+    const mine = came
+    const about = new DataView(data)
+    const w = about.getUint16(0, true)
+    const h = about.getUint16(2, true)
+    const image = await createImageBitmap(new Blob([new Uint8Array(data, 4)]))
+    send({ t: 'ack' })
+    // One that came later can be ready first, and the first after a new size can have the old shape.
+    if (mine > shown && Math.abs(image.width / image.height - w / h) < 0.01) {
+      shown = mine
+      if (page.width !== image.width || page.height !== image.height) {
+        page.width = image.width
+        page.height = image.height
+      }
+      page.style.width = `${w}px`
+      page.style.height = `${h}px`
+      page.getContext('2d', { alpha: false })?.drawImage(image, 0, 0)
     }
     image.close()
   }
@@ -355,7 +313,13 @@ export function openScreen(
         at = { x: 0, y: 0 }
         pointer = { x: next.w / 2, y: Math.min(next.h / 2, 300) }
       }
-      send({ t: 'size', w: next.w, h: next.h, phone: isPhone && !isWide })
+      send({
+        t: 'size',
+        w: next.w,
+        h: next.h,
+        d: density(),
+        phone: isPhone && !isWide,
+      })
     }
     zoom = Math.max(zoom, least())
     place()
@@ -478,12 +442,6 @@ export function openScreen(
 
   const heard = (said: Said) => {
     switch (said.t) {
-      case 'frame':
-        void showFrame(said)
-        return
-      case 'still':
-        void showStill(said.data)
-        return
       case 'page':
         learn(said)
         return
@@ -517,7 +475,11 @@ export function openScreen(
       size = { w: 0, h: 0 }
       measure()
     })
-    mine.addEventListener('message', event => heard(readSaid(event.data)))
+    mine.binaryType = 'arraybuffer'
+    mine.addEventListener('message', event => {
+      if (event.data instanceof ArrayBuffer) void showPicture(event.data)
+      else heard(readSaid(event.data))
+    })
     mine.addEventListener('close', () => {
       if (isOver || socket !== mine) return
       socket = null
@@ -550,7 +512,6 @@ export function openScreen(
   const pan = (dx: number, dy: number): Point => {
     const from = at
     at = { x: at.x - dx, y: at.y - dy }
-    isDirty = isDirty || zoom > least()
     place()
     return { x: dx - (from.x - at.x), y: dy - (from.y - at.y) }
   }
@@ -636,7 +597,6 @@ export function openScreen(
         x: stage.clientWidth / 2 - (x + w / 2) * zoom,
         y: stage.clientHeight / 2 - (y + h / 2) * zoom,
       }
-      isDirty = true
       place()
     }, 350)
   }
@@ -654,7 +614,6 @@ export function openScreen(
       x: at.x + (x < edge ? edge - x : Math.min(0, stage.clientWidth - edge - x)),
       y: at.y + (y < edge ? edge - y : Math.min(0, stage.clientHeight - edge - y)),
     }
-    isDirty = isDirty || zoom > least()
     place()
     send({ t: 'mouse', k: 'move', ...pointer, b: 'none', bs: isDragging ? 1 : 0, c: 0 })
   }
@@ -911,7 +870,6 @@ export function openScreen(
     close: () => {
       isOver = true
       listeners.abort()
-      clearTimeout(stillTimer)
       clearTimeout(retry)
       socket?.close()
     },

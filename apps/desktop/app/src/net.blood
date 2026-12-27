@@ -31,6 +31,7 @@ pub extern service Rust {
     priv fn callback_start() -> u64 = "blob_callback_start";
     priv fn websocket_open_as(url: [u8], token: [u8]) -> u64 = "blob_websocket_open_as";
     priv fn websocket_read(id: u64) -> u64 = "blob_websocket_read";
+    priv fn page_read(id: u64) -> u64 = "blob_page_read";
     priv fn websocket_send(id: u64, text: [u8]) -> u64 = "blob_websocket_send";
     priv fn websocket_close(id: u64, code: u32) = "blob_websocket_close";
 }
@@ -279,6 +280,8 @@ pub enum Event {
     Callback { ok: bool, body: str },
     PageOpened,
     PageSaid { text: str },
+    /// A picture of the page, four bytes for each pixel.
+    PageShown { rgba: Vec<u8>, w: u64, h: u64 },
     PageLost,
     Failed { job: Job, why: str },
 }
@@ -355,14 +358,17 @@ priv fn finished(mut net: Net, move job: Job, answer: Result<Vec<u8>, str>, mut 
                     // Closed, or changed for another, while it was opening.
                     if ask != net.page_ask || net.page != 0 { return Rust.websocket_close(page, 1000) }
                     net.page = page
-                    let _ = track(mut net, Rust.websocket_read(page), .PageRead { page })
+                    let _ = track(mut net, Rust.page_read(page), .PageRead { page })
                     events.push(.PageOpened)
                 },
                 .PageRead { page } => {
                     if page != net.page { return }
-                    if raw.len() == 0 || raw[0] != 1 { return page_lost(mut net, page, mut events) }
-                    events.push(.PageSaid { text: std.text.from_utf8_lossy(raw[1..]) })
-                    let _ = track(mut net, Rust.websocket_read(page), .PageRead { page })
+                    // The next one is read, and its picture drawn, while the app shows this one.
+                    if raw.len() == 0 || raw[0] == 0 { return page_lost(mut net, page, mut events) }
+                    let _ = track(mut net, Rust.page_read(page), .PageRead { page })
+                    if raw[0] == 1 { return events.push(.PageSaid { text: std.text.from_utf8_lossy(raw[1..]) }) }
+                    let r = std.bytes.Reader.new(raw[1..9])
+                    events.push(.PageShown { w: (r.u32_le() ?? 0).to_u64(), h: (r.u32_le() ?? 0).to_u64(), rgba: raw[9..].to_vec() })
                 },
                 .SocketSend | .PageSend => (),
             }

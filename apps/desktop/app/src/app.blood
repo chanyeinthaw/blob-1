@@ -115,7 +115,7 @@ pub enum Ask {
     /// Hand a decoded picture's pixels to the window.
     Upload { path: str, rgba: Vec<u8>, w: u64, h: u64 },
     /// Show the browser's page as these pixels.
-    PagePicture { rgba: Vec<u8>, w: u64, h: u64 },
+    PagePicture,
     /// Type the clipboard on the browser's page.
     PagePaste,
     /// Choose the folder the server here works in.
@@ -522,7 +522,8 @@ fn submit(mut s: App) needs { Rust, std.sys.Fs, std.sys.Stdio } {
 fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.Stdio } {
     drag_poll(mut s)
     handoff_pinched(mut s, Rust.pinched())
-    for event in net_arrived(mut s.net) {
+    let all = net_arrived(mut s.net)
+    for event in move all {
         match event {
             .Connected => {
                 let is_back = s.was_connected
@@ -566,6 +567,7 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
             .Program { what, ok, body } => if what.starts_with("cookie") { cookies_arrived(mut s, what, ok, body) } else if what == "latest" || what == "update" { updates_arrived(mut s, what, ok, body) } else { local_arrived(mut s, what, ok, body) },
             .PageOpened => handoff_connected(mut s),
             .PageSaid { text } => handoff_heard(mut s, text),
+            .PageShown { rgba, w, h } => handoff_shown(mut s, move rgba, w, h),
             .PageLost => handoff_lost(mut s),
             .Failed { job, why } => {
                 if job is .Session { step: "state-quiet" } {
@@ -1056,9 +1058,14 @@ priv fn do_ask(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, mut typist: T
             picture_uploaded(mut s, path, id, w, h)
             r.invalidate_all()
         },
-        .PagePicture { rgba, w, h } => {
+        .PagePicture => {
+            // Of several since the last time, only the newest is shown.
+            if !s.hand.is_new { return }
+            s.hand.is_new = false
+            let (part, w, h) = page_part(s)
             let _ = r.with_window(ui.app.MAIN) { mut sh =>
-                s.hand.image = if s.hand.image.is_none() { sh.upload_image(rgba.view_of(), w, h) } else { sh.replace_image(s.hand.image, rgba.view_of(), w, h) }
+                let rgba = if part.is_empty() { s.hand.pixels.view_of() } else { part.view_of() }
+                s.hand.image = if s.hand.image.is_none() { sh.upload_image(rgba, w, h) } else { sh.replace_image(s.hand.image, rgba, w, h) }
             }
             r.invalidate_all()
         },
@@ -1156,7 +1163,6 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
                 // Each tick redraws the window, so it runs every second only while something on
                 // screen counts in seconds.
                 if counting(s) { sh.every("tick", std.time.seconds(1), .Tick) } else { sh.every("slow-tick", std.time.seconds(30), .Tick) }
-                if s.hand.rough { sh.every("look", std.time.millis(80), .Handoff { m: .Look }) }
                 if s.hand.lost { sh.every("page-retry", std.time.seconds(1), .Handoff { m: .Retry }) }
                 if !s.waited { sh.every("waited", std.time.millis(150), .Waited) }
                 if driver.is_on() { sh.every("drive", std.time.millis(100), .Ignore) }

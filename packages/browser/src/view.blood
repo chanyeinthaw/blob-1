@@ -4,9 +4,12 @@ namespace browser
 
 /// How many pages can be shown at once.
 priv const SCREENS: u64 = 4
-/// Commands whose answers go to the screen have ids from here.
-priv const STILL: i64 = 1000
-priv const COPIED: i64 = 1001
+/// The id of the command whose answer goes to the screen.
+priv const COPIED: i64 = 1000
+/// The most pixels a picture has, about those of a large laptop.
+priv const MOST_PIXELS: f64 = 5200000.0
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_i64() }
 
 /// Takes in the owner's new screen for a page.
 pub fn open_view(socket: u64, ask: str) needs { State } fails { shared.Problem } {
@@ -25,7 +28,7 @@ pub fn close_view(socket: u64) needs { State, native.Links } {
 pub fn is_view(socket: u64) -> bool needs { State } { State.view(socket).is_some() }
 
 /// Does what a screen asks for.
-pub fn hear(socket: u64, text: str) needs { State, native.Links, native.Server } {
+pub fn hear(socket: u64, text: str) needs { State, native.Links, native.Server, std.sys.Clock } {
     let m = std.json.Value.parse(text) catch { std.json.Bad { .. } => return }
     State.hear(socket, shared.int_field(m, "n", 0), text)
     loop {
@@ -50,28 +53,33 @@ priv fn number(m: std.json.Value, key: str) -> str { "${shared.field(m, key).as_
 /// The size of the page, as a command.
 priv fn metrics(v: View) -> str { "{\"width\":${v.width},\"height\":${v.height},\"deviceScaleFactor\":1,\"mobile\":${v.is_phone},\"screenWidth\":${v.width},\"screenHeight\":${v.height}}" }
 
-priv fn cast(v: View) -> str { "{\"format\":\"jpeg\",\"quality\":70,\"maxWidth\":${v.width},\"maxHeight\":${v.height}}" }
+priv fn cast(v: View) -> str {
+    let pixels = (v.width * v.height * v.density * v.density).to_f64()
+    let by = v.density.to_f64() * std.f64.min(1.0, std.f64.sqrt(MOST_PIXELS / pixels))
+    "{\"format\":\"jpeg\",\"quality\":60,\"maxWidth\":${(v.width.to_f64() * by).to_i64()},\"maxHeight\":${(v.height.to_f64() * by).to_i64()}}"
+}
 
 /// What is selected on the page, also in a field.
 priv const SELECTED: str = "(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; return e?.type === 'password' ? '' : typeof e?.selectionStart === 'number' ? e.value.slice(e.selectionStart, e.selectionEnd) : String(getSelection()) })()"
 
-priv fn obey(v: View, m: std.json.Value) needs { State, native.Links, native.Server } {
+priv fn obey(v: View, m: std.json.Value) needs { State, native.Links, native.Server, std.sys.Clock } {
     match shared.text_field(m, "t") {
         "size" => {
             let width = std.num.clamp(shared.int_field(m, "w", 1280), 200i64, 3840i64)
             let height = std.num.clamp(shared.int_field(m, "h", 800), 200i64, 2160i64)
+            let density = std.num.clamp(shared.int_field(m, "d", 1), 1i64, 2i64)
             let is_phone = shared.field(m, "phone").as_bool() ?? false
             // The newest screen has the page. Another one can take it back.
             if v.width == 0 { for other in State.views() { if other.ask == v.ask && other.socket != v.socket {
                 native.Server.send(other.socket, "{\"t\":\"taken\"}")
                 close_view(other.socket)
             } } }
-            State.size_view(v.socket, width, height, is_phone)
-            let sized = View { width, height, is_phone, ..v.clone() }
+            State.size_view(v.socket, width, height, density, is_phone)
+            let sized = View { width, height, density, is_phone, ..v.clone() }
             order(sized, 0, "Emulation.setDeviceMetricsOverride", metrics(sized))
             order(sized, 0, "Page.startScreencast", cast(sized))
         },
-        "ack" => order(v, 0, "Page.screencastFrameAck", "{\"sessionId\":${shared.int_field(m, "s", 0)}}"),
+        "ack" => if State.landed(v.socket, now_ms()) is .Some(picture) { native.Server.send_bytes(v.socket, picture) },
         "mouse" => {
             let k = shared.text_field(m, "k")
             let kind = match k { "down" => "mousePressed", "up" => "mouseReleased", _ => "mouseMoved" }
@@ -103,7 +111,6 @@ priv fn obey(v: View, m: std.json.Value) needs { State, native.Links, native.Ser
         },
         "dialog" => order(v, 0, "Page.handleJavaScriptDialog", "{\"accept\":${shared.field(m, "ok").as_bool() ?? false},\"promptText\":${std.json.encode(shared.text_field(m, "text"))}}"),
         "pick" => order(v, 0, "Runtime.evaluate", "{\"expression\":\"dispatchEvent(new CustomEvent('blob-pick', { detail: ${shared.int_field(m, "at", -1)} }))\"}"),
-        "still" => order(v, STILL, "Page.captureScreenshot", "{\"format\":\"jpeg\",\"quality\":80,\"clip\":{\"x\":${number(m, "x")},\"y\":${number(m, "y")},\"width\":${number(m, "w")},\"height\":${number(m, "h")},\"scale\":${number(m, "scale")}}}"),
         _ => (),
     }
 }
@@ -158,7 +165,7 @@ priv fn show_page(v: View) needs { State, native.Assets, native.Links, native.Se
 }
 
 /// Passes on one page until its socket closes, or until it opens another, which is returned.
-priv fn watch_page(v: View, t: Tab, e: Engine, script: str) -> Option<Tab> needs { State, native.Links, native.Server, std.sys.Clock, std.tasks.Tasks } {
+priv fn watch_page(v: View, t: Tab, e: Engine, script: str) -> Option<Tab> needs { State, native.Links, native.Server, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     let link = native.Links.open("ws://127.0.0.1:${e.port}/devtools/page/${t.target}") catch { native.Failure { .. } => {
         std.tasks.sleep(std.time.millis(200)) ?? ()
         return .None
@@ -188,14 +195,7 @@ priv fn watch_page(v: View, t: Tab, e: Engine, script: str) -> Option<Tab> needs
             "Page.javascriptDialogOpening" => native.Server.send(v.socket, "{\"t\":\"dialog\",\"kind\":${shared.field(p, "type").encode()},\"message\":${shared.field(p, "message").encode()},\"value\":${std.json.encode(shared.text_field(p, "defaultPrompt"))}}"),
             "Page.javascriptDialogClosed" => native.Server.send(v.socket, "{\"t\":\"dialog\",\"kind\":\"\"}"),
             "Page.windowOpen" => if opened_by(t, e) is .Some(found) { return .Some(found) },
-            "" => match shared.int_field(m, "id", 0) {
-                STILL => {
-                    let data = shared.field(shared.field(m, "result"), "data")
-                    native.Server.send(v.socket, "{\"t\":\"still\",\"data\":${if data.is_null() { "\"\"" } else { data.encode() }}}")
-                },
-                COPIED => native.Server.send(v.socket, "{\"t\":\"copied\",\"text\":${std.json.encode(shared.text_field(shared.field(shared.field(m, "result"), "result"), "value"))}}"),
-                _ => (),
-            },
+            "" => if shared.int_field(m, "id", 0) == COPIED { native.Server.send(v.socket, "{\"t\":\"copied\",\"text\":${std.json.encode(shared.text_field(shared.field(shared.field(m, "result"), "result"), "value"))}}") },
             _ => (),
         }
     }
@@ -208,14 +208,20 @@ priv fn tap(link: u64, at: std.json.Value) needs { native.Links } {
     }
 }
 
-priv fn pass_frame(v: View, p: std.json.Value, link: u64) needs { State, native.Links, native.Server } {
+/// Sends a picture of the page as its width and height, two bytes each, and a JPEG. Chrome is answered at once,
+/// because it forgets pictures that it cannot send, also the last one.
+priv fn pass_frame(v: View, p: std.json.Value, link: u64) needs { State, native.Links, native.Server, shared.Log, std.sys.Clock } {
+    native.Links.send(link, command(0, "Page.screencastFrameAck", "{\"sessionId\":${shared.int_field(p, "sessionId", 0)}}")) ?? ()
     let about = shared.field(p, "metadata")
     let wide = (shared.field(about, "deviceWidth").as_f64() ?? 0.0).to_i64()
-    let session = shared.int_field(p, "sessionId", 0)
+    let high = (shared.field(about, "deviceHeight").as_f64() ?? 0.0).to_i64()
     let .Some(now) = State.view(v.socket) else { return }
-    // After a still, Chrome sends one more of its size.
-    if wide != now.width { return native.Links.send(link, command(0, "Page.screencastFrameAck", "{\"sessionId\":$session}")) ?? () }
-    native.Server.send(v.socket, "{\"t\":\"frame\",\"s\":$session,\"w\":$wide,\"h\":${(shared.field(about, "deviceHeight").as_f64() ?? 0.0).to_i64()},\"data\":${shared.field(p, "data").encode()}}")
+    // It is still of the size before.
+    if wide != now.width { return }
+    let jpeg = std.enc.base64_decode_vec(std.bytes.of_str(shared.text_field(p, "data")), .Standard) catch { std.Malformed { .. } => return shared.Log.error("Chrome sent a picture that cannot be read") }
+    let picture: Vec<u8> = [(wide & 255).to_u8(), (wide / 256).to_u8(), (high & 255).to_u8(), (high / 256).to_u8()]
+    picture.push_bytes(jpeg)
+    if State.fly(v.socket, picture, now_ms()) { native.Server.send_bytes(v.socket, picture) }
 }
 
 /// The page that a page just opened. Chrome takes a moment to list it.

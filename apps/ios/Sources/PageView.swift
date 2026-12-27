@@ -28,10 +28,6 @@ final class PageLink {
 
     nonisolated private struct Said: Decodable {
         let t: String
-        var s: Int?
-        var w: CGFloat?
-        var h: CGFloat?
-        var data: String?
         var url: String?
         var fields: [Field]?
         var at: Int?
@@ -94,16 +90,30 @@ final class PageLink {
         Task { await listen(next) }
     }
 
-    nonisolated private static func read(_ message: URLSessionWebSocketTask.Message) async -> (Said, UIImage?)? {
-        guard case .string(let text) = message, let said = try? JSONDecoder().decode(Said.self, from: Data(text.utf8)) else { return nil }
-        guard let data = said.data, let raw = Data(base64Encoded: data) else { return (said, nil) }
-        return (said, await UIImage(data: raw)?.byPreparingForDisplay())
+    private enum Heard { case said(Said), picture(UIImage?, CGSize) }
+
+    /// A picture comes as the page's width and height, two bytes each, and a JPEG.
+    nonisolated private static func read(_ message: URLSessionWebSocketTask.Message) async -> Heard? {
+        switch message {
+        case .string(let text): return (try? JSONDecoder().decode(Said.self, from: Data(text.utf8))).map(Heard.said)
+        case .data(let data) where data.count > 4:
+            let about = [UInt8](data.prefix(4)).map(CGFloat.init)
+            let size = CGSize(width: about[0] + about[1] * 256, height: about[2] + about[3] * 256)
+            return .picture(await UIImage(data: data.dropFirst(4))?.byPreparingForDisplay(), size)
+        default: return nil
+        }
     }
 
     private func listen(_ current: URLSessionWebSocketTask) async {
         while socket === current, let message = try? await current.receive() {
-            guard let (said, picture) = await Self.read(message), socket === current else { continue }
-            hear(said, picture)
+            guard let heard = await Self.read(message), socket === current else { continue }
+            switch heard {
+            case .said(let said): hear(said)
+            case .picture(let picture, let size):
+                // The server sends the next ones as these are answered.
+                send("ack")
+                if let picture { stage.show(picture, size) }
+            }
         }
         guard socket === current, !isOver, !isTaken else { return }
         socket = nil
@@ -111,13 +121,8 @@ final class PageLink {
         if socket == nil, !isOver, !isTaken { connect() }
     }
 
-    private func hear(_ said: Said, _ picture: UIImage?) {
+    private func hear(_ said: Said) {
         switch said.t {
-        case "frame":
-            send("ack", ["s": said.s ?? 0])
-            if let picture { stage.show(picture, CGSize(width: said.w ?? 0, height: said.h ?? 0)) }
-        case "still":
-            if let picture { stage.sharpen(picture) }
         case "page":
             fields = said.fields ?? []
             host = said.url.flatMap { URL(string: $0)?.host() } ?? ""
@@ -174,7 +179,6 @@ final class PageStage: FingerView, UIKeyInput {
     fileprivate weak var link: PageLink?
 
     private let page = UIImageView()
-    private let sharp = UIImageView()
     private let pointerView = UIImageView(image: UIImage(systemName: "cursorarrow", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)))
     /// The page's size, and the highest the stage was at this width, so a keyboard does not squeeze it.
     private var size = CGSize.zero
@@ -183,9 +187,6 @@ final class PageStage: FingerView, UIKeyInput {
     /// Where the page's corner is on the stage.
     private var at = CGPoint.zero
     private var pointer = CGPoint.zero
-    private var isRough = false
-    private var clip: CGRect?
-    private var resting: Task<Void, Never>?
 
     private let wide: CGFloat = 1280
     private let mostZoom: CGFloat = 5
@@ -201,7 +202,7 @@ final class PageStage: FingerView, UIKeyInput {
         pointerView.layer.shadowOpacity = 1
         pointerView.layer.shadowRadius = 1.5
         pointerView.layer.shadowOffset = .zero
-        for view in [page, sharp, pointerView] { addSubview(view) }
+        for view in [page, pointerView] { addSubview(view) }
         hands = touching
         isAccessibilityElement = true
         accessibilityLabel = "The page"
@@ -234,7 +235,7 @@ final class PageStage: FingerView, UIKeyInput {
                 pointer = CGPoint(x: next.width / 2, y: min(next.height / 2, 300))
             }
             size = next
-            link.send("size", ["w": Int(next.width), "h": Int(next.height), "phone": !link.isWide])
+            link.send("size", ["w": Int(next.width), "h": Int(next.height), "d": 2, "phone": !link.isWide])
         }
         zoom = max(zoom, least)
         place()
@@ -250,48 +251,17 @@ final class PageStage: FingerView, UIKeyInput {
             y: h <= bounds.height ? 0 : min(0, max(bounds.height - h, at.y))
         )
         page.frame = CGRect(origin: at, size: CGSize(width: w, height: h))
-        if let clip { sharp.frame = CGRect(x: at.x + clip.minX * zoom, y: at.y + clip.minY * zoom, width: clip.width * zoom, height: clip.height * zoom) }
         pointerView.isHidden = link.mode != .pad
         pointerView.frame.origin = CGPoint(x: at.x + pointer.x * zoom - 3, y: at.y + pointer.y * zoom - 2)
         hands = link.mode == .pad ? pointing : touching
         let percent = Int((zoom / least * 100).rounded())
         if link.percent != percent { link.percent = percent }
-        askSharp()
     }
 
     fileprivate func show(_ picture: UIImage, _ size: CGSize) {
         // The first after a new size can still have the old shape.
         guard size.height > 0, picture.size.height > 0, abs(picture.size.width / picture.size.height - size.width / size.height) < 0.01 else { return }
         page.image = picture
-        sharp.isHidden = true
-        clip = nil
-        isRough = true
-        askSharp()
-    }
-
-    /// Once the page is at rest, a picture as sharp as the screen takes the place of the video's.
-    private func askSharp() {
-        resting?.cancel()
-        guard isRough, size.width > 0 else { return }
-        resting = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled, let self else { return }
-            let scale = min(4, traitCollection.displayScale * zoom)
-            let (x, y) = (max(0, -at.x / zoom), max(0, -at.y / zoom))
-            let part = CGRect(x: x, y: y, width: min(size.width - x, bounds.width / zoom), height: min(size.height - y, bounds.height / zoom))
-            guard scale > 1.05, part.width >= 1, part.height >= 1 else { return }
-            isRough = false
-            clip = part
-            link?.send("still", ["x": part.minX, "y": part.minY, "w": part.width, "h": part.height, "scale": scale])
-        }
-    }
-
-    fileprivate func sharpen(_ picture: UIImage) {
-        // Without a part in mind the page moved on while the picture was made.
-        guard clip != nil else { return }
-        sharp.image = picture
-        sharp.isHidden = false
-        place()
     }
 
     private func toPage(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - at.x) / zoom, y: (p.y - at.y) / zoom) }
@@ -301,7 +271,6 @@ final class PageStage: FingerView, UIKeyInput {
         let to = min(mostZoom * least, max(least, next))
         at = CGPoint(x: at.x + fixed.x * (zoom - to), y: at.y + fixed.y * (zoom - to))
         zoom = to
-        isRough = true
         place()
     }
 
@@ -321,7 +290,6 @@ final class PageStage: FingerView, UIKeyInput {
     private func pan(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint {
         let from = at
         at = CGPoint(x: at.x - dx, y: at.y - dy)
-        isRough = isRough || zoom > least
         place()
         return CGPoint(x: dx - (from.x - at.x), y: dy - (from.y - at.y))
     }
@@ -392,7 +360,6 @@ final class PageStage: FingerView, UIKeyInput {
         let (x, y) = (at.x + pointer.x * zoom, at.y + pointer.y * zoom)
         at.x += x < edge ? edge - x : min(0, bounds.width - edge - x)
         at.y += y < edge ? edge - y : min(0, bounds.height - edge - y)
-        isRough = isRough || zoom > least
         place()
         link?.send("mouse", ["k": "move", "x": pointer.x, "y": pointer.y, "b": "none", "bs": isDragging ? 1 : 0, "c": 0])
     }
@@ -455,7 +422,6 @@ final class PageStage: FingerView, UIKeyInput {
             try? await Task.sleep(for: .milliseconds(400))
             guard let self else { return }
             at = CGPoint(x: bounds.midX - field.rect.midX * zoom, y: bounds.midY - field.rect.midY * zoom)
-            isRough = true
             place()
         }
     }

@@ -325,17 +325,21 @@ priv fn follow_order(mut peers: Vec<Peer>, order: Order, arrivals: std.sync.Chan
             // The next request may have arrived behind this one.
             if peers[i].phase == .Reading && !peers[i].input.is_empty() { read_request(mut peers[i], arrivals) }
         },
-        .Send { id, text } => if at_peer(peers, id) is .Some(i) {
-            if peers[i].phase != .Socket || peers[i].is_last { return }
-            http.ws_encode_frame_into(mut peers[i].output, true, http.WS_OPCODE_TEXT, std.bytes.of_str(text), .None)
-            write_peer(mut peers[i])
-        },
+        .Send { id, text } => send_message(mut peers, id, http.WS_OPCODE_TEXT, std.bytes.of_str(text)),
+        .SendBytes { id, data } => send_message(mut peers, id, http.WS_OPCODE_BINARY, data),
         .Close { id, code } => if at_peer(peers, id) is .Some(i) {
             if peers[i].phase != .Socket { return }
             say_goodbye(mut peers[i], code)
             write_peer(mut peers[i])
         },
     }
+}
+
+priv fn send_message(mut peers: Vec<Peer>, id: u64, kind: u8, data: [u8]) needs { std.os.Libc, std.sys.Fs } {
+    let .Some(i) = at_peer(peers, id) else { return }
+    if peers[i].phase != .Socket || peers[i].is_last { return }
+    http.ws_encode_frame_into(mut peers[i].output, true, kind, data, .None)
+    write_peer(mut peers[i])
 }
 
 priv fn say_goodbye(mut p: Peer, code: u32) {

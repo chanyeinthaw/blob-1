@@ -54,9 +54,23 @@ pub struct View {
     pub height: i64 = 0
     /// How the page is laid out: as on a phone or not.
     pub is_phone: bool = false
+    /// How many pixels of the screen a point of the page has, 1 or 2.
+    pub density: i64 = 1
     /// Whether something sends it the page already.
     pub is_served: bool = false
+    /// The pictures on their way: when each was sent, how many may be at once, and the newest one that has
+    /// to wait for them. A screen that falls behind gets fewer pictures, not late ones.
+    priv flying: Vec<i64> = []
+    priv most: u64 = 2
+    priv kept: Option<Vec<u8>> = .None
+    /// The shortest time that a picture took there and its answer back.
+    priv quickest: i64 = 1000
 }
+
+/// How much longer than the quickest a picture may take before fewer are sent, in milliseconds.
+priv const SLACK: i64 = 50
+/// The most pictures on their way at once.
+priv const MOST_FLYING: u64 = 8
 
 /// The messages of one screen. Several workers take them in, so each carries its number.
 priv struct Line { priv socket: u64, priv next: i64 = 1, priv early: Vec<(i64, str)> = [], priv is_busy: bool = false }
@@ -108,7 +122,11 @@ pub shareable service State {
     fn view_of(ask: str) -> Option<View>
     fn views() -> Vec<View>
     fn put_view(view: View)
-    fn size_view(socket: u64, width: i64, height: i64, is_phone: bool)
+    fn size_view(socket: u64, width: i64, height: i64, density: i64, is_phone: bool)
+    /// Whether a new picture can go to a screen now. Otherwise it is kept until `landed`.
+    fn fly(socket: u64, picture: Vec<u8>, now: i64) -> bool
+    /// A screen has shown a picture. Answers the one to send it next, if one was kept.
+    fn landed(socket: u64, now: i64) -> Option<Vec<u8>>
     /// A screen that is ready and that nothing serves yet. The caller does from now on.
     fn next_view() -> Option<View>
     fn set_link(socket: u64, link: u64)
@@ -220,14 +238,48 @@ pub layer State.Live: State {
             m.views.push(view.clone())
         }
     }
-    fn size_view(socket: u64, width: i64, height: i64, is_phone: bool) {
+    fn size_view(socket: u64, width: i64, height: i64, density: i64, is_phone: bool) {
         held.with { m =>
             for i in 0..m.views.len() {
                 if m.views[i].socket != socket { continue }
                 m.views[i].width = width
                 m.views[i].height = height
+                m.views[i].density = density
                 m.views[i].is_phone = is_phone
             }
+        }
+    }
+    fn fly(socket: u64, picture: Vec<u8>, now: i64) -> bool {
+        held.with { m =>
+            for i in 0..m.views.len() {
+                if m.views[i].socket != socket { continue }
+                let is_free = m.views[i].flying.len() < m.views[i].most
+                if is_free { m.views[i].flying.push(now) } else { m.views[i].kept = .Some(picture.clone()) }
+                return is_free
+            }
+            false
+        }
+    }
+    fn landed(socket: u64, now: i64) -> Option<Vec<u8>> {
+        held.with { m =>
+            for i in 0..m.views.len() {
+                if m.views[i].socket != socket || m.views[i].flying.is_empty() { continue }
+                let took = now - m.views[i].flying[0]
+                m.views[i].flying = m.views[i].flying.view_of()[1..].to_vec()
+                // It may rise a little each time, because the network can change.
+                m.views[i].quickest = std.num.min(took, m.views[i].quickest + 1)
+                let is_slow = took > m.views[i].quickest + SLACK
+                if is_slow { m.views[i].most = std.num.max(m.views[i].most - 1, 1) }
+                let .Some(next) = std.mem.replace<Option<Vec<u8>>>(mut m.views[i].kept, .None) else { return Option<Vec<u8>>.None }
+                if !is_slow { m.views[i].most = std.num.min(m.views[i].most + 1, MOST_FLYING) }
+                if m.views[i].flying.len() >= m.views[i].most {
+                    m.views[i].kept = .Some(next)
+                    return Option<Vec<u8>>.None
+                }
+                m.views[i].flying.push(now)
+                return Option.Some(next)
+            }
+            Option<Vec<u8>>.None
         }
     }
     fn next_view() -> Option<View> {

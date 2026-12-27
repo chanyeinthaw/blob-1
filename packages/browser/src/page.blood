@@ -152,8 +152,9 @@ pub fn Wire.fill(mut w: Wire, node: i64, text: str) needs { native.Links } fails
     let _ = w.call("Input.insertText", "{\"text\":${std.json.encode(text)}}")?
 }
 
-/// A picture of the page as JPEG, of what shows or of all of it.
+/// A picture of the page as JPEG, of what shows or of all of it, with one pixel for each of the page's.
 pub fn Wire.picture(mut w: Wire, is_whole: bool) -> Vec<u8> needs { native.Links } fails { shared.Problem } {
+    let _ = w.call("Emulation.setDeviceMetricsOverride", "{\"width\":0,\"height\":0,\"deviceScaleFactor\":1,\"mobile\":false}")?
     let area = ""
     if is_whole {
         let size = shared.field(w.call("Page.getLayoutMetrics", "{}")?, "cssContentSize")

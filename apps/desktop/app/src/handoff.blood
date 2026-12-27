@@ -44,11 +44,8 @@ pub struct Handoff {
     pub image: ui.ImageId = ui.ImageId.none()
     /// How many pixels of the screen a point has.
     pub density: f32 = 1.0
-    /// Whether what is shown is less sharp than the screen, for how many looks, and whether a
-    /// sharp picture was asked for.
-    pub rough: bool = false
-    pub rested: u64 = 0
-    pub asked: bool = false
+    /// Whether the window has yet to show the picture, or this part of it.
+    pub is_new: bool = false
 }
 
 pub enum HandoffMsg {
@@ -62,15 +59,12 @@ pub enum HandoffMsg {
     Draft { text: str },
     Reply { ok: bool },
     TakeOver,
-    /// The page may have come to rest.
-    Look,
     Retry,
 }
 
 const COVER_PAD: f32 = 24.0
 const BAR: f32 = 41.0
 const MOST_ZOOM: f32 = 5.0
-priv const PAGE_LIMITS: image.Caps = image.Caps { max_pixels: 67108864, max_chunks: 1048576 }
 
 /// The size of the part of the window that shows the page.
 priv fn page_room(s: App) -> (f32, f32) { (std.f32.floor(std.f32.max(s.width - 2.0 * COVER_PAD, 200.0)), std.f32.floor(std.f32.max(s.height - 2.0 * COVER_PAD - BAR, 200.0))) }
@@ -100,7 +94,7 @@ pub fn handoff_sized(mut s: App) needs { Rust } {
     s.hand.x = 0.0
     s.hand.y = 0.0
     s.hand.zoom = 1.0
-    tell(mut s, "\"t\":\"size\",\"w\":${w.to_i64()},\"h\":${h.to_i64()},\"phone\":false")
+    tell(mut s, "\"t\":\"size\",\"w\":${w.to_i64()},\"h\":${h.to_i64()},\"d\":${if s.hand.density > 1.0 { 2u64 } else { 1u64 }},\"phone\":false")
 }
 
 pub fn handoff_connected(mut s: App) needs { Rust } {
@@ -117,8 +111,6 @@ pub fn handoff_lost(mut s: App) { s.hand.lost = !s.hand.ask.is_empty() && !s.han
 @derive(std.Json)
 priv struct WireSaid {
     priv t: str = ""
-    priv s: i64 = 0
-    priv data: str = ""
     priv url: str = ""
     priv r#box: Vec<f64> = []
     priv at: i64 = -1
@@ -135,30 +127,9 @@ priv fn page_host(url: str) -> str {
     rest[0..rest.find("/") ?? rest.len].clone()
 }
 
-priv fn picture_of(data: str) -> Option<image.Image> {
-    try { image.decode(std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard)?.view_of(), PAGE_LIMITS)? }
-}
-
 pub fn handoff_heard(mut s: App, text: str) needs { Rust } {
     let said = std.json.decode<WireSaid>(text) catch { std.json.Bad { .. } => return }
     match said.t {
-        "frame" => {
-            tell(mut s, "\"t\":\"ack\",\"s\":${said.s}")
-            let .Some(got) = picture_of(said.data) else { return }
-            // The first after a new size can still have the old shape.
-            if std.f32.abs(got.w.to_f64().to_f32() - s.hand.w) > 2.0 || std.f32.abs(got.h.to_f64().to_f32() - s.hand.h) > 2.0 { return }
-            s.hand.pixels_w = got.w.to_u64()
-            s.hand.pixels_h = got.h.to_u64()
-            s.hand.pixels = move got.pixels
-            show_page(mut s)
-        },
-        // Nothing moved since it was asked for, or it is of another place.
-        "still" => {
-            if !s.hand.asked { return }
-            s.hand.asked = false
-            let .Some(got) = picture_of(said.data) else { return }
-            s.asks.push(.PagePicture { rgba: got.pixels.clone(), w: got.w.to_u64(), h: got.h.to_u64() })
-        },
         "page" => s.hand.host = page_host(said.url),
         "select" => {
             if said.r#box.len() != 4 { return }
@@ -181,35 +152,38 @@ pub fn handoff_heard(mut s: App, text: str) needs { Rust } {
     }
 }
 
-/// Shows the part of the newest picture that is in view, until a sharper one is there.
+/// Takes a new picture of the page. The server sends the next ones as these are answered.
+pub fn handoff_shown(mut s: App, move rgba: Vec<u8>, w: u64, h: u64) needs { Rust } {
+    tell(mut s, "\"t\":\"ack\"")
+    // The first after a new size can still have the old shape.
+    if w == 0 || h == 0 || std.f32.abs(w.to_f64().to_f32() / h.to_f64().to_f32() - s.hand.w / s.hand.h) > 0.01 { return }
+    s.hand.pixels_w = w
+    s.hand.pixels_h = h
+    s.hand.pixels = move rgba
+    show_page(mut s)
+}
+
+/// Has the window show the part of the newest picture that is in view.
 priv fn show_page(mut s: App) {
-    let have = s.hand.pixels_w * s.hand.pixels_h * 4
-    if have == 0 || s.hand.pixels.len() != have || s.hand.w <= 0.0 { return }
-    s.hand.rough = s.hand.zoom * s.hand.density > 1.05
-    s.hand.rested = 0
-    s.hand.asked = false
-    if s.hand.zoom <= 1.0 { return s.asks.push(.PagePicture { rgba: s.hand.pixels.clone(), w: s.hand.pixels_w, h: s.hand.pixels_h }) }
+    if s.hand.pixels_w == 0 || s.hand.is_new { return }
+    s.hand.is_new = true
+    s.asks.push(.PagePicture)
+}
+
+/// The part of the picture that is in view, and its size. No pixels when that is all of it.
+pub fn page_part(s: App) -> (Vec<u8>, u64, u64) {
+    let part: Vec<u8> = []
+    if s.hand.zoom <= 1.0 { return (part, s.hand.pixels_w, s.hand.pixels_h) }
     let by = s.hand.pixels_w.to_f64().to_f32() / s.hand.w
     let left = std.num.min((s.hand.x * by).to_u64(), s.hand.pixels_w - 1)
     let top = std.num.min((s.hand.y * by).to_u64(), s.hand.pixels_h - 1)
     let w = std.num.clamp((s.hand.w / s.hand.zoom * by).to_u64(), 1, s.hand.pixels_w - left)
     let h = std.num.clamp((s.hand.h / s.hand.zoom * by).to_u64(), 1, s.hand.pixels_h - top)
-    let part: Vec<u8> = []
     for row in top..top + h {
         let from = (row * s.hand.pixels_w + left) * 4
-        part.append_cloned(s.hand.pixels.view_of()[from..from + w * 4].to_vec())
+        part.push_bytes(s.hand.pixels.view_of()[from..from + w * 4])
     }
-    s.asks.push(.PagePicture { rgba: part, w, h })
-}
-
-/// Asks for a picture as sharp as the screen once the page has been at rest for a moment.
-priv fn look(mut s: App) needs { Rust } {
-    s.hand.rested += 1
-    if s.hand.rested < 2 || !s.hand.rough { return }
-    s.hand.rough = false
-    s.hand.asked = true
-    let scale = std.f32.min(s.hand.zoom * s.hand.density, 4.0)
-    tell(mut s, "\"t\":\"still\",\"x\":${s.hand.x},\"y\":${s.hand.y},\"w\":${s.hand.w / s.hand.zoom},\"h\":${s.hand.h / s.hand.zoom},\"scale\":$scale")
+    (part, w, h)
 }
 
 // ---- What the owner does ----
@@ -345,7 +319,6 @@ pub fn handoff_update(mut s: App, m: HandoffMsg) needs { Rust } {
         .Draft { text } => s.hand.draft = text.clone(),
         .Reply { ok } => reply(mut s, ok),
         .TakeOver => handoff_open(mut s, s.hand.ask.clone()),
-        .Look => look(mut s),
         .Retry => {
             s.hand.lost = false
             net_page_open(mut s.net, s.hand.ask.clone())
