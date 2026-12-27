@@ -42,10 +42,10 @@ import {
   MarkInboxSeen,
   ReopenInboxItem,
   SendInboxFollowUp,
-} from '~/features/inbox/InboxPage'
+} from '~/features/inbox/inboxMessages'
 import { AddMcpServer, RunMcpAction } from '~/features/mcp/McpPage'
-import { AddProvider, MutateModels, UpdateProviderKey } from '~/features/models/ModelsPage'
-import { RunScheduleAction } from '~/features/schedules/SchedulesPage'
+import { AddProvider, MutateModels, UpdateProviderKey } from '~/features/models/modelsMessages'
+import { RunScheduleAction } from '~/features/schedules/schedulesMessages'
 import {
   CancelSecretLink,
   CopySecretLink,
