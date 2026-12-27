@@ -42,13 +42,10 @@
 - Each simulation is a folder in `packages/simulation/src`: `world` works out what should happen without calling the code under test, `moves` chooses, `rules` checks and `game` plays. Shared fakes and faults are in `fakes.blood`. Plant a bug to see a new rule fail before trusting it.
 - Preserve UTF-8 byte accounting in chat memory and UTF-16 token estimates in task checkpoints.
 
-## Loading and empty
+## Interface
 
-- A page or list that loads shows a skeleton, still and only after 150 ms, never "Loading…" or nothing. With nothing to show it has an icon, a few words and, where there is one, the button that adds the first item, which then leaves the page's header. Buttons say "Loading…" for what they were pressed for. The shapes are in `apps/desktop/app/src/skeleton.blood`, `apps/web/src/components/layout/Skeleton.ts` (`EmptyState` is in `Page.ts`) and `apps/ios/Sources/Skeleton.swift`.
-
-## Marketing
-
-- `marketing` is the landing page at blob1.satslab.xyz, in Astro. It has its own lockfile and workspace, so install and run it from there (`pnpm dev`). A push to `main` that changes it deploys it to Cloudflare (`.github/workflows/marketing.yml`). Its pictures are the Mac app with made-up data; never use real names or projects in them.
+- What loads shows a skeleton, never "Loading…" or nothing. What is empty has an icon, a few words and its first action.
+- Pictures in `marketing` hold made-up data. Never use real names or projects in them.
 
 ## Web conventions
 

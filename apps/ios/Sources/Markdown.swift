@@ -105,17 +105,23 @@ struct Markdown: View {
     private let blocks: [Block]
     /// What code and tables sit on.
     private let panel: Color
+    /// Off where a tap on the text does something else.
+    private let selects: Bool
 
-    init(_ source: String, panel: Color = Color(.secondarySystemBackground)) {
+    init(_ source: String, panel: Color = Color(.secondarySystemBackground), selects: Bool = true) {
         blocks = Block.parse(source)
         self.panel = panel
+        self.selects = selects
     }
 
     var body: some View {
+        if selects { stack.textSelection(.enabled) } else { stack }
+    }
+
+    private var stack: some View {
         VStack(alignment: .leading, spacing: 9) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in show(block) }
         }
-        .textSelection(.enabled)
     }
 
     @ViewBuilder private func show(_ block: Block) -> some View {

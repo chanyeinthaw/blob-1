@@ -53,6 +53,8 @@ pub struct CatchUp {
     priv loaded: bool = false
     priv overview: CuOverview = CuOverview {}
     priv items: Vec<CuWireItem> = []
+    /// The summary of each item, ready to draw.
+    priv texts: Vec<Vec<MdBlock>> = []
     priv has_more: bool = false
     priv loading_older: bool = false
     /// The channel shown, or "" for every one.
@@ -111,6 +113,7 @@ pub fn catchup_reply(mut s: App, reply: Reply) needs { Rust } {
             if reply.ctx == "older" {
                 s.catchup.loading_older = false
                 for i in page.items { s.catchup.items.push(i.clone()) }
+                cu_format(mut s)
                 s.catchup.has_more = page.has_more
                 return
             }
@@ -121,6 +124,7 @@ pub fn catchup_reply(mut s: App, reply: Reply) needs { Rust } {
             if !s.catchup.loaded || older.is_empty() { s.catchup.has_more = page.has_more }
             s.catchup.items = page.items.clone()
             for i in older { s.catchup.items.push(i.clone()) }
+            cu_format(mut s)
             s.catchup.loaded = true
         },
         "catchup.messages" => {
@@ -149,6 +153,7 @@ pub fn catchup_update(mut s: App, m: CatchUpMsg) needs { Rust } {
         .Channel { id } => {
             s.catchup.channel = id.clone()
             s.catchup.items = []
+            s.catchup.texts = []
             s.catchup.opened = []
             s.catchup.loaded = false
             s.catchup.asking = 0
@@ -278,7 +283,10 @@ priv fn cu_tag(mut v: ui.View<Msg>, item: CuWireItem) {
     }
 }
 
-priv fn cu_item(s: App, mut v: ui.View<Msg>, item: CuWireItem, width: f32) {
+/// Reads the summaries of the items there are.
+priv fn cu_format(mut s: App) { s.catchup.texts = [parse_markdown(if i.summary.is_empty() { "Summarizing…" } else { i.summary }) for i in s.catchup.items] }
+
+priv fn cu_item(s: App, mut v: ui.View<Msg>, item: CuWireItem, text: Vec<MdBlock>, width: f32) {
     let shown: Option<CuOpened> = .None
     for o in s.catchup.opened { if o.id == item.id { shown = .Some(o.clone()) } }
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
@@ -295,7 +303,7 @@ priv fn cu_item(s: App, mut v: ui.View<Msg>, item: CuWireItem, width: f32) {
     }
     v.col("summary", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
         v.on_click(.CatchUp { m: .Toggle { id: item.id } })
-        paragraph(mut v, "t", if item.summary.is_empty() { "Summarizing…" } else { item.summary }, 13.0, SANS, FOREGROUND)
+        markdown(mut v, "t", text, width, 13.0, FOREGROUND, "")
         line(mut v, "n", if shown.is_some() { "Hide messages" } else { cu_count(item.count, "message") }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
     }
     let .Some(open) = shown else { return }
@@ -340,7 +348,7 @@ pub fn catchup_feed(s: App, mut v: ui.View<Msg>, width: f32) {
                 if !s.catchup.error.is_empty() { paragraph(mut v, "error", s.catchup.error, 12.5, SANS, DESTRUCTIVE) }
                 if !s.catchup.loaded && s.catchup.error.is_empty() { list_skeleton(s, mut v, column) }
                 for i in 0..s.catchup.items.len() {
-                    v.col_at("item", i, ui.Box { w: .Fill }) { mut v => general_panel(mut v, "card", 7.0, pad_xy(16.0, 12.0)) { mut v => cu_item(s, mut v, s.catchup.items[i], column - 32.0) } }
+                    v.col_at("item", i, ui.Box { w: .Fill }) { mut v => general_panel(mut v, "card", 7.0, pad_xy(16.0, 12.0)) { mut v => cu_item(s, mut v, s.catchup.items[i], s.catchup.texts[i], column - 32.0) } }
                 }
                 if s.catchup.has_more {
                     v.row("older", ui.Box { w: .Fill, justify: .Center }) { mut v => button(mut v, "b", if s.catchup.loading_older { "Loading…" } else { "Load earlier" }, 0, .Ghost, !s.catchup.loading_older, .CatchUp { m: .Older }) }

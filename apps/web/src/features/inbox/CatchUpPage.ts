@@ -374,16 +374,22 @@ function itemRow(
             .children(shortDate(item.lastDate)),
           tag(h, item),
         ),
+      h.div
+        .class('px-4 pt-1.5')
+        .children(
+          MarkdownView(
+            h,
+            item.summary || 'Summarizing…',
+            'text-[15px] leading-[1.5] [overflow-wrap:anywhere] md:text-[13px]',
+          ),
+        ),
       h.button
         .attrs({ type: 'button', 'aria-expanded': open ? 'true' : 'false' })
-        .class(cn('block w-full rounded-[10px] px-4 pt-1.5 pb-3 text-left', focusRingClassName))
+        .class(cn('block w-full rounded-[10px] px-4 pt-1 pb-3 text-left', focusRingClassName))
         .on('click', CatchUpMessages.Toggled({ id: item.id }))
         .children(
-          h.p
-            .class('text-[15px] leading-[1.5] [overflow-wrap:anywhere] md:text-[13px]')
-            .children(item.summary || 'Summarizing…'),
-          h.p
-            .class('mt-1 text-xs text-muted-foreground')
+          h.span
+            .class('text-xs text-muted-foreground')
             .children(open ? 'Hide messages' : countLabel(item.count, 'message')),
         ),
       open

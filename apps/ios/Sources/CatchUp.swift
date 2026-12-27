@@ -257,7 +257,7 @@ private struct CatchUpRow: View {
                     Spacer()
                     Text(short(item.lastDate)).font(.footnote).foregroundStyle(.secondary)
                 }
-                Text(item.summary.isEmpty ? "Summarizing…" : item.summary).font(.subheadline)
+                Markdown(item.summary.isEmpty ? "Summarizing…" : item.summary, selects: false).font(.subheadline)
                 HStack(spacing: 8) {
                     Text([item.server, isOpen ? "Hide messages" : counted(item.count, "message")].filter { !$0.isEmpty }.joined(separator: " · "))
                         .foregroundStyle(.secondary).lineLimit(1)
