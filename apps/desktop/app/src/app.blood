@@ -1163,6 +1163,7 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
                 // Each tick redraws the window, so it runs every second only while something on
                 // screen counts in seconds.
                 if counting(s) { sh.every("tick", std.time.seconds(1), .Tick) } else { sh.every("slow-tick", std.time.seconds(30), .Tick) }
+                if s.hand.scrolled.is_some() { sh.every("page-scroll", std.time.millis(16), .Handoff { m: .Scroll }) }
                 if s.hand.lost { sh.every("page-retry", std.time.seconds(1), .Handoff { m: .Retry }) }
                 if !s.waited { sh.every("waited", std.time.millis(150), .Waited) }
                 if driver.is_on() { sh.every("drive", std.time.millis(100), .Ignore) }

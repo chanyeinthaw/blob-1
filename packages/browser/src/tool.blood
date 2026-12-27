@@ -246,6 +246,7 @@ priv fn tend() needs { State, native.Links, native.Process, shared.Settings, std
 pub fn run() needs { State, native.Archives, native.Assets, native.Http, native.Links, native.Process, native.Server, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     scope {
         let installs: std.tasks.Task<(), std.tasks.NoError> = fork { run_installs() }
+        let motion: std.tasks.Task<(), std.tasks.NoError> = fork { watch_motion() }
         let screens: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..SCREENS {
             let screen: std.tasks.Task<(), std.tasks.NoError> = fork { run_screens() }
@@ -253,6 +254,7 @@ pub fn run() needs { State, native.Archives, native.Assets, native.Http, native.
         }
         tend()
         std.tasks.Task.cancel(move installs)
+        std.tasks.Task.cancel(move motion)
         for s in move screens { std.tasks.Task.cancel(move s) }
     }
 }

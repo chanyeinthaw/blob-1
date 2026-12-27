@@ -57,6 +57,7 @@ final class PageLink {
     @ObservationIgnored fileprivate var fields: [Field] = []
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
     @ObservationIgnored private var sent = 0
+    @ObservationIgnored private var scrolled: (on: CGPoint, by: CGPoint)?
     @ObservationIgnored private var server: Server?
     @ObservationIgnored private var ask = ""
 
@@ -73,7 +74,26 @@ final class PageLink {
         socket = nil
     }
 
+    /// Scrolls wait for a frame, so that many go as one.
+    fileprivate func scroll(_ on: CGPoint, _ dx: CGFloat, _ dy: CGFloat) {
+        if scrolled == nil {
+            Task {
+                try? await Task.sleep(for: .milliseconds(16))
+                flushScroll()
+            }
+        }
+        scrolled = (on, CGPoint(x: (scrolled?.by.x ?? 0) + dx, y: (scrolled?.by.y ?? 0) + dy))
+    }
+
+    private func flushScroll() {
+        guard let (on, by) = scrolled else { return }
+        scrolled = nil
+        send("wheel", ["x": on.x, "y": on.y, "dx": by.x, "dy": by.y])
+    }
+
     func send(_ kind: String, _ values: [String: Any] = [:]) {
+        // What came before it goes first.
+        flushScroll()
         guard let socket else { return }
         sent += 1
         let order = values.merging(["t": kind, "n": sent]) { $1 }
@@ -283,7 +303,7 @@ final class PageStage: FingerView, UIKeyInput {
     private func scroll(_ dx: CGFloat, _ dy: CGFloat, _ on: CGPoint) {
         let rest = pan(dx, dy)
         guard abs(rest.x) >= 0.5 || abs(rest.y) >= 0.5 else { return }
-        link?.send("wheel", ["x": on.x, "y": on.y, "dx": rest.x / zoom, "dy": rest.y / zoom])
+        link?.scroll(on, rest.x / zoom, rest.y / zoom)
     }
 
     @discardableResult

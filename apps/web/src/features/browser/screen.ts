@@ -225,11 +225,31 @@ export function openScreen(
   let retry = 0
   let copying: ((text: string) => void) | null = null
   let isCommand = false
+  let nextScroll: (Order & { readonly dx: number; readonly dy: number }) | null = null
 
   const send = (order: Order) => {
+    // What came before it goes first.
+    flushScroll()
     if (socket?.readyState !== WebSocket.OPEN) return
     sent += 1
     socket.send(JSON.stringify({ n: sent, ...order }))
+  }
+
+  /** Scrolls wait for the screen's next frame, so that many go as one. */
+  const flushScroll = () => {
+    const order = nextScroll
+    nextScroll = null
+    if (order !== null) send(order)
+  }
+  const sendScroll = (where: Point, dx: number, dy: number, m: number) => {
+    if (nextScroll === null) requestAnimationFrame(flushScroll)
+    nextScroll = {
+      t: 'wheel',
+      ...where,
+      dx: (nextScroll?.dx ?? 0) + dx,
+      dy: (nextScroll?.dy ?? 0) + dy,
+      m,
+    }
   }
 
   // ---- The picture
@@ -518,7 +538,7 @@ export function openScreen(
   const scroll = (dx: number, dy: number, where: Point, m = 0) => {
     const rest = pan(dx, dy)
     if (Math.abs(rest.x) < 0.5 && Math.abs(rest.y) < 0.5) return
-    send({ t: 'wheel', ...where, dx: rest.x / zoom, dy: rest.y / zoom, m })
+    sendScroll(where, rest.x / zoom, rest.y / zoom, m)
   }
 
   const listenToMouse = () => {

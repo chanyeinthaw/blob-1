@@ -53,10 +53,15 @@ priv fn number(m: std.json.Value, key: str) -> str { "${shared.field(m, key).as_
 /// The size of the page, as a command.
 priv fn metrics(v: View) -> str { "{\"width\":${v.width},\"height\":${v.height},\"deviceScaleFactor\":1,\"mobile\":${v.is_phone},\"screenWidth\":${v.width},\"screenHeight\":${v.height}}" }
 
-priv fn cast(v: View) -> str {
-    let pixels = (v.width * v.height * v.density * v.density).to_f64()
-    let by = v.density.to_f64() * std.f64.min(1.0, std.f64.sqrt(MOST_PIXELS / pixels))
-    "{\"format\":\"jpeg\",\"quality\":60,\"maxWidth\":${(v.width.to_f64() * by).to_i64()},\"maxHeight\":${(v.height.to_f64() * by).to_i64()}}"
+/// Has Chrome send pictures of the page, first one of how it is now, which it only does after a stop.
+priv fn cast(v: View) needs { native.Links } {
+    // The bar of a phone fades out after the page has come to rest, which would count as moving.
+    order(v, 0, "Emulation.setScrollbarsHidden", "{\"hidden\":${v.is_phone}}")
+    let density = if v.is_moving { 1i64 } else { v.density }
+    let pixels = (v.width * v.height * density * density).to_f64()
+    let by = density.to_f64() * std.f64.min(1.0, std.f64.sqrt(MOST_PIXELS / pixels))
+    order(v, 0, "Page.stopScreencast", "{}")
+    order(v, 0, "Page.startScreencast", "{\"format\":\"jpeg\",\"quality\":60,\"maxWidth\":${(v.width.to_f64() * by).to_i64()},\"maxHeight\":${(v.height.to_f64() * by).to_i64()}}")
 }
 
 /// What is selected on the page, also in a field.
@@ -77,7 +82,7 @@ priv fn obey(v: View, m: std.json.Value) needs { State, native.Links, native.Ser
             State.size_view(v.socket, width, height, density, is_phone)
             let sized = View { width, height, density, is_phone, ..v.clone() }
             order(sized, 0, "Emulation.setDeviceMetricsOverride", metrics(sized))
-            order(sized, 0, "Page.startScreencast", cast(sized))
+            cast(sized)
         },
         "ack" => if State.landed(v.socket, now_ms()) is .Some(picture) { native.Server.send_bytes(v.socket, picture) },
         "mouse" => {
@@ -127,6 +132,14 @@ priv fn run_screens() needs { State, native.Assets, native.Links, native.Server,
     loop {
         std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => return }
         if State.next_view() is .Some(v) { show_page(v) }
+    }
+}
+
+/// Has pages that move sent quickly and those that rest sharply, until cancelled.
+priv fn watch_motion() needs { State, native.Links, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        std.tasks.sleep(std.time.millis(25)) catch { std.tasks.Cancelled { .. } => return }
+        for v in State.turned(now_ms()) { cast(v) }
     }
 }
 
@@ -181,7 +194,7 @@ priv fn watch_page(v: View, t: Tab, e: Engine, script: str) -> Option<Tab> needs
     order(now, 0, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${std.json.encode(script)},\"worldName\":\"blob\",\"runImmediately\":true}")
     order(now, 0, "Emulation.setDeviceMetricsOverride", metrics(now))
     order(now, 0, "Page.bringToFront", "{}")
-    order(now, 0, "Page.startScreencast", cast(now))
+    cast(now)
     loop {
         let .Text { text } = (native.Links.read(link) catch { native.Failure { .. } => return .None }) else { return .None }
         let m = std.json.Value.parse(text) catch { std.json.Bad { .. } => continue }
@@ -221,7 +234,7 @@ priv fn pass_frame(v: View, p: std.json.Value, link: u64) needs { State, native.
     let jpeg = std.enc.base64_decode_vec(std.bytes.of_str(shared.text_field(p, "data")), .Standard) catch { std.Malformed { .. } => return shared.Log.error("Chrome sent a picture that cannot be read") }
     let picture: Vec<u8> = [(wide & 255).to_u8(), (wide / 256).to_u8(), (high & 255).to_u8(), (high / 256).to_u8()]
     picture.push_bytes(jpeg)
-    if State.fly(v.socket, picture, now_ms()) { native.Server.send_bytes(v.socket, picture) }
+    if State.is_new(v.socket, picture, now_ms()) && State.fly(v.socket, picture, now_ms()) { native.Server.send_bytes(v.socket, picture) }
 }
 
 /// The page that a page just opened. Chrome takes a moment to list it.

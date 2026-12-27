@@ -44,6 +44,9 @@ pub struct Handoff {
     pub image: ui.ImageId = ui.ImageId.none()
     /// How many pixels of the screen a point has.
     pub density: f32 = 1.0
+    /// Scrolls that wait to go as one: where, how far and the keys held. And when the last one went.
+    pub scrolled: Option<(f32, f32, f32, f32, u64)> = .None
+    pub scrolled_at: u64 = 0
     /// Whether the window has yet to show the picture, or this part of it.
     pub is_new: bool = false
 }
@@ -60,6 +63,8 @@ pub enum HandoffMsg {
     Reply { ok: bool },
     TakeOver,
     Retry,
+    /// Send the scrolls that wait.
+    Scroll,
 }
 
 const COVER_PAD: f32 = 24.0
@@ -70,6 +75,17 @@ const MOST_ZOOM: f32 = 5.0
 priv fn page_room(s: App) -> (f32, f32) { (std.f32.floor(std.f32.max(s.width - 2.0 * COVER_PAD, 200.0)), std.f32.floor(std.f32.max(s.height - 2.0 * COVER_PAD - BAR, 200.0))) }
 
 priv fn tell(mut s: App, order: str) needs { Rust } {
+    // What came before it goes first.
+    if s.hand.scrolled is .Some((x, y, dx, dy, mods)) {
+        s.hand.scrolled = .None
+        post_order(mut s, wheel_order(x, y, dx, dy, mods))
+    }
+    post_order(mut s, order)
+}
+
+priv fn wheel_order(x: f32, y: f32, dx: f32, dy: f32, mods: u64) -> str { "\"t\":\"wheel\",\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy,\"m\":$mods" }
+
+priv fn post_order(mut s: App, order: str) needs { Rust } {
     s.hand.sent += 1
     net_page_send(mut s.net, "{\"n\":${s.hand.sent},$order}")
 }
@@ -244,7 +260,17 @@ priv fn key_name(key: ui.KeyIn) -> str {
     }
 }
 
-priv fn page_input(mut s: App, event: ui.InputEvent) needs { Rust } {
+/// Sends the scrolls that wait, unless some went within this frame.
+priv fn send_scroll(mut s: App) needs { Rust, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let .Some((x, y, dx, dy, mods)) = s.hand.scrolled else { return }
+    if now - s.hand.scrolled_at < 15_000_000 { return }
+    s.hand.scrolled = .None
+    s.hand.scrolled_at = now
+    post_order(mut s, wheel_order(x, y, dx, dy, mods))
+}
+
+priv fn page_input(mut s: App, event: ui.InputEvent) needs { Rust, std.sys.Clock } {
     match event.kind {
         .Down { button, clicks } => {
             let (name, bit) = button_name(button)
@@ -270,7 +296,9 @@ priv fn page_input(mut s: App, event: ui.InputEvent) needs { Rust } {
             if x != 0.0 || y != 0.0 { show_page(mut s) }
             let (left_x, left_y) = (dx / s.hand.zoom - x, dy / s.hand.zoom - y)
             if std.f32.abs(left_x) < 0.5 && std.f32.abs(left_y) < 0.5 { return }
-            tell(mut s, "\"t\":\"wheel\",\"x\":${s.hand.x + event.x / s.hand.zoom},\"y\":${s.hand.y + event.y / s.hand.zoom},\"dx\":$left_x,\"dy\":$left_y,\"m\":${held_mods(event.mods)}")
+            let (before_x, before_y) = if s.hand.scrolled is .Some(before) { (before.2, before.3) } else { (0.0f32, 0.0f32) }
+            s.hand.scrolled = .Some((s.hand.x + event.x / s.hand.zoom, s.hand.y + event.y / s.hand.zoom, before_x + left_x, before_y + left_y, held_mods(event.mods)))
+            send_scroll(mut s)
         },
         .Text { text } => tell(mut s, "\"t\":\"text\",\"text\":${std.json.encode(text)}"),
         .Key { key, .. } => page_key(mut s, key, event.mods),
@@ -304,7 +332,7 @@ priv fn reply(mut s: App, ok: bool) needs { Rust } {
     tell(mut s, "\"t\":\"dialog\",\"ok\":$ok,\"text\":${std.json.encode(s.hand.draft)}")
 }
 
-pub fn handoff_update(mut s: App, m: HandoffMsg) needs { Rust } {
+pub fn handoff_update(mut s: App, m: HandoffMsg) needs { Rust, std.sys.Clock } {
     match m {
         .Open { id } => handoff_open(mut s, id),
         .Minimize => handoff_close(mut s),
@@ -319,6 +347,7 @@ pub fn handoff_update(mut s: App, m: HandoffMsg) needs { Rust } {
         .Draft { text } => s.hand.draft = text.clone(),
         .Reply { ok } => reply(mut s, ok),
         .TakeOver => handoff_open(mut s, s.hand.ask.clone()),
+        .Scroll => send_scroll(mut s),
         .Retry => {
             s.hand.lost = false
             net_page_open(mut s.net, s.hand.ask.clone())

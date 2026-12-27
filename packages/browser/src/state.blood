@@ -65,7 +65,17 @@ pub struct View {
     priv kept: Option<Vec<u8>> = .None
     /// The shortest time that a picture took there and its answer back.
     priv quickest: i64 = 1000
+    /// Whether the page moves. Then its pictures are half as sharp, which are quicker to make and to send.
+    pub is_moving: bool = false
+    /// When the last pictures came, and the newest of them.
+    priv came: Vec<i64> = []
+    priv newest: Vec<u8> = []
 }
+
+/// A page moves when this many new pictures come within `MOVING_MS`, and rests after `REST_MS` without one.
+priv const MOVING: u64 = 4
+priv const MOVING_MS: i64 = 300
+priv const REST_MS: i64 = 200
 
 /// How much longer than the quickest a picture may take before fewer are sent, in milliseconds.
 priv const SLACK: i64 = 50
@@ -123,6 +133,10 @@ pub shareable service State {
     fn views() -> Vec<View>
     fn put_view(view: View)
     fn size_view(socket: u64, width: i64, height: i64, density: i64, is_phone: bool)
+    /// Takes note of a picture that Chrome made. False when it is the same as the one before.
+    fn is_new(socket: u64, picture: Vec<u8>, now: i64) -> bool
+    /// The screens whose page has begun to move or come to rest, once each.
+    fn turned(now: i64) -> Vec<View>
     /// Whether a new picture can go to a screen now. Otherwise it is kept until `landed`.
     fn fly(socket: u64, picture: Vec<u8>, now: i64) -> bool
     /// A screen has shown a picture. Answers the one to send it next, if one was kept.
@@ -247,6 +261,35 @@ pub layer State.Live: State {
                 m.views[i].density = density
                 m.views[i].is_phone = is_phone
             }
+        }
+    }
+    fn is_new(socket: u64, picture: Vec<u8>, now: i64) -> bool {
+        held.with { m =>
+            for i in 0..m.views.len() {
+                if m.views[i].socket != socket { continue }
+                if m.views[i].newest == picture { return false }
+                m.views[i].newest = picture.clone()
+                m.views[i].came.retain { t => t > now - MOVING_MS }
+                m.views[i].came.push(now)
+                return true
+            }
+            false
+        }
+    }
+    fn turned(now: i64) -> Vec<View> {
+        held.with { m =>
+            let out: Vec<View> = []
+            for i in 0..m.views.len() {
+                m.views[i].came.retain { t => t > now - MOVING_MS }
+                // A screen with one pixel to a point has no sharper picture to go back to.
+                let has_turned = if m.views[i].is_moving { !std.slice.any(m.views[i].came, { t => t > now - REST_MS }) } else { m.views[i].density > 1 && m.views[i].came.len() >= MOVING }
+                if !has_turned { continue }
+                m.views[i].is_moving = !m.views[i].is_moving
+                m.views[i].came.clear()
+                if m.views[i].is_moving { m.views[i].came.push(now) }
+                out.push(m.views[i].clone())
+            }
+            out
         }
     }
     fn fly(socket: u64, picture: Vec<u8>, now: i64) -> bool {
