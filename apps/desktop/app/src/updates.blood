@@ -1,0 +1,291 @@
+/// Updates: one click brings the server the app is connected to, then the app itself, to the newest
+/// release. The server's launcher and `scripts/update-app.sh` each go back when theirs does not start.
+namespace app
+
+/// How often the app looks for a release, in seconds, and how soon again when it could not.
+priv const EVERY: i64 = 21600
+priv const AGAIN: i64 = 1800
+/// How long a server gets to come back: its launcher waits 45 seconds before it goes back.
+priv const PATIENCE: i64 = 150
+
+@derive(Copy, Eq)
+pub enum UpdateStep {
+    Nothing,
+    /// Asking how many tasks it would cut off.
+    Counting,
+    Asking,
+    /// The server downloads the release.
+    Server,
+    /// The server is starting again.
+    Restarting,
+    App,
+}
+
+pub struct Updates {
+    /// The newest release, or "" when none is known.
+    priv latest: str = ""
+    priv check_at: i64 = 0
+    /// What the connected server runs, or "" for one too old to say.
+    priv server: str = ""
+    priv can_install: bool = false
+    pub step: UpdateStep = .Nothing
+    priv until: i64 = 0
+    priv ask_at: i64 = 0
+    priv error: str = ""
+    /// What the update under way is for.
+    priv with_server: bool = false
+    priv with_app: bool = false
+    /// The popover stays open without the pointer.
+    pub pinned: bool = false
+    /// The server failed, and the app can still go on alone.
+    priv server_failed: bool = false
+}
+
+pub enum UpdatesMsg {
+    Begin,
+    Confirm,
+    AppOnly,
+    Pin,
+    Close,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ServerUpdates { priv version: str = "", priv can_install: bool = false, priv pending: bool = false }
+
+/// What is put back when the app opens again after its update.
+@derive(std.Json)
+priv struct Resume { priv version: str = "", priv page: str = "", priv draft: str = "" }
+
+priv fn is_behind(version: str, latest: str) -> bool { !latest.is_empty() && !version.is_empty() && version != "0.0.0" && server.is_older_version(version, latest) }
+
+priv fn app_behind(s: App) -> bool { is_behind(server.version(), s.updates.latest) || (server.version() == "0.0.0" && !s.updates.latest.is_empty()) }
+
+/// The server on this Mac is the app's own program, and comes with it.
+priv fn server_behind(s: App) -> bool { !on_this_mac(s) && s.updates.can_install && is_behind(s.updates.server, s.updates.latest) }
+
+pub fn updates_wait(s: App) -> bool { s.updates.step is .Nothing && s.updates.error.is_empty() && (app_behind(s) || server_behind(s)) }
+
+/// Looks for a release now and then, and after a server that is starting again.
+pub fn updates_tick(mut s: App) needs { Rust } {
+    if s.updates.step is .Restarting {
+        if s.now > s.updates.until { return updates_fail(mut s, "${server_name(s, s.net.server)} did not come back", true) }
+        if s.connected && s.now >= s.updates.ask_at {
+            s.updates.ask_at = s.now + 3
+            net_call(mut s.net, "updates.get", "", "{}")
+        }
+    }
+    if s.local.program.is_empty() || s.now < s.updates.check_at || !(s.updates.step is .Nothing) { return }
+    s.updates.check_at = s.now + EVERY
+    local_run(mut s, "latest", "")
+}
+
+/// Asks the server just connected to what it runs.
+pub fn updates_connected(mut s: App) needs { Rust } {
+    if !(s.updates.step is .Restarting | .Server) {
+        s.updates.server = ""
+        s.updates.can_install = false
+    }
+    net_call(mut s.net, "updates.get", "", "{}")
+}
+
+priv fn updates_fail(mut s: App, why: str, by_server: bool) {
+    s.updates.step = .Nothing
+    s.updates.error = why.clone()
+    s.updates.server_failed = by_server
+    s.updates.pinned = true
+}
+
+/// The next thing to do: the server first, because the app ends with its own update.
+priv fn updates_go(mut s: App) needs { Rust } {
+    s.updates.error = ""
+    if server_behind(s) && s.connected {
+        s.updates.step = .Server
+        net_call(mut s.net, "updates.install", "", "{\"version\":${std.json.encode(s.updates.latest)}}")
+    } else if app_behind(s) {
+        s.updates.step = .App
+        local_run(mut s, "update", s.updates.latest)
+    } else {
+        s.updates.step = .Nothing
+        notify(mut s, "Up to date")
+    }
+}
+
+pub fn updates_update(mut s: App, m: UpdatesMsg) needs { Rust } {
+    match m {
+        .Begin => {
+            s.updates.error = ""
+            s.updates.pinned = false
+            s.updates.with_server = server_behind(s) && s.connected
+            s.updates.with_app = app_behind(s)
+            if !s.connected { return updates_go(mut s) }
+            s.updates.step = .Counting
+            net_call(mut s.net, "chat.tasks", "", "{}")
+        },
+        .Confirm => {
+            s.updates.pinned = false
+            updates_go(mut s)
+        },
+        .AppOnly => {
+            s.updates.can_install = false
+            s.updates.with_server = false
+            s.updates.pinned = false
+            updates_go(mut s)
+        },
+        .Pin => s.updates.pinned = !s.updates.pinned,
+        .Close => {
+            s.updates.pinned = false
+            s.updates.error = ""
+            if s.updates.step is .Asking { s.updates.step = .Nothing }
+        },
+    }
+}
+
+/// The list of tasks is here.
+pub fn updates_counted(mut s: App) needs { Rust } {
+    if !(s.updates.step is .Counting) { return }
+    if tasks_at_work(s) > 0 && (server_behind(s) || on_this_mac(s)) {
+        s.updates.step = .Asking
+        s.updates.pinned = true
+    } else { updates_go(mut s) }
+}
+
+pub fn updates_reply(mut s: App, reply: Reply) needs { Rust } {
+    if reply.method == "updates.install" {
+        if !(s.updates.step is .Server) { return }
+        if !reply.ok { return updates_fail(mut s, reply.body, true) }
+        s.updates.step = .Restarting
+        s.updates.until = s.now + PATIENCE
+        s.updates.ask_at = s.now + 5
+        return
+    }
+    // A server too old for this stays as it is.
+    if !reply.ok { return }
+    let found = std.json.decode<ServerUpdates>(reply.body) catch { std.json.Bad { .. } => return }
+    s.updates.server = found.version.clone()
+    s.updates.can_install = found.can_install
+    if !(s.updates.step is .Restarting | .Server) || found.pending && server_behind(s) { return }
+    // It restarted before its answer arrived, or did not get far enough to restart.
+    if s.updates.step is .Server && server_behind(s) { return updates_fail(mut s, "The connection was lost", true) }
+    if server_behind(s) { return updates_fail(mut s, "The new version did not start, so ${server_name(s, s.net.server)} is back on ${found.version}", true) }
+    updates_go(mut s)
+}
+
+/// The app's own program looked for a release, or put one in place.
+pub fn updates_arrived(mut s: App, what: str, ok: bool, body: str) needs { Rust, std.sys.Fs } {
+    if what == "latest" {
+        if ok { s.updates.latest = std.json.decode<str>(body) ?? "" } else { s.updates.check_at = s.now + AGAIN }
+        return
+    }
+    if !ok { return updates_fail(mut s, body, false) }
+    let kept = std.json.encode(Resume { version: s.updates.latest.clone(), page: page_name(s.page), draft: s.chat.main.draft.clone() })
+    std.sys.Fs.write_atomic("${s.home}/resume.json", std.bytes.of_str(kept)) catch { std.sys.IoError { .. } => () }
+    // The script opens the new one once this has ended.
+    s.local.gone = true
+}
+
+/// Goes on where the app was before its update.
+pub fn updates_resume(mut s: App) needs { std.sys.Fs } {
+    let file = "${s.home}/resume.json"
+    let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => return }
+    std.sys.Fs.remove(file) ?? ()
+    let r = std.json.decode<Resume>(text) catch { std.json.Bad { .. } => return }
+    s.page = page_named(r.page)
+    s.chat.main.draft = r.draft.clone()
+    if server.version() == r.version { notify(mut s, "Updated to ${r.version}") } else { updates_fail(mut s, "${r.version} did not start, so the version before is back", false) }
+}
+
+// ---- Drawing ----
+
+/// How far the update is, by what is done of it.
+priv fn update_share(u: Updates) -> f32 {
+    match u.step {
+        .Nothing | .Asking => 0.0,
+        .Counting => 0.04,
+        .Server => if u.with_app { 0.2 } else { 0.35 },
+        .Restarting => if u.with_app { 0.5 } else { 0.75 },
+        .App => if u.with_server { 0.8 } else { 0.5 },
+    }
+}
+
+/// The icon in the rail while there is something to install, with a ring that fills as it is.
+/// Returns whether the pointer is on it.
+pub fn updates_button(s: App, mut v: ui.View<Msg>) -> bool {
+    let u = s.updates
+    let at_work = !(u.step is .Nothing | .Asking)
+    if !at_work && !(u.step is .Asking) && u.error.is_empty() && !updates_wait(s) { return false }
+    let failed = !u.error.is_empty()
+    let ink = if failed { DESTRUCTIVE } else { PRIMARY }
+    let id = v.scope_id().child("update")
+    let st = v.style(ui.Style { radius: 16.0, bg: .Some(rgba(ink, if at_work { 0.0 } else { 0.12 })), hover_bg: .Some(rgba(ink, 0.18)) })
+    v.stack("update", ui.Box { style: st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.Updates { m: if at_work || failed || u.step is .Asking { .Pin } else { .Begin } })
+        if at_work {
+            let share = v.spring("share", update_share(u), ui.motion.SETTLE)
+            v.canvas("ring", ui.Size { w: 32.0, h: 32.0 }) { mut c, _t =>
+                let middle = ui.canvas.Pt.new(16.0, 16.0)
+                c.arc(middle, 14.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 2.5, ink: rgba(PRIMARY, 0.18) })
+                c.arc(middle, 14.0, -1.5707963, 6.2831853 * share - 1.5707963, ui.canvas.StrokeStyle { width: 2.5, ink: rgb(PRIMARY), caps: ui.CAP_ROUND })
+            }
+        }
+        v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", if failed { I_ALERT } else { I_ARROW_UP }, 15.0, ink) }
+    }
+    v.hover_within(id)
+}
+
+priv fn update_device(mut v: ui.View<Msg>, key: str, code: u32, name: str, state: str, color: u32) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 9.0, align: .Center }) { mut v =>
+        icon(mut v, "i", code, 14.0, MUTED_FOREGROUND)
+        line_fill(mut v, "name", name, 13.0, SANS, FOREGROUND, 20.0)
+        if !state.is_empty() { line(mut v, "state", state, 12.0, SANS, color, 18.0) }
+    }
+}
+
+/// Beside the icon: what is updated, how that goes, and what is in its way.
+pub fn updates_popover(s: App, mut v: ui.View<Msg>) {
+    let u = s.updates
+    let failed = !u.error.is_empty()
+    let waits = u.step is .Nothing && !failed
+    let title = if failed { "Could not update" } else if waits || u.step is .Asking { "Update available" } else { "Updating" }
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.12, overlay: true })
+    v.col("updates", ui.Box { style: st, w: .Fixed { pt: 290.0 }, gap: 4.0, pad: pad_xy(14.0, 12.0) }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+            line(mut v, "t", title, 13.0, SEMIBOLD, FOREGROUND, 20.0)
+            grow(mut v, "grow")
+            line(mut v, "v", u.latest.replace("-latest", ""), 11.0, SANS, SUBTLE, 16.0)
+        }
+        if failed {
+            paragraph(mut v, "why", u.error, 12.5, SANS, DESTRUCTIVE)
+            v.row("acts", ui.Box { w: .Fill, gap: 8.0, justify: .End, pad: pad(0.0, 6.0, 0.0, 0.0) }) { mut v =>
+                if u.server_failed && app_behind(s) { button(mut v, "alone", "Mac App Only", 0, .Outline, true, .Updates { m: .AppOnly }) }
+                button(mut v, "again", "Try Again", 0, .Primary, true, .Updates { m: .Begin })
+            }
+            return
+        }
+        if if waits { server_behind(s) && s.connected } else { u.with_server } {
+            let (state, color) = match u.step {
+                .Server => ("Downloading…", PRIMARY),
+                .Restarting => ("Restarting…", PRIMARY),
+                .App => ("Updated", OK),
+                _ => ("", SUBTLE),
+            }
+            update_device(mut v, "server", I_GLOBE, server_name(s, s.net.server), state, color)
+        }
+        if if waits { app_behind(s) } else { u.with_app } {
+            let (state, color) = match u.step {
+                .App => ("Installing…", PRIMARY),
+                .Server | .Restarting | .Counting => ("Next", SUBTLE),
+                _ => ("", SUBTLE),
+            }
+            update_device(mut v, "app", I_LAPTOP, if on_this_mac(s) { "Mac app and its server" } else { "Mac app" }, state, color)
+        }
+        if u.step is .Asking {
+            let n = tasks_at_work(s)
+            paragraph(mut v, "tasks", if n == 1 { "A task is running, and this cuts it off." } else { "$n tasks are running, and this cuts them off." }, 12.5, SANS, MUTED_FOREGROUND)
+            v.row("acts", ui.Box { w: .Fill, gap: 8.0, justify: .End, pad: pad(0.0, 6.0, 0.0, 0.0) }) { mut v =>
+                button(mut v, "later", "Later", 0, .Ghost, true, .Updates { m: .Close })
+                button(mut v, "yes", "Update", 0, .Primary, true, .Updates { m: .Confirm })
+            }
+        }
+    }
+}

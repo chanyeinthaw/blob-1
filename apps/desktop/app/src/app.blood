@@ -143,6 +143,7 @@ pub struct App {
     /// A short message at the bottom of the window, usually an error.
     pub notice: str = ""
     pub notice_left: u64 = 0
+    pub updates: Updates = Updates {}
     /// Whether what is loading has taken a moment. See skeleton.blood.
     pub waited: bool = false
     /// Seconds since 1970, and the local zone's distance from UTC.
@@ -252,6 +253,7 @@ pub enum Msg {
     Mcp { m: McpMsg },
     Secrets { m: SecretsMsg },
     Backups { m: BackupsMsg },
+    Updates { m: UpdatesMsg },
 }
 
 /// Shows `text` for a few seconds.
@@ -287,7 +289,11 @@ pub fn open_page(mut s: App) needs { Rust } {
 /// Sends a reply to the feature whose method it answers.
 fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
     // Its popover says why it failed, and it is asked every second.
-    if reply.method == "chat.tasks" { return tasks_reply(mut s, reply) }
+    if reply.method == "chat.tasks" {
+        tasks_reply(mut s, reply)
+        return updates_counted(mut s)
+    }
+    if reply.method.starts_with("updates.") { return updates_reply(mut s, reply) }
     if reply.ctx == "catchup" || reply.method.starts_with("catchup.") { return catchup_reply(mut s, reply) }
     if reply.ctx == "gpt" { return gpt_reply(mut s, reply) }
     if reply.ctx == "setup" { return setup_reply(mut s, reply) }
@@ -465,6 +471,7 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                 s.connected = true
                 s.was_connected = true
                 open_page(mut s)
+                updates_connected(mut s)
                 net_call(mut s.net, "models.get", "", "{}")
                 chat_resume(mut s)
                 inbox_resume(mut s)
@@ -494,7 +501,7 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                 }
             },
             .Http { what, ctx, result } => route_http(mut s, what, ctx, result),
-            .Program { what, ok, body } => local_arrived(mut s, what, ok, body),
+            .Program { what, ok, body } => if what == "latest" || what == "update" { updates_arrived(mut s, what, ok, body) } else { local_arrived(mut s, what, ok, body) },
             .Failed { job, why } => {
                 if job is .Session { step: "state-quiet" } {
                     // The check after a dropped connection: the retry goes on without it.
@@ -522,6 +529,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
             if s.auth is .SignedIn && !s.connected { net_connect(mut s.net) }
             chat_tick(mut s)
             tasks_refresh(mut s)
+            updates_tick(mut s)
         },
         .Go { page } => {
             if s.page != page {
@@ -559,6 +567,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Zoom { path } => s.zoom = path.clone(),
         .CloseDialogs => close_dialogs(mut s),
         .Blur => {
+            if s.updates.pinned { updates_update(mut s, .Close) }
             focus_moved(mut s, false)
             s.caret = Caret {}
             s.selection = Selection {}
@@ -603,6 +612,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Mcp { m } => mcp_update(mut s, m, mut cmds),
         .Secrets { m } => secrets_update(mut s, m, mut cmds),
         .Backups { m } => backups_update(mut s, m, mut cmds),
+        .Updates { m } => updates_update(mut s, m),
     }
 }
 
@@ -665,7 +675,9 @@ fn rail_item(mut v: ui.View<Msg>, key: str, code: u32, active: bool, badge: u64,
     }
 }
 
-fn rail(s: App, mut v: ui.View<Msg>) {
+/// Returns whether the pointer is on the update icon.
+fn rail(s: App, mut v: ui.View<Msg>) -> bool {
+    let on_update = false
     v.col("rail", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fill, align: .Center, gap: 6.0, pad: pad(0.0, if title_bar() > 0.0 { title_bar() + 4.0 } else { 18.0 }, 0.0, 10.0) }) { mut v =>
         // On macOS the mark sits in the title strip instead.
         if !(title_bar() > 0.0) {
@@ -676,9 +688,11 @@ fn rail(s: App, mut v: ui.View<Msg>) {
         rail_item(mut v, "inbox", I_INBOX, s.page is .Inbox, s.inbox.unread, .Inbox)
         rail_item(mut v, "schedules", I_SCHEDULES, s.page is .Schedules, 0, .Schedules)
         v.rect("grow", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill })
+        on_update = updates_button(s, mut v)
         rail_item(mut v, "settings", I_SETTINGS, is_settings(s.page), 0, .General)
         sign_out_item(s, mut v)
     }
+    on_update
 }
 
 fn settings_item(mut v: ui.View<Msg>, current: Page, page: Page, code: u32, label: str) {
@@ -800,6 +814,7 @@ fn auth_screen(s: App, mut v: ui.View<Msg>) {
 
 fn draw(s: App, mut v: ui.View<Msg>) {
     let window = v.style(ui.Style { bg: .Some(rgb(SHELF)) })
+    let on_update = false
     v.stack("window", ui.Box { style: window, w: .Fill, h: .Fill }) { mut v =>
         if !(s.auth is .SignedIn) || !(s.local.step is .Off) {
             auth_screen(s, mut v)
@@ -808,7 +823,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         } else {
             v.col("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    rail(s, mut v)
+                    on_update = rail(s, mut v)
                     if is_settings(s.page) { settings_nav(s, mut v) }
                     v.col("outer", ui.Box { w: .Fill, h: .Fill, pad: pad(0.0, if title_bar() > 0.0 { 0.0 } else { 8.0 }, 8.0, 8.0) }) { mut v =>
                         // A chat with a thread open draws two cards of its own.
@@ -868,6 +883,11 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         if !s.files.what.is_empty() { files_draw(s, mut v) }
         if !s.zoom.is_empty() { zoomed(s, mut v) }
         drag_hint(s, mut v)
+        close_on_outside(mut v, s.updates.pinned, .Updates { m: .Close })
+        if on_update || s.updates.pinned {
+            // Level with the icon, over the settings and the way out.
+            v.col("updates-over", ui.Box { w: .Hug, h: .Fill, justify: .End, pad: pad(48.0, 0.0, 0.0, 84.0) }) { mut v => updates_popover(s, mut v) }
+        }
         if !s.notice.is_empty() {
             v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: pad(0.0, 0.0, 0.0, 24.0) }) { mut v =>
                 let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(FOREGROUND)), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2 })
@@ -911,7 +931,7 @@ fn bundle() -> str needs { std.sys.Process } {
 
 /// A toast or a copied mark running out, a connection being retried, or the bot typing.
 fn counting(s: App) -> bool {
-    s.notice_left > 0 || s.tasks.open || s.chat.copied_left > 0 || (s.auth is .SignedIn && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
+    s.notice_left > 0 || !(s.updates.step is .Nothing) || s.tasks.open || s.chat.copied_left > 0 || (s.auth is .SignedIn && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
 }
 
 /// Runs the window until it closes. With `menu_only` it starts put away, with just the menu bar's icon.
@@ -958,9 +978,11 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
     s.now = std.sys.Clock.wall().ns / 1_000_000_000
     s.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => 0 }
 
+    updates_resume(mut s)
     net_start(mut s.net)
     // With no server chosen yet there is nothing to try, so ask for one.
     local_open(mut s)
+    updates_tick(mut s)
     if s.net.server.is_empty() {
         s.auth = .Unreachable
         if !s.local.program.is_empty() { s.local.step = .Where }

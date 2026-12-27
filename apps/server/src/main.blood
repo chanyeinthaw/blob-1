@@ -22,7 +22,7 @@ priv struct Words { priv options: Map<str, str>, priv rest: Vec<str> }
 
 /// Options that take no value.
 priv fn is_flag(word: str) -> bool {
-    match word { "--stdin" | "--allow-downgrade" | "--no-restart" | "--version" | "--help" | "-h" | "-v" => true, _ => false }
+    match word { "--stdin" | "--allow-downgrade" | "--no-restart" | "--hand-over" | "--version" | "--help" | "-h" | "-v" => true, _ => false }
 }
 
 priv fn read_words(args: Vec<str>) -> Words fails { shared.Problem } {
@@ -183,7 +183,7 @@ priv fn run(args: Vec<str>) needs { native.Ffi, std.os.Libc, std.sys.Host, std.s
             "rekey" => run_rekey(w, f)?,
             "launcher" => provide { native.Process.Live } { run_launcher(launch_of(w, f))? },
             "update" => provide { native.Assets.Embedded, native.Process.Live } { run_update(w, f)? },
-            "local" => provide { native.Http.Live, native.Process.Live, native.Server.Live } { run_local(w)? },
+            "local" => provide { native.Assets.Embedded, native.Http.Live, native.Process.Live, native.Server.Live } { run_local(w)? },
             "service" => {
                 let action = if w.rest.len() > 1 { w.rest[1].clone() } else { "" }
                 if action != "install" && action != "restart" && action != "uninstall" { fail shared.problem("Use service install, restart or uninstall") }
@@ -193,6 +193,9 @@ priv fn run(args: Vec<str>) needs { native.Ffi, std.os.Libc, std.sys.Host, std.s
         }
     }
 }
+
+/// The release this program is, or 0.0.0.
+pub fn version() -> str { shared.VERSION.clone() }
 
 /// Runs the command line with `args` and returns its exit code. The Mac app calls it too: it holds the
 /// server, so that one program is both.

@@ -382,7 +382,50 @@ priv fn check_address(l: Local, url: str) -> Checked needs { native.Http, native
     Checked { ok: false, why: if there.is_empty() { "Nothing answers at that address." } else { "The address answers, but not from this Mac." } }
 }
 
-priv fn run_local(w: Words) needs { native.Ffi, native.Http, native.Process, native.Server, native.Variables, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+/// Where releases are listed. `BLOB_1_RELEASE_API` names a stand-in for checks.
+priv const RELEASES: str = "https://api.github.com/repos/chanyeinthaw/blob-1/releases?per_page=30"
+
+@derive(std.Json)
+priv struct ReleaseFile { priv name: str = "" }
+@derive(std.Json)
+priv struct Release { priv tag_name: str = "", priv draft: bool = false, priv assets: Vec<ReleaseFile> = [] }
+
+/// The newest release for this program's channel that has the Mac app, or "" for a build of one's own.
+priv fn latest_release() -> str needs { native.Http, native.Variables } fails { shared.Problem } {
+    let given = native.Variables.get("BLOB_1_RELEASE_API") ?? ""
+    if shared.VERSION == "0.0.0" && given.is_empty() { return "" }
+    let bad = shared.problem("Cannot look for updates")
+    let r = native.Http.send(native.HttpRequest { url: if given.is_empty() { RELEASES } else { given }, timeout_ms: 20000 }) catch { native.Failure { .. } => fail bad }
+    if r.status != 200 { fail bad }
+    let newest = ""
+    for release in std.json.decode<Vec<Release>>(r.text()) catch { _ => fail bad } {
+        let v = release.tag_name.replace("v", "")
+        if release.draft || !is_release(v) || (v.contains("-") != shared.VERSION.contains("-")) { continue }
+        // The Mac files can come some time after the others.
+        let names = [f.name.clone() for f in release.assets]
+        if !names.contains("Blob-1-$v-arm64.zip") || !names.contains("SHA256SUMS") { continue }
+        if newest.is_empty() || is_older_version(newest, v) { newest = v }
+    }
+    newest
+}
+
+/// Puts release `version` in the place of the app this program is in. The app then only has to quit.
+priv fn update_app(l: Local, version: str) needs { native.Assets, native.Process, native.Variables, std.sys.Fs } fails { shared.Problem } {
+    if !is_release(version) { fail shared.problem("$version is not a release") }
+    let inside = "/Contents/MacOS/blob-1-app"
+    let program = native.Variables.executable()
+    if !program.ends_with(inside) { fail shared.problem("This is not the Mac app") }
+    make_private(l.data)?
+    let script = "${l.data}/update-app.sh"
+    write_file(script, native.Assets.text("update-app.sh") catch { e => fail shared.problem(e.message) })?
+    let done = output_of("/bin/sh", [script.clone(), version.clone(), program[0..program.len() - inside.len()].clone()], 900)?
+    delete(script)
+    if done.code == 0 { return }
+    let lines = done.text.split("\n")
+    fail shared.problem(lines[lines.len() - 1].trim())
+}
+
+priv fn run_local(w: Words) needs { native.Assets, native.Ffi, native.Http, native.Process, native.Server, native.Variables, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
     let l = local_of(w)?
     match if w.rest.len() > 1 { w.rest[1].clone() } else { "" } {
         "status" => (),
@@ -392,6 +435,11 @@ priv fn run_local(w: Words) needs { native.Ffi, native.Http, native.Process, nat
             return say("true")
         },
         "check" => return say(std.json.encode(check_address(l, read_line())?)),
+        "latest" => return say(std.json.encode(latest_release()?)),
+        "update" => {
+            update_app(l, read_line())?
+            return say("true")
+        },
         "create" => create(l, std.json.decode<Creation>(read_line()) catch { _ => fail shared.problem("Expected settings as JSON") })?,
         "apply" => {
             let next = std.json.decode<LocalConfig>(read_line()) catch { _ => fail shared.problem("Expected settings as JSON") }
@@ -410,7 +458,7 @@ priv fn run_local(w: Words) needs { native.Ffi, native.Http, native.Process, nat
             unload(l)?
             for file in [agents_file(l), menu_file(l), "${l.data}/service.plist", config_file(l)] { delete(file) }
         },
-        _ => fail shared.problem("Use local status, create, apply, start, stop, check, save-key or remove"),
+        _ => fail shared.problem("Use local status, create, apply, start, stop, check, save-key, latest, update or remove"),
     }
     say(std.json.encode(local_status(l)?))
 }

@@ -12,6 +12,7 @@ import { mcpRequests } from './mcp.ts'
 import { modelRequests } from './models.ts'
 import { backupRequests } from './backups.ts'
 import { securityRequests } from './security.ts'
+import { updateRequests } from './updates.ts'
 
 export { OkReply, EmptyPayload } from './shared.ts'
 export { Instructions, GeneralPayload } from './general.ts'
@@ -124,6 +125,7 @@ export const requests = {
   ...modelRequests,
   ...backupRequests,
   ...securityRequests,
+  ...updateRequests,
 } as const
 
 export type RequestType = keyof typeof requests

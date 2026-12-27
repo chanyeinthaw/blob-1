@@ -58,6 +58,8 @@ priv fn run_update(w: Words, f: Folders) needs { native.Assets, native.Process, 
     let id = shared.uuid()?
     write_file("$dir/${if waits { "staged" } else { "update" }}.json", std.json.encode(UpdateRequest { version: target.clone(), id: id.clone(), allow_downgrade: w.options.contains("--allow-downgrade") }))?
     if waits { return say("Staged $target for the next launcher start") }
+    // The server asked for it, and is about to be replaced.
+    if w.options.contains("--hand-over") { return say("Installing $target") }
     let file = "$dir/result-$id"
     for _ in 0..360 {
         if there(file) {
@@ -69,4 +71,40 @@ priv fn run_update(w: Words, f: Folders) needs { native.Assets, native.Process, 
         std.tasks.sleep(std.time.millis(250)) catch { std.tasks.Cancelled { .. } => return }
     }
     fail shared.problem("No launcher acknowledgement. The staged update will be checked on launcher startup.")
+}
+
+/// What the apps ask before they offer an update.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Updates {
+    priv version: str
+    /// Whether this server can replace itself: it has a launcher that starts it again.
+    priv can_install: bool
+    /// An update is on its way or being tried.
+    priv pending: bool
+}
+
+priv fn updates() -> Updates needs { native.Variables, std.sys.Fs } fails { shared.Problem } {
+    let out = Updates { version: shared.VERSION.clone(), can_install: false, pending: false }
+    if (native.Variables.get("BLOB_1_READY_FILE") ?? "").is_empty() { return out }
+    let dir = runtime_folder()?
+    if !there("$dir/service-state.json") { return out }
+    out.can_install = true
+    out.pending = there("$dir/update.json") || read_json<LauncherState>("$dir/service-state.json")?.trial.is_some()
+    out
+}
+
+/// Downloads a release and hands it to the launcher, which ends this server to try it.
+priv fn install_update(version: str) needs { native.Process, native.Variables, std.sys.Fs } fails { shared.Problem } {
+    if !is_release(version) { fail shared.problem("$version is not a release") }
+    let now = updates()?
+    if !now.can_install { fail shared.problem("This server does not run under its launcher, so it cannot update itself") }
+    if now.pending { fail shared.problem("An update is on its way already") }
+    if !is_older_version(shared.VERSION, version) { return }
+    let state = read_json<LauncherState>("${runtime_folder()?}/service-state.json")?
+    let done = output_of(native.Variables.executable(), ["--data-dir", state.data_dir.clone(), "update", version.clone(), "--hand-over"], 600)?
+    if done.code == 0 { return }
+    // The installer's progress comes before the reason.
+    let lines = done.text.split("\n")
+    fail shared.problem(lines[lines.len() - 1].trim())
 }

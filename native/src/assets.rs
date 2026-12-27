@@ -19,6 +19,7 @@ fn asset(name: &str) -> Option<&'static [u8]> {
         "tools.json" => include_bytes!("../../packages/harness/tools.json"),
         "features.json" => include_bytes!("../../apps/server/features.json"),
         "install.sh" => include_bytes!("../../scripts/install.sh"),
+        "update-app.sh" => include_bytes!("../../scripts/update-app.sh"),
         _ => return None,
     })
 }

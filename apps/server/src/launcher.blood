@@ -35,7 +35,8 @@ priv fn weights(v: str) -> Vec<i64> {
     out
 }
 
-priv fn is_older_version(a: str, b: str) -> bool {
+/// Whether release `a` came before `b`.
+pub fn is_older_version(a: str, b: str) -> bool {
     let (x, y) = (weights(a), weights(b))
     for i in 0..5 { if x[i] != y[i] { return x[i] < y[i] } }
     false
