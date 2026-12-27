@@ -1,0 +1,257 @@
+/// The owner adds MCP servers and signs in to them, the agent uses their tools, and the servers go down, forget
+/// sessions and refuse tokens.
+namespace simulation.connections
+
+priv struct SignIn { priv id: str, priv state: str, priv challenge: str, priv started: i64, priv is_over: bool = false }
+
+/// `is_live` says whether Blob-1 thinks it is connected.
+priv struct Entry { priv id: str, priv is_enabled: bool = true, priv is_live: bool = false, priv is_signed_in: bool = false }
+
+priv struct World { priv entries: Vec<Entry> = [], priv sign_ins: Vec<SignIn> = [], priv words: u64 = 0 }
+
+priv enum Act {
+    Add { id: str },
+    Remove { id: str },
+    Enable { id: str, on: bool },
+    Begin { id: str },
+    /// The browser comes back, maybe a second time or with the name of someone else.
+    Finish { index: u64, is_foreign: bool },
+    Logout { id: str },
+    /// Tasks use a tool at the same moment.
+    Call { id: str, tasks: u64 },
+    Reconnect,
+    Trouble { id: str, change: Change },
+    Wait { seconds: i64 },
+}
+
+priv const IDS: [str; 3] = ["open", "shut", "old"]
+
+priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
+    let id = IDS[r.below(3)].clone()
+    match simulation.weighted(mut r, [5, 1, 2, 2, 6, 1, 14, 1, 6, 4]) {
+        0 => .Add { id },
+        1 => .Remove { id },
+        2 => .Enable { id, on: r.below(3) > 0 },
+        3 => .Begin { id: IDS[1 + r.below(2)].clone() },
+        4 => {
+            let last = w.sign_ins.len()
+            // Mostly the owner comes back from the last one, and sometimes again from an older one.
+            if last == 0 || (w.sign_ins[last - 1].is_over && r.below(6) > 0) { return .Begin { id: IDS[1 + r.below(2)].clone() } }
+            .Finish { index: last - 1 - (if r.below(6) == 0 { r.below(last) } else { 0 }), is_foreign: r.below(12) == 0 }
+        },
+        5 => .Logout { id },
+        6 => .Call { id, tasks: 1 + r.below(3) },
+        7 => .Reconnect,
+        8 => .Trouble { id, change: match r.below(9) { 0 => .GoDown, 1 => .ComeUp, 2 => .ComeUp, 3 => .ComeUp, 4 => .Forget, 5 => .Forget, 6 => .RevokeAccess, 7 => .RevokeAccess, _ => .RevokeAll } },
+        _ => .Wait { seconds: [20i64, 400, 700, 3580, 4000][r.below(5)] },
+    }
+}
+
+priv fn describe(w: World, a: Act) -> simulation.Move {
+    let (who, does) = match a {
+        .Add { id } => ("owner", "adds \"$id\""),
+        .Remove { id } => ("owner", "removes \"$id\""),
+        .Enable { id, on } => ("owner", "turns \"$id\" ${if on { "on" } else { "off" }}"),
+        .Begin { id } => ("owner", "goes to sign in to \"$id\""),
+        .Finish { index, is_foreign } => ("owner", "comes back from \"${w.sign_ins[index].id}\"${if is_foreign { " with the name of another" } else { "" }}${if w.sign_ins[index].is_over { ", again" } else { "" }}"),
+        .Logout { id } => ("owner", "signs out of \"$id\""),
+        .Call { id, tasks } => ("agent", "uses \"$id\"${if tasks > 1 { " in $tasks tasks at once" } else { "" }}"),
+        .Reconnect => ("server", "connects all again"),
+        .Trouble { id, change } => (id.clone(), match change { .GoDown => "goes down", .ComeUp => "comes up", .Forget => "forgets its sessions", .RevokeAccess => "refuses its tokens", .RevokeAll => "ends the sign-in" }),
+        .Wait { seconds } => ("time", "passes, ${simulation.length(seconds)}"),
+    }
+    simulation.Move { who, does }
+}
+
+priv fn index_of(w: World, id: str) -> Option<u64> {
+    for i in 0..w.entries.len() { if w.entries[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Whether a new connection works, worked out from what the server knows.
+priv fn can_connect(e: Entry, is_rejected: bool, now: i64) -> bool needs { Town } {
+    let s = Town.look(e.id)
+    if s.is_down { return false }
+    if !e.is_signed_in { return !s.needs_login }
+    let g = s.grants[s.grants.len() - 1].clone()
+    if g.until > now + 30 && !is_rejected { g.is_access_good } else { g.is_refresh_good }
+}
+
+priv fn settle() needs { mcp.Links, std.tasks.Tasks } fails { simulation.Broken } {
+    for _ in 0..5000 {
+        let is_waiting = false
+        for id in IDS { is_waiting = is_waiting || mcp.Links.status(id).is_connecting }
+        if !is_waiting { return }
+        std.tasks.sleep(std.time.millis(1)) ?? ()
+    }
+    fail simulation.broken("a connection is made or fails", "One is still connecting after 5 s")
+}
+
+priv fn call_once(database: str, id: str, word: str) -> str needs { native.Ffi, native.Http, native.Rpc, shared.Changes, mcp.Links, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        provide { native.Sqlite(database, false) } {
+            mcp.run_tool("mcp_call", "{\"server\":\"$id\",\"tool\":\"who\",\"arguments\":{\"word\":\"$word\"}}") catch { shared.Problem { message, .. } => "refused: $message", _ => "the database failed" }
+        }
+    } catch { _ => "the database failed" }
+}
+
+/// What the tasks heard.
+priv fn call_all(database: str, id: str, word: str, tasks: u64) -> Vec<str> needs { native.Ffi, native.Http, native.Rpc, shared.Changes, mcp.Links, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let running: Vec<std.tasks.Task<str, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<str, std.tasks.NoError>>()
+        for _ in 0..tasks {
+            let one: std.tasks.Task<str, std.tasks.NoError> = fork { call_once(database, id, word) }
+            running.push_linear(move one)
+        }
+        let out: Vec<str> = []
+        for t in move running { out.push(std.tasks.Task.join_ok<str>(move t)) }
+        out
+    }
+}
+
+priv fn query_field(url: str, name: str) -> str {
+    for part in (url.split("?")[1]).split("&") { if part.starts_with("$name=") { return part[name.len() + 1..].clone() } }
+    ""
+}
+
+priv fn expect(is_done: bool, should: bool, what: str) -> str fails { simulation.Broken } {
+    if is_done && !should { fail simulation.broken("what may not work is refused", what) }
+    if !is_done && should { fail simulation.broken("nothing fails unexpectedly", "It was refused: $what") }
+    "${if is_done { "ok" } else { "refused" }}: $what"
+}
+
+priv fn make(mut w: World, a: Act, database: str) -> str needs { sql.Db, native.Ffi, native.Http, native.Rpc, native.Crypto, Town, mcp.Links, secrets.Keyring, shared.Changes, simulation.Time, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+    let now = simulation.Time.now()
+    match a {
+        .Add { id } => {
+            let is_new = index_of(w, id).is_none()
+            let e = Entry { id: id.clone() }
+            let will = can_connect(e, false, now)
+            let done: Option<()> = try { mcp.add(mcp.NewServer { id: id.clone(), transport: "http", url: .Some("https://$id.test/mcp") })? }
+            if is_new { w.entries.push(Entry { is_live: will, ..e }) }
+            expect(done.is_some(), is_new, "adds a server")?
+        },
+        .Remove { id } => {
+            mcp.remove(id) catch { _ => fail simulation.broken("nothing fails unexpectedly", "It cannot be removed") }
+            w.entries.retain { e => e.id != id }
+            for i in 0..w.sign_ins.len() { if w.sign_ins[i].id == id { w.sign_ins[i].is_over = true } }
+            "ok: removes a server"
+        },
+        .Enable { id, on } => {
+            if index_of(w, id) is .Some(i) {
+                w.entries[i].is_enabled = on
+                w.entries[i].is_live = on && can_connect(w.entries[i], false, now)
+            }
+            mcp.set_enabled(id, on) catch { _ => fail simulation.broken("nothing fails unexpectedly", "It cannot be switched") }
+            "ok: switches a server"
+        },
+        .Begin { id } => {
+            let page: Option<str> = try { mcp.begin_login(id, "https://blob.test/mcp/callback")? }
+            if page is .Some(url) { w.sign_ins.push(SignIn { id: id.clone(), state: query_field(url, "state"), challenge: query_field(url, "code_challenge"), started: now }) }
+            expect(page.is_some(), index_of(w, id).is_some() && !Town.look(id).is_down, "goes to sign in")?
+        },
+        .Finish { index, is_foreign } => {
+            let s = w.sign_ins[index].clone()
+            let should = !s.is_over && !is_foreign && now - s.started < 600 && !Town.look(s.id).is_down
+            // Only its first return counts, whatever comes of it.
+            w.sign_ins[index].is_over = true
+            let code = Town.agree(s.id, s.challenge)
+            let issuer = if is_foreign { "https://evil.test" } else { "https://${s.id}.test" }
+            let done: Option<str> = try { mcp.finish_login(.Some(code), .Some(s.state.clone()), .Some(issuer), .None)? }
+            if done is .Some(id) {
+                if id != s.id { fail simulation.broken("a sign-in is for the server it began with", "$id, and not ${s.id}") }
+                if index_of(w, id) is .Some(i) {
+                    w.entries[i].is_signed_in = true
+                    w.entries[i].is_live = w.entries[i].is_enabled && can_connect(w.entries[i], false, now)
+                }
+                mcp.reconnect(.Some(id.clone())) catch { _ => fail simulation.broken("nothing fails unexpectedly", "It cannot connect again") }
+            }
+            expect(done.is_some(), should, "comes back from the sign-in")?
+        },
+        .Logout { id } => {
+            if index_of(w, id) is .Some(i) {
+                w.entries[i].is_signed_in = false
+                w.entries[i].is_live = w.entries[i].is_enabled && can_connect(w.entries[i], false, now)
+            }
+            mcp.logout(id) catch { _ => fail simulation.broken("nothing fails unexpectedly", "It cannot sign out") }
+            "ok: signs out"
+        },
+        .Call { id, tasks } => {
+            w.words += 1
+            let should = false
+            let how = "uses a tool"
+            if index_of(w, id) is .Some(i) && w.entries[i].is_live {
+                let s = Town.look(id)
+                if !s.is_down {
+                    let is_token_good = !s.needs_login
+                    for g in s.grants.slice(s.grants.len() - std.num.min(s.grants.len(), 1u64), s.grants.len()) { is_token_good = is_token_good || (g.is_access_good && g.until > now) }
+                    let is_renewed = !is_token_good || s.sessions.is_empty()
+                    should = !is_renewed || can_connect(w.entries[i], !is_token_good, now)
+                    w.entries[i].is_live = should
+                    if is_renewed { how = if is_token_good { "uses a tool, which connects again" } else { "uses a tool, which signs in again" } }
+                }
+            }
+            let word = "w${w.words}"
+            let heard = call_all(database, id, word, tasks)
+            for h in heard {
+                if h.contains("heard") && !h.contains("$id heard $word") { fail simulation.broken("an answer is of the server that was asked", h) }
+                let _ = expect(h.contains("$id heard $word"), should, "$how ($h)")?
+            }
+            "${if should { "ok" } else { "refused" }}: $how"
+        },
+        .Reconnect => {
+            for i in 0..w.entries.len() { w.entries[i].is_live = w.entries[i].is_enabled && can_connect(w.entries[i], false, now) }
+            mcp.reconnect(.None) catch { _ => fail simulation.broken("nothing fails unexpectedly", "It cannot connect again") }
+            "ok: connects all again"
+        },
+        .Trouble { id, change } => {
+            Town.change(id, change)
+            "ok: has trouble"
+        },
+        .Wait { seconds } => {
+            simulation.Time.set(now + seconds)
+            "ok: time passes"
+        },
+    }
+}
+
+priv fn check(w: World) needs { sql.Db, Town, mcp.Links } fails { simulation.Broken } {
+    if !Town.wrong().is_empty() { fail simulation.broken("a token goes only to the server it is from, and only once if it renews", Town.wrong()) }
+    let list = mcp.list() catch { _ => fail simulation.broken("nothing fails unexpectedly", "The servers cannot be listed") }
+    if list.len() != w.entries.len() { fail simulation.broken("the owner sees every server", "${list.len()} are listed, and there are ${w.entries.len()}") }
+    for s in list {
+        let .Some(i) = index_of(w, s.id) else { continue }
+        let e = w.entries[i].clone()
+        let is_right = if !e.is_enabled { s.status == "disconnected" } else if e.is_live { s.status == "connected" && s.tool_count == .Some(2) } else { s.status == "needs-login" || s.status == "error" }
+        if !is_right { fail simulation.broken("the owner sees how a server stands", "${s.id} is ${s.status} (${s.error ?? "no error"}), and should be ${if !e.is_enabled { "off" } else if e.is_live { "connected" } else { "in trouble" }}") }
+    }
+    for id in IDS {
+        let open = Town.look(id).sessions.len()
+        let is_live = if index_of(w, id) is .Some(i) { w.entries[i].is_live } else { false }
+        if open > 1 || (open == 1 && !is_live) { fail simulation.broken("a connection that is over is closed", "$id still has $open open") }
+    }
+}
+
+pub fn play(run: simulation.Run, database: str) -> simulation.Diary needs { sql.Db, native.Assets, native.Ffi, native.Http, native.Rpc, native.Crypto, Town, mcp.Links, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, simulation.KeyBox, simulation.Time, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World {}
+    scope {
+        let connecting: std.tasks.Task<(), std.tasks.NoError> = fork { mcp.run(database, 2) }
+        try {
+            simulation.prepare_model()?
+            simulation.KeyBox.hold([7u8 for _ in 0..32], "key")
+            while diary.goes_on() {
+                let act = choose(mut r, w)
+                diary.starts(simulation.Time.now(), describe(w, act))
+                let outcome = make(mut w, act, database)?
+                settle()?
+                check(w)?
+                diary.ends(outcome)
+            }
+        } catch { e => diary.breaks(e) }
+        mcp.Links.close()
+        std.tasks.Task.join_ok<()>(move connecting)
+    }
+    diary
+}

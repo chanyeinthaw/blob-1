@@ -1,0 +1,15 @@
+namespace simulation.connections
+
+priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.os.Libc, std.sys.Host, std.tasks.Tasks } fails { sql.Error } {
+    let database = "/tmp/blob-1-simulation-connections-${run.seed}.db"
+    defer { for end in ["", "-wal", "-shm"] { std.sys.Fs.remove("$database$end") ?? () } }
+    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Errors.Live, simulation.KeptLog, simulation.KeyBox.Live, simulation.BoxedKeyring, Town.Live, TownHttp, NoPrograms, mcp.Links.Live, shared.Changes.None, shared.Settings.Fixed("/nowhere", "/nowhere", "/nowhere", .None), native.Assets.Embedded, native.Crypto.Live, native.Sqlite(database, false) } { play(run, database) }
+}
+
+test "connections: MCP servers stay connected, apart from each other, and are left when they should be" {
+    provide { native.Ffi, std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
+        let diaries: Vec<simulation.Diary> = []
+        for run in simulation.runs(2) { diaries.push(play_one(run)?) }
+        assert simulation.report("connections", diaries)
+    }
+}

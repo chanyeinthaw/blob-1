@@ -357,6 +357,12 @@ pub fn run_tool(name: str, args: str) -> str needs { sql.Db, native.Http, native
     let is_renewing = Links.is_renewing(id)
     if is_renewing { wait_until_renewed(id) }
     let now = Links.status(id)
+    if now.connection.is_none() && !is_renewing {
+        // Another call may have begun renewing since, which takes the connection away.
+        is_renewing = Links.is_renewing(id)
+        wait_until_renewed(id)
+        now = Links.status(id)
+    }
     let .Some(c) = now.connection else { fail if is_renewing { not_renewed(id, now, db.mcp.token(id)?.is_some()) } else { shared.problem("MCP server is not connected") } }
     let first = c.clone()
     invoke(mut first, p) catch {

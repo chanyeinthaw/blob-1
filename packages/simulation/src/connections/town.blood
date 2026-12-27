@@ -1,0 +1,222 @@
+/// Pretend MCP servers on the web. Some want a sign-in, and each does its own.
+namespace simulation.connections
+
+/// What a sign-in or a renewal gave out.
+pub struct Grant { pub access: str, pub refresh: str, pub until: i64, pub is_access_good: bool = true, pub is_refresh_good: bool = true }
+
+pub struct Site {
+    pub id: str
+    pub needs_login: bool
+    /// Speaks only the version before the newest.
+    pub is_old: bool
+    pub is_down: bool = false
+    pub sessions: Vec<str> = []
+    pub grants: Vec<Grant> = []
+    /// Codes for a browser that signed in, with the challenge they answer.
+    priv codes: Vec<(str, str)> = []
+}
+
+priv struct Streets { priv sites: Vec<Site>, priv count: i64 = 0, priv wrong: str = "", priv bodies: Vec<(u64, Vec<u8>)> = [] }
+
+pub shareable service Town {
+    fn look(id: str) -> Site
+    fn change(id: str, with_it: Change)
+    /// The owner agreed in the browser.
+    fn agree(id: str, challenge: str) -> str
+    /// What a client did that it must never do.
+    fn wrong() -> str
+    fn answer(q: native.HttpRequest, now: i64) -> Option<native.HttpResponse>
+    fn hold(body: Vec<u8>) -> u64
+    fn take(stream: u64) -> Vec<u8>
+}
+
+@derive(Copy)
+pub enum Change { GoDown, ComeUp, Forget, RevokeAccess, RevokeAll }
+
+priv fn number(mut s: Streets) -> i64 {
+    s.count += 1
+    s.count
+}
+
+priv fn at(s: Streets, id: str) -> u64 {
+    for i in 0..s.sites.len() { if s.sites[i].id == id { return i } }
+    0
+}
+
+priv fn said(q: native.HttpRequest, name: str) -> str {
+    for h in q.headers { if h.0 == name { return h.1.clone() } }
+    ""
+}
+
+priv fn reply(q: native.HttpRequest, status: i64, body: str, more: Vec<(str, str)>) -> native.HttpResponse {
+    let headers = more.clone()
+    headers.push(("content-type", "application/json"))
+    native.HttpResponse { status, url: q.url.clone(), headers, body: shared.bytes(body) }
+}
+
+priv fn give(mut s: Streets, i: u64, now: i64) -> str {
+    let n = number(mut s)
+    let id = s.sites[i].id.clone()
+    s.sites[i].grants.push(Grant { access: "$id-a$n", refresh: "$id-r$n", until: now + 3600 })
+    "{\"access_token\":\"$id-a$n\",\"refresh_token\":\"$id-r$n\",\"expires_in\":3600,\"token_type\":\"Bearer\"}"
+}
+
+priv fn form_field(q: native.HttpRequest, name: str) -> str {
+    for part in shared.text(q.body).split("&") { if part.starts_with("$name=") { return part[name.len() + 1..].clone() } }
+    ""
+}
+
+priv fn sign_in(mut s: Streets, i: u64, q: native.HttpRequest, now: i64) -> native.HttpResponse {
+    let refused = reply(q, 400, "{\"error\":\"invalid_grant\"}", [])
+    if form_field(q, "grant_type") == "refresh_token" {
+        let given = form_field(q, "refresh_token")
+        for k in 0..s.sites[i].grants.len() {
+            if s.sites[i].grants[k].refresh != given { continue }
+            if !s.sites[i].grants[k].is_refresh_good { return refused }
+            s.sites[i].grants[k].is_refresh_good = false
+            return reply(q, 200, give(mut s, i, now), [])
+        }
+        s.wrong = "${s.sites[i].id} got a renewal that it never gave out"
+        return refused
+    }
+    let code = form_field(q, "code")
+    let challenge = std.enc.base64_str(shared.sha(shared.bytes(form_field(q, "code_verifier"))), .Standard).replace("+", "-").replace("/", "_").replace("=", "")
+    for c in s.sites[i].codes.clone() {
+        if c.0 != code { continue }
+        s.sites[i].codes.retain { x => x.0 != code }
+        if c.1 != challenge {
+            s.wrong = "a code came back with the secret of another sign-in"
+            return refused
+        }
+        return reply(q, 200, give(mut s, i, now), [])
+    }
+    refused
+}
+
+priv fn serve(mut s: Streets, i: u64, q: native.HttpRequest, now: i64) -> native.HttpResponse {
+    let id = s.sites[i].id.clone()
+    let home = "https://$id.test"
+    let token = said(q, "authorization").strip_prefix("Bearer ") ?? ""
+    if !token.is_empty() && !token.starts_with("$id-") { s.wrong = "$id was shown \"$token\"" }
+    let session = said(q, "mcp-session-id")
+    if q.method == "DELETE" {
+        s.sites[i].sessions.retain { x => x != session }
+        return reply(q, 200, "", [])
+    }
+    if s.sites[i].needs_login {
+        let is_known = false
+        for g in s.sites[i].grants { is_known = is_known || (g.access == token && g.is_access_good && g.until > now) }
+        if !is_known { return reply(q, 401, "", [("www-authenticate", "Bearer resource_metadata=\"$home/.well-known/oauth-protected-resource/mcp\"")]) }
+    }
+    let v = std.json.Value.parse(shared.text(q.body)) ?? .Null
+    let head = "{\"jsonrpc\":\"2.0\",\"id\":${shared.field(v, "id").encode()},\"result\":"
+    let method = shared.text_field(v, "method")
+    if method == "initialize" {
+        let name = "$id-s${number(mut s)}"
+        s.sites[i].sessions.push(name.clone())
+        let version = if s.sites[i].is_old { "2025-06-18" } else { shared.text_field(shared.field(v, "params"), "protocolVersion") }
+        return reply(q, 200, "$head{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"$id\",\"version\":\"1\"}}}", [("mcp-session-id", name)])
+    }
+    let is_open = false
+    for x in s.sites[i].sessions { is_open = is_open || x == session }
+    if !is_open { return reply(q, 404, "", []) }
+    match method {
+        "tools/list" => if shared.text_field(shared.field(v, "params"), "cursor").is_empty() {
+            reply(q, 200, "$head{\"tools\":[{\"name\":\"other\",\"inputSchema\":{}}],\"nextCursor\":\"2\"}}", [])
+        } else {
+            reply(q, 200, "$head{\"tools\":[{\"name\":\"who\",\"inputSchema\":{}}]}}", [])
+        },
+        "tools/call" => reply(q, 200, "$head{\"content\":[{\"type\":\"text\",\"text\":\"$id heard ${shared.text_field(shared.field(shared.field(v, "params"), "arguments"), "word")}\"}]}}", []),
+        _ => reply(q, 202, "", []),
+    }
+}
+
+pub layer Town.Live: Town {
+    let streets: std.sync.Mutex<Streets> = std.sync.Mutex.new(Streets { sites: [
+        Site { id: "open", needs_login: false, is_old: false },
+        Site { id: "shut", needs_login: true, is_old: false },
+        Site { id: "old", needs_login: true, is_old: true },
+    ] })
+    fn look(id: str) -> Site { streets.with { s => s.sites[at(s, id)].clone() } }
+    fn change(id: str, with_it: Change) {
+        streets.with { s =>
+            let i = at(s, id)
+            match with_it {
+                // Whoever starts again knows no session of before.
+                .GoDown => {
+                    s.sites[i].is_down = true
+                    s.sites[i].sessions = []
+                },
+                .ComeUp => s.sites[i].is_down = false,
+                .Forget => s.sites[i].sessions = [],
+                .RevokeAccess => for k in 0..s.sites[i].grants.len() { s.sites[i].grants[k].is_access_good = false },
+                .RevokeAll => for k in 0..s.sites[i].grants.len() {
+                    s.sites[i].grants[k].is_access_good = false
+                    s.sites[i].grants[k].is_refresh_good = false
+                },
+            }
+        }
+    }
+    fn agree(id: str, challenge: str) -> str {
+        streets.with { s =>
+            let code = "code${number(mut s)}"
+            let i = at(s, id)
+            s.sites[i].codes.push((code.clone(), challenge.clone()))
+            code
+        }
+    }
+    fn wrong() -> str { streets.with { s => s.wrong.clone() } }
+    fn answer(q: native.HttpRequest, now: i64) -> Option<native.HttpResponse> {
+        streets.with { s =>
+            let rest = q.url[8..].clone()
+            let id = rest.split(".test")[0].clone()
+            let i = at(s, id)
+            if s.sites[i].is_down { return Option<native.HttpResponse>.None }
+            let home = "https://$id.test"
+            let path = q.url[home.len()..].clone()
+            Option.Some(match path {
+                "/.well-known/oauth-protected-resource/mcp" => reply(q, 200, "{\"authorization_servers\":[\"$home\"],\"resource\":\"$home/mcp\"}", []),
+                "/.well-known/oauth-authorization-server" => reply(q, 200, "{\"issuer\":\"$home\",\"registration_endpoint\":\"$home/register\",\"authorization_endpoint\":\"$home/authorize\",\"token_endpoint\":\"$home/token\"}", []),
+                "/register" => reply(q, 201, "{\"client_id\":\"blob-at-$id\"}", []),
+                "/token" => sign_in(mut s, i, q, now),
+                _ => serve(mut s, i, q, now),
+            })
+        }
+    }
+    fn hold(body: Vec<u8>) -> u64 {
+        streets.with { s =>
+            let n = number(mut s).to_u64()
+            s.bodies.push((n, body.clone()))
+            n
+        }
+    }
+    fn take(stream: u64) -> Vec<u8> {
+        streets.with { s =>
+            let out: Vec<u8> = []
+            for b in s.bodies { if b.0 == stream { out = b.1.clone() } }
+            s.bodies.retain { b => b.0 != stream }
+            out
+        }
+    }
+}
+
+pub layer TownHttp: native.Http needs { Town, simulation.Time } {
+    fn send(request: native.HttpRequest) -> native.HttpResponse fails { native.Failure } {
+        let .Some(r) = Town.answer(request, simulation.Time.now()) else { fail native.Failure { code: 3, message: "Nobody answers" } }
+        r
+    }
+    fn open(request: native.HttpRequest) -> native.HttpStream fails { native.Failure } {
+        let .Some(r) = Town.answer(request, simulation.Time.now()) else { fail native.Failure { code: 3, message: "Nobody answers" } }
+        native.HttpStream { id: Town.hold(r.body), response: r }
+    }
+    fn chunk(stream: u64) -> Vec<u8> fails { native.Failure } { Town.take(stream) }
+    fn close(stream: u64) { let _ = Town.take(stream) }
+}
+
+/// Local servers have tests of their own in `packages/native`.
+pub layer NoPrograms: native.Rpc {
+    fn open(_spec: native.Spawn) -> u64 fails { native.Failure } { fail native.Failure { code: 3, message: "No programs here" } }
+    fn send(_link: u64, _id: i64, _line: str, _timeout_ms: u64) -> str fails { native.Failure } { fail native.Failure { code: 3, message: "No programs here" } }
+    fn close(_link: u64) {}
+    fn tend() {}
+}
