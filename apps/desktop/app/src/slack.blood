@@ -312,11 +312,9 @@ priv fn slack_add_form(s: App, mut v: ui.View<Msg>) {
         line_fill(mut v, "note", if s.slack.as_owner { "It reads as you, without direct messages. Replies come from the bot." } else { "You invite the bot to each channel." }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
     }
     step(mut v, "create", "2. Create the app in Slack, then install it") { mut v =>
-        paragraph(mut v, "note", "Add the icon under Basic Information → Display Information.", 12.0, SANS, MUTED_FOREGROUND)
         v.row("buttons", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
             let url = match s.slack.app { .Some(a) => a.url.clone(), .None => "" }
             button(mut v, "open", "Open Slack", 0, .Primary, !url.is_empty(), .OpenUrl { url: url.clone() })
-            button(mut v, "icon", "Save Icon", 0, .Outline, true, .SaveIcon)
             button(mut v, "ask", if s.slack.copied { "Copied, send it to an admin" } else { "I Can’t Install Apps Here" }, 0, .Ghost, !url.is_empty(), .Slack { m: .CopyRequest })
         }
     }

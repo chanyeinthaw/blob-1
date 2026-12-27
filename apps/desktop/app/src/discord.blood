@@ -340,10 +340,9 @@ priv fn bot_section(s: App, mut v: ui.View<Msg>) {
 priv fn connect_form(s: App, mut v: ui.View<Msg>) {
     v.key(.Enter, ui.Mods {}, .Discord { m: .SaveToken })
     step(mut v, "create", "1. Create the bot") { mut v =>
-        paragraph(mut v, "note", "Make a new application there, add the icon, and open its Bot page.", 12.0, SANS, MUTED_FOREGROUND)
+        paragraph(mut v, "note", "Make a new application there and open its Bot page.", 12.0, SANS, MUTED_FOREGROUND)
         v.row("buttons", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
             button(mut v, "open", "Open Discord", 0, .Primary, true, .OpenUrl { url: "https://discord.com/developers/applications" })
-            button(mut v, "icon", "Save Icon", 0, .Outline, true, .SaveIcon)
         }
     }
     step(mut v, "switches", "2. Turn on two switches") { mut v => paragraph(mut v, "note", "On the Bot page: Message Content Intent and Server Members Intent.", 12.0, SANS, MUTED_FOREGROUND) }

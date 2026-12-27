@@ -35,7 +35,6 @@ import {
 } from '~/components/MessengerOptions'
 import { Picker, type PickerOption } from '~/components/Picker'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
-import { SaveIcon } from '~/components/ui/SaveIcon'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass, inputClass } from '~/components/ui/styles'
 import { SlackQuery, queryErrorMessage, queryValue } from '~/lib/queries'
@@ -293,16 +292,10 @@ function addingCard(h: H, adding: Adding, busy: boolean) {
           'Create the app in Slack, then install it',
           app === null
             ? null
-            : h.div.class('flex gap-2').children(
-                h.a
-                  .attrs({ href: app.url, target: '_blank', rel: 'noreferrer' })
-                  .class(buttonClass({ size: 'sm' }))
-                  .children('Open Slack'),
-                SaveIcon(h),
-              ),
-          h.p
-            .class('text-xs text-muted-foreground')
-            .children('Add the icon under Basic Information → Display Information.'),
+            : h.a
+                .attrs({ href: app.url, target: '_blank', rel: 'noreferrer' })
+                .class(buttonClass({ size: 'sm' }))
+                .children('Open Slack'),
           app === null ? null : adminRequest(h, adding, app.request),
         ),
         step(

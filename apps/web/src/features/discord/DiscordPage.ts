@@ -35,7 +35,6 @@ import {
 import { Picker, type PickerOption } from '~/components/Picker'
 import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon } from '~/components/icons'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
-import { SaveIcon } from '~/components/ui/SaveIcon'
 import { TipButton } from '~/components/ui/TipButton'
 import {
   buttonClass,
@@ -371,7 +370,7 @@ function botSection(h: H, status: DiscordStatus, busy: boolean) {
 }
 
 const CONNECT_STEPS: ReadonlyArray<readonly [title: string, note: string]> = [
-  ['Create the bot', 'Make a new application there, add the icon, and open its Bot page.'],
+  ['Create the bot', 'Make a new application there and open its Bot page.'],
   ['Turn on two switches', 'On the Bot page: Message Content Intent and Server Members Intent.'],
   ['Paste its token', 'Press Reset Token there and copy it.'],
 ]
@@ -439,7 +438,6 @@ function connectDialog(
                         })
                         .class(buttonClass({ size: 'sm' }))
                         .children('Open Discord'),
-                      SaveIcon(h),
                     ),
                     step(1),
                     step(2),

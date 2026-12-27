@@ -179,7 +179,6 @@ private struct AddWorkspace: View {
             Section("2. Create the app, then install it") {
                 if let app, let url = URL(string: app.url) {
                     Button("Open Slack", systemImage: "arrow.up.right") { openURL(url) }
-                    if let icon = URL(string: "\(server.address)/blob-1-icon.png") { ShareLink("Save Icon", item: icon) }
                     ShareLink("I Can’t Install Apps Here", item: app.request)
                 } else if problem.isEmpty {
                     ProgressView()

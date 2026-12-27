@@ -29,9 +29,6 @@ pub struct Prepared {
     pub request: str
 }
 
-/// Slack's link cannot carry an icon.
-priv const ICON: str = "https://raw.githubusercontent.com/chanyeinthaw/blob-1/main/apps/web/public/blob-1-icon.png"
-
 priv fn list_json(items: [str]) -> str { "[${std.text.join([std.json.encode(x) for x in items], ",")}]" }
 
 /// Describes the app to create. With `as_owner` it also reads what the owner sees.
@@ -46,7 +43,7 @@ pub fn prepare(as_owner: bool) -> Prepared needs { shared.Settings } {
     let reads = if as_owner { "It can read the channels I am in, and only as me. It never reads direct messages between people." } else { "It can only read channels it is invited to." }
     Prepared {
         mode: if base.is_some() { "webhook" } else { "socket" },
-        request: "Hi! I'd like to use Blob-1, an assistant I run myself, in our Slack. It is a private app for this workspace and is not in the Slack Marketplace. $reads It writes only as its own bot. Messages go to my own server and to the AI model I use there.\n\nCould you create it from this link, and then add me under Collaborators so that I can install it for my account? Its icon is easiest to add under Basic Information → Display Information: $ICON\n$url",
+        request: "Hi! I'd like to use Blob-1, an assistant I run myself, in our Slack. It is a private app for this workspace and is not in the Slack Marketplace. $reads It writes only as its own bot. Messages go to my own server and to the AI model I use there.\n\nCould you create it from this link, and then add me under Collaborators so that I can install it for my account?\n$url",
         url,
     }
 }
