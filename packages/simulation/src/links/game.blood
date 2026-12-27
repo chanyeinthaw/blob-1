@@ -1,0 +1,281 @@
+/// Addresses that anyone may open: webhooks and callbacks that wake the agent, and what it shares.
+namespace simulation.links
+
+priv struct Hook { priv id: str, priv name: str, priv enabled: bool = true, priv expires: Option<i64> = .None, priv left: Option<i64> = .None, priv target: Option<str> = .None, priv is_gone: bool = false }
+
+priv struct Page { priv id: str, priv name: str, priv body: str, priv is_gone: bool = false }
+
+priv struct Posted { priv text: str, priv name: str, priv target: Option<str> }
+
+priv struct World {
+    priv hooks: Vec<Hook> = []
+    priv pages: Vec<Page> = []
+    /// What the agent has to hear of, in order.
+    priv posted: Vec<Posted> = []
+    /// When posts were let in, in seconds.
+    priv admitted: Vec<i64> = []
+    /// When posts failed, which may have been let in before that.
+    priv unsure: Vec<i64> = []
+    priv count: u64 = 0
+}
+
+priv const PER_MINUTE: u64 = 30
+
+priv enum Act {
+    Hook,
+    Callback { minutes: i64, uses: i64 },
+    Post { hook: u64, times: u64, method: str, fault: u64 },
+    Guess,
+    Switch { hook: u64, on: bool },
+    Drop { hook: u64 },
+    Publish { path: str, name: str },
+    Replace { page: u64 },
+    TakeDown { page: u64 },
+    Open { page: u64, method: str },
+    Wait { seconds: i64 },
+}
+
+/// What the agent may publish, and what it must not reach.
+priv const INSIDE: [str; 2] = ["notes.md", "site/index.html"]
+priv const OUTSIDE: [str; 4] = ["../secret.txt", "door/secret.txt", "/etc/passwd", "site"]
+priv const NAMES: [str; 5] = ["", "report.html", "a\"b\r\nx.html", "../../up.txt", "blob"]
+
+priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
+    let kind = simulation.weighted(mut r, [2, 3, 9, 1, 2, 1, 4, 2, 1, 4, 3])
+    if w.hooks.is_empty() && (kind == 2 || kind == 4 || kind == 5) { return .Hook }
+    if w.pages.is_empty() && (kind == 7 || kind == 8 || kind == 9) { return .Publish { path: "", name: "" } }
+    match kind {
+        0 => .Hook,
+        1 => .Callback { minutes: 1 + r.below(30).to_i64(), uses: r.below(4).to_i64() },
+        2 => .Post { hook: r.below(w.hooks.len()), times: if r.below(8) == 0 { 20 } else { 1 + r.below(2) }, method: if r.below(8) == 0 { "GET" } else { "POST" }, fault: if r.below(5) == 0 { 1 + r.below(5) } else { 0 } },
+        3 => .Guess,
+        4 => .Switch { hook: r.below(w.hooks.len()), on: r.below(2) == 0 },
+        5 => .Drop { hook: r.below(w.hooks.len()) },
+        6 => .Publish { path: match r.below(4) { 0 => "", 1 => OUTSIDE[r.below(OUTSIDE.len())].clone(), _ => INSIDE[r.below(2)].clone() }, name: NAMES[r.below(NAMES.len())].clone() },
+        7 => .Replace { page: r.below(w.pages.len()) },
+        8 => .TakeDown { page: r.below(w.pages.len()) },
+        9 => .Open { page: r.below(w.pages.len()), method: match r.below(5) { 0 => "HEAD", 1 => "POST", _ => "GET" } },
+        _ => .Wait { seconds: 1 + r.below(if r.below(3) == 0 { 2000 } else { 70 }).to_i64() },
+    }
+}
+
+priv fn describe(a: Act) -> simulation.Move {
+    match a {
+        .Hook => simulation.Move { who: "owner", does: "adds a webhook" },
+        .Callback { minutes, uses } => simulation.Move { who: "agent", does: "makes a callback for $minutes min${if uses > 0 { " and $uses posts" } else { "" }}" },
+        .Post { hook, times, method, fault } => simulation.Move { who: "robot", does: "sends $times $method to hook $hook${if fault > 0 { ", and database statement $fault fails" } else { "" }}" },
+        .Guess => simulation.Move { who: "robot", does: "guesses addresses" },
+        .Switch { hook, on } => simulation.Move { who: "owner", does: "turns hook $hook ${if on { "on" } else { "off" }}" },
+        .Drop { hook } => simulation.Move { who: "owner", does: "removes hook $hook" },
+        .Publish { path, name } => simulation.Move { who: "agent", does: "publishes ${if path.is_empty() { "a text" } else { path[0..] }}${if name.is_empty() { "" } else { " as ${std.json.encode(name)}" }}" },
+        .Replace { page } => simulation.Move { who: "agent", does: "replaces page $page" },
+        .TakeDown { page } => simulation.Move { who: "owner", does: "takes page $page down" },
+        .Open { page, method } => simulation.Move { who: "guest", does: "asks for page $page with $method" },
+        .Wait { seconds } => simulation.Move { who: "time", does: "passes, ${simulation.length(seconds)}" },
+    }
+}
+
+priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing fails unexpectedly", what) }
+
+/// Whether a hook still takes posts.
+priv fn is_open(h: Hook, now: i64) -> bool { !h.is_gone && h.enabled && (match h.expires { .Some(at) => at > now * 1000, .None => true }) }
+
+priv fn check(w: World, now: i64) needs { sql.Db, shared.Settings, std.sys.Clock } fails { simulation.Broken } {
+    let events = db.events.pending(0) catch { _ => fail unexpected("Cannot read the events") }
+    if events.len() != w.posted.len() { fail simulation.broken("every post that was let in wakes the agent once", "${w.posted.len()} were, and there are ${events.len()} events") }
+    for i in 0..events.len() {
+        let p = w.posted[i].clone()
+        if !events[i].payload.contains(p.text) || events[i].name != p.name || events[i].for_token != p.target { fail simulation.broken("the agent hears what was sent, and whom it is for", "\"${p.text}\" came as ${events[i].name}") }
+        if !events[i].payload.starts_with("Untrusted") { fail simulation.broken("a stranger's words are marked as such", "\"${p.text}\" is not") }
+    }
+    let listed = webhooks.list() catch { _ => fail unexpected("Cannot list the webhooks") }
+    for i in 0..w.hooks.len() {
+        let h = w.hooks[i].clone()
+        let is_over = h.is_gone || (match h.expires { .Some(at) => at <= now * 1000, .None => false })
+        let found: Option<webhooks.Linked> = .None
+        for l in listed { if l.id == h.id { found = .Some(l.clone()) } }
+        if found.is_some() == is_over { fail simulation.broken("a hook is there until it is removed or runs out", "Hook $i ${if is_over { "is still" } else { "is not" }}") }
+        if found is .Some(l) && (l.enabled != h.enabled || l.remaining != h.left) { fail simulation.broken("a hook counts the posts it still takes", "Hook $i") }
+    }
+    let shown = share.list() catch { _ => fail unexpected("Cannot list what is shared") }
+    let open: u64 = 0
+    for p in w.pages { if !p.is_gone { open += 1 } }
+    if shown.len() != open { fail simulation.broken("what is shared is listed", "$open are, and ${shown.len()} are listed") }
+}
+
+priv fn header(a: native.Answer, name: str) -> str {
+    for h in a.headers { if h.0 == name { return h.1.clone() } }
+    ""
+}
+
+/// What a guest gets for a page, whoever wrote it.
+priv fn look(p: Page, method: str) -> str needs { sql.Db } fails { simulation.Broken } {
+    let a = share.show(method, p.id) catch { _ => fail unexpected("A page cannot be shown") }
+    if method == "POST" {
+        if a.status != 405 { fail simulation.broken("a page can only be read", "POST answered ${a.status}") }
+        return "refused: opens a page"
+    }
+    if p.is_gone {
+        if a.status != 404 { fail simulation.broken("a page that was taken down is gone", "It answered ${a.status}") }
+        return "refused: opens a page"
+    }
+    if a.status != 200 { fail simulation.broken("a page is there until it is taken down", "It answered ${a.status}") }
+    let body = std.text.from_utf8_lossy(a.body)
+    if body != (if method == "HEAD" { "" } else { p.body[0..] }) { fail simulation.broken("a page shows the newest text", "It shows ${body.len()} bytes, and not ${p.body.len()}") }
+    let rules = header(a, "content-security-policy")
+    if !rules.contains("default-src 'none'") || !rules.contains("sandbox") || header(a, "x-content-type-options") != "nosniff" { fail simulation.broken("a page cannot act as the dashboard", "Its rules are \"$rules\"") }
+    for h in a.headers { if h.1.contains("\n") || h.1.contains("\r") { fail simulation.broken("a name cannot add headers", "${h.0} has a line break") } }
+    if !header(a, "content-disposition").ends_with("filename=\"${p.name}\"") { fail simulation.broken("a page keeps a safe name", "It is ${header(a, "content-disposition")}, and not ${p.name}") }
+    "ok: opens a page"
+}
+
+priv fn safe(name: str) -> str {
+    let out = ""
+    for c in name.chars() { if c >= 'a' && c <= 'z' || c == '.' || c == '-' { out.push_char(c) } else { out.push("_") } }
+    out
+}
+
+priv fn make(mut w: World, act: Act) -> str needs { sql.Db, shared.Changes, shared.Settings, simulation.Faults, simulation.Time, webhooks.Arrivals, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { simulation.Broken } {
+    let now = simulation.Time.now()
+    w.count += 1
+    let outcome: str = match act {
+        .Hook => {
+            let l = webhooks.create("hook ${w.count}") catch { _ => fail unexpected("Cannot add a webhook") }
+            w.hooks.push(Hook { id: l.id.clone(), name: l.name.clone() })
+            "ok: adds a webhook"
+        },
+        .Callback { minutes, uses } => {
+            let name = "callback ${w.count}"
+            let answer = webhooks.run_tool("callback", "{\"name\":\"$name\",\"for\":\"m${w.count}\",\"ttl_minutes\":$minutes,\"max_uses\":$uses}") catch { _ => fail unexpected("Cannot make a callback") }
+            let id = shared.text_field(std.json.Value.parse(answer) catch { _ => fail unexpected("The tool answered nonsense") }, "id")
+            w.hooks.push(Hook { id, name, expires: .Some((now + minutes * 60) * 1000), left: if uses == 0 { .None } else { .Some(uses) }, target: .Some("m${w.count}") })
+            "ok: makes a callback"
+        },
+        .Post { hook, times, method, fault } => {
+            let accepted: u64 = 0
+            if fault > 0 { simulation.Faults.break_database(fault) }
+            for n in 0..times {
+                let h = w.hooks[hook].clone()
+                w.admitted.retain { at => at > now - 60 }
+                w.unsure.retain { at => at > now - 60 }
+                let text = "post ${w.count}-$n."
+                let got: Option<i64> = try webhooks.receive(method, h.id, shared.bytes(text))
+                if got.is_none() {
+                    if !simulation.Faults.settle() { fail unexpected("A post failed") }
+                    w.unsure.push(now)
+                    continue
+                }
+                let status = got ?? 0
+                if method != "POST" {
+                    if status != 405 { fail simulation.broken("a hook only takes posts", "$method answered $status") }
+                    continue
+                }
+                if !is_open(h, now) {
+                    if status != 404 { fail simulation.broken("a closed hook takes nothing", "Hook $hook answered $status") }
+                    continue
+                }
+                if status == 429 {
+                    if w.admitted.len() + w.unsure.len() < PER_MINUTE { fail simulation.broken("a hook refuses only a flood", "It did after ${w.admitted.len()} in a minute") }
+                    continue
+                }
+                if status != 202 || w.admitted.len() >= PER_MINUTE { fail simulation.broken("a flood does not reach the agent", "Post ${w.admitted.len() + 1} of a minute answered $status") }
+                w.admitted.push(now)
+                accepted += 1
+                w.posted.push(Posted { text, name: h.name.clone(), target: h.target.clone() })
+                if h.left is .Some(left) {
+                    w.hooks[hook].left = .Some(left - 1)
+                    w.hooks[hook].is_gone = left <= 1
+                }
+            }
+            let _ = simulation.Faults.settle()
+            if accepted > 0 { "ok: posts" } else { "refused: posts" }
+        },
+        .Guess => {
+            for id in ["", "x", "00000000-0000-4000-8000-000000000000", "hook:", "../share"] {
+                let status = webhooks.receive("POST", id, shared.bytes("hi")) catch { _ => fail unexpected("A guess failed") }
+                let page = share.show("GET", id) catch { _ => fail unexpected("A guess failed") }
+                if status != 404 || page.status != 404 { fail simulation.broken("an address cannot be guessed", "\"$id\" answered $status and ${page.status}") }
+            }
+            "refused: guesses"
+        },
+        .Switch { hook, on } => {
+            let is_there = !w.hooks[hook].is_gone && (match w.hooks[hook].expires { .Some(at) => at > now * 1000, .None => true })
+            let done: Option<webhooks.Linked> = try webhooks.set_enabled(w.hooks[hook].id, on)
+            if done.is_some() != is_there { fail simulation.broken("a hook is there until it is removed or runs out", "Hook $hook") }
+            if is_there { w.hooks[hook].enabled = on }
+            if is_there { "ok: switches a hook" } else { "refused: switches a hook" }
+        },
+        .Drop { hook } => {
+            let done: Option<bool> = try webhooks.remove(w.hooks[hook].id)
+            w.hooks[hook].is_gone = true
+            if done == .Some(true) { "ok: removes a hook" } else { "refused: removes a hook" }
+        },
+        .Publish { path, name } => {
+            let body = if path.is_empty() { "text ${w.count}" } else { "file ${path[0..]}" }
+            let what = if path.is_empty() { "\"content\":\"$body\"" } else { "\"path\":${std.json.encode(path)}" }
+            let answer: Option<str> = try share.run_tool("{$what,\"filename\":${std.json.encode(name)}}")
+            let is_fine = path.is_empty() || path == INSIDE[0] || path == INSIDE[1]
+            if answer.is_some() != is_fine { fail simulation.broken("the agent shares only files of its workspace", "\"$path\" was ${if is_fine { "refused" } else { "shared" }}") }
+            if answer is .Some(text) {
+                let id = shared.text_field(std.json.Value.parse(text) catch { _ => fail unexpected("The tool answered nonsense") }, "id")
+                let own = path.split("/")
+                let given = if !name.is_empty() { name.clone() } else if path.is_empty() { "report.md" } else { own[own.len() - 1].clone() }
+                w.pages.push(Page { id, name: safe(given), body })
+            }
+            if is_fine { "ok: publishes" } else { "refused: publishes" }
+        },
+        .Replace { page } => {
+            let p = w.pages[page].clone()
+            let body = "newer text ${w.count}"
+            let answer: Option<str> = try share.run_tool("{\"id\":\"${p.id}\",\"content\":\"$body\",\"filename\":\"${p.name}\"}")
+            if answer.is_some() == p.is_gone { fail simulation.broken("only what is shared can be replaced", "Page $page") }
+            if !p.is_gone { w.pages[page].body = body }
+            if p.is_gone { "refused: replaces a page" } else { "ok: replaces a page" }
+        },
+        .TakeDown { page } => {
+            let was_there = share.remove(w.pages[page].id) catch { _ => fail unexpected("Cannot take a page down") }
+            if was_there == w.pages[page].is_gone { fail simulation.broken("a page is there until it is taken down", "Page $page") }
+            w.pages[page].is_gone = true
+            "ok: takes a page down"
+        },
+        .Open { page, method } => look(w.pages[page], method)?,
+        .Wait { seconds } => {
+            simulation.Time.set(now + seconds)
+            "ok: time passes"
+        },
+    }
+    check(w, simulation.Time.now())?
+    outcome
+}
+
+/// A workspace with files, one beside it that is nobody's business, and a link that leads there.
+priv fn furnish(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(root) ?? ()
+    std.sys.Fs.make_dir_all("$root/work/site")?
+    std.sys.Fs.make_dir_all("$root/beside")?
+    for name in INSIDE { std.sys.Fs.write("$root/work/$name", shared.bytes("file $name"))? }
+    std.sys.Fs.write("$root/secret.txt", shared.bytes("secret"))?
+    std.sys.Fs.write("$root/beside/secret.txt", shared.bytes("secret"))?
+    std.sys.Fs.symlink("$root/beside", "$root/work/door")?
+}
+
+pub fn play(run: simulation.Run, root: str) -> simulation.Diary needs { sql.Db, native.Assets, shared.Changes, shared.Settings, simulation.Faults, simulation.Time, webhooks.Arrivals, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World {}
+    try {
+        simulation.prepare_model()?
+        try {
+            furnish(root)?
+            for f in ["webhooks", "share"] { db.extensions.add_builtin(f, f, 1)? }
+        } catch { _ => fail unexpected("Cannot prepare the workspace") }
+        while diary.goes_on() {
+            let act = choose(mut r, w)
+            diary.starts(simulation.Time.now(), describe(act))
+            let outcome = make(mut w, act)?
+            diary.ends(outcome)
+        }
+    } catch { e => diary.breaks(e) }
+    std.sys.Fs.remove_tree(root) ?? ()
+    diary
+}
