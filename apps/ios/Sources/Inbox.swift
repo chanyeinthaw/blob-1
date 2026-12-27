@@ -30,6 +30,9 @@ struct InboxPlace: View {
         NavigationStack(path: $navigator.inbox) {
             Group { if filter == .catchUp { CatchUpList(overview: overview) } else { mail } }
             .navigationTitle("Inbox")
+            // A large title shrinks as the list scrolls, which moves the tabs and the list with them, which
+            // brings the large title back. The two could go on like that for good.
+            .navigationBarTitleDisplayMode(.inline)
             .navigationSubtitle(server.isOffline ? "Offline" : "")
             .safeAreaBar(edge: .top) { tabs }
             .toolbar { MenuButton() }
