@@ -50,12 +50,9 @@ final class PageLink {
     var mode = UserDefaults.standard.bool(forKey: "handoffPad") ? Mode.pad : .touch {
         didSet {
             UserDefaults.standard.set(mode == .pad, forKey: "handoffPad")
-            isShrunk = false
             stage.place()
         }
     }
-    /// Whether the page is being read on, so that the bar makes room.
-    var isShrunk = false
     var isWide = false { didSet { stage.measure() } }
     fileprivate(set) var isTyping = false
     /// The next letter goes with ⌘.
@@ -160,7 +157,6 @@ final class PageLink {
         case "page":
             fields = said.fields ?? []
             isLow = said.low ?? false
-            if isLow { isShrunk = false }
             host = said.url.flatMap { URL(string: $0)?.host() } ?? ""
             if let field = fields.first(where: \.focus) { stage.suit(field) }
         case "select": list = List(at: said.at ?? -1, options: said.options ?? [])
@@ -210,12 +206,37 @@ final class PageLink {
     }
 }
 
+/// Where a finger or the pointer is on the page: a dot in a circle, seen on light and dark.
+private final class Mark: UIView {
+    init() {
+        super.init(frame: CGRect(x: 0, y: 0, width: 28, height: 28))
+        isUserInteractionEnabled = false
+        let ring = CAShapeLayer()
+        ring.path = UIBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)).cgPath
+        ring.fillColor = UIColor.black.withAlphaComponent(0.12).cgColor
+        ring.strokeColor = UIColor.white.cgColor
+        ring.lineWidth = 2
+        let dot = CAShapeLayer()
+        dot.path = UIBezierPath(ovalIn: bounds.insetBy(dx: 11, dy: 11)).cgPath
+        dot.fillColor = UIColor.white.cgColor
+        layer.addSublayer(ring)
+        layer.addSublayer(dot)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.7
+        layer.shadowRadius = 2
+        layer.shadowOffset = .zero
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
 /// The part of the screen that holds the page.
 final class PageStage: FingerView, UIKeyInput {
     fileprivate weak var link: PageLink?
 
     private let page = UIImageView()
-    private let pointerView = UIImageView(image: UIImage(systemName: "cursorarrow", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)))
+    private let pointerView = Mark()
+    private let touch = UIImpactFeedbackGenerator(style: .light)
     /// The page's size, and the highest the stage was at this width, so a keyboard does not squeeze it.
     private var size = CGSize.zero
     private var tallest = CGSize.zero
@@ -225,8 +246,8 @@ final class PageStage: FingerView, UIKeyInput {
     private var pointer = CGPoint.zero
     /// Where what floats over the page begins, on the screen. The page can be lifted that far.
     var coverTop: CGFloat? { didSet { if coverTop != oldValue { uncover() } } }
-    /// How far the page was scrolled one way.
-    private var travel: CGFloat = 0
+    /// How much of the stage the bar takes at its bottom, where the page ends, so that nothing of it is under the bar.
+    private var barHeight: CGFloat { link?.isTyping == true ? 0 : 60 + (window?.safeAreaInsets.bottom ?? 0) }
 
     private let wide: CGFloat = 1280
     private let mostZoom: CGFloat = 5
@@ -236,12 +257,7 @@ final class PageStage: FingerView, UIKeyInput {
     override init(frame: CGRect) {
         super.init(frame: frame)
         clipsToBounds = true
-        backgroundColor = .secondarySystemBackground
-        pointerView.tintColor = .black
-        pointerView.layer.shadowColor = UIColor.white.cgColor
-        pointerView.layer.shadowOpacity = 1
-        pointerView.layer.shadowRadius = 1.5
-        pointerView.layer.shadowOffset = .zero
+        backgroundColor = .systemBackground
         for view in [page, pointerView] { addSubview(view) }
         hands = touching
         isAccessibilityElement = true
@@ -264,9 +280,9 @@ final class PageStage: FingerView, UIKeyInput {
     }
 
     fileprivate func measure() {
-        guard let link, bounds.width > 0 else { return }
+        guard let link, window != nil, bounds.width > 0 else { return }
         if tallest.width != bounds.width { tallest = CGSize(width: bounds.width, height: 0) }
-        if !link.isTyping || tallest.height == 0 { tallest.height = max(tallest.height, bounds.height) }
+        if !link.isTyping || tallest.height == 0 { tallest.height = max(tallest.height, bounds.height - barHeight) }
         let next = link.isWide ? CGSize(width: wide, height: (wide * tallest.height / bounds.width).rounded()) : CGSize(width: bounds.width.rounded(), height: tallest.height.rounded())
         if next != size {
             if next.width != size.width {
@@ -288,11 +304,11 @@ final class PageStage: FingerView, UIKeyInput {
         let (w, h) = (size.width * zoom, size.height * zoom)
         at = CGPoint(
             x: w <= bounds.width ? (bounds.width - w) / 2 : min(0, max(bounds.width - w, at.x)),
-            y: min(0, max(bounds.height - h - covered, at.y))
+            y: min(0, max(bounds.height - h - max(covered, barHeight), at.y))
         )
         page.frame = CGRect(origin: at, size: CGSize(width: w, height: h))
         pointerView.isHidden = link.mode != .pad
-        pointerView.frame.origin = CGPoint(x: at.x + pointer.x * zoom - 3, y: at.y + pointer.y * zoom - 2)
+        pointerView.center = CGPoint(x: at.x + pointer.x * zoom, y: at.y + pointer.y * zoom)
         hands = link.mode == .pad ? pointing : touching
     }
 
@@ -311,7 +327,7 @@ final class PageStage: FingerView, UIKeyInput {
         let edge: CGFloat = 28
         let (x, y) = (at.x + pointer.x * zoom, at.y + pointer.y * zoom)
         at.x += x < edge ? edge - x : min(0, bounds.width - edge - x)
-        at.y += y < edge ? edge - y : min(0, bounds.height - covered - edge - y)
+        at.y += y < edge ? edge - y : min(0, bounds.height - max(covered, barHeight) - edge - y)
     }
 
     fileprivate func show(_ picture: UIImage, _ size: CGSize) {
@@ -333,13 +349,11 @@ final class PageStage: FingerView, UIKeyInput {
     /// Moves the view while there is more of it, and hands the rest to the page.
     private func scroll(_ dx: CGFloat, _ dy: CGFloat, _ on: CGPoint) {
         guard let link else { return }
-        // Only at its end the page is lifted over what covers it. Before that it scrolls.
-        let room = max(0, at.y - (bounds.height - size.height * zoom))
+        // Only at its end the page is lifted over the trackpad. Before that it scrolls.
+        let room = max(0, at.y - (bounds.height - barHeight - size.height * zoom))
         let up = link.isLow ? dy : min(dy, room)
         let left = pan(dx, up)
         let rest = CGPoint(x: left.x, y: left.y + dy - up)
-        travel = travel * dy > 0 ? travel + dy : dy
-        if link.mode == .touch, abs(travel) > 30 { link.isShrunk = travel > 0 && !link.isLow }
         guard abs(rest.x) >= 0.5 || abs(rest.y) >= 0.5 else { return }
         link.scroll(on, rest.x / zoom, rest.y / zoom)
     }
@@ -395,6 +409,7 @@ final class PageStage: FingerView, UIKeyInput {
                 guard let self else { return }
                 press("down", count)
                 press("up", count)
+                confirm(pointerView)
                 if let field = link?.fields.first(where: { $0.rect.contains(self.pointer) }) { openKeyboard(field) }
             },
             glides: false
@@ -405,6 +420,20 @@ final class PageStage: FingerView, UIKeyInput {
         let near = reach / zoom
         if let field = link?.fields.first(where: { $0.rect.insetBy(dx: -near, dy: -near).contains(p) }) { openKeyboard(field) } else if isFirstResponder { resignFirstResponder() }
         link?.send("tap", ["x": p.x, "y": p.y, "r": near])
+        let mark = Mark()
+        mark.center = CGPoint(x: at.x + p.x * zoom, y: at.y + p.y * zoom)
+        addSubview(mark)
+        confirm(mark) { mark.removeFromSuperview() }
+    }
+
+    /// Shows and lets feel at once that a tap was taken, before the page answers.
+    private func confirm(_ mark: Mark, then done: @escaping () -> Void = {}) {
+        touch.impactOccurred()
+        mark.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
+        UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            mark.transform = .identity
+            if mark !== self.pointerView { mark.alpha = 0 }
+        } completion: { _ in done() }
     }
 
     private func press(_ kind: String, _ count: Int = 1) {

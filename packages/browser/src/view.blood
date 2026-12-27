@@ -92,7 +92,10 @@ priv fn obey(v: View, m: std.json.Value) needs { State, native.Links, native.Ser
         },
         // A finger's tap, which the page's script first moves to what was meant.
         "tap" => order(v, 0, "Runtime.evaluate", "{\"expression\":\"dispatchEvent(new CustomEvent('blob-aim', { detail: '${number(m, "x")} ${number(m, "y")} ${number(m, "r")}' }))\"}"),
-        "wheel" => order(v, 0, "Input.dispatchMouseEvent", "{\"type\":\"mouseWheel\",\"x\":${number(m, "x")},\"y\":${number(m, "y")},\"deltaX\":${number(m, "dx")},\"deltaY\":${number(m, "dy")},\"modifiers\":${shared.int_field(m, "m", 0)}}"),
+        "wheel" => {
+            State.scroll(v.socket, now_ms())
+            order(v, 0, "Input.dispatchMouseEvent", "{\"type\":\"mouseWheel\",\"x\":${number(m, "x")},\"y\":${number(m, "y")},\"deltaX\":${number(m, "dx")},\"deltaY\":${number(m, "dy")},\"modifiers\":${shared.int_field(m, "m", 0)}}")
+        },
         "key" => {
             let text = shared.text_field(m, "text")
             let kind = if shared.text_field(m, "k") == "up" { "keyUp" } else if text.is_empty() { "rawKeyDown" } else { "keyDown" }

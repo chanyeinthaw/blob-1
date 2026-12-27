@@ -106,29 +106,20 @@ struct BrowserScreen: View {
         .alert("Something went wrong", isPresented: .init { !problem.isEmpty } set: { if !$0 { problem = "" } }) { Button("OK") {} } message: { Text(problem) }
     }
 
-    /// What floats over the page: a bar, which grows into a trackpad and shrinks while one reads on.
+    /// What floats over the page: a bar, which grows into a trackpad.
     private var floating: some View {
         let isPad = link.mode == .pad && !link.isTaken
-        return Group {
-            if link.isShrunk {
-                Button { link.isShrunk = false } label: { address.padding(.horizontal, 14).frame(minHeight: 30) }
-                    .foregroundStyle(.secondary)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-            } else {
-                VStack(spacing: 8) {
-                    if isPad { TrackpadView(link: link).frame(height: 190).background(.quaternary, in: .rect(cornerRadius: 24)) }
-                    bar(isPad ? .identity : .regular.interactive())
-                }
-                .padding(isPad ? 8 : 0)
-                .glassEffect(isPad ? .regular : .identity, in: .rect(cornerRadius: 32))
-            }
+        return VStack(spacing: 8) {
+            if isPad { TrackpadView(link: link).frame(height: 190).background(.quaternary, in: .rect(cornerRadius: 24)) }
+            bar(isPad ? .identity : .regular.interactive())
         }
+        .padding(isPad ? 8 : 0)
+        .glassEffect(isPad ? .regular : .identity, in: .rect(cornerRadius: 32))
         .disabled(isBusy)
         .padding(.horizontal, 12)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { link.stage.coverTop = $0 - 8 }
         .onDisappear { link.stage.coverTop = nil }
         .animation(.snappy, value: link.mode)
-        .animation(.snappy, value: link.isShrunk)
     }
 
     private var address: some View {

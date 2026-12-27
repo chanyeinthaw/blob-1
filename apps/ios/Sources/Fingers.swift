@@ -36,9 +36,12 @@ class FingerView: UIView {
     private var pair = Pair.undecided
 
     /// How far a finger may shake in a tap.
-    private let shake: CGFloat = 8
+    private let shake: CGFloat = 10
+    /// How far one that is gone within `quick` may slip and still have tapped.
+    private let slip: CGFloat = 14
+    private let quick: TimeInterval = 0.2
     private let secondTap: TimeInterval = 0.28
-    private let longTap: TimeInterval = 0.5
+    private let longTap: TimeInterval = 0.8
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -124,7 +127,7 @@ class FingerView: UIView {
             return hands.drop()
         }
         guard most == 1, time.isFinite else { return }
-        if hasMoved {
+        if hasMoved, time - began > quick || apart(last, start) > slip {
             if hands.glides, time - lastAt < 0.06 { startGliding() }
             return
         }

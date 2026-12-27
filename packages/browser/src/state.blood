@@ -65,6 +65,8 @@ pub struct View {
     priv kept: Option<Vec<u8>> = .None
     /// The shortest time that a picture took there and its answer back.
     priv quickest: i64 = 1000
+    /// When the owner last scrolled it.
+    priv scrolled: i64 = 0
     /// Whether the page moves. Then its pictures are half as sharp, which are quicker to make and to send.
     pub is_moving: bool = false
     /// When the last pictures came, and the newest of them.
@@ -72,10 +74,12 @@ pub struct View {
     priv newest: Vec<u8> = []
 }
 
-/// A page moves when this many new pictures come within `MOVING_MS`, and rests after `REST_MS` without one.
+/// A page moves when this many new pictures come within `MOVING_MS` while it is scrolled, and rests after
+/// `REST_MS` without one. What a tap sets in motion stays sharp.
 priv const MOVING: u64 = 4
 priv const MOVING_MS: i64 = 300
 priv const REST_MS: i64 = 200
+priv const SCROLL_MS: i64 = 400
 
 /// How much longer than the quickest a picture may take before fewer are sent, in milliseconds.
 priv const SLACK: i64 = 50
@@ -135,6 +139,8 @@ pub shareable service State {
     fn size_view(socket: u64, width: i64, height: i64, density: i64, is_phone: bool)
     /// Takes note of a picture that Chrome made. False when it is the same as the one before.
     fn is_new(socket: u64, picture: Vec<u8>, now: i64) -> bool
+    /// The owner scrolls the page.
+    fn scroll(socket: u64, now: i64)
     /// The screens whose page has begun to move or come to rest, once each.
     fn turned(now: i64) -> Vec<View>
     /// Whether a new picture can go to a screen now. Otherwise it is kept until `landed`.
@@ -276,13 +282,14 @@ pub layer State.Live: State {
             false
         }
     }
+    fn scroll(socket: u64, now: i64) { held.with { m => for i in 0..m.views.len() { if m.views[i].socket == socket { m.views[i].scrolled = now } } } }
     fn turned(now: i64) -> Vec<View> {
         held.with { m =>
             let out: Vec<View> = []
             for i in 0..m.views.len() {
                 m.views[i].came.retain { t => t > now - MOVING_MS }
                 // A screen with one pixel to a point has no sharper picture to go back to.
-                let has_turned = if m.views[i].is_moving { !std.slice.any(m.views[i].came, { t => t > now - REST_MS }) } else { m.views[i].density > 1 && m.views[i].came.len() >= MOVING }
+                let has_turned = if m.views[i].is_moving { !std.slice.any(m.views[i].came, { t => t > now - REST_MS }) } else { m.views[i].density > 1 && m.views[i].scrolled > now - SCROLL_MS && m.views[i].came.len() >= MOVING }
                 if !has_turned { continue }
                 m.views[i].is_moving = !m.views[i].is_moving
                 m.views[i].came.clear()

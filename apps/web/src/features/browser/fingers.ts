@@ -31,9 +31,12 @@ interface Pair {
 }
 
 const SECOND_TAP_MS = 280
-const LONG_TAP_MS = 500
+const LONG_TAP_MS = 800
 /** How far a finger may shake in a tap. */
-const SHAKE = 8
+const SHAKE = 10
+/** How far one that is gone within `QUICK_MS` may slip and still have tapped. */
+const SLIP = 14
+const QUICK_MS = 200
 const pointOf = (t: Touch): Point => ({ x: t.clientX, y: t.clientY })
 const middle = (a: Touch, b: Touch): Point => ({
   x: (a.clientX + b.clientX) / 2,
@@ -108,7 +111,7 @@ export function followFingers(area: HTMLElement, { hands, isOther, signal }: Opt
       return
     }
     if (most !== 1) return
-    if (hasMoved) {
+    if (hasMoved && (time - began > QUICK_MS || apart(last, start) > SLIP)) {
       if (glides && time - lastAt < 60) glideOn()
       return
     }

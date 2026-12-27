@@ -122,6 +122,28 @@ const PAD_KEY = 'handoff-pad'
 const keyClass =
   'grid h-10 min-w-10 flex-none place-items-center rounded-[8px] bg-secondary px-3 text-[13px] font-medium text-foreground active:bg-accent aria-pressed:bg-primary aria-pressed:text-primary-foreground'
 
+/** Where a finger or the pointer is on the page: a dot in a circle, seen on light and dark. */
+const mark = () =>
+  el(
+    'div',
+    'pointer-events-none absolute top-0 left-0 z-10 -mt-3.5 -ml-3.5 size-7',
+    el(
+      'div',
+      'grid size-full place-items-center rounded-full border-2 border-white bg-black/10 shadow-[0_0_3px_rgba(0,0,0,0.7)]',
+      el('div', 'size-1.5 rounded-full bg-white shadow-[0_0_3px_rgba(0,0,0,0.7)]'),
+    ),
+  )
+
+/** Shows at once that a tap was taken, before the page answers. */
+const confirm = (spot: HTMLElement, fades: boolean) =>
+  spot.firstElementChild?.animate(
+    [
+      { transform: 'scale(0.65)', opacity: 1 },
+      { transform: 'scale(1)', opacity: fades ? 0 : 1 },
+    ],
+    { duration: 300, easing: 'ease-out' },
+  )
+
 export interface Screen {
   readonly go: (to: 'back' | 'reload') => void
   readonly close: () => void
@@ -142,12 +164,7 @@ export function openScreen(
 
   const page = el('canvas', 'absolute left-0 top-0 block')
   const world = el('div', 'absolute left-0 top-0 origin-top-left', page)
-  const cursor = el(
-    'div',
-    'pointer-events-none absolute left-0 top-0 z-10 drop-shadow-[0_1px_1.5px_rgba(0,0,0,0.5)]',
-  )
-  cursor.innerHTML =
-    '<svg class="size-5" viewBox="0 0 24 24"><path d="M4 2l15 12-7 1-4 7z" fill="#111" stroke="#fff" stroke-width="1.6"/></svg>'
+  const cursor = mark()
   // It holds a character, so that a phone's keyboard has something to delete.
   const typing = el('textarea', 'absolute left-0 top-0 size-px resize-none opacity-0 text-[16px]')
   typing.setAttribute('aria-label', 'The page')
@@ -166,7 +183,6 @@ export function openScreen(
     over,
   )
   const hostLabel = el('span', 'truncate', host)
-  const smallHostLabel = el('span', 'truncate', host)
   const lock =
     '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'
   const minimizeButton = el('button', '', icon('<path d="m6 9 6 6 6-6"/>', 'size-5'))
@@ -207,22 +223,10 @@ export function openScreen(
     pad,
     el('div', 'flex items-center gap-2', minimizeButton, titleButton, padButton, doneButton),
   )
-  /** The bar while one reads on. */
-  const smallBar = el(
-    'button',
-    cn(
-      glassClass,
-      'mx-auto flex h-8 max-w-full items-center gap-1 rounded-full px-3.5 text-[12px] text-muted-foreground',
-    ),
-    icon(lock, 'size-2.5'),
-    smallHostLabel,
-  )
-  smallBar.setAttribute('aria-label', 'Show the bar')
   const floating = el(
     'div',
     'absolute inset-x-3 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-10',
     bar,
-    smallBar,
   )
   const keyRow = el(
     'div',
@@ -237,14 +241,12 @@ export function openScreen(
   let sent = 0
   let isOver = false
   let mode: Mode = isPhone && localStorage.getItem(PAD_KEY) === 'yes' ? 'pad' : 'touch'
-  /** Whether the page is being read on, so that the bar makes room. */
-  let isShrunk = false
   /** Whether the page cannot be scrolled further down. */
   let isLow = false
-  /** How far the page was scrolled one way. */
-  let travel = 0
   /** How much of the stage is under what floats over it. The page can be lifted that far. */
   let covered = 0
+  /** What the bar takes of it, where the page ends, so that nothing of it is under the bar. */
+  let barHeight = 0
   let isTyping = false
   let isWide = false
   let size = { w: 0, h: 0 }
@@ -298,10 +300,10 @@ export function openScreen(
     const high = size.h * zoom
     at = {
       x: wide <= w ? (w - wide) / 2 : clamp(at.x, w - wide, 0),
-      y: Math.min(0, Math.max(h - high - covered, at.y)),
+      y: Math.min(0, Math.max(h - high - Math.max(covered, barHeight), at.y)),
     }
     world.style.transform = `translate(${at.x}px, ${at.y}px) scale(${zoom})`
-    cursor.style.transform = `translate(${at.x + pointer.x * zoom - 3}px, ${at.y + pointer.y * zoom - 2}px)`
+    cursor.style.transform = `translate(${at.x + pointer.x * zoom}px, ${at.y + pointer.y * zoom}px)`
     cursor.hidden = mode !== 'pad'
   }
 
@@ -346,7 +348,7 @@ export function openScreen(
   const measure = () => {
     const w = stage.clientWidth
     if (w === 0) return
-    const h = stage.clientHeight
+    const h = stage.clientHeight - barHeight
     if (tallest.w !== w) tallest = { w, h: 0 }
     if (!isTyping || !isPhone) tallest = { w, h: Math.max(isPhone ? tallest.h : 0, h) }
     const next =
@@ -522,9 +524,8 @@ export function openScreen(
   const learn = (now: Extract<Said, { readonly t: 'page' }>) => {
     fields = now.fields
     isLow = now.low
-    if (isLow) setShrunk(false)
     const url = URL.canParse(now.url) ? new URL(now.url) : null
-    if (url !== null) hostLabel.textContent = smallHostLabel.textContent = url.host
+    if (url !== null) hostLabel.textContent = url.host
     tell({ _tag: 'Moved', host: url?.host ?? '' })
     const field = fields.find(f => f.focus)
     if (field !== undefined) typing.inputMode = keyboardFor(field.kind)
@@ -606,13 +607,11 @@ export function openScreen(
     return { x: dx - (from.x - at.x), y: dy - (from.y - at.y) }
   }
   const scroll = (dx: number, dy: number, where: Point, m = 0) => {
-    // Only at its end the page is lifted over what covers it. Before that it scrolls.
-    const room = Math.max(0, at.y - (stage.clientHeight - size.h * zoom))
+    // Only at its end the page is lifted over the trackpad. Before that it scrolls.
+    const room = Math.max(0, at.y - (stage.clientHeight - barHeight - size.h * zoom))
     const up = isLow ? dy : Math.min(dy, room)
     const left = pan(dx, up)
     const rest = { x: left.x, y: left.y + dy - up }
-    travel = travel * dy > 0 ? travel + dy : dy
-    if (isPhone && mode === 'touch' && Math.abs(travel) > 30) setShrunk(travel > 0 && !isLow)
     if (Math.abs(rest.x) < 0.5 && Math.abs(rest.y) < 0.5) return
     sendScroll(where, rest.x / zoom, rest.y / zoom, m)
   }
@@ -681,6 +680,10 @@ export function openScreen(
       openKeyboard(hit)
     } else if (isTyping) typing.blur()
     send({ t: 'tap', ...p, r: reach })
+    const spot = mark()
+    spot.style.transform = `translate(${at.x + p.x * zoom}px, ${at.y + p.y * zoom}px)`
+    stage.append(spot)
+    confirm(spot, true)?.addEventListener('finish', () => spot.remove())
   }
 
   const openKeyboard = (field: Field | undefined) => {
@@ -704,7 +707,11 @@ export function openScreen(
     const y = at.y + pointer.y * zoom
     at = {
       x: at.x + (x < edge ? edge - x : Math.min(0, stage.clientWidth - edge - x)),
-      y: at.y + (y < edge ? edge - y : Math.min(0, stage.clientHeight - covered - edge - y)),
+      y:
+        at.y +
+        (y < edge
+          ? edge - y
+          : Math.min(0, stage.clientHeight - Math.max(covered, barHeight) - edge - y)),
     }
   }
 
@@ -721,6 +728,7 @@ export function openScreen(
   const clickPointer = (count: number) => {
     press('down', count)
     press('up', count)
+    confirm(cursor, false)
     const hit = fields.find(({ box }) => isIn(pointer, box, 0))
     if (hit !== undefined) openKeyboard(hit)
   }
@@ -890,8 +898,6 @@ export function openScreen(
     padButton.setAttribute('aria-pressed', String(isPad))
     const shows: ReadonlyArray<readonly [HTMLElement, boolean]> = [
       [floating, !isTyping],
-      [bar, !isShrunk],
-      [smallBar, isShrunk],
       [pad, isPad],
       [keyRow, isTyping],
     ]
@@ -899,14 +905,12 @@ export function openScreen(
     covered = isTyping
       ? 0
       : Math.max(0, stage.getBoundingClientRect().bottom - floating.getBoundingClientRect().top + 8)
+    // The same with the trackpad open, so that the page keeps its size.
+    barHeight = isTyping
+      ? 0
+      : stage.getBoundingClientRect().bottom - floating.getBoundingClientRect().bottom + 56
     if (isPad) follow()
     place()
-  }
-
-  const setShrunk = (next: boolean) => {
-    if (isShrunk === next) return
-    isShrunk = next
-    drawControls()
   }
 
   const setTyping = (next: boolean) => {
@@ -932,7 +936,6 @@ export function openScreen(
       drawControls()
     })
     onPress(doneButton, () => tell({ _tag: 'Answered', yes: true }))
-    onPress(smallBar, () => setShrunk(false))
     const pasteKey = el('button', keyClass, 'Paste')
     onPress(pasteKey, paste)
     onPress(commandKey, () => setCommand(!isCommand))
