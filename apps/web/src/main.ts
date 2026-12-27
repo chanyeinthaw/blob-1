@@ -47,6 +47,7 @@ import { AddMcpServer, RunMcpAction } from '~/features/mcp/McpPage'
 import { AddProvider, MutateModels, UpdateProviderKey } from '~/features/models/ModelsPage'
 import { RunScheduleAction } from '~/features/schedules/SchedulesPage'
 import {
+  CancelSecretLink,
   CopySecretLink,
   RemoveSecret,
   RequestSecretLink,
@@ -71,6 +72,7 @@ import {
 import { LookUpDiscordLink } from '~/components/ui/DiscordLink'
 import { RetryReply } from '~/features/webchat/FailedReply'
 import { LoadFavorites, SaveFavorites, SetMainModel } from '~/features/webchat/ModelPicker'
+import { AnswerSecrets, DismissSecret, ShowSecret } from '~/features/webchat/SecretCards'
 import { StopTask } from '~/features/webchat/TasksPanel'
 import { FetchOlderThread, MarkChatRead, SendThreadReply } from '~/features/webchat/ThreadPane'
 import {
@@ -103,6 +105,9 @@ const AllCommandsLayer = Layer.mergeAll(
   SaveFavorites.layer,
   SetMainModel.layer,
   StopTask.layer,
+  AnswerSecrets.layer,
+  DismissSecret.layer,
+  ShowSecret.layer,
   SendWebChat.layer,
   FetchOlderThread.layer,
   SendThreadReply.layer,
@@ -125,6 +130,7 @@ const AllCommandsLayer = Layer.mergeAll(
   SaveSecret.layer,
   RequestSecretLink.layer,
   RemoveSecret.layer,
+  CancelSecretLink.layer,
   CopySecretLink.layer,
   SaveS3Backup.layer,
   RunBackupNow.layer,

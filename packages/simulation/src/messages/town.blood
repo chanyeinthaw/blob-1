@@ -114,7 +114,7 @@ pub layer TownPeers: messenger.Peers needs { native.Http, native.Variables, disc
     fn ids() -> Vec<str> { ["discord"] }
     fn origins(_id: str) -> Vec<str> { discord.origins() }
     fn request(_id: str, frame: str) -> str fails { shared.Problem } { if frame.contains("messenger.typing") { "null" } else { discord.request(frame)? } }
-    fn notify_home(_message: i64, _text: str, _mention: Vec<str>, _files: str) {}
+    fn copy_notification(_message: i64, _text: str, _mention: Vec<str>, _files: str) {}
 }
 
 pub layer TownRooms: attention.Sources needs { discord.State, std.sys.Clock } {

@@ -22,7 +22,7 @@ struct Discord: Decodable {
     }
 
     var ownerUserId: String?
-    var home: String?
+    var copyTo: String?
     let allowedUserIds: [String]
     let connection: String
     var botName: String?
@@ -82,10 +82,10 @@ struct DiscordSettings: View {
                     NavigationLink { PersonList(title: "You", people: discord.people.filter { !$0.bot }) { id in await data.run(server, "discord.setOwner", ["userId": .text(id)]) } } label: {
                         LabeledContent("You", value: discord.ownerUserId.map(discord.name) ?? "Not set")
                     }
-                    Picker("Copy notifications to", selection: .init { discord.home ?? "" } set: { home in Task { await data.run(server, "discord.setHome", ["home": home.isEmpty ? nil : .text(home)]) } }) {
+                    Picker("Copy notifications to", selection: .init { discord.copyTo ?? "" } set: { place in Task { await data.run(server, "discord.setCopyTo", ["copyTo": place.isEmpty ? nil : .text(place)]) } }) {
                         Text("Off").tag("")
                         if discord.ownerUserId != nil { Text("Direct message to you").tag("dm") }
-                        if let home = discord.home, home != "dm", !discord.channels.contains(where: { $0.id == home }) { Text("Unavailable channel · \(home)").tag(home) }
+                        if let place = discord.copyTo, place != "dm", !discord.channels.contains(where: { $0.id == place }) { Text("Unavailable channel · \(place)").tag(place) }
                         ForEach(discord.guilds) { guild in
                             Section(guild.name) {
                                 ForEach(discord.channels.filter { $0.guildId == guild.id }.sorted { $0.name < $1.name }) { Text("#\($0.name)").tag($0.id) }
@@ -437,6 +437,26 @@ struct SecretLink: Decodable {
     let expiresAt: Double
 }
 
+/// A one-time link nobody has used yet.
+private struct OpenLinks: Decodable {
+    struct Item: Decodable, Identifiable {
+        let id: String
+        let kind: String
+        let title: String
+        let sentTo: String
+        let expiresAt: Double
+
+        var state: String {
+            let left = minutesLeft(expiresAt)
+            if kind == "request" { return "Waiting for a value · \(left)" }
+            if sentTo.isEmpty { return "Not sent yet · \(left)" }
+            return "Shared with \(sentTo == "app" ? "you" : sentTo) · \(left)"
+        }
+    }
+
+    let links: [Item]
+}
+
 struct SecretSettings: View {
     @Environment(Server.self) private var server
     @State private var data = Loaded<SecretList>("secrets.list")
@@ -445,6 +465,7 @@ struct SecretSettings: View {
     @State private var name = ""
     @State private var value = ""
     @State private var link: SecretLink?
+    @State private var links: [OpenLinks.Item] = []
 
     var body: some View {
         SettingsForm(title: "Secrets", data: data) { list in
@@ -471,7 +492,25 @@ struct SecretSettings: View {
                     .foregroundStyle(Color.primary)
                 }
             }
+            if !links.isEmpty {
+                Section("Open Links") {
+                    ForEach(links) { item in
+                        LabeledContent {
+                            Button("Cancel") {
+                                Task {
+                                    await data.run(server, "secrets.cancelLink", ["id": .text(item.id)])
+                                    await loadLinks()
+                                }
+                            }
+                        } label: {
+                            Text(item.title)
+                            Text(item.state)
+                        }
+                    }
+                }
+            }
         }
+        .task(id: server.revision) { await loadLinks() }
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { (name, value, isAdding) = ("", "", true) } } }
         .confirmationDialog("Delete \(name)?", isPresented: $isAsking, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { Task { await data.run(server, "secrets.remove", ["name": .text(name)]) } }
@@ -486,5 +525,10 @@ struct SecretSettings: View {
                 PlainField("Value", text: $value, isSecret: true)
             }
         }
+    }
+
+    private func loadLinks() async {
+        // A server from before this call has none to show.
+        if let fresh = try? await server.call("secrets.links", as: OpenLinks.self) { links = fresh.links }
     }
 }

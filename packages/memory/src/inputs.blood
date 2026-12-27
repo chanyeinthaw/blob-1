@@ -1,19 +1,6 @@
 /// Where a memory message came from, and how prompts show it.
 namespace memory
 
-/// Marks something sent to the home channel. Older databases stored the channel's number instead of `true`.
-@derive(Copy, Eq, Default)
-pub struct Home { pub on: bool }
-
-impl std.Json for Home {
-    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.on, mut out, mut at) }
-    fn from_json(bytes: [u8], mut at: u64) -> Home fails { std.json.Bad } { from_value(std.Json.from_json<std.json.Value>(bytes, mut at)?) }
-    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Home fails { std.json.Bad } { from_value(std.Json.from_json_at<std.json.Value>(bytes, mut at, depth)?) }
-    fn absent() -> Home fails { std.json.Bad } { Home { on: false } }
-}
-
-priv fn from_value(v: std.json.Value) -> Home { Home { on: v.is_number() || (v.as_bool() ?? false) } }
-
 /// A message from a chat, and how to answer it.
 @derive(std.Json, Eq)
 pub struct Incoming {
@@ -39,17 +26,16 @@ pub enum Meta {
     Message { @std.Json(flatten: true) from: Incoming },
     Report { task: str, status: str, @std.Json(rename: "for", omit_empty: true) reply: Option<str> },
     Reminder { task: str, running: str, last_activity: str, @std.Json(rename: "for", omit_empty: true) reply: Option<str> },
-    Event { source: str, name: str, @std.Json(rename: "for", omit_empty: true) reply: Option<str>, @std.Json(default: true) home: Home },
+    Event { source: str, name: str, @std.Json(rename: "for", omit_empty: true) reply: Option<str> },
     Scheduled {
         id: str,
         due: str,
         timezone: str,
         @std.Json(omit_empty: true) late: Option<str>,
         @std.Json(omit_empty: true) to: Option<i64>,
-        @std.Json(default: true) home: Home,
         @std.Json(rename: "for", omit_empty: true) reply: Option<str>,
     },
-    Checkin { time: str, @std.Json(default: true) home: Home },
+    Checkin { time: str },
 }
 
 pub fn decode_meta(encoded: str) -> Meta fails { shared.Problem } {
@@ -120,17 +106,15 @@ pub fn render_input(id: i64, body: str, meta: Option<Meta>, time: Option<str>) -
     match m {
         .Message { from } => show_message(id, from, input, t),
         .Report { task, status, reply } => "<report${attr("task", task)}${attr("status", status)}${opt_attr("for", reply)}>\n$input\n</report>",
-        .Event { source, name, reply, home } => {
+        .Event { source, name, reply } => {
             let key = if source == "job" { "id" } else { "name" }
-            "<event${attr("source", source)}${attr(key, name)}${opt_attr("for", reply)}${home_attr(home)}$t>\n$input\n</event>"
+            "<event${attr("source", source)}${attr(key, name)}${opt_attr("for", reply)}$t>\n$input\n</event>"
         },
         .Reminder { task, running, last_activity, reply } => "<reminder${attr("task", task)}${attr("running", running)}${attr("last_activity", last_activity)}${opt_attr("for", reply)}>\n$input\n</reminder>",
-        .Scheduled { id: job, due, timezone, late, to, home, reply } => {
+        .Scheduled { id: job, due, timezone, late, to, reply } => {
             let target = match to { .Some(d) => attr("to", "d$d"), .None => "" }
-            "<scheduled${attr("id", job)}${attr("due", "$due $timezone")}${opt_attr("late", late)}$target${opt_attr("for", reply)}${home_attr(home)}>\n$input\n</scheduled>"
+            "<scheduled${attr("id", job)}${attr("due", "$due $timezone")}${opt_attr("late", late)}$target${opt_attr("for", reply)}>\n$input\n</scheduled>"
         },
-        .Checkin { time: at, home } => "<checkin${attr("time", at)}${home_attr(home)}>\n$body\n</checkin>",
+        .Checkin { time: at } => "<checkin${attr("time", at)}>\n$body\n</checkin>",
     }
 }
-
-priv fn home_attr(home: Home) -> str { if home.on { " home=\"home\"" } else { "" } }

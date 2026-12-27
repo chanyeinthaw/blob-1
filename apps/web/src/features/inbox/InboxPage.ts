@@ -31,7 +31,6 @@ import {
   type ComposerInputEvent,
   type DropZoneEvent,
 } from '~/features/webchat/chatMounts'
-import { SecretRequestForm } from '~/features/webchat/SecretRequestForm'
 import { ThreadPane, uploadChatImage } from '~/features/webchat/ThreadPane'
 import {
   CatchUpOverviewQuery,
@@ -54,22 +53,16 @@ import { filterOptions, inboxTabClass, inboxTabCountClass, inboxTabsClassName } 
 const unloadedClassName =
   'linear-canvas flex min-h-0 min-w-0 flex-1 overflow-hidden md:mt-[38px] md:mr-2 md:mb-2'
 
-function itemUiLabel(item: InboxItem): string | null {
-  return item.ui ? item.ui.label : null
-}
-
 function itemParts(item: InboxItem) {
   const title = item.title?.trim() || null
   const body = item.text
     .replace(/[*_`~#]+/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-  const uiLabel = itemUiLabel(item)
-  const fallback = body || uiLabel || item.files?.[0]?.name || 'Notification'
+  const fallback = body || item.files?.[0]?.name || 'Notification'
   return {
     title,
     body,
-    uiLabel,
     headline: title ?? fallback,
     subtitle: title && body ? body : null,
   }
@@ -1307,22 +1300,6 @@ function renderNotificationDetail(
                 : null,
               files.length > 0
                 ? InboxAttachments(h, { key: `inbox-files-${item.id}`, props: { files } })
-                : null,
-              item.ui?.component === 'SecretRequest'
-                ? h.div
-                    .class(
-                      'rounded-[10px] border border-border bg-card p-4 shadow-[var(--shadow-card)]',
-                    )
-                    .children(
-                      SecretRequestForm(h, {
-                        key: `inbox-secret-${item.id}`,
-                        props: {
-                          request: item.ui.request,
-                          name: item.ui.name,
-                          label: item.ui.label,
-                        },
-                      }),
-                    )
                 : null,
               renderFollowUps(h, model.followUps),
             ),

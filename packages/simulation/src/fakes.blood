@@ -310,5 +310,5 @@ pub layer NoPeers: messenger.Peers {
     fn ids() -> Vec<str> { [] }
     fn origins(_id: str) -> Vec<str> { [] }
     fn request(_id: str, _frame: str) -> str fails { shared.Problem } { fail shared.problem("Nobody is there") }
-    fn notify_home(_message: i64, _text: str, _mention: Vec<str>, _files: str) {}
+    fn copy_notification(_message: i64, _text: str, _mention: Vec<str>, _files: str) {}
 }

@@ -32,7 +32,6 @@ priv fn opens_thread(t: Target, key: str) -> bool needs { Turn } {
 
 /// Sends a short message and says where it went.
 pub fn send(p: std.json.Value) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, Turn, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
-    if shared.text_field(p, "to") == "home" && !shared.has_field(p, "reply") { fail shared.problem("Use notify to send Inbox notifications") }
     if shared.char_count(shared.text_field(p, "text")) > 300 { fail shared.problem("Text exceeds 300 characters. Shorten the reply.") }
     let t = resolve_target(p)?
     let is_web = t.messenger == "web"
@@ -49,6 +48,12 @@ pub fn send(p: std.json.Value) -> str needs { sql.Db, native.Crypto, secrets.Key
 /// Tells the owner something in the inbox.
 pub fn notify_owner(p: std.json.Value) -> str needs { sql.Db, native.Crypto, native.Images, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } { notify_message(p)? }
 
+/// Who a secret went to, for the owner to read.
+priv fn share_reader(t: Target) -> str {
+    let place = if t.messenger == "discord" { "Discord" } else { "Slack" }
+    match t.original { .Some(o) => "${o.author.name} on $place", .None => place }
+}
+
 priv fn send_peer(t: Target, p: std.json.Value, fit: Fit) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, Peers, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let text = shared.text_field(p, "text")
     let mention = shared.texts_field(p, "mention")?
@@ -62,7 +67,7 @@ priv fn send_peer(t: Target, p: std.json.Value, fit: Fit) -> str needs { sql.Db,
     let frame = SendFrame {
         kind: "messenger.send",
         place: t.place.clone(),
-        text: if text.is_empty() { "" } else { secrets.expand_shares(text)? },
+        text: if text.is_empty() { "" } else { secrets.send_shares(text, share_reader(t))? },
         reply: match t.original { .Some(o) => o.message.clone(), .None => Option<str>.None },
         r#inline: match t.original { .Some(o) => o.r#inline ?? false, .None => false },
         first: fit.is_first,

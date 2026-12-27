@@ -1,4 +1,4 @@
-/// Sending: replies, files and home notifications.
+/// Sending: replies, files and copies of notifications.
 namespace slack
 
 @derive(std.Json)
@@ -52,10 +52,9 @@ priv fn send(w: Workspace, q: SendRequest) needs { native.Http, native.Variables
     post(w, q.place.channel, thread, with_mentions(q.mention.clone() ?? [], q.text), q.files.clone() ?? [])?
 }
 
-/// Copies an inbox notification to a workspace's home, when it has one.
-priv fn forward_home(w: Workspace, text: str, files: Vec<OutFile>) needs { native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
-    let .Some(home) = w.config.home.clone() else { return }
-    let to = home
+/// Copies an inbox notification to the channel or chat a workspace has for them.
+priv fn send_copy(w: Workspace, text: str, files: Vec<OutFile>) needs { native.Http, native.Variables, std.tasks.Tasks } fails { Refusal } {
+    let .Some(to) = w.config.copy_to.clone() else { return }
     if to == "dm" {
         let .Some(owner) = w.config.owner_user_id.clone() else { return }
         to = shared.text_field(shared.field(call(w.bot_token, "conversations.open", [("users", owner)])?, "channel"), "id")

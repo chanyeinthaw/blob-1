@@ -50,9 +50,9 @@ pub fn request(messenger: str, frame: str) -> str needs { State, native.Http, na
 }
 
 /// Copies an inbox notification to every workspace that wants it.
-pub fn notify_home(text: str, files: str) needs { State, native.Http, native.Variables, shared.Log, std.tasks.Tasks } {
+pub fn copy_notification(text: str, files: str) needs { State, native.Http, native.Variables, shared.Log, std.tasks.Tasks } {
     let sent = std.json.decode<Vec<OutFile>>(files) ?? Vec.new<OutFile>()
-    for w in State.workspaces() { forward_home(w, text, sent) catch { r => shared.Log.warn("Cannot copy a notification to ${w.name}: ${r.message}") } }
+    for w in State.workspaces() { send_copy(w, text, sent) catch { r => shared.Log.warn("Cannot copy a notification to ${w.name}: ${r.message}") } }
 }
 
 pub fn rules(messenger: str) -> Option<attention.Rules> needs { State } {

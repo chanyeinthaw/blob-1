@@ -1,0 +1,277 @@
+/// What waits for the owner over the main chat's composer: values the agent needs, and secrets it
+/// handed over, as `apps/web/src/features/webchat/SecretCards.ts` draws them.
+namespace app
+
+@derive(std.Json)
+pub struct AskField { pub name: str = "", pub label: str = "", pub placeholder: str = "", pub hidden: bool = true, pub optional: bool = false }
+
+@derive(std.Json)
+pub struct AskCard { pub id: str = "", pub title: str = "", pub reason: str = "", pub url: str = "", pub fields: Vec<AskField> = [] }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ShareCard { pub id: str = "", pub title: str = "", pub expires_at: i64 = 0 }
+
+@derive(std.Json)
+priv struct WireCards { priv asks: Vec<AskCard> = [], priv shares: Vec<ShareCard> = [] }
+
+@derive(std.Json)
+priv struct WireValue { priv value: str = "" }
+
+pub struct Cards {
+    pub asks: Vec<AskCard> = []
+    pub shares: Vec<ShareCard> = []
+    /// The enlarged card, or "".
+    pub open: str = ""
+    /// What was typed, by `id/name`.
+    pub typed: Map<str, str> = Map.new()
+    pub busy: bool = false
+    pub error: str = ""
+    /// A share that was opened, which cannot be read again.
+    pub shown_title: str = ""
+    pub shown: str = ""
+}
+
+pub enum CardsMsg {
+    Open { id: str },
+    Minimize,
+    Type { key: str, text: str },
+    Save,
+    Dismiss { id: str },
+    Show { id: str },
+    /// Shows nothing, and copies the value.
+    ShowCopy { id: str },
+    CopyShown,
+    CloseShown,
+}
+
+pub fn cards_load(mut s: App) needs { Rust } { net_call(mut s.net, "secrets.cards", "", "{}") }
+
+priv fn typed_key(id: str, name: str) -> str { "$id/$name" }
+
+priv fn typed_value(s: App, id: str, name: str) -> str { (s.cards.typed.get(typed_key(id, name)) ?? "").clone() }
+
+priv fn is_ready(s: App, a: AskCard) -> bool {
+    for f in a.fields { if !f.optional && typed_value(s, a.id, f.name).is_empty() { return false } }
+    true
+}
+
+pub fn cards_update(mut s: App, m: CardsMsg) needs { Rust } {
+    match m {
+        .Open { id } => {
+            s.cards.open = id.clone()
+            s.cards.error = ""
+            s.cards.shown = ""
+        },
+        .Minimize => s.cards.open = "",
+        .Type { key, text } => {
+            s.cards.typed.insert(key.clone(), text.clone())
+            s.cards.error = ""
+        },
+        .Save => {
+            if s.cards.busy { return }
+            let values: Map<str, str> = Map.new()
+            let title = ""
+            for a in s.cards.asks {
+                if a.id != s.cards.open { continue }
+                if !is_ready(s, a) { return }
+                title = a.title.clone()
+                for f in a.fields { values.insert(f.name.clone(), typed_value(s, a.id, f.name)) }
+            }
+            if title.is_empty() { return }
+            s.cards.busy = true
+            net_call(mut s.net, "secrets.answer", title, "{\"id\":${std.json.encode(s.cards.open)},\"values\":${std.json.encode(values)}}")
+        },
+        .Dismiss { id } => cards_send(mut s, "secrets.dismiss", id, ""),
+        .Show { id } => cards_send(mut s, "secrets.show", id, "show"),
+        .ShowCopy { id } => cards_send(mut s, "secrets.show", id, "copy"),
+        .CopyShown => {
+            s.asks.push(.Copy { text: s.cards.shown.clone() })
+            s.cards.shown = ""
+            notify(mut s, "Copied")
+        },
+        .CloseShown => s.cards.shown = "",
+    }
+}
+
+priv fn cards_send(mut s: App, method: str, id: str, ctx: str) needs { Rust } {
+    if s.cards.busy { return }
+    s.cards.busy = true
+    for c in s.cards.shares { if c.id == id { s.cards.shown_title = c.title.clone() } }
+    net_call(mut s.net, method, ctx, "{\"id\":${std.json.encode(id)}}")
+}
+
+pub fn cards_reply(mut s: App, reply: Reply) needs { Rust } {
+    if reply.method == "secrets.cards" {
+        // A server from before this call has none to show.
+        if !reply.ok { return }
+        let page = std.json.decode<WireCards>(reply.body) catch {
+            std.json.Bad { .. } => return notify(mut s, "Unexpected reply to secrets.cards"),
+        }
+        s.cards.asks = page.asks.clone()
+        s.cards.shares = page.shares.clone()
+        return
+    }
+    s.cards.busy = false
+    cards_load(mut s)
+    if !reply.ok {
+        if s.cards.open.is_empty() { notify(mut s, reply.body) } else { s.cards.error = reply.body.clone() }
+        return
+    }
+    s.cards.open = ""
+    if reply.method == "secrets.answer" {
+        s.cards.typed.clear()
+        notify(mut s, "${reply.ctx} saved")
+    } else if reply.method == "secrets.show" {
+        let got = std.json.decode<WireValue>(reply.body) catch {
+            std.json.Bad { .. } => return notify(mut s, "Unexpected reply to secrets.show"),
+        }
+        if reply.ctx == "copy" {
+            s.asks.push(.Copy { text: got.value.clone() })
+            notify(mut s, "Copied")
+        } else {
+            s.cards.shown = got.value.clone()
+        }
+    }
+}
+
+// ---- Drawing ----
+
+pub fn has_cards(s: App) -> bool { !s.cards.asks.is_empty() || !s.cards.shares.is_empty() || !s.cards.shown.is_empty() }
+
+/// "4 minutes left", for something that ends at `until`.
+pub fn minutes_left(s: App, until: i64) -> str {
+    let n = std.num.max((until - s.now + 59) / 60, 1)
+    if n == 1 { "1 minute left" } else { "$n minutes left" }
+}
+
+/// The enlarged card, and a pill for each that is not.
+pub fn cards_draw(s: App, mut v: ui.View<Msg>, width: f32) {
+    if !s.cards.shown.is_empty() {
+        // As wide as the value, beside its Copy button.
+        let fits = s.cards.shown.len().to_f64().to_f32() * 7.6 + 130.0
+        value_card(s, mut v, std.f32.min(width, std.f32.max(fits, 264.0)))
+    } else {
+        for a in s.cards.asks { if a.id == s.cards.open { ask_card(s, mut v, a, std.f32.min(width, 380.0)) } }
+        for c in s.cards.shares { if c.id == s.cards.open { share_card(s, mut v, c, std.f32.min(width, 264.0)) } }
+    }
+    let per_row = std.num.max((width / 190.0).to_u64(), 1)
+    let total = s.cards.asks.len() + s.cards.shares.len()
+    let shown: Vec<u64> = []
+    for i in 0..total {
+        let id = if i < s.cards.asks.len() { s.cards.asks[i].id.clone() } else { s.cards.shares[i - s.cards.asks.len()].id.clone() }
+        if id != s.cards.open { shown.push(i) }
+    }
+    let at: u64 = 0
+    while at < shown.len() {
+        let end = std.num.min(at + per_row, shown.len())
+        v.row("pills$at", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            for n in at..end {
+                let i = shown[n]
+                if i < s.cards.asks.len() { ask_pill(mut v, s.cards.asks[i]) } else { share_pill(mut v, s.cards.shares[i - s.cards.asks.len()]) }
+            }
+        }
+        at = end
+    }
+}
+
+priv fn ask_pill(mut v: ui.View<Msg>, a: AskCard) {
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(ACCENT)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.04 })
+    v.row(a.id, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+        v.on_click(.Cards { m: .Open { id: a.id.clone() } })
+        icon(mut v, "i", I_KEY_ROUND, 12.0, PRIMARY)
+        line(mut v, "t", preview(a.title, 20), 12.0, SANS, FOREGROUND, 16.0)
+        line(mut v, "n", "${a.fields.len()}", 12.0, SEMIBOLD, PRIMARY, 16.0)
+    }
+}
+
+priv fn share_pill(mut v: ui.View<Msg>, c: ShareCard) {
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(ACCENT)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.04 })
+    v.row(c.id, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: pad(10.0, 0.0, 4.0, 0.0) }) { mut v =>
+        v.on_click(.Cards { m: .Open { id: c.id.clone() } })
+        icon(mut v, "i", I_EYE, 12.0, PRIMARY)
+        line(mut v, "t", preview(c.title, 20), 12.0, SANS, FOREGROUND, 16.0)
+        icon_button(mut v, "x", I_X, 18.0, MUTED_FOREGROUND, .Cards { m: .Dismiss { id: c.id.clone() } })
+    }
+}
+
+priv fn card_frame(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.1 })
+}
+
+priv fn card_head(mut v: ui.View<Msg>, code: u32, title: str, close: u32, move msg: Msg) {
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center }) { mut v =>
+        icon(mut v, "i", code, 14.0, PRIMARY)
+        line_fill(mut v, "t", title, 13.0, SEMIBOLD, FOREGROUND, 20.0)
+        icon_button(mut v, "close", close, 24.0, MUTED_FOREGROUND, msg)
+    }
+}
+
+priv fn ask_card(s: App, mut v: ui.View<Msg>, a: AskCard, width: f32) {
+    let st = card_frame(mut v)
+    v.col("ask", ui.Box { style: st, w: .Fixed { pt: width }, gap: 12.0, pad: pad_xy(16.0, 12.0) }) { mut v =>
+        v.on_click(.Ignore)
+        v.key(.Escape, ui.Mods {}, .Cards { m: .Minimize })
+        v.key(.Enter, ui.Mods {}, .Cards { m: .Save })
+        card_head(mut v, I_KEY_ROUND, a.title, I_CHEVRON_DOWN, .Cards { m: .Minimize })
+        if !a.reason.is_empty() { paragraph(mut v, "why", a.reason, 13.0, SANS, MUTED_FOREGROUND) }
+        for i in 0..a.fields.len() {
+            let f = a.fields[i]
+            v.col_ix(i, ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                v.row("label", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    line(mut v, "l", if f.label.is_empty() { f.name } else { f.label }, 12.0, MEDIUM, FOREGROUND, 18.0)
+                    if f.optional { line(mut v, "o", "optional", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+                }
+                let key = typed_key(a.id, f.name)
+                let value = typed_value(s, a.id, f.name)
+                if f.hidden {
+                    secret_input(mut v, "in", f.placeholder, value, |move t| .Cards { m: .Type { key: key.clone(), text: t.clone() } })
+                } else {
+                    input(mut v, "in", f.placeholder, value, .Fill, false, |move t| .Cards { m: .Type { key: key.clone(), text: t.clone() } })
+                }
+            }
+        }
+        if !s.cards.error.is_empty() { line_fill(mut v, "error", s.cards.error, 12.0, SANS, DESTRUCTIVE, 18.0) }
+        v.row("foot", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            if a.url.starts_with("https://") {
+                let rest = a.url[8..].clone()
+                let host = rest[0..rest.find("/") ?? rest.len()].clone()
+                button(mut v, "open", "Open ${preview(host, 22)}", I_EXTERNAL, .Outline, true, .OpenUrl { url: a.url.clone() })
+            }
+            grow(mut v, "grow")
+            button(mut v, "dismiss", "Dismiss", 0, .Ghost, !s.cards.busy, .Cards { m: .Dismiss { id: a.id.clone() } })
+            button(mut v, "save", if s.cards.busy { "Saving…" } else { "Save" }, 0, .Primary, !s.cards.busy && is_ready(s, a), .Cards { m: .Save })
+        }
+    }
+}
+
+priv fn share_card(s: App, mut v: ui.View<Msg>, c: ShareCard, width: f32) {
+    let st = card_frame(mut v)
+    v.col("share", ui.Box { style: st, w: .Fixed { pt: width }, gap: 10.0, pad: pad_xy(16.0, 12.0) }) { mut v =>
+        v.on_click(.Ignore)
+        v.key(.Escape, ui.Mods {}, .Cards { m: .Minimize })
+        card_head(mut v, I_EYE, c.title, I_CHEVRON_DOWN, .Cards { m: .Minimize })
+        line_fill(mut v, "left", "Opens once. ${minutes_left(s, c.expires_at)}.", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+        if !s.cards.error.is_empty() { line_fill(mut v, "error", s.cards.error, 12.0, SANS, DESTRUCTIVE, 18.0) }
+        v.row("foot", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            button(mut v, "show", "Show", 0, .Primary, !s.cards.busy, .Cards { m: .Show { id: c.id.clone() } })
+            button(mut v, "copy", "Copy", 0, .Outline, !s.cards.busy, .Cards { m: .ShowCopy { id: c.id.clone() } })
+            grow(mut v, "grow")
+            button(mut v, "dismiss", "Dismiss", 0, .Ghost, !s.cards.busy, .Cards { m: .Dismiss { id: c.id.clone() } })
+        }
+    }
+}
+
+priv fn value_card(s: App, mut v: ui.View<Msg>, width: f32) {
+    let st = card_frame(mut v)
+    v.col("value", ui.Box { style: st, w: .Fixed { pt: width }, gap: 10.0, pad: pad_xy(16.0, 12.0) }) { mut v =>
+        v.on_click(.Ignore)
+        v.key(.Escape, ui.Mods {}, .Cards { m: .CloseShown })
+        card_head(mut v, I_EYE, s.cards.shown_title, I_X, .Cards { m: .CloseShown })
+        let well = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(MUTED)) })
+        v.row("well", ui.Box { style: well, w: .Fill, gap: 8.0, align: .Center, pad: pad_xy(10.0, 8.0) }) { mut v =>
+            paragraph(mut v, "v", s.cards.shown, 12.5, MONO, FOREGROUND)
+            button(mut v, "copy", "Copy", I_COPY, .Outline, true, .Cards { m: .CopyShown })
+        }
+    }
+}

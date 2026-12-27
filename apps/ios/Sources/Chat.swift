@@ -86,7 +86,12 @@ struct ConversationView: View {
                     .padding(.trailing, 16).padding(.bottom, 8)
             }
         }
-        .safeAreaBar(edge: .bottom) { Composer(chat: chat) { position.scrollTo(edge: .bottom) } }
+        .safeAreaBar(edge: .bottom) {
+            VStack(spacing: 0) {
+                if chat.thread == nil { SecretPills() }
+                Composer(chat: chat) { position.scrollTo(edge: .bottom) }
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .task(id: server.revision) {
             await chat.refresh(server)
@@ -151,7 +156,6 @@ struct MessageRow: View {
                     Bubble(text: message.text)
                 }
             }
-            if let form = message.ui, form.component == "SecretRequest" { SecretCard(form: form) }
             if let replies = message.replyCount, replies > 0, chat.thread == nil {
                 Button { navigator.openThread(message.id) } label: {
                     HStack(spacing: 6) {
@@ -206,40 +210,6 @@ struct Failure: View {
         case "denied": "The provider refused the API key"
         default: text.replacing("Error: ", with: "", maxReplacements: 1)
         }
-    }
-}
-
-/// A form for a secret the agent asked for. The value never enters the chat.
-struct SecretCard: View {
-    let form: SecretForm
-    @Environment(Server.self) private var server
-    @State private var value = ""
-    @State private var isSaved = false
-    @State private var problem = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(form.label.isEmpty ? form.name : form.label, systemImage: "key").font(.subheadline.weight(.semibold))
-            if isSaved {
-                Label("Saved", systemImage: "checkmark").foregroundStyle(.green).font(.subheadline)
-            } else {
-                HStack {
-                    SecureField(form.name, text: $value).textContentType(.oneTimeCode)
-                    Button("Save") {
-                        Task {
-                            do {
-                                try await server.answerSecret(form.request, value: value)
-                                (value, isSaved, problem) = ("", true, "")
-                            } catch { problem = error.localizedDescription }
-                        }
-                    }
-                    .buttonStyle(.glassProminent).disabled(value.isEmpty)
-                }
-                if !problem.isEmpty { Text(problem).font(.footnote).foregroundStyle(.red) }
-            }
-        }
-        .padding(14)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))
     }
 }
 

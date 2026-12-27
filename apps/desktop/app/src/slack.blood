@@ -15,7 +15,7 @@ priv struct SlackWorkspace {
     priv reads_as_owner: bool = false
     priv owner_user_id: Option<str> = .None
     priv allowed_user_ids: Vec<str> = []
-    priv home: Option<str> = .None
+    priv copy_to: Option<str> = .None
     priv replies: bool = true
     priv level: str = "store"
     priv channel_levels: Vec<DiscordLevel> = []
@@ -44,7 +44,7 @@ pub struct Slack {
     priv status: SlackWireStatus = SlackWireStatus {}
     /// The workspace whose settings are shown.
     priv shown: str = ""
-    /// The open dropdown: "answer", "reply", "owner", "home", "allow", `w` or `c` with a workspace's or channel's
+    /// The open dropdown: "answer", "reply", "owner", "copy", "allow", `w` or `c` with a workspace's or channel's
     /// id, or "".
     pub open: str = ""
     priv query: str = ""
@@ -223,13 +223,13 @@ priv fn workspace_details(s: App, mut v: ui.View<Msg>, w: SlackWorkspace) {
     toggle(mut v, "on", w.replies, if s.slack.busy { .Ignore } else { .Slack { m: .Workspace { id: id.clone(), name: "replies", value: "${!w.replies}" } } })
     v.end(move replies)
     divider(mut v, "d3")
-    let homes: Vec<Choice> = [Choice { value: "", label: "Off" }]
-    if !owner.is_empty() { homes.push(Choice { value: "dm", label: "Direct message to you" }) }
-    for c in w.channels { homes.push(Choice { value: c.id.clone(), label: "#${c.name}" }) }
-    let home = w.home.clone() ?? ""
-    let home_label = home.clone()
-    for c in homes { if c.value == home { home_label = c.label.clone() } }
-    slack_picker(s, mut v, "home", "Copy notifications to", home_label, false, homes, home, |to| .Slack { m: .Workspace { id: id.clone(), name: "home", value: std.json.encode(to) } })
+    let places: Vec<Choice> = [Choice { value: "", label: "Off" }]
+    if !owner.is_empty() { places.push(Choice { value: "dm", label: "Direct message to you" }) }
+    for c in w.channels { places.push(Choice { value: c.id.clone(), label: "#${c.name}" }) }
+    let chosen = w.copy_to.clone() ?? ""
+    let chosen_label = chosen.clone()
+    for c in places { if c.value == chosen { chosen_label = c.label.clone() } }
+    slack_picker(s, mut v, "copy", "Copy notifications to", chosen_label, false, places, chosen, |to| .Slack { m: .Workspace { id: id.clone(), name: "copyTo", value: std.json.encode(to) } })
     if w.replies {
         divider(mut v, "d4")
         let except = w.allowed_user_ids.clone()

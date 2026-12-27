@@ -56,7 +56,7 @@ priv fn spawn(mut w: World, count: u64, statement: u64) -> str needs { sql.Db, m
     let p = args("{\"action\":\"spawn\",\"tasks\":[$briefs]}")?
     let before = harness.Board.all().len()
     if statement > 0 { simulation.Faults.break_database(statement) }
-    let names: Option<str> = try harness.task_actions(p)
+    let names: Option<str> = try harness.task_actions(p, true)
     let did_fail = simulation.Faults.settle()
     let .Some(text) = names else {
         if !did_fail { fail unexpected("Tasks do not start") }
@@ -82,7 +82,7 @@ priv fn act_as_chat(database: str, name: str, run: u64) needs { native.Ffi, memo
         let text = if asked == .Stop { "Enough of $name." } else { "Told ${Script.told().len()} in run $run." }
         let outcome: Option<()> = try {
             let p = args("{\"action\":\"${if asked == .Stop { "stop" } else { "tell" }}\",\"task\":\"$name\",\"reason\":\"$text\",\"text\":\"$text\"}")?
-            provide { native.Sqlite(database, false) } { let _ = harness.task_actions(p)? }
+            provide { native.Sqlite(database, false) } { let _ = harness.task_actions(p, true)? }
             if asked == .Tell { Script.tell(text) }
         }
         if outcome.is_none() { Script.complain("A running task cannot be told or stopped") }
@@ -152,7 +152,7 @@ priv fn make(mut w: World, act: Act) -> str needs { sql.Db, native.Ffi, native.A
             w.count += 1
             let text = "Say ${w.count}."
             let p = args("{\"action\":\"tell\",\"task\":\"$task\",\"text\":\"$text\"}")?
-            let outcome: Option<bool> = try { let _ = harness.task_actions(p)?; true }
+            let outcome: Option<bool> = try { let _ = harness.task_actions(p, true)?; true }
             let did_work = outcome.is_some()
             if did_work != (task != "nobody") { fail simulation.broken("only a task that exists can be told", "$task ${if did_work { "was" } else { "was not" }}") }
             if !did_work { return "refused: tells" }
@@ -166,7 +166,7 @@ priv fn make(mut w: World, act: Act) -> str needs { sql.Db, native.Ffi, native.A
         },
         .StopIdle { task } => {
             let p = args("{\"action\":\"stop\",\"task\":\"$task\"}")?
-            let outcome: Option<bool> = try { let _ = harness.task_actions(p)?; true }
+            let outcome: Option<bool> = try { let _ = harness.task_actions(p, true)?; true }
             let did_work = outcome.is_some()
             if did_work { fail simulation.broken("only a running task can be stopped", "$task was stopped") }
             "refused: stops"

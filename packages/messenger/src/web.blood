@@ -18,10 +18,6 @@ priv fn failure_of(descriptor: Option<str>) -> Option<str> {
 /// The kind of the main chat's last reply when that was a failure, or "".
 pub fn last_failure() -> str needs { sql.Db } fails { sql.Error } { failure_of(storage.messenger.last_descriptor()?) ?? "" }
 
-/// A form in the chat where the owner enters a secret.
-@derive(std.Json, Eq)
-pub struct Surface { pub component: str, pub request: str, pub name: str, pub label: str }
-
 @derive(std.Json, Eq)
 @std.Json(rename_all: "camelCase")
 pub struct ShownQuote { pub id: i64, pub bot: bool, pub home: bool, pub title: Option<str>, pub text: str, pub created_at: i64 }
@@ -40,7 +36,6 @@ pub struct ChatMessage {
     pub quote: Option<ShownQuote>
     pub bot: bool
     pub images: Vec<str>
-    @std.Json(omit_empty: true) pub ui: Option<Surface>
     @std.Json(omit_empty: true) pub failure: Option<str>
 }
 
@@ -72,7 +67,6 @@ pub struct InboxItem {
     pub bot: bool
     pub images: Vec<str>
     @std.Json(omit_empty: true) pub files: Vec<WebFile>
-    @std.Json(omit_empty: true) pub ui: Option<Surface>
 }
 
 @derive(std.Json)
@@ -85,11 +79,6 @@ pub struct Preview { pub id: i64, pub body: str, pub kind: str, pub title: str, 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct Unread { pub main_unread: i64, pub inbox_unread: i64, pub latest: Option<Preview> }
-
-priv fn surface_of(descriptor: Option<str>) -> Option<Surface> {
-    let s = std.json.decode<Surface>(descriptor ?? "") catch { std.json.Bad { .. } => return .None }
-    if s.component == "SecretRequest" { .Some(s) } else { .None }
-}
 
 priv fn names_of(json: Option<str>) -> Vec<str> fails { shared.Problem } {
     let .Some(text) = json else { return [] }
@@ -114,7 +103,6 @@ priv fn show_message(m: storage.messenger.WebMessage) -> ChatMessage fails { sha
         quote,
         bot: m.bot != 0,
         images: names_of(m.names)?,
-        ui: surface_of(m.descriptor),
         failure: failure_of(m.descriptor),
     }
 }
@@ -179,7 +167,6 @@ priv fn show_notification(m: storage.messenger.InboxMessage) -> InboxItem fails 
         bot: m.bot != 0,
         images: names_of(m.names)?,
         files: std.json.decode<Vec<WebFile>>(m.files.clone() ?? "") ?? [],
-        ui: surface_of(m.descriptor),
     }
 }
 
@@ -197,7 +184,6 @@ priv fn show_thread(id: i64, title: Option<str>, starter: str, latest: str, at: 
         bot: true,
         images: [],
         files: [],
-        ui: .None,
     }
 }
 
@@ -237,7 +223,12 @@ pub fn web_message(m: NewWebMessage) -> i64 needs { sql.Db, native.Crypto, secre
     let title: Option<str> = if named.is_empty() { .None } else { .Some(named) }
     let is_empty = m.text.trim().is_empty() && m.descriptor.is_none() && m.images.is_empty() && m.files.is_empty()
     if is_empty || shared.char_count(m.text) > 20000 { fail shared.problem("Supply text up to 20000 characters, files, or images") }
-    let text = if m.is_bot { secrets.expand_shares(m.text)? } else { m.text.clone() }
+    let text = if m.is_bot { secrets.send_shares(m.text, "app")? } else { m.text.clone() }
+    if m.is_bot && m.text.contains("[share:") {
+        shared.Changes.publish("secrets")
+        // The share shows by itself, and a message needs words.
+        if text.is_empty() { text = "Here it is." }
+    }
     let id = save_all(m, text, title, shared.now())?
     shared.Changes.publish(if m.is_home { "inbox" } else { "chat" })
     if !m.is_home && m.thread_id.is_some() { shared.Changes.publish("inbox") }
@@ -259,15 +250,18 @@ priv fn notify(id: i64, text: str, title: Option<str>, m: NewWebMessage) needs {
     Chores.queue(.Push { payload: PushPayload { title: heading, body: or_else(preview(text, 140), "New message"), url, tag: "blob-1-$id" } })
 }
 
-/// Posts a form that asks for a secret.
-pub fn secret_form(name: str, label: str, thread_id: Option<i64>) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
-    let request = secrets.request(name, .Some(label.clone()))?
-    let form = std.json.encode(Surface { component: "SecretRequest", request: request.id.clone(), name: name.clone(), label: label.clone() })
-    let id = web_message(NewWebMessage { text: "", descriptor: .Some(form), thread_id })?
-    "Posted secret form m$id. An event follows when the user submits it."
+/// Asks the owner for secrets in the app, and says so on their phone when no app is open.
+pub fn ask_secrets(title: str, reason: str, url: str, fields: Vec<secrets.Wanted>, reply: Option<str>) -> str needs { sql.Db, shared.Changes, Presence, Chores, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let a = secrets.ask(title, reason, url, fields, reply)?
+    shared.Changes.publish("secrets")
+    if !Presence.has_active(inactive_timeout()?) {
+        let n = a.fields.len()
+        Chores.queue(.Push { payload: PushPayload { title: a.title.clone(), body: if n == 1 { "Needs a value from you" } else { "Needs $n values from you" }, url: "/", tag: "blob-1-secret-${a.id}" } })
+    }
+    "The owner sees the form in the Blob-1 app. An event follows when they answer or dismiss it. Do not wait for it."
 }
 
-/// The `notify` tool: an inbox item, and a copy for the owner's home channels.
+/// The `notify` tool: an inbox item, and its copies in other messengers.
 priv fn notify_message(p: std.json.Value) -> str needs { sql.Db, native.Crypto, native.Images, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let text = shared.text_field(p, "text")
     let files = read_files(shared.texts_field(p, "files")?)?
@@ -278,7 +272,7 @@ priv fn notify_message(p: std.json.Value) -> str needs { sql.Db, native.Crypto, 
     let shown = if heading.is_empty() { body } else if body.is_empty() { heading } else { "**$heading**\n$body" }
     if !shown.is_empty() || !files.is_empty() {
         let mention = std.json.decode<Vec<str>>(shared.field(p, "mention").encode()) ?? []
-        Peers.notify_home(id, shown, mention, encode_files(files))
+        Peers.copy_notification(id, shown, mention, encode_files(files))
     }
     "Notified m$id"
 }
@@ -357,7 +351,6 @@ priv fn inbox_unread() -> i64 needs { sql.Db } fails { sql.Error } { storage.mes
 pub fn web_unread() -> Unread needs { sql.Db } fails { sql.Error } {
     let latest: Option<Preview> = .None
     if storage.messenger.latest_bot_notification()? is .Some(m) {
-        let form = match surface_of(m.descriptor) { .Some(s) => s.label.clone(), .None => "" }
         let (kind, title, url) = if m.home != 0 {
             ("notify", or_else(trimmed(m.title), "Blob-1"), "/inbox/${m.id}")
         } else if m.thread_id is .Some(thread) {
@@ -365,7 +358,7 @@ pub fn web_unread() -> Unread needs { sql.Db } fails { sql.Error } {
         } else {
             ("chat", "Blob-1", "/")
         }
-        latest = .Some(Preview { id: m.id, body: or_else(preview(m.text, 140), or_else(form, "New message")), kind, title, url })
+        latest = .Some(Preview { id: m.id, body: or_else(preview(m.text, 140), "New message"), kind, title, url })
     }
     Unread { main_unread: storage.messenger.unread_main_chat_count()?, inbox_unread: inbox_unread()?, latest }
 }

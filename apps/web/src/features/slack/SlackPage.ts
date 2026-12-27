@@ -41,7 +41,7 @@ import { SlackQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
-const HOME_OFF = 'off'
+const COPY_OFF = 'off'
 
 const Change = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('options'), options: requests['slack.set'].request }),
@@ -393,8 +393,8 @@ function accountRow(h: H, workspace: SlackWorkspace, busy: boolean) {
   )
 }
 
-function homeRow(h: H, workspace: SlackWorkspace, busy: boolean) {
-  const items: Array<PickerOption> = [{ value: HOME_OFF, label: 'Off' }]
+function copyRow(h: H, workspace: SlackWorkspace, busy: boolean) {
+  const items: Array<PickerOption> = [{ value: COPY_OFF, label: 'Off' }]
   if (workspace.ownerUserId !== null) items.push({ value: 'dm', label: 'Direct message to you' })
   for (const channel of workspace.channels)
     items.push({ value: channel.id, label: `#${channel.name}` })
@@ -403,10 +403,10 @@ function homeRow(h: H, workspace: SlackWorkspace, busy: boolean) {
     'Copy notifications to',
     h.div.class('w-[240px] max-w-[56%] shrink-0 md:max-w-none').children(
       Picker(h, {
-        key: `home-${workspace.id}`,
+        key: `copy-${workspace.id}`,
         props: {
           items,
-          value: workspace.home ?? HOME_OFF,
+          value: workspace.copyTo ?? COPY_OFF,
           placeholder: 'Search channels',
           ariaLabel: 'Copy notifications to',
           disabled: busy,
@@ -415,7 +415,7 @@ function homeRow(h: H, workspace: SlackWorkspace, busy: boolean) {
           Changed: ({ value }) =>
             setWorkspace({
               id: workspace.id,
-              home: value === null || value === HOME_OFF ? '' : value,
+              copyTo: value === null || value === COPY_OFF ? '' : value,
             }),
         },
       }),
@@ -560,7 +560,7 @@ function workspaceItem(
             disabled: busy,
             change: replies => setWorkspace({ id: workspace.id, replies }),
           }),
-          homeRow(h, workspace, busy),
+          copyRow(h, workspace, busy),
           workspace.replies ? allowedRows(h, workspace, busy) : null,
           h.div.children(channelRows(h, workspace, busy)),
           h.div.class('px-4 py-3').children(

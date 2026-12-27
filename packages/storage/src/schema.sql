@@ -45,8 +45,6 @@ CREATE TABLE IF NOT EXISTS inbox_batches (
 
 CREATE TABLE IF NOT EXISTS clock (id INTEGER PRIMARY KEY CHECK (id = 1), timezone TEXT NOT NULL) STRICT;
 
-CREATE TABLE IF NOT EXISTS homes (messenger TEXT PRIMARY KEY, target TEXT NOT NULL) STRICT;
-
 CREATE TABLE IF NOT EXISTS web_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, bot INTEGER NOT NULL CHECK (bot IN (0, 1)), text TEXT NOT NULL, created_at INTEGER NOT NULL, thread_id INTEGER REFERENCES web_messages(id) ON DELETE CASCADE, home INTEGER NOT NULL DEFAULT 0 CHECK (home IN (0, 1)), read_at INTEGER, seen_at INTEGER, quote_id INTEGER REFERENCES web_messages(id) ON DELETE SET NULL, title TEXT) STRICT;
 
 CREATE TABLE IF NOT EXISTS web_images (
@@ -161,6 +159,17 @@ CREATE TABLE IF NOT EXISTS secret_shares (
     label TEXT,
     value TEXT NOT NULL,
     expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    sent_to TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS secret_asks (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL UNIQUE,
+    reason TEXT NOT NULL,
+    url TEXT NOT NULL,
+    fields TEXT NOT NULL,
+    for_token TEXT,
     created_at INTEGER NOT NULL
 ) STRICT;
 

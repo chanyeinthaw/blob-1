@@ -15,7 +15,7 @@ priv struct Config {
     /// Who else can give Blob-1 work.
     priv allowed_user_ids: Vec<str> = []
     /// Where notifications are copied to: a channel id, `dm`, or nowhere.
-    priv home: Option<str> = .None
+    @std.Json(alias: "home") priv copy_to: Option<str> = .None
     /// Whether the bot answers here at all.
     priv replies: bool = true
     /// `wake`, `store` or `ignore`.

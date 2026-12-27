@@ -115,10 +115,10 @@ pub fn change(patch: str) needs { sql.Db, State, std.sys.Clock } fails { sql.Err
     State.set_options(next)
 }
 
-/// One workspace's changes. A field that is missing stays; `home` and `ownerUserId` take "" for none.
+/// One workspace's changes. A field that is missing stays; `copyTo` and `ownerUserId` take "" for none.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-priv struct WorkspacePatch { priv id: str, priv level: Option<str> = .None, priv replies: Option<bool> = .None, priv home: Option<str> = .None, priv owner_user_id: Option<str> = .None, priv allowed_user_ids: Option<Vec<str>> = .None }
+priv struct WorkspacePatch { priv id: str, priv level: Option<str> = .None, priv replies: Option<bool> = .None, priv copy_to: Option<str> = .None, priv owner_user_id: Option<str> = .None, priv allowed_user_ids: Option<Vec<str>> = .None }
 
 priv fn save(w: Workspace, config: Config) needs { sql.Db, State } fails { sql.Error } {
     storage.slack.set_config(w.id, std.json.encode(config))?
@@ -144,8 +144,8 @@ pub fn change_workspace(patch: str) needs { sql.Db, State } fails { sql.Error, s
         if c.reads_as_owner { fail shared.problem("Blob-1 reads as you here. Connect the app again to change that.") }
         c.owner_user_id = if user.is_empty() { .None } else { .Some(user.clone()) }
     }
-    if p.home is .Some(to) { c.home = if to.is_empty() { .None } else { .Some(to.clone()) } }
-    if c.home == .Some("dm") && c.owner_user_id.is_none() { c.home = .None }
+    if p.copy_to is .Some(to) { c.copy_to = if to.is_empty() { .None } else { .Some(to.clone()) } }
+    if c.copy_to == .Some("dm") && c.owner_user_id.is_none() { c.copy_to = .None }
     if p.allowed_user_ids is .Some(users) { c.allowed_user_ids = users.clone() }
     save(w, c)?
 }
@@ -169,7 +169,7 @@ pub struct WorkspaceStatus {
     pub reads_as_owner: bool
     pub owner_user_id: Option<str>
     pub allowed_user_ids: Vec<str>
-    pub home: Option<str>
+    pub copy_to: Option<str>
     pub replies: bool
     pub level: str
     pub channel_levels: Vec<attention.Level>
@@ -194,7 +194,7 @@ pub fn status(refresh: bool) -> Status needs { State, native.Http, native.Variab
     for w in all {
         if refresh { read_directory(w) catch { r => fail as_problem(r) } }
         let (connection, error) = match State.connection(w.id) { .Connecting => ("connecting", Option<str>.None), .Online => ("online", Option<str>.None), .Failed { message } => ("error", Option.Some(message.clone())) }
-        list.push(WorkspaceStatus { id: w.id.clone(), name: w.name.clone(), mode: w.mode.clone(), connection: connection.clone(), error, reads_as_owner: w.config.reads_as_owner, owner_user_id: w.config.owner_user_id.clone(), allowed_user_ids: w.config.allowed_user_ids.clone(), home: w.config.home.clone(), replies: w.config.replies, level: w.config.level.clone(), channel_levels: w.config.channels.clone(), channels: State.channels(w.id), people: State.people(w.id) })
+        list.push(WorkspaceStatus { id: w.id.clone(), name: w.name.clone(), mode: w.mode.clone(), connection: connection.clone(), error, reads_as_owner: w.config.reads_as_owner, owner_user_id: w.config.owner_user_id.clone(), allowed_user_ids: w.config.allowed_user_ids.clone(), copy_to: w.config.copy_to.clone(), replies: w.config.replies, level: w.config.level.clone(), channel_levels: w.config.channels.clone(), channels: State.channels(w.id), people: State.people(w.id) })
     }
     Status { answer: o.answer.clone(), reply: o.reply.clone(), workspaces: list }
 }

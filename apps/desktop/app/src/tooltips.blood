@@ -8,6 +8,8 @@ pub fn tooltip_for(msg: Msg) -> str {
         .Chat { m: .OpenThread { .. } } => "Reply in thread",
         .Chat { m: .CloseThread } => "Close thread",
         .Chat { m: .Copy { .. } } => "Copy",
+        .Cards { m: .Minimize } => "Minimize",
+        .Cards { m: .Dismiss { .. } } => "Dismiss",
         .Mcp { m: .Refresh } => "Refresh servers",
         .Tasks { m: .Stop { .. } } => "Stop",
         .Search { m: .Toggle } => "Search messages",

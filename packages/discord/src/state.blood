@@ -12,8 +12,8 @@ priv const DIRECTORY_TTL: i64 = 600_000
 @std.Json(rename_all: "camelCase")
 pub struct Config {
     pub owner_user_id: Option<str> = .None
-    /// A channel id, `dm` for the owner, or nothing.
-    pub home: Option<str> = .None
+    /// Where notifications are copied to: a channel id, `dm` for the owner, or nowhere.
+    @std.Json(alias: "home") pub copy_to: Option<str> = .None
     pub allowed_user_ids: Vec<str> = []
     /// `auto`, or `mention` to answer only when addressed.
     pub answer: str = "auto"

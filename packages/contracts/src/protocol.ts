@@ -34,7 +34,6 @@ export {
   PresenceState,
   PresenceFrame,
   PushStatus,
-  ChatSurface,
   RunningTask,
 } from './chat.ts'
 export {
@@ -65,7 +64,15 @@ export {
   GithubSkillPreview,
   GithubSkillsPreview,
 } from './skills.ts'
-export { SecretItem, SecretsPayload, SecretRequestLink } from './secrets.ts'
+export {
+  SecretAsk,
+  SecretCards,
+  SecretItem,
+  SecretOpenLink,
+  SecretRequestLink,
+  SecretShare,
+  SecretsPayload,
+} from './secrets.ts'
 export { CatchUpItem, CatchUpOverview, CatchUpMessage } from './catchup.ts'
 export {
   DiscordPerson,

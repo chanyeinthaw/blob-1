@@ -1,4 +1,4 @@
-/// Sending: replies, threads, typing, home notifications and thread titles.
+/// Sending: replies, threads, typing, copies of notifications and thread titles.
 namespace discord
 
 @derive(std.Json)
@@ -96,12 +96,12 @@ priv fn name_thread(parent: str, thread: str, source: str) needs { sql.Db, State
 @derive(std.Json)
 priv struct Notice { priv text: str, priv mention: Vec<str>, @std.Json(raw: true) priv files: str }
 
-/// Copies an inbox notification to the home channel, when there is one.
-priv fn forward_home(text: str, mention: Vec<str>, files: str) needs { State, native.Http, native.Variables, std.sys.Random, std.tasks.Tasks } fails { Refusal } {
+/// Copies an inbox notification to the channel or chat chosen for them.
+priv fn send_copy(text: str, mention: Vec<str>, files: str) needs { State, native.Http, native.Variables, std.sys.Random, std.tasks.Tasks } fails { Refusal } {
     let c = State.config()
-    let .Some(home) = c.home else { return }
-    let to = home.clone()
-    if home == "dm" {
+    let .Some(chosen) = c.copy_to else { return }
+    let to = chosen.clone()
+    if chosen == "dm" {
         let .Some(owner) = c.owner_user_id else { return }
         to = read<Channel>(call_json("POST", "/users/@me/channels", "{\"recipient_id\":\"$owner\"}")?)?.id.clone()
     }

@@ -19,8 +19,8 @@ priv struct Arrival {
 priv enum Item {
     Message { message: Message, bot: attention.Me },
     Title { parent: str, thread: str, source: str },
-    /// A copy of an inbox notification for the home channel.
-    Home { text: str, mention: Vec<str>, files: str },
+    /// A copy of an inbox notification.
+    Copy { text: str, mention: Vec<str>, files: str },
     /// Reads servers, channels and members.
     Directory,
 }

@@ -1,15 +1,6 @@
 import { Schema } from 'effect'
 import { EmptyPayload, OkReply } from './shared.ts'
 
-export const SecretRequestSurface = Schema.Struct({
-  component: Schema.Literal('SecretRequest'),
-  request: Schema.String,
-  name: Schema.String,
-  label: Schema.String,
-})
-export const ChatSurface = SecretRequestSurface
-export type ChatSurface = typeof ChatSurface.Type
-
 export const ChatImage = Schema.String.check(
   Schema.isPattern(/^[a-f0-9]{16}\.(?:jpeg|png|webp|gif)$/),
 )
@@ -42,7 +33,6 @@ export const ChatMessage = Schema.Struct({
   id: Schema.Finite,
   bot: Schema.Boolean,
   images,
-  ui: Schema.optional(ChatSurface),
   failure: Schema.optional(Schema.String),
   text: Schema.String,
   threadId: Schema.optional(Schema.NullOr(Schema.Int)),
@@ -89,7 +79,6 @@ export const InboxItem = Schema.Struct({
   title: Schema.optional(Schema.NullOr(Schema.String)),
   images,
   files,
-  ui: Schema.optional(ChatSurface),
   failure: Schema.optional(Schema.String),
   text: Schema.String,
   createdAt: Schema.Finite,

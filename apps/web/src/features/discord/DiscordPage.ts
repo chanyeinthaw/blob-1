@@ -49,13 +49,13 @@ import { DiscordQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
-const HOME_OFF = 'off'
+const COPY_OFF = 'off'
 const USER_ID = '^[0-9]{15,22}$'
 
 const Change = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('token'), token: Schema.NullOr(Schema.String) }),
   Schema.Struct({ kind: Schema.Literal('owner'), userId: Schema.NullOr(Schema.String) }),
-  Schema.Struct({ kind: Schema.Literal('home'), home: Schema.NullOr(Schema.String) }),
+  Schema.Struct({ kind: Schema.Literal('copy'), copyTo: Schema.NullOr(Schema.String) }),
   Schema.Struct({ kind: Schema.Literal('allowlist'), userIds: Schema.Array(Schema.String) }),
   Schema.Struct({
     kind: Schema.Literal('replies'),
@@ -96,8 +96,8 @@ export class ChangeDiscord extends Command.Service<ChangeDiscord>()('discord/Cha
             return api.request('discord.setToken', { token: change.token })
           case 'owner':
             return api.request('discord.setOwner', { userId: change.userId })
-          case 'home':
-            return api.request('discord.setHome', { home: change.home })
+          case 'copy':
+            return api.request('discord.setCopyTo', { copyTo: change.copyTo })
           case 'allowlist':
             return api.request('discord.setAllowlist', { userIds: change.userIds })
           case 'replies':
@@ -151,8 +151,8 @@ function personOption(person: DiscordPerson): PickerOption {
   }
 }
 
-function homeOptions(status: DiscordStatus): ReadonlyArray<PickerOption> {
-  const options: Array<PickerOption> = [{ value: HOME_OFF, label: 'Off' }]
+function copyOptions(status: DiscordStatus): ReadonlyArray<PickerOption> {
+  const options: Array<PickerOption> = [{ value: COPY_OFF, label: 'Off' }]
   if (status.ownerUserId !== null) options.push({ value: 'dm', label: 'Direct message to you' })
   for (const guild of status.guilds) {
     const channels = status.channels
@@ -161,8 +161,8 @@ function homeOptions(status: DiscordStatus): ReadonlyArray<PickerOption> {
     for (const channel of channels)
       options.push({ value: channel.id, label: `#${channel.name}`, group: guild.name })
   }
-  if (status.home !== null && !options.some(option => option.value === status.home))
-    options.push({ value: status.home, label: `Unavailable channel · ${status.home}` })
+  if (status.copyTo !== null && !options.some(option => option.value === status.copyTo))
+    options.push({ value: status.copyTo, label: `Unavailable channel · ${status.copyTo}` })
   return options
 }
 
@@ -220,16 +220,16 @@ function peopleRow(h: H, status: DiscordStatus, busy: boolean) {
   )
 }
 
-function homeRow(h: H, status: DiscordStatus, busy: boolean) {
+function copyRow(h: H, status: DiscordStatus, busy: boolean) {
   return optionRow(
     h,
     'Copy notifications to',
     h.div.class('w-[240px] max-w-[56%] shrink-0 md:max-w-none').children(
       Picker(h, {
-        key: 'home',
+        key: 'copy',
         props: {
-          items: homeOptions(status),
-          value: status.home ?? HOME_OFF,
+          items: copyOptions(status),
+          value: status.copyTo ?? COPY_OFF,
           placeholder: 'Search servers and channels',
           ariaLabel: 'Copy notifications to',
           disabled: busy,
@@ -238,7 +238,7 @@ function homeRow(h: H, status: DiscordStatus, busy: boolean) {
           Changed: ({ value }) =>
             value === null
               ? undefined
-              : changed({ kind: 'home', home: value === HOME_OFF ? null : value }),
+              : changed({ kind: 'copy', copyTo: value === COPY_OFF ? null : value }),
         },
       }),
     ),
@@ -363,7 +363,7 @@ function botSection(h: H, status: DiscordStatus, busy: boolean) {
         }),
       ),
       peopleRow(h, status, busy),
-      homeRow(h, status, busy),
+      copyRow(h, status, busy),
       allowedRows(h, status, busy),
     ),
   )

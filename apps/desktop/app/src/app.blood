@@ -194,6 +194,7 @@ pub struct App {
     pub sharing: Sharing = Sharing {}
     pub mcp: Mcp = Mcp {}
     pub secrets: Secrets = Secrets {}
+    pub cards: Cards = Cards {}
     pub backups: Backups = Backups {}
 }
 
@@ -236,6 +237,7 @@ pub enum Msg {
     SignOut,
     Retry,
     Chat { m: ChatMsg },
+    Cards { m: CardsMsg },
     Inbox { m: InboxMsg },
     CatchUp { m: CatchUpMsg },
     Schedules { m: SchedulesMsg },
@@ -427,6 +429,7 @@ pub fn forget_pages(mut s: App) {
     s.sharing = Sharing {}
     s.mcp = Mcp {}
     s.secrets = Secrets {}
+    s.cards = Cards {}
     s.backups = Backups {}
     s.was_connected = false
     s.pictures.clear()
@@ -611,6 +614,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Sharing { m } => sharing_update(mut s, m, mut cmds),
         .Mcp { m } => mcp_update(mut s, m, mut cmds),
         .Secrets { m } => secrets_update(mut s, m, mut cmds),
+        .Cards { m } => cards_update(mut s, m),
         .Backups { m } => backups_update(mut s, m, mut cmds),
         .Updates { m } => updates_update(mut s, m),
     }

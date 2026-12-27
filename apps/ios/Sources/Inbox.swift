@@ -273,7 +273,6 @@ struct InboxDetail: View {
                 if let failure = item.failure { Failure(kind: failure, text: item.text) } else { Markdown(item.text) }
                 if let images = item.images, !images.isEmpty { Pictures(ids: images) }
                 ForEach(item.files ?? [], content: attachment)
-                if let form = item.ui, form.component == "SecretRequest" { SecretCard(form: form) }
                 if !followUps.isEmpty { Divider() }
                 ForEach(followUps) { MessageRow(message: $0, chat: chat) }
             }

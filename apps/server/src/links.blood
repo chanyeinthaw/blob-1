@@ -1,0 +1,41 @@
+/// The pages behind one-time links: one gives a shared secret, the other takes one from someone else.
+namespace server
+
+priv const LINK_STYLE: str = "*{box-sizing:border-box;margin:0}body{min-height:100vh;display:grid;place-items:center;padding:20px;background:#f4f4f6;color:#1b1b1b;font:15px/1.45 Inter,-apple-system,system-ui,sans-serif}main{width:100%;max-width:360px;display:grid;gap:16px;padding:24px;border:1px solid #e5e5e7;border-radius:18px;background:#fff;box-shadow:0 10px 34px rgba(0,0,0,.06)}svg{width:36px;height:36px}h1{font-size:18px;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}p{color:#5b5c5e}form{display:grid;gap:12px}input,button{width:100%;height:42px;border-radius:10px;font:inherit}input{padding:0 12px;border:1px solid #dcdcdf}button{border:0;background:#5e6ad2;color:#fff;font-weight:500;cursor:pointer}:focus-visible{outline:2px solid #6d78d5;outline-offset:2px}pre{max-height:50vh;overflow:auto;padding:12px;border-radius:10px;background:#f0f0f1;font:13px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}"
+priv const LINK_LOGO: str = "<svg viewBox=\"-128 -128 256 256\" aria-hidden=\"true\"><rect x=\"-128\" y=\"-128\" width=\"256\" height=\"256\" rx=\"64\" fill=\"#5e6ad2\"/><path fill=\"#fff\" d=\"M43.6,-58.9C55.7,-49.6,64,-35.5,68.6,-20.1C73.3,-4.7,74.2,12,67.9,25.3C61.6,38.6,48,48.6,33.2,56.4C18.4,64.2,2.3,69.8,-14.4,69.4C-31.1,68.9,-48.3,62.3,-58.6,49.8C-68.9,37.3,-72.2,18.6,-70.8,1.4C-69.4,-15.8,-63.3,-31.6,-52.6,-41.4C-41.9,-51.2,-26.6,-55,-11.9,-61.8C2.8,-68.6,31.5,-68.2,43.6,-58.9Z\"/></svg>"
+
+/// A page with a heading and a body, which nothing keeps a copy of.
+priv fn link_page(status: i64, title: str, body: str) -> native.Answer {
+    let page = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\"><meta name=\"robots\" content=\"noindex\"><title>${shared.escape(title)}</title><style>$LINK_STYLE</style><main>$LINK_LOGO<h1>${shared.escape(title)}</h1>$body</main></html>"
+    native.Answer {
+        status,
+        headers: [("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store"), ("x-content-type-options", "nosniff"), ("x-frame-options", "DENY")],
+        body: shared.bytes(page),
+    }
+}
+
+priv fn time_left(until: i64) -> str needs { std.sys.Clock } {
+    let minutes = std.num.max((until - shared.now() + 59) / 60, 1i64)
+    if minutes == 1 { "1 minute" } else { "$minutes minutes" }
+}
+
+/// Opening the page uses nothing up, so that a messenger's preview of the link does no harm.
+priv fn secret_page(q: native.WebRequest, id: str, reveal: bool) -> native.Answer needs { sql.Db, native.Ffi, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    if q.method != "GET" && q.method != "POST" { fail shared.Problem { message: "Method not allowed", status: 405 } }
+    let link = secrets.look_at_link(id, reveal) catch {
+        shared.Problem { status, .. } if status == 404 => return link_page(404, "This link no longer works", "<p>It was used already, or its time is up.</p>"),
+        _ => ?,
+    }
+    let title = if (link.label ?? "").is_empty() { link.name.clone() } else { link.label ?? "" }
+    if q.method == "GET" {
+        let left = "<p>Works once. ${time_left(link.expires_at)} left.</p>"
+        let form = if reveal { "<button>Show</button>" } else { "<input type=\"password\" name=\"value\" autocomplete=\"off\" aria-label=\"Value\" placeholder=\"Value\" required autofocus><button>Send</button>" }
+        return link_page(200, title, "$left<form method=\"post\">$form</form>")
+    }
+    let value = if reveal { "" } else { param(std.text.from_utf8_lossy(q.body), "value") ?? "" }
+    let result = secrets.use_link(id, reveal, value)?
+    shared.Changes.publish("events")
+    shared.Changes.publish("secrets")
+    if !reveal { return link_page(200, title, "<p>Sent. You can close this page.</p>") }
+    link_page(200, title, "<pre id=\"value\">${shared.escape(result)}</pre><button onclick=\"navigator.clipboard.writeText(document.getElementById('value').textContent).then(()=>this.textContent='Copied')\">Copy</button><p>The link no longer works. Copy this before you close the page.</p>")
+}

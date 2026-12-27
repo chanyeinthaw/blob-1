@@ -18,16 +18,15 @@ priv struct Due { priv due: i64, priv timezone: str }
 
 /// What an event was about.
 priv fn event_meta(e: storage.events.Event) -> memory.Meta fails { shared.Problem } {
-    let home = memory.Home { on: true }
     if e.source.starts_with("task:") { return .Report { task: e.name.clone(), status: e.source[5..].clone(), reply: e.for_token.clone() } }
     match e.source {
-        "checkin" => .Checkin { time: e.name.clone(), home },
+        "checkin" => .Checkin { time: e.name.clone() },
         "scheduled" => {
             let d = std.json.decode<Due>(e.for_token.clone() ?? "") catch { _ => fail shared.problem("Invalid scheduled event") }
-            .Scheduled { id: e.name.clone(), due: iso(d.due), timezone: d.timezone.clone(), late: .None, to: .None, home, reply: .None }
+            .Scheduled { id: e.name.clone(), due: iso(d.due), timezone: d.timezone.clone(), late: .None, to: .None, reply: .None }
         },
         "reminder" => .Reminder { task: e.name.clone(), running: e.payload.clone(), last_activity: e.payload.clone(), reply: e.for_token.clone() },
-        _ => .Event { source: e.source.clone(), name: e.name.clone(), reply: e.for_token.clone(), home: memory.Home { on: (e.for_token.clone() ?? "").is_empty() } },
+        _ => .Event { source: e.source.clone(), name: e.name.clone(), reply: e.for_token.clone() },
     }
 }
 
@@ -109,13 +108,16 @@ priv fn notify_tool(p: std.json.Value, woken_by: Vec<i64>) -> str needs { sql.Db
 
 priv fn memory_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
-        "task" => shown(task_actions(p)?),
+        "task" => shown(task_actions(p, origin.in_app)?),
         "job" => shown(job_actions(p)?),
         "send" => shown(messenger.send(p)?),
         "notify" => shown(notify_tool(p, origin.woken_by)?),
         "pin" => shown(pin_tool(p)?),
         "skill" => shown(memory_skill(shared.text_field(p, "name"), shared.int_field(p, "offset", 1))?),
-        "schedule" | "watch" | "settings" => shown(automation.run_tool(name, p.encode()) catch { native.Failure { message, .. } => fail shared.problem(message), _ => ? }),
+        "schedule" | "watch" | "settings" => {
+            guard_change(name, shared.text_field(p, "action"), origin)?
+            shown(automation.run_tool(name, p.encode()) catch { native.Failure { message, .. } => fail shared.problem(message), _ => ? })
+        },
         _ => shared_tool(c, name, p, origin)?,
     }
 }
@@ -271,6 +273,7 @@ priv fn take_turn(i: messenger.Input, move origin: Origin, mut held: Held) needs
                 _ => .Err(shared.problem("Database error")),
             }
             for id in woken_by(extra) { origin.woken_by.push(id) }
+            origin.in_app = origin.in_app || (origin_of(extra)?).in_app
             match shown { .Ok(m) => prompt.push(m), .Err(e) => failure = .Some(e) }
         }
         if failure is .Some(e) { fail e }
@@ -289,13 +292,28 @@ priv fn keep_typing(path: str, to: i64) needs { native.Ffi, messenger.Peers, sha
     } catch { e => shared.Log.warn("Cannot show typing: $e") }
 }
 
-/// Where an input came from.
+/// Whether a reply token like `m12` names a message the owner wrote in the app.
+priv fn is_from_app(token: Option<str>) -> bool needs { sql.Db } fails { sql.Error } {
+    let text = token.clone() ?? ""
+    if !text.starts_with("m") { return false }
+    let id = std.text.parse_i64(text[1..]) ?? 0
+    let .Some(row) = storage.memory.message(id)? else { return false }
+    let meta: Option<memory.Meta> = try memory.decode_meta(row.meta ?? "")
+    meta is .Some(.Message { from }) && from.messenger == "web"
+}
+
+/// Where an input came from. What follows from a request counts as that request.
 priv fn origin_of(i: messenger.Input) -> Origin needs { sql.Db } fails { sql.Error } {
-    let .Message { from } = i.meta else { return Origin {} }
-    if from.messenger != "web" { return Origin {} }
-    let thread: Option<i64> = .None
-    if storage.messenger.resolve(from.to)? is .Some(d) && !d.thread.is_empty() { thread = try std.text.parse_i64(d.thread) }
-    Origin { is_web: true, thread }
+    match i.meta {
+        .Message { from } => {
+            if from.messenger != "web" { return Origin {} }
+            let thread: Option<i64> = .None
+            if storage.messenger.resolve(from.to)? is .Some(d) && !d.thread.is_empty() { thread = try std.text.parse_i64(d.thread) }
+            Origin { in_app: true, thread }
+        },
+        .Report { reply, .. } | .Reminder { reply, .. } | .Event { reply, .. } | .Scheduled { reply, .. } => Origin { in_app: is_from_app(reply)? },
+        .Checkin { .. } => Origin { is_checkin: true },
+    }
 }
 
 priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, MemoryState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {

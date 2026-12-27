@@ -41,8 +41,8 @@ pub shareable service Peers {
     /// The web addresses whose links belong to a messenger.
     fn origins(id: str) -> Vec<str>
     fn request(id: str, frame: str) -> str fails { shared.Problem }
-    /// Copies an inbox notification to every home channel. `files` is a JSON list.
-    fn notify_home(message: i64, text: str, mention: Vec<str>, files: str)
+    /// Copies an inbox notification to where each messenger is set to. `files` is a JSON list.
+    fn copy_notification(message: i64, text: str, mention: Vec<str>, files: str)
 }
 
 @derive(Copy, Eq)

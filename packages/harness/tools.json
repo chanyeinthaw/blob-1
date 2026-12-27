@@ -157,7 +157,7 @@
     },
     {
       "name": "notify",
-      "description": "Send a notification to the owner's Inbox, and to their Discord home channel when they chose one. No 300-character limit (supports full Markdown up to 20,000 characters and workspace file attachments). Use for untargeted check-ins, scheduled updates, digests, and background alerts.",
+      "description": "Send a notification to the owner's Inbox, with a copy to the messengers where they want one. No 300-character limit (supports full Markdown up to 20,000 characters and workspace file attachments). Use for untargeted check-ins, scheduled updates, digests, and background alerts.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -176,7 +176,7 @@
                 "type": "null"
               }
             ],
-            "description": "Notification body in Markdown (up to 20,000 characters; include text for the Discord home channel; do not write <@id> mentions in text)"
+            "description": "Notification body in Markdown (up to 20,000 characters; it is also what copies in other messengers show; do not write <@id> mentions in text)"
           },
           "mention": {
             "anyOf": [
@@ -190,7 +190,7 @@
                 "type": "null"
               }
             ],
-            "description": "Discord user IDs to mention in the home channel (pass raw IDs here; do not write <@id> in text, because mentions are added automatically)"
+            "description": "Discord user IDs to mention in the copy there (pass raw IDs here; do not write <@id> in text, because mentions are added automatically)"
           },
           "files": {
             "anyOf": [
@@ -575,7 +575,7 @@
     },
     {
       "name": "secret",
-      "description": "Manage secrets without exposing values in chat. list returns stored secret names. request asks the user for a secret (posts an inline form in web chat or returns a 60-minute link elsewhere). share creates a one-time link for a stored secret and returns a [share:<handle>] placeholder to include in send; delegate file sharing to a task.",
+      "description": "Manage secrets without exposing values in chat. list returns stored secret names. request asks the owner for one or more values with a form in the Blob-1 app, wherever the conversation is, and does not wait: an event follows. share hands over a stored secret once and returns a [share:<handle>] placeholder to include in send; delegate file sharing to a task.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -599,6 +599,90 @@
             ],
             "description": "Secret name (required for request and share)"
           },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the values belong to, in one or two words, such as Cloudflare (request)"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why they are needed, in one short sentence (request)"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "https page where the owner finds them (request)"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "Name to store it under"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "placeholder": {
+                      "type": "string"
+                    },
+                    "hidden": {
+                      "type": "boolean",
+                      "description": "False for values that are no secret, such as an account ID (default true)"
+                    },
+                    "optional": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "label"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "All the values needed, in one request, instead of name"
+          },
+          "for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "m token of the message that waits for them (request)"
+          },
           "label": {
             "anyOf": [
               {
@@ -608,7 +692,7 @@
                 "type": "null"
               }
             ],
-            "description": "Human-readable label shown on the form or share page"
+            "description": "Human-readable label of a single requested value or of a share"
           },
           "ttl_minutes": {
             "anyOf": [
@@ -691,7 +775,7 @@
     },
     {
       "name": "settings",
-      "description": "Show or update bot settings, recurring check-ins, and recent usage status. Actions: show, set_timezone (timezone), checkin_show, checkin_set (every, days, hours), checkin_off, status (since_hours). Only mutate when requested from a DM, web chat, or the bot home channel.",
+      "description": "Show or update bot settings, recurring check-ins, and recent usage status. Actions: show, set_timezone (timezone), checkin_show, checkin_set (every, days, hours), checkin_off, status (since_hours). Changes work only on a request from the Blob-1 app.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1014,7 +1098,7 @@
     },
     {
       "name": "secret",
-      "description": "Manage secrets without values entering conversation. list returns stored names. read writes a stored secret to a short-lived 0600 temp file and returns its path (ttl_minutes default 15, max 60; never echo/cat it). request returns a one-time link for the user to submit a secret. share creates a one-time link for a stored secret (name) or text file (path, deleted once shared) and returns a [share:<handle>] placeholder.",
+      "description": "Manage secrets without values entering conversation. list returns stored names. read writes a stored secret to a short-lived 0600 temp file and returns its path (ttl_minutes default 15, max 60; never echo/cat it). request asks the owner for one or more values with a form in the Blob-1 app and does not wait: end your turn and say what you need, and you are told to go on once they answer. share hands over a stored secret (name) or text file (path, deleted once shared) once and returns a [share:<handle>] placeholder.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1039,6 +1123,79 @@
             ],
             "description": "Secret name (for read, request, or sharing a stored secret)"
           },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the values belong to, in one or two words, such as Cloudflare (request)"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why they are needed, in one short sentence (request)"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "https page where the owner finds them (request)"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "Name to store it under"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "placeholder": {
+                      "type": "string"
+                    },
+                    "hidden": {
+                      "type": "boolean",
+                      "description": "False for values that are no secret, such as an account ID (default true)"
+                    },
+                    "optional": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "label"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "All the values needed, in one request, instead of name"
+          },
           "path": {
             "anyOf": [
               {
@@ -1059,7 +1216,7 @@
                 "type": "null"
               }
             ],
-            "description": "Human-readable label shown on the form or share page"
+            "description": "Human-readable label of a single requested value or of a share"
           },
           "ttl_minutes": {
             "anyOf": [
@@ -1335,7 +1492,7 @@
     },
     {
       "name": "manage_skills",
-      "description": "Manage this bot's skills: list or read them, save a workspace folder containing SKILL.md as a managed skill, adopt a detected skill, remove one, set where it may be used, or preview/import skills from GitHub. Mutations (save, adopt, remove, set_mode, github_import) should only be performed when requested from a DM, web chat, or the bot's home channel.",
+      "description": "Manage this bot's skills: list or read them, save a workspace folder containing SKILL.md as a managed skill, adopt a detected skill, remove one, set where it may be used, or preview/import skills from GitHub. Mutations (save, adopt, remove, set_mode, github_import) work only on a request from the Blob-1 app.",
       "parameters": {
         "type": "object",
         "properties": {

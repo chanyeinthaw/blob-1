@@ -42,10 +42,10 @@ priv fn load() needs { sql.Db, State } fails { sql.Error, shared.Problem } {
     // How channels are watched was Discord's own once.
     if storage.settings.attention()?.is_empty() { attention.save(std.json.decode<attention.Settings>(text) ?? attention.Settings {})? }
     let owner = or_text(c.owner_user_id, "").trim()
-    let home = or_text(c.home, "").trim()
+    let copy_to = or_text(c.copy_to, "").trim()
     State.set_config(Config {
         owner_user_id: if is_id(owner) { .Some(owner.clone()) } else { .None },
-        home: if is_id(home) || (home == "dm" && is_id(owner)) { .Some(home) } else { .None },
+        copy_to: if is_id(copy_to) || (copy_to == "dm" && is_id(owner)) { .Some(copy_to) } else { .None },
         allowed_user_ids: distinct_ids(c.allowed_user_ids),
         ..c.clone()
     })
@@ -87,23 +87,23 @@ pub fn set_owner(user: Option<str>) -> Config needs { sql.Db, State, std.sys.Clo
     let id = or_text(user, "").trim()
     if !id.is_empty() && !is_id(id) { fail shared.problem("Discord user ID must be a 15-22 digit snowflake") }
     let c = State.config()
-    let keeps_home = c.home != .Some("dm") || c.owner_user_id == .Some(id.clone())
-    save(Config { owner_user_id: if id.is_empty() { .None } else { .Some(id) }, home: if keeps_home { c.home.clone() } else { .None }, ..c.clone() })?
+    let keeps_copies = c.copy_to != .Some("dm") || c.owner_user_id == .Some(id.clone())
+    save(Config { owner_user_id: if id.is_empty() { .None } else { .Some(id) }, copy_to: if keeps_copies { c.copy_to.clone() } else { .None }, ..c.clone() })?
 }
 
 /// Chooses where notifications go too: a channel id, `dm`, or nowhere.
-pub fn set_home(home: Option<str>) -> Config needs { sql.Db, State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+pub fn set_copy_to(to: Option<str>) -> Config needs { sql.Db, State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let c = State.config()
-    if home is .Some(to) {
-        if to == "dm" {
+    if to is .Some(id) {
+        if id == "dm" {
             if c.owner_user_id.is_none() { fail shared.problem("Set your Discord account first") }
         } else {
-            if !is_id(to) { fail shared.problem("Invalid Discord channel ID") }
-            let found = get<Channel>("/channels/$to") catch { r => fail as_problem(r) }
+            if !is_id(id) { fail shared.problem("Invalid Discord channel ID") }
+            let found = get<Channel>("/channels/$id") catch { r => fail as_problem(r) }
             if found.guild_id.is_none() || (found.kind != 0 && found.kind != 5) { fail shared.problem("Choose a server text or announcement channel") }
         }
     }
-    save(Config { home: home.clone(), ..c.clone() })?
+    save(Config { copy_to: to.clone(), ..c.clone() })?
 }
 
 pub fn set_allowlist(users: Vec<str>) -> Config needs { sql.Db, State, std.sys.Clock } fails { sql.Error, shared.Problem } {
@@ -174,7 +174,7 @@ priv fn list_old_servers(d: Directory) needs { sql.Db, State, std.sys.Clock } fa
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct HomeChoice { pub id: str, pub name: str, pub guild_id: str }
+pub struct ChannelChoice { pub id: str, pub name: str, pub guild_id: str }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -186,7 +186,7 @@ pub struct Status {
     pub error: Option<str>
     pub has_token: bool
     pub owner_user_id: Option<str>
-    pub home: Option<str>
+    pub copy_to: Option<str>
     pub allowed_user_ids: Vec<str>
     pub answer: str
     pub reply: str
@@ -198,14 +198,14 @@ pub struct Status {
     /// Discord's page that adds the bot to a server, once it is connected.
     pub invite_url: Option<str>
     pub guilds: Vec<Guild>
-    pub channels: Vec<HomeChoice>
+    pub channels: Vec<ChannelChoice>
     pub people: Vec<Person>
 }
 
 /// What the settings page shows. `refresh` reads servers and members again.
 pub fn status(refresh: bool) -> Status needs { sql.Db, State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
     let c = State.config()
-    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: storage.secrets.bot_token(ME)?.is_some(), owner_user_id: c.owner_user_id.clone(), home: c.home.clone(), allowed_user_ids: c.allowed_user_ids.clone(), answer: c.answer.clone(), reply: c.reply.clone(), server_levels: c.servers.clone() ?? [], channel_levels: c.channels.clone(), silent_servers: c.silent.clone(), invite_url: .None, guilds: [], channels: [], people: [] }
+    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: storage.secrets.bot_token(ME)?.is_some(), owner_user_id: c.owner_user_id.clone(), copy_to: c.copy_to.clone(), allowed_user_ids: c.allowed_user_ids.clone(), answer: c.answer.clone(), reply: c.reply.clone(), server_levels: c.servers.clone() ?? [], channel_levels: c.channels.clone(), silent_servers: c.silent.clone(), invite_url: .None, guilds: [], channels: [], people: [] }
     match State.connection() {
         .Off => (),
         .Connecting => out.connection = "connecting",
@@ -220,7 +220,7 @@ pub fn status(refresh: bool) -> Status needs { sql.Db, State, native.Http, nativ
             out.invite_url = .Some("https://discord.com/oauth2/authorize?client_id=$bot&scope=bot&permissions=$PERMISSIONS")
             let d = directory(refresh) catch { Refusal { .. } => return out }
             out.guilds = d.guilds.clone()
-            out.channels = [HomeChoice { id: x.id.clone(), name: x.name.clone(), guild_id: x.guild.clone() } for x in d.channels if x.kind == 0 || x.kind == 5]
+            out.channels = [ChannelChoice { id: x.id.clone(), name: x.name.clone(), guild_id: x.guild.clone() } for x in d.channels if x.kind == 0 || x.kind == 5]
             out.people = d.people.clone()
         },
     }
@@ -247,9 +247,9 @@ pub fn request(frame: str) -> str needs { State, Work, native.Http, native.Varia
     }
 }
 
-/// Copies an inbox notification to the home channel, without waiting for Discord.
-pub fn notify_home(text: str, mention: Vec<str>, files: str) needs { State, Work } {
-    if is_on() && State.config().home.is_some() { Work.add(.Home { text: text.clone(), mention: mention.clone(), files: files.clone() }) }
+/// Copies an inbox notification to where the owner wants them, without waiting for Discord.
+pub fn copy_notification(text: str, mention: Vec<str>, files: str) needs { State, Work } {
+    if is_on() && State.config().copy_to.is_some() { Work.add(.Copy { text: text.clone(), mention: mention.clone(), files: files.clone() }) }
 }
 
 priv struct Aim { priv channel: str, priv message: Option<str> }
@@ -443,7 +443,7 @@ priv fn do_item(item: Item) needs { sql.Db, native.Assets, native.Http, native.V
     match item {
         .Message { message, bot } => on_messages(message, bot),
         .Title { parent, thread, source } => name_thread(parent, thread, source),
-        .Home { text, mention, files } => forward_home(text, mention, files) catch { r => shared.Log.warn("Cannot copy a notification to Discord: ${r.message}") },
+        .Copy { text, mention, files } => send_copy(text, mention, files) catch { r => shared.Log.warn("Cannot copy a notification to Discord: ${r.message}") },
         .Directory => {
             let d = directory(true) catch { r => { shared.Log.warn("Cannot read Discord servers: ${r.message}"); return } }
             list_old_servers(d) catch { e => shared.Log.error("Cannot save the Discord servers: $e") }

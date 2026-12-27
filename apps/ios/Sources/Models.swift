@@ -6,13 +6,6 @@ nonisolated struct Empty: Codable {}
 /// A reply that only matters for having come.
 struct Ignored: Decodable { init(from _: Decoder) {} }
 
-struct SecretForm: Decodable, Hashable {
-    let component: String
-    let request: String
-    let name: String
-    let label: String
-}
-
 struct Quote: Decodable, Hashable {
     let id: Int
     let bot: Bool
@@ -28,7 +21,6 @@ struct Message: Decodable, Identifiable, Hashable {
     let id: Int
     let bot: Bool
     var images: [String]?
-    var ui: SecretForm?
     var failure: String?
     let text: String
     var threadId: Int?
@@ -82,7 +74,6 @@ struct InboxItem: Decodable, Identifiable, Hashable {
     var title: String?
     var images: [String]?
     var files: [Attachment]?
-    var ui: SecretForm?
     var failure: String?
     let text: String
     let createdAt: Double

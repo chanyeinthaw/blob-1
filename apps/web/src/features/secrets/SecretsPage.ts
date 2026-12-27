@@ -1,11 +1,12 @@
 import { Api } from '@blob-1/client/api'
+import type { SecretOpenLink } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
-import { CopyIcon, KeyRoundIcon, Link2Icon, PlusIcon } from '~/components/icons'
+import { CopyIcon, EyeIcon, KeyRoundIcon, Link2Icon, PlusIcon } from '~/components/icons'
 import {
   EmptyState,
   FieldError,
@@ -27,7 +28,14 @@ import {
   dialogViewportClass,
   inputClass,
 } from '~/components/ui/styles'
-import { InvalidateQueries, SecretsQuery, queryErrorMessage, queryValue } from '~/lib/queries'
+import {
+  InvalidateQueries,
+  SecretCardsQuery,
+  SecretLinksQuery,
+  SecretsQuery,
+  queryErrorMessage,
+  queryValue,
+} from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
@@ -58,6 +66,7 @@ const SecretsMessage = UiSchema.TaggedEnum({
   CopiedLink: {},
   RemovedSecret: { name: Schema.String },
   RemoveDone: {},
+  CancelledLink: { id: Schema.String },
 })
 
 export class SaveSecret extends Command.Service<SaveSecret>()('secrets/Save', {
@@ -116,6 +125,23 @@ export class RemoveSecret extends Command.Service<RemoveSecret>()('secrets/Remov
   )
 }
 
+export class CancelSecretLink extends Command.Service<CancelSecretLink>()('secrets/CancelLink', {
+  args: { id: Schema.String },
+  success: SecretsMessage,
+  invalidates: () => [SecretLinksQuery, SecretCardsQuery],
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      // A link used in the meantime cannot be cancelled, and the refreshed list says so.
+      return ({ id }) =>
+        api
+          .request('secrets.cancelLink', { id })
+          .pipe(Effect.ignore, Effect.as(SecretsMessage.RemoveDone()))
+    }),
+  )
+}
+
 export class CopySecretLink extends Command.Service<CopySecretLink>()('secrets/CopyLink', {
   args: { url: Schema.String },
 }) {
@@ -143,6 +169,7 @@ export const SecretsPage = Html.component({
       query: SecretsQuery,
       args: () => ({}),
     },
+    links: { query: SecretLinksQuery, args: () => ({}) },
   },
 }).make({
   init: () => ({
@@ -190,6 +217,7 @@ export const SecretsPage = Html.component({
         ? $.run(CopySecretLink.make({ url: $.model.linkUrl }).pipe(Command.asNoop))
         : $.model,
     RemovedSecret: ($, { name }) => $.evolve({ busy: true }).run(RemoveSecret.make({ name })),
+    CancelledLink: ($, { id }) => $.evolve({ busy: true }).run(CancelSecretLink.make({ id })),
     RemoveDone: $ => $.evolve({ busy: false }),
   },
   view: (h, model) => {
@@ -310,6 +338,7 @@ export const SecretsPage = Html.component({
                 ),
               ),
             ),
+        openLinks(h, queryValue(h.queries.links)?.links ?? [], model.busy),
         Dialog(h, {
           props: { open: model.addOpen },
           onEmit: {
@@ -395,3 +424,51 @@ export const SecretsPage = Html.component({
     )
   },
 })
+
+function linkState(link: SecretOpenLink): string {
+  const minutes = Math.max(1, Math.ceil((link.expiresAt - Date.now() / 1000) / 60))
+  const left = minutes === 1 ? '1 minute left' : `${minutes} minutes left`
+  if (link.kind === 'request') return `Waiting for a value · ${left}`
+  const reader = link.sentTo === 'app' ? 'you' : link.sentTo
+  return reader === '' ? `Not sent yet · ${left}` : `Shared with ${reader} · ${left}`
+}
+
+/** The one-time links nobody has used yet. */
+function openLinks(
+  h: Html.H<typeof SecretsMessage.Type>,
+  links: ReadonlyArray<SecretOpenLink>,
+  busy: boolean,
+) {
+  if (links.length === 0) return null
+  return h.section.class('mt-8').children(
+    h.h2
+      .class(
+        'flex h-9 items-center border-b border-border text-[12px] font-medium text-muted-foreground',
+      )
+      .children('Open links'),
+    h.ul.class('flex flex-col divide-y').children(
+      links.map(link =>
+        h.li
+          .key(link.id)
+          .class('flex min-h-11 items-center gap-3 py-1.5')
+          .children(
+            (link.kind === 'share' ? EyeIcon : KeyRoundIcon)(h, {
+              className: 'size-3.5 shrink-0 text-muted-foreground',
+            }),
+            h.div
+              .class('flex min-w-0 flex-1 flex-col md:flex-row md:items-center md:gap-3')
+              .children(
+                h.span.class('truncate text-sm font-medium text-foreground').children(link.title),
+                h.span.class('truncate text-xs text-muted-foreground').children(linkState(link)),
+              ),
+            h.button
+              .attrs({ type: 'button', 'aria-label': `Cancel ${link.title}` })
+              .disabled(busy)
+              .class(buttonClass({ variant: 'ghost', size: 'xs' }))
+              .on('click', SecretsMessage.CancelledLink({ id: link.id }))
+              .children('Cancel'),
+          ),
+      ),
+    ),
+  )
+}

@@ -6,15 +6,11 @@ namespace app
 priv struct WireQuote { priv id: i64 = 0, priv bot: bool = false, priv home: bool = false, priv title: Option<str> = .None, priv text: str = "" }
 
 @derive(std.Json)
-priv struct WireSurface { priv component: str = "", priv request: str = "", priv name: str = "", priv label: str = "" }
-
-@derive(std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct WireMessage {
     priv id: i64 = 0
     priv bot: bool = false
     priv images: Vec<str> = []
-    priv ui: Option<WireSurface> = .None
     priv failure: Option<str> = .None
     priv text: str = ""
     priv thread_id: Option<i64> = .None
@@ -39,7 +35,7 @@ priv struct WirePage {
     priv typing_thread_id: Option<i64> = .None
 }
 
-/// A message ready to draw. A `request` asks the user for the secret `secret_name`.
+/// A message ready to draw.
 pub struct Message {
     pub id: i64
     pub bot: bool
@@ -54,9 +50,6 @@ pub struct Message {
     pub last_reply: i64 = 0
     pub quote_who: str = ""
     pub quote: str = ""
-    pub request: str = ""
-    pub secret_name: str = ""
-    pub secret_label: str = ""
     /// The thread it belongs to, or 0, and that thread's title when it was found by a search.
     pub thread: i64 = 0
     pub thread_title: str = ""
@@ -112,9 +105,6 @@ pub struct Chat {
     pub grip_y: f32 = 0.0
     pub main: Pane = Pane {}
     pub open: Pane = Pane {}
-    pub secret: str = ""
-    /// Secret requests answered in this run.
-    pub saved: Vec<str> = []
     /// The message under the pointer, or 0.
     pub hover: i64 = 0
     /// The message just copied, and the seconds its tick has left.
@@ -132,8 +122,6 @@ pub enum ChatMsg {
     Older { thread: bool },
     Attach { thread: bool },
     Unattach { thread: bool, index: u64 },
-    Secret { text: str },
-    SaveSecret { request: str },
     Hover { id: i64 },
     Copy { id: i64, text: str },
     /// Go to a conversation's newest message.
@@ -164,11 +152,6 @@ priv fn ready(w: WireMessage) -> Message {
         m.quote_who = if q.home { "Inbox" } else if q.bot { "Blob-1" } else { "You" }
         let title = (q.title ?? "").trim()
         m.quote = preview(if title.is_empty() { q.text } else { title }, 80)
-    }
-    if w.ui is .Some(surface) && surface.component == "SecretRequest" {
-        m.request = surface.request.clone()
-        m.secret_name = surface.name.clone()
-        m.secret_label = surface.label.clone()
     }
     m
 }
@@ -216,6 +199,7 @@ pub fn chat_open(mut s: App) needs { Rust } {
     history(mut s)
     // For the header's model picker.
     net_call(mut s.net, "models.get", "", "{}")
+    cards_load(mut s)
     if s.chat.open.thread != 0 { thread_page(mut s) }
 }
 
@@ -436,23 +420,6 @@ priv fn retry(mut s: App, thread: bool) needs { Rust } {
     else { s.chat.main.draft = draft; s.chat.main.images = images; s.chat.main.reply_to = quote }
 }
 
-/// `application/x-www-form-urlencoded` for one value.
-priv fn form_value(value: str) -> str {
-    let hex = "0123456789ABCDEF"
-    let out = ""
-    for b in std.bytes.of_str(value) {
-        // Letters and digits go as they are.
-        if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) {
-            out.push_char(std.text.Char(b.to_u32()))
-        } else {
-            out.push("%")
-            out.push_char(std.text.Char(hex.byte((b >> 4).to_u64()).to_u32()))
-            out.push_char(std.text.Char(hex.byte((b & 15).to_u64()).to_u32()))
-        }
-    }
-    out
-}
-
 /// Opens the thread under the message `id` beside the conversation.
 pub fn chat_show_thread(mut s: App, id: i64) needs { Rust } {
     wait_again(mut s)
@@ -516,13 +483,6 @@ pub fn chat_update(mut s: App, m: ChatMsg, mut cmds: ui.Cmds<Msg>) needs { Rust 
             s.chat.copied_left = 2
             s.asks.push(.Copy { text: text.clone() })
         },
-        .Secret { text } => s.chat.secret = text.clone(),
-        .SaveSecret { request } => {
-            if s.chat.secret.is_empty() { return }
-            let body = "value=${form_value(s.chat.secret)}"
-            let _ = net_http(mut s.net, "POST", "/secret/$request", "application/x-www-form-urlencoded", std.bytes.of_str(body), .Http { what: "chat-secret", ctx: request.clone() })
-            s.chat.secret = ""
-        },
     }
 }
 
@@ -556,10 +516,6 @@ pub fn upload_image(mut s: App, path: str, what: str) -> bool needs { Rust, std.
 
 pub fn chat_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
     let ok = result.status >= 200 && result.status < 300
-    if what == "chat-secret" {
-        if ok { s.chat.saved.push(ctx.clone()) } else { notify(mut s, "Could not save the secret") }
-        return
-    }
     let thread = ctx == "chat-thread"
     let waiting = if thread { s.chat.open.uploading } else { s.chat.main.uploading }
     if waiting > 0 { if thread { s.chat.open.uploading = waiting - 1 } else { s.chat.main.uploading = waiting - 1 } }
@@ -597,25 +553,6 @@ priv fn bubble(s: App, mut v: ui.View<Msg>, m: Message, limit: f32, thread: bool
                 markdown(mut v, "text", blocks, width, 14.0, ink, s.chat.lit_link)
             }
         }
-        if !m.request.is_empty() { secret_form(s, mut v, m, std.f32.min(limit - 30.0, 300.0)) }
-    }
-}
-
-priv fn secret_form(s: App, mut v: ui.View<Msg>, m: Message, width: f32) {
-    let done = s.chat.saved.contains(m.request)
-    v.col("secret", ui.Box { w: .Fixed { pt: width }, gap: 8.0 }) { mut v =>
-        v.row("title", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-            icon(mut v, "i", I_KEY_ROUND, 13.0, FOREGROUND)
-            line(mut v, "t", if m.secret_label.is_empty() { m.secret_name } else { m.secret_label }, 13.0, SEMIBOLD, FOREGROUND, 20.0)
-        }
-        if done {
-            line(mut v, "done", "Saved", 12.5, SANS, MUTED_FOREGROUND, 20.0)
-        } else {
-            v.row("entry", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                secret_input(mut v, "value", "Value", s.chat.secret, |move t| .Chat { m: .Secret { text: t.clone() } })
-                button(mut v, "save", "Save", 0, .Primary, !s.chat.secret.is_empty(), .Chat { m: .SaveSecret { request: m.request.clone() } })
-            }
-        }
     }
 }
 
@@ -641,7 +578,7 @@ priv fn message_row(s: App, mut v: ui.View<Msg>, m: Message, column: f32, thread
                 }
             }
         }
-        if !m.text.trim().is_empty() || !m.request.is_empty() { bubble(s, mut v, m, limit, thread) }
+        if !m.text.trim().is_empty() { bubble(s, mut v, m, limit, thread) }
         v.row("meta", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 2.0, align: .Center, pad: pad_xy(4.0, 0.0) }) { mut v =>
             if m.bot { line(mut v, "time", message_time(s, m.at), 11.0, SANS, SUBTLE, 16.0) }
             if hovered && m.id > 0 {
@@ -756,6 +693,7 @@ priv fn composer(s: App, mut v: ui.View<Msg>, pane: Pane, hint: str, column: f32
                 }
             }
         }
+        if !thread { cards_draw(s, mut v, column) }
         if !pane.images.is_empty() || pane.uploading > 0 {
             v.row("files", ui.Box { style: chip, w: .Fill, h: .Fixed { pt: 64.0 }, gap: 10.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
                 for i in 0..pane.images.len() {
@@ -802,6 +740,7 @@ priv fn composer_room(s: App, mut v: ui.View<Msg>, pane: Pane, column: f32, thre
     if pane.typing_until > s.now || (pane.tasks > 0 && (thread || !(title_bar() > 0.0))) { room += 32.0 }
     if !pane.images.is_empty() || pane.uploading > 0 { room += 70.0 }
     if pane.reply_to != 0 { room += 36.0 }
+    if !thread && has_cards(s) { room += 30.0 }
     let lines = line_count(mut v, pane.draft, font(14.0, SANS), column - 92.0)
     room + (lines - 1).to_f64().to_f32() * 22.0
 }

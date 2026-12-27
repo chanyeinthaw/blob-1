@@ -176,13 +176,6 @@ final class Server {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func answerSecret(_ request: String, value: String) async throws {
-        var plain = CharacterSet.alphanumerics
-        plain.insert(charactersIn: "-._~")
-        let coded = value.addingPercentEncoding(withAllowedCharacters: plain) ?? ""
-        _ = try await http("POST", "/secret/\(request)", body: Data("value=\(coded)".utf8), type: "application/x-www-form-urlencoded")
-    }
-
     // MARK: WebSocket
 
     private struct Frame<Payload: Encodable>: Encodable {

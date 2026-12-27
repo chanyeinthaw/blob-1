@@ -400,7 +400,7 @@ pub fn menu_chosen(mut s: App, what: u32) needs { Rust } {
 // ---- Drawing ----
 
 /// Text that wraps in its container.
-priv fn paragraph(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, color: u32) {
+pub fn paragraph(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, color: u32) {
     let st = v.style(ui.Style { font: font(size, face), color: .Some(rgb(color)) })
     v.text_box(key, s, .Fill, .Hug, st)
 }

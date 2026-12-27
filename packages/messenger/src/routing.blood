@@ -27,7 +27,7 @@ pub fn resolve_target(p: std.json.Value) -> Target needs { sql.Db } fails { sql.
         id = from.to
         original = .Some(from.clone())
     } else {
-        let .Some(n) = token_number(shared.text_field(p, "to"), "d") else { fail shared.problem("Expected to d<number> or home") }
+        let .Some(n) = token_number(shared.text_field(p, "to"), "d") else { fail shared.problem("Expected to d<number>") }
         id = n
     }
     let unknown = shared.problem("Unknown conversation")

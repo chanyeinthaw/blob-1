@@ -254,22 +254,6 @@ priv fn attachment(id: str, query: str) -> native.Answer needs { shared.Settings
 }
 
 /// The public page behind a one-time link: a form that saves a secret, or a button that reveals one.
-priv fn secret_page(q: native.WebRequest, id: str, reveal: bool) -> native.Answer needs { sql.Db, native.Ffi, native.Crypto, secrets.Keyring, shared.Changes, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
-    if q.method == "GET" {
-        let link = secrets.look_at_link(id, reveal)?
-        let title = (if (link.label ?? "").is_empty() { link.name.clone() } else { link.label ?? "" }).replace("&", "&amp;").replace("<", "&lt;")
-        let field = if reveal { "" } else { "<input type=\"password\" autocomplete=\"off\" required name=\"value\">" }
-        let page = "<!doctype html><meta name=\"referrer\" content=\"no-referrer\"><form method=\"post\"><h2>$title</h2>$field<button>${if reveal { "Reveal once" } else { "Save" }}</button></form>"
-        return native.Answer { headers: [("content-type", "text/html; charset=utf-8")], body: shared.bytes(page) }
-    }
-    if q.method != "POST" { fail shared.Problem { message: "Method not allowed", status: 405 } }
-    let value = if reveal { "" } else { param(std.text.from_utf8_lossy(q.body), "value") ?? "" }
-    let result = secrets.use_link(id, reveal, value)?
-    shared.Changes.publish("events")
-    shared.Changes.publish("secrets")
-    native.Answer { headers: [("content-type", "text/plain"), ("cache-control", "no-store"), ("x-content-type-options", "nosniff")], body: shared.bytes(result) }
-}
-
 priv fn reply_error(id: str, message: str) -> str { "{\"id\":${std.json.encode(id)},\"ok\":false,\"error\":${std.json.encode(message)}}" }
 
 /// Handles one message from a browser: a sign of life, or a call.

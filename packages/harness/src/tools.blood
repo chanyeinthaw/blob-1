@@ -41,16 +41,47 @@ priv fn private_file(p: std.json.Value, task: str) -> str needs { sql.Db, native
     path
 }
 
-/// Whether a chat turn came from the web app, and from which thread. `woken_by` are the inbox batches
-/// that woke the agent in it.
-priv struct Origin { priv is_web: bool = false, priv thread: Option<i64> = .None, priv woken_by: Vec<i64> = [] }
+/// Where a turn came from. `thread` is one of the app's own. `woken_by` are the inbox batches that woke the
+/// agent in it.
+priv struct Origin {
+    /// The owner asked for it in the app. Only then may it change how Blob-1 works.
+    priv in_app: bool = false
+    priv is_checkin: bool = false
+    priv thread: Option<i64> = .None
+    priv woken_by: Vec<i64> = []
+}
+
+/// Refuses to change schedules, watches, check-ins, settings or skills for anyone but the owner in the app.
+priv fn guard_change(name: str, action: str, origin: Origin) fails { shared.Problem } {
+    let changes = match name {
+        "schedule" => action == "add" || action == "remove",
+        // A check-in clears what has come true.
+        "watch" => action == "add" || (action == "remove" && !origin.is_checkin),
+        "settings" => action == "set_timezone" || action == "checkin_set" || action == "checkin_off",
+        "manage_skills" => action != "list" && action != "read" && action != "github_preview",
+        _ => false,
+    }
+    if changes && !origin.in_app { fail shared.problem("This can only be changed from the Blob-1 app. Tell them to ask you there.") }
+}
+
+/// Asks for one value by `name`, or for several in `fields`.
+priv fn request_secrets(p: std.json.Value, task: Option<str>, origin: Origin) -> str needs { sql.Db, shared.Changes, messenger.Presence, messenger.Chores, Board, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let given = shared.field(p, "fields")
+    let fields = if given.is_array() { std.json.decode<Vec<secrets.Wanted>>(given.encode()) catch { e => fail shared.bad_arguments(e) } } else {
+        let one: Vec<secrets.Wanted> = [secrets.Wanted { name: shared.text_field(p, "name"), label: shared.text_field(p, "label") }]
+        one
+    }
+    let reply: Option<str> = if task is .Some(id) { match Board.get(id) { .Some(t) => t.reply.clone(), .None => .None } } else if shared.has_field(p, "for") { .Some(shared.text_field(p, "for")) } else { .None }
+    if task.is_none() && !origin.in_app && is_from_app(reply)? { fail shared.problem("Use the token of the message you are working on") }
+    messenger.ask_secrets(shared.text_field(p, "title"), shared.text_field(p, "reason"), shared.text_field(p, "url"), fields, reply)?
+}
 
 priv fn secret_tool(p: std.json.Value, task: Option<str>, origin: Origin) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, Board, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     let name = shared.text_field(p, "name")
     let label = shared.text_field(p, "label")
     match shared.text_field(p, "action") {
         "list" => std.json.encode(secrets.list()?),
-        "request" => if origin.is_web && task.is_none() { messenger.secret_form(name, label, origin.thread)? } else { std.json.encode(secrets.request_link(name, .Some(label.clone()))?) },
+        "request" => request_secrets(p, task, origin)?,
         "share" => secrets.share(name, if task.is_some() { shared.text_field(p, "path") } else { "" }, label, shared.int_field(p, "ttl_minutes", 5))?,
         "read" => {
             let .Some(id) = task else { fail shared.problem("Reading secrets is only allowed in tasks") }
@@ -95,7 +126,11 @@ priv fn task_tool(c: Context, name: str, p: std.json.Value) -> environment.Shown
         "edit" => shown(environment.Environment.edit(p.encode())?),
         "bash" => shown(environment.Environment.bash(p.encode())?),
         "mcp_search" | "mcp_execute" => shown(mcp.run_tool(name, p.encode())?),
-        "manage_skills" => shown(skills_tool(p)?),
+        "manage_skills" => {
+            let in_app = match Board.get(c.task.clone() ?? "") { .Some(t) => t.in_app, .None => false }
+            guard_change(name, shared.text_field(p, "action"), Origin { in_app })?
+            shown(skills_tool(p)?)
+        },
         "messenger" => shown(messenger.lookup(shared.text_field(p, "action"), p)?),
         _ => shared_tool(c, name, p, Origin {})?,
     }

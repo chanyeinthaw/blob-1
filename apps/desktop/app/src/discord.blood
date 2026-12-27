@@ -26,7 +26,7 @@ priv struct DiscordWireStatus {
     priv silent_servers: Vec<str> = []
     priv invite_url: Option<str> = .None
     priv owner_user_id: Option<str> = .None
-    priv home: Option<str> = .None
+    priv copy_to: Option<str> = .None
     priv allowed_user_ids: Vec<str> = []
     priv connection: str = "off"
     priv bot_name: Option<str> = .None
@@ -50,9 +50,9 @@ pub struct Discord {
     pub bot_name: str = ""
     pub connection_error: str = ""
     pub has_token: bool = false
-    /// "" while no account is linked, or no home is set.
+    /// "" while no account is linked, or notifications are not copied.
     pub owner: str = ""
-    pub home: str = ""
+    pub copy_to: str = ""
     pub allowed: Vec<str> = []
     pub servers: u64 = 0
     /// The options and levels as the server has them.
@@ -60,14 +60,14 @@ pub struct Discord {
     /// The server whose channels are shown.
     priv open_server: str = ""
     pub people: Vec<DiscordMember> = []
-    pub homes: Vec<Choice> = []
+    pub copy_choices: Vec<Choice> = []
     pub token: str = ""
     pub busy: bool = false
     pub error: str = ""
     pub confirm_remove: bool = false
     /// Whether the steps to connect a bot are open.
     pub connecting: bool = false
-    /// The open picker: "owner", "home", "allow", an option's name, `s` or `c` with a server's or
+    /// The open picker: "owner", "copy", "allow", an option's name, `s` or `c` with a server's or
     /// channel's id, or "".
     pub open: str = ""
     pub query: str = ""
@@ -88,7 +88,7 @@ pub enum DiscordMsg {
     Query { text: str },
     Owner { id: str },
     ClearOwner,
-    Home { value: str },
+    CopyTo { value: str },
     Allow { id: str },
     Disallow { id: str },
     CloseMenus,
@@ -165,7 +165,7 @@ pub fn discord_update(mut s: App, m: DiscordMsg, mut cmds: ui.Cmds<Msg>) needs {
         .Query { text } => s.discord.query = text.clone(),
         .Owner { id } => change(mut s, "discord.setOwner", "{\"userId\":${std.json.encode(id)}}"),
         .ClearOwner => change(mut s, "discord.setOwner", "{\"userId\":null}"),
-        .Home { value } => change(mut s, "discord.setHome", if value == "off" { "{\"home\":null}" } else { "{\"home\":${std.json.encode(value)}}" }),
+        .CopyTo { value } => change(mut s, "discord.setCopyTo", if value == "off" { "{\"copyTo\":null}" } else { "{\"copyTo\":${std.json.encode(value)}}" }),
         .Allow { id } => {
             if s.discord.allowed.contains(id) { return }
             let ids = s.discord.allowed.clone()
@@ -181,7 +181,7 @@ pub fn discord_update(mut s: App, m: DiscordMsg, mut cmds: ui.Cmds<Msg>) needs {
 }
 
 /// The destinations the bot can post to: off, your messages, then every server's channels by name.
-priv fn home_choices(status: DiscordWireStatus) -> Vec<Choice> {
+priv fn copy_choices(status: DiscordWireStatus) -> Vec<Choice> {
     let out: Vec<Choice> = [Choice { value: "off", label: "Off" }]
     if status.owner_user_id is .Some(_) { out.push(Choice { value: "dm", label: "Direct message to you" }) }
     for guild in status.guilds {
@@ -193,11 +193,11 @@ priv fn home_choices(status: DiscordWireStatus) -> Vec<Choice> {
             out.push(Choice { value: parts[1].clone(), label: "#${parts[0]}", group: guild.name.clone() })
         }
     }
-    let home = status.home ?? ""
-    if !home.is_empty() {
+    let chosen = status.copy_to ?? ""
+    if !chosen.is_empty() {
         let known = false
-        for c in out { if c.value == home { known = true } }
-        if !known { out.push(Choice { value: home.clone(), label: "Unavailable channel · $home" }) }
+        for c in out { if c.value == chosen { known = true } }
+        if !known { out.push(Choice { value: chosen.clone(), label: "Unavailable channel · $chosen" }) }
     }
     out
 }
@@ -230,13 +230,13 @@ pub fn discord_reply(mut s: App, reply: Reply) needs { Rust } {
     s.discord.connection_error = (status.error ?? "Connection error").clone()
     s.discord.has_token = status.has_token
     s.discord.owner = (status.owner_user_id ?? "").clone()
-    s.discord.home = (status.home ?? "").clone()
+    s.discord.copy_to = (status.copy_to ?? "").clone()
     s.discord.allowed = status.allowed_user_ids.clone()
     s.discord.servers = status.guilds.len()
     let people: Vec<DiscordMember> = []
     for p in status.people { people.push(DiscordMember { id: p.id.clone(), name: p.name.clone(), username: p.username.clone(), bot: p.bot }) }
     s.discord.people = people
-    s.discord.homes = home_choices(status)
+    s.discord.copy_choices = copy_choices(status)
 }
 
 /// A pasted user ID: 17 to 20 digits.
@@ -319,10 +319,10 @@ priv fn bot_section(s: App, mut v: ui.View<Msg>) {
             divider(mut v, "l1")
             discord_picker(s, mut v, "owner", "You", if d.owner.is_empty() { "Choose your account" } else { discord_person(s, d.owner) }, d.owner.is_empty(), member_choices(s, true), d.owner, 50, |id| .Discord { m: .Owner { id: id.clone() } })
             divider(mut v, "l2")
-            let home = if d.home.is_empty() { "off" } else { d.home.clone() }
+            let chosen = if d.copy_to.is_empty() { "off" } else { d.copy_to.clone() }
             let shown = "Off"
-            for c in d.homes { if c.value == home { shown = c.label.clone() } }
-            discord_picker(s, mut v, "home", "Copy notifications to", shown, false, d.homes.clone(), home, 1000, |value| .Discord { m: .Home { value: value.clone() } })
+            for c in d.copy_choices { if c.value == chosen { shown = c.label.clone() } }
+            discord_picker(s, mut v, "copy", "Copy notifications to", shown, false, d.copy_choices.clone(), chosen, 1000, |value| .Discord { m: .CopyTo { value: value.clone() } })
             divider(mut v, "l3")
             discord_picker(s, mut v, "allow", "Allowed people", "Add someone", true, member_choices(s, false), "", 50, |id| .Discord { m: .Allow { id: id.clone() } })
             for i in 0..d.allowed.len() {

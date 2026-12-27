@@ -14,7 +14,7 @@ test "null means an optional argument was not given" {
 }
 
 test "oversized webhook keeps its warning, lookup and newest text within the byte budget" {
-    let meta = memory.Meta.Event { source: "webhooks", name: "updates", reply: .None, home: memory.Home { on: true } }
+    let meta = memory.Meta.Event { source: "webhooks", name: "updates", reply: .None }
     let text = large_input(42, "${"日本語<&>".repeat(50000)}終", meta, .None)
     assert text.len() <= INPUT_BYTES
     assert text.len() > INPUT_BYTES - 6
@@ -25,7 +25,7 @@ test "oversized webhook keeps its warning, lookup and newest text within the byt
 
 test "an input that overflows after escaping waits ahead of later arrivals" {
     provide { messenger.Inbox.Live } {
-        let meta = memory.Meta.Event { source: "job", name: "test", reply: .None, home: memory.Home { on: true } }
+        let meta = memory.Meta.Event { source: "job", name: "test", reply: .None }
         messenger.Inbox.offer(messenger.Input { text: "&".repeat(100), kind: "work", meta: meta.clone() })
         messenger.Inbox.offer(messenger.Input { text: "next", kind: "work", meta })
         let held = Held { input: .None }

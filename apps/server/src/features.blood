@@ -63,9 +63,9 @@ layer Messengers: messenger.Peers needs { native.Http, native.Variables, discord
     }
     fn origins(id: str) -> Vec<str> { if id == "discord" { discord.origins() } else { slack.origins(id) } }
     fn request(id: str, frame: str) -> str fails { shared.Problem } { if id == "discord" { discord.request(frame)? } else { slack.request(id, frame)? } }
-    fn notify_home(_message: i64, text: str, mention: Vec<str>, files: str) {
-        discord.notify_home(text, mention, files)
-        slack.notify_home(text, files)
+    fn copy_notification(_message: i64, text: str, mention: Vec<str>, files: str) {
+        discord.copy_notification(text, mention, files)
+        slack.copy_notification(text, files)
     }
 }
 
@@ -118,7 +118,7 @@ priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
             OK
         },
         "discord.setOwner" => std.json.encode(discord.set_owner(opt_text(p, "userId")?)?),
-        "discord.setHome" => std.json.encode(discord.set_home(opt_text(p, "home")?)?),
+        "discord.setCopyTo" => std.json.encode(discord.set_copy_to(opt_text(p, "copyTo")?)?),
         "discord.setAllowlist" => std.json.encode(discord.set_allowlist(read<Vec<str>>(shared.field(p, "userIds"))?)?),
         "discord.set" => {
             discord.change(p.encode())?

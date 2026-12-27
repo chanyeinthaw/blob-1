@@ -43,7 +43,7 @@ priv fn one_of(value: str, allowed: Vec<str>) fails { shared.Problem } {
 priv fn topic_of(name: str) -> Option<str> {
     let parts = name.split(".")
     match parts[parts.len() - 1] {
-        "get" | "list" | "history" | "thread" | "unread" | "status" | "read" | "occurrences" | "githubPreview" | "send" | "markRead" | "tasks" | "followUps" | "link" | "search" | "prepare" | "startChatgpt" => return .None,
+        "get" | "list" | "history" | "thread" | "unread" | "status" | "read" | "occurrences" | "githubPreview" | "send" | "markRead" | "tasks" | "followUps" | "link" | "links" | "cards" | "search" | "prepare" | "startChatgpt" => return .None,
         // It announces what it changed itself.
         _ if parts[0] == "catchup" || parts[0] == "updates" => return .None,
         _ => (),
@@ -301,16 +301,28 @@ priv fn call_models(name: str, p: std.json.Value) -> str needs { sql.Db, shared.
     OK
 }
 
-priv fn call_secrets(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+priv fn call_secrets(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Crypto, secrets.Keyring, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
     match name {
         "secrets.list" => return std.json.encode(secrets.list()?),
         "secrets.set" => secrets.save(text(p, "name")?, text(p, "value")?)?,
         "secrets.remove" => storage.secrets.remove(text(p, "name")?)?,
         "secrets.requestLink" => return std.json.encode(secrets.request_link(text(p, "name")?, opt_text(p, "label")?)?),
+        "secrets.cards" => return std.json.encode(secrets.cards()?),
+        "secrets.links" => return "{\"links\":${std.json.encode(storage.secrets.open_links(shared.now())?)}}",
+        "secrets.answer" => secrets.answer(text(p, "id")?, read<Map<str, str>>(shared.field(p, "values"))?)?,
+        "secrets.dismiss" => secrets.dismiss(text(p, "id")?)?,
+        "secrets.cancelLink" => secrets.cancel_link(text(p, "id")?)?,
+        "secrets.show" => {
+            let value = secrets.show(text(p, "id")?)?
+            shared.Changes.publish("events")
+            return "{\"value\":${std.json.encode(value)}}"
+        },
         "security.setPassword" => secrets.change_password(text(p, "currentPassword")?, text(p, "newPassword")?)?,
         "security.rekey" => return "{\"reencryptedRows\":${secrets.rekey(text(p, "currentKey")?, text(p, "newKey")?)?}}",
         _ => fail unknown(name),
     }
+    // The agent hears of an answer.
+    if name == "secrets.answer" || name == "secrets.dismiss" || name == "secrets.cancelLink" { shared.Changes.publish("events") }
     OK
 }
 

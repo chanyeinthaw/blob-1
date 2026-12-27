@@ -83,8 +83,7 @@ priv fn sent_line(call: str) -> Option<Line> needs { sql.Db } fails { sql.Error 
     let body = (args.text ?? "").clone()
     if body.is_empty() { body = args.title ?? "" }
     if body.is_empty() { return .None }
-    let home = notify || (args.to ?? "") == "home"
-    let where = if home { "home" } else { replied_where(args.reply)? }
+    let where = if notify { "Inbox" } else { replied_where(args.reply)? }
     .Some(Line { where, author: .None, text: clip(body) })
 }
 

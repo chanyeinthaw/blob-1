@@ -21,7 +21,7 @@ import { AppRoute } from '~/routes'
 import { CHAT_IMAGE_FORMATS, ChatImageGallery, PendingFilesStrip } from './ChatImages'
 import { AttachComposerInput, type ComposerInputEvent } from './chatMounts'
 import { FailedReply, failureKind, type Retry } from './FailedReply'
-import { SecretRequestForm } from './SecretRequestForm'
+import { SecretCards } from './SecretCards'
 import { pickThinkingVerb } from './thinkingVerbs'
 
 export const PendingChatMessage = Schema.Struct({
@@ -181,8 +181,7 @@ const CopyMessageButton = Html.component({
 })
 
 function renderMessageContent<M>(h: Html.H<M>, message: ChatMessage) {
-  const hasSecretUi = message.ui?.component === 'SecretRequest'
-  if (!message.text.trim() && !hasSecretUi) return null
+  if (!message.text.trim()) return null
 
   return h.div
     .class(
@@ -193,19 +192,7 @@ function renderMessageContent<M>(h: Html.H<M>, message: ChatMessage) {
           : 'bg-primary whitespace-pre-wrap text-primary-foreground',
       ),
     )
-    .children(
-      message.bot && message.text ? MarkdownView(h, message.text) : message.text || null,
-      message.ui?.component === 'SecretRequest'
-        ? SecretRequestForm(h, {
-            key: `secret-${message.id}`,
-            props: {
-              request: message.ui.request,
-              name: message.ui.name,
-              label: message.ui.label,
-            },
-          })
-        : null,
-    )
+    .children(message.bot ? MarkdownView(h, message.text) : message.text)
 }
 
 function renderMessageActions<M>(
@@ -352,6 +339,8 @@ export interface ChatComposerViewOptions<M> {
   readonly typing: boolean
   readonly workingTasks?: number | undefined
   readonly error: string | null
+  /** Whether what waits for the owner stands over the composer. */
+  readonly secrets?: boolean | undefined
   readonly replyTo: ChatMessage | null
   readonly focusSeq: number
   readonly scrolledUp?: boolean | undefined
@@ -423,11 +412,15 @@ function renderComposerStatus<M>(
     )
 }
 
+/** `--composer-extra` is room for what else stands over the composer. */
 export function floatingComposerPaddingClass(hasReply: boolean, hasFiles: boolean): string {
-  if (hasReply && hasFiles) return 'pb-[calc(11.5rem+var(--mobile-nav-clearance))] md:pb-44'
-  if (hasFiles) return 'pb-[calc(9.5rem+var(--mobile-nav-clearance))] md:pb-36'
-  if (hasReply) return 'pb-[calc(8rem+var(--mobile-nav-clearance))] md:pb-28'
-  return 'pb-[calc(5.75rem+var(--mobile-nav-clearance))] md:pb-20'
+  if (hasReply && hasFiles)
+    return 'pb-[calc(11.5rem+var(--mobile-nav-clearance)+var(--composer-extra,0px))] md:pb-[calc(11rem+var(--composer-extra,0px))]'
+  if (hasFiles)
+    return 'pb-[calc(9.5rem+var(--mobile-nav-clearance)+var(--composer-extra,0px))] md:pb-[calc(9rem+var(--composer-extra,0px))]'
+  if (hasReply)
+    return 'pb-[calc(8rem+var(--mobile-nav-clearance)+var(--composer-extra,0px))] md:pb-[calc(7rem+var(--composer-extra,0px))]'
+  return 'pb-[calc(5.75rem+var(--mobile-nav-clearance)+var(--composer-extra,0px))] md:pb-[calc(5rem+var(--composer-extra,0px))]'
 }
 
 export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptions<M>) {
@@ -460,6 +453,7 @@ export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptio
             )
           : null,
         renderComposerStatus(h, options.error, options.typing, workingTasks),
+        options.secrets ? SecretCards(h, { key: 'secrets' }) : null,
         options.files.length > 0
           ? h.div
               .class(

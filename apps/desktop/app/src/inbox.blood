@@ -7,9 +7,6 @@ namespace app
 priv struct IbWireFile { priv id: str = "", priv name: str = "", priv size: u64 = 0, priv mime: str = "" }
 
 @derive(std.Json)
-priv struct IbWireUi { priv component: str = "", priv request: str = "", priv name: str = "", priv label: str = "" }
-
-@derive(std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct IbWireItem {
     priv id: i64 = 0
@@ -18,7 +15,6 @@ priv struct IbWireItem {
     priv title: Option<str> = .None
     priv images: Vec<str> = []
     priv files: Vec<IbWireFile> = []
-    priv ui: Option<IbWireUi> = .None
     priv text: str = ""
     priv created_at: i64 = 0
     priv read_at: Option<i64> = .None
@@ -56,8 +52,6 @@ pub struct InboxEntry {
     pub archived: bool
     pub replies: u64
     pub unread: u64
-    pub request: str = ""
-    pub secret_label: str = ""
 }
 
 pub struct Inbox {
@@ -87,7 +81,6 @@ pub struct Inbox {
     priv follow_ups: Vec<Message> = []
     priv follow_of: i64 = 0
     pub replied: bool = false
-    pub secret: str = ""
 }
 
 pub enum InboxMsg {
@@ -106,8 +99,6 @@ pub enum InboxMsg {
     UnattachFollowUp { index: u64 },
     OpenThread { id: i64 },
     Download { file: str, name: str },
-    Secret { text: str },
-    SaveSecret { request: str },
 }
 
 priv fn ib_plain(text: str) -> str {
@@ -119,13 +110,7 @@ priv fn ib_plain(text: str) -> str {
 priv fn ib_entry(w: IbWireItem) -> InboxEntry {
     let title = (w.title ?? "").trim()
     let body = ib_plain(w.text)
-    let label = ""
-    let request = ""
-    if w.ui is .Some(u) {
-        label = u.label.clone()
-        if u.component == "SecretRequest" { request = u.request.clone() }
-    }
-    let fallback = if !body.is_empty() { body.clone() } else if !label.is_empty() { label.clone() } else if w.files.len() > 0 { w.files[0].name.clone() } else { "Notification" }
+    let fallback = if !body.is_empty() { body.clone() } else if w.files.len() > 0 { w.files[0].name.clone() } else { "Notification" }
     let files: Vec<InboxFile> = []
     for f in w.files { files.push(InboxFile { id: f.id.clone(), name: f.name.clone(), size: f.size }) }
     InboxEntry {
@@ -143,8 +128,6 @@ priv fn ib_entry(w: IbWireItem) -> InboxEntry {
         archived: w.archived ?? false,
         replies: w.reply_count,
         unread: if w.kind == "thread" { w.unread_count ?? 0 } else { 0 },
-        request,
-        secret_label: label,
     }
 }
 
@@ -332,7 +315,6 @@ priv fn ib_select_entry(mut s: App, id: i64) needs { Rust } {
     s.inbox.follow_of = 0
     s.inbox.follow_error = ""
     s.inbox.replied = false
-    s.inbox.secret = ""
     s.inbox.remote_missing = false
     if id == 0 { return }
     let was_unread = false
@@ -378,23 +360,6 @@ priv fn ib_reopen(mut s: App, id: i64) needs { Rust } {
     for i in 0..s.inbox.found.len() { if s.inbox.found[i].id == id { s.inbox.found[i].archived = false } }
     for i in 0..s.inbox.remote.len() { if s.inbox.remote[i].id == id { s.inbox.remote[i].archived = false } }
     net_call(mut s.net, "inbox.reopen", "", "{\"id\":$id}")
-}
-
-/// `application/x-www-form-urlencoded` for one value.
-priv fn ib_encode_form(value: str) -> str {
-    let hex = "0123456789ABCDEF"
-    let out = ""
-    for b in std.bytes.of_str(value) {
-        // Letters and digits go as they are.
-        if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) {
-            out.push_char(std.text.Char(b.to_u32()))
-        } else {
-            out.push("%")
-            out.push_char(std.text.Char(hex.byte((b >> 4).to_u64()).to_u32()))
-            out.push_char(std.text.Char(hex.byte((b & 15).to_u64()).to_u32()))
-        }
-    }
-    out
 }
 
 pub fn inbox_update(mut s: App, m: InboxMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
@@ -460,13 +425,6 @@ pub fn inbox_update(mut s: App, m: InboxMsg, mut cmds: ui.Cmds<Msg>) needs { Rus
         },
         .Download { file, name } => {
             let _ = net_http(mut s.net, "GET", "/api/files/$file?download=1", "", std.bytes.of_str(""), .Http { what: "inbox-file", ctx: name.clone() })
-        },
-        .Secret { text } => s.inbox.secret = text.clone(),
-        .SaveSecret { request } => {
-            if s.inbox.secret.is_empty() { return }
-            let body = "value=${ib_encode_form(s.inbox.secret)}"
-            let _ = net_http(mut s.net, "POST", "/secret/$request", "application/x-www-form-urlencoded", std.bytes.of_str(body), .Http { what: "chat-secret", ctx: request.clone() })
-            s.inbox.secret = ""
         },
     }
 }
@@ -672,21 +630,6 @@ priv fn ib_attachments(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) {
     }
 }
 
-priv fn ib_secret_form(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) {
-    let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0 })
-    v.col("secret", ui.Box { style: frame, w: .Fixed { pt: width }, gap: 8.0, pad: pad_xy(14.0, 12.0) }) { mut v =>
-        line(mut v, "title", if e.secret_label.is_empty() { "Secret requested" } else { e.secret_label }, 13.0, SEMIBOLD, FOREGROUND, 20.0)
-        if s.chat.saved.contains(e.request) {
-            line(mut v, "done", "Saved", 12.5, SANS, MUTED_FOREGROUND, 20.0)
-        } else {
-            v.row("entry", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                input(mut v, "value", "Value", s.inbox.secret, .Fill, true, |move t| .Inbox { m: .Secret { text: t.clone() } })
-                button(mut v, "save", "Save", 0, .Primary, !s.inbox.secret.is_empty(), .Inbox { m: .SaveSecret { request: e.request.clone() } })
-            }
-        }
-    }
-}
-
 /// The bordered one-line composer under a detail pane.
 priv fn ib_composer(mut v: ui.View<Msg>, hint: str, value: str, width: f32, can: bool, move send: Msg, change: |move str| -> Msg) {
     let frame = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.05 })
@@ -752,7 +695,6 @@ priv fn ib_notification(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) 
                 v.col("column", ui.Box { w: .Fixed { pt: column }, gap: 14.0, pad: pad(0.0, 24.0, 0.0, (if s.inbox.replied || !s.inbox.follow_error.is_empty() { 114.0 } else { 80.0 }) + (if s.inbox.follow_images.is_empty() && s.inbox.follow_uploading == 0 { 0.0 } else { 70.0 })) }) { mut v =>
                     if !e.title.is_empty() { line_fill(mut v, "title", e.title, 17.0, SEMIBOLD, FOREGROUND, 26.0) }
                     if !e.text.trim().is_empty() { selectable(s, mut v, e.id * 2, 0, chipped(s, e.blocks), column, 14.0, FOREGROUND) }
-                    if !e.request.is_empty() { ib_secret_form(s, mut v, e, std.f32.min(column, 360.0)) }
                     ib_attachments(s, mut v, e, column)
                 if s.inbox.follow_of == e.id { for i in 0..s.inbox.follow_ups.len() { ib_sent(s, mut v, s.inbox.follow_ups[i], column, i) } }
                 }

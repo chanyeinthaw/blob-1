@@ -1,5 +1,5 @@
 import { Api } from '@blob-1/client/api'
-import { ChatMessage, ChatPage } from '@blob-1/contracts'
+import { ChatMessage, ChatPage, type SecretCards } from '@blob-1/contracts'
 import { Duration, Effect, Schema } from 'effect'
 import { HttpClient } from 'effect/http'
 import { AsyncResult } from 'effect/reactivity'
@@ -18,6 +18,7 @@ import {
   InvalidateQueries,
   queryErrorMessage,
   queryValue,
+  SecretCardsQuery,
 } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
@@ -304,6 +305,7 @@ export const WebChatPage = Html.component({
           ? WebChatMessage.ChatSynced({ page: result.value, settled: !result.waiting })
           : undefined,
     },
+    cards: { query: SecretCardsQuery, args: () => ({}) },
   },
 }).make({
   init: () => ({
@@ -549,6 +551,7 @@ export const WebChatPage = Html.component({
               h,
               {
                 ...shownPart(model, page),
+                hasSecrets: hasSecretCards(queryValue(h.queries.cards)),
                 lastReadId,
                 initialBoundary: model.initialBoundary ?? lastReadId,
                 scrollToEndSeq: model.scrollToEndSeq,
@@ -741,6 +744,9 @@ function renderSplitResizeHandle(
     )
 }
 
+const hasSecretCards = (cards: typeof SecretCards.Type | undefined): boolean =>
+  cards !== undefined && cards.asks.length + cards.shares.length > 0
+
 function renderChatPane(
   h: Html.H<typeof WebChatMessage.Type>,
   model: {
@@ -764,6 +770,7 @@ function renderChatPane(
     readonly replyTo: ChatMessage | null
     readonly focusSeq: number
     readonly chatRatio: number
+    readonly hasSecrets: boolean
   },
   threadId: number | undefined,
 ) {
@@ -808,6 +815,7 @@ function renderChatPane(
             threadId,
             hasReply: model.replyTo !== null,
             hasFiles: model.files.length > 0,
+            hasSecrets: model.hasSecrets,
           }),
           ChatComposerView(h, {
             composerName: 'chat',
@@ -818,6 +826,7 @@ function renderChatPane(
             typing,
             workingTasks: model.workingTasks,
             error: model.sendError,
+            secrets: true,
             replyTo: model.replyTo,
             focusSeq: model.focusSeq,
             scrolledUp: model.scrolledUp,
@@ -883,6 +892,7 @@ function renderChatTimeline(
     readonly threadId: number | undefined
     readonly hasReply: boolean
     readonly hasFiles: boolean
+    readonly hasSecrets: boolean
   },
 ) {
   return h.div
@@ -910,6 +920,7 @@ function renderChatTimeline(
           cn(
             'mx-auto mt-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-20 md:pt-6',
             floatingComposerPaddingClass(opts.hasReply, opts.hasFiles),
+            opts.hasSecrets && '[--composer-extra:38px] md:[--composer-extra:30px]',
           ),
         )
         .children(

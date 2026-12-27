@@ -15,7 +15,7 @@ struct Slack: Decodable {
         let readsAsOwner: Bool
         var ownerUserId: String?
         let allowedUserIds: [String]
-        var home: String?
+        var copyTo: String?
         let replies: Bool
         let level: String
         let channelLevels: [WatchLevel]
@@ -91,10 +91,10 @@ private struct WorkspaceSettings: View {
                     LabeledContent("You", value: workspace.ownerUserId.map(workspace.person) ?? "Not set")
                 }
             }
-            Picker("Copy notifications to", selection: .init { workspace.home ?? "" } set: { home in Task { await set(["home": .text(home)]) } }) {
+            Picker("Copy notifications to", selection: .init { workspace.copyTo ?? "" } set: { place in Task { await set(["copyTo": .text(place)]) } }) {
                 Text("Off").tag("")
                 if workspace.ownerUserId != nil { Text("Direct message to you").tag("dm") }
-                if let home = workspace.home, home != "dm", !workspace.channels.contains(where: { $0.id == home }) { Text("Unavailable channel · \(home)").tag(home) }
+                if let place = workspace.copyTo, place != "dm", !workspace.channels.contains(where: { $0.id == place }) { Text("Unavailable channel · \(place)").tag(place) }
                 ForEach(workspace.channels) { Text("#\($0.name)").tag($0.id) }
             }
             .pickerStyle(.navigationLink)

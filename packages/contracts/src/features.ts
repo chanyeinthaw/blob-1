@@ -11,7 +11,7 @@ export type DiscordPerson = typeof DiscordPerson.Type
 
 const DiscordSettings = Schema.Struct({
   ownerUserId: Schema.NullOr(Schema.String),
-  home: Schema.NullOr(Schema.String),
+  copyTo: Schema.NullOr(Schema.String),
   allowedUserIds: Schema.Array(Schema.String),
 })
 
@@ -85,7 +85,7 @@ export const SlackWorkspace = Schema.Struct({
   readsAsOwner: Schema.Boolean,
   ownerUserId: Schema.NullOr(Schema.String),
   allowedUserIds: Schema.Array(Schema.String),
-  home: Schema.NullOr(Schema.String),
+  copyTo: Schema.NullOr(Schema.String),
   replies: Schema.Boolean,
   level: WatchLevel,
   /** A channel that is not listed follows its workspace. */
@@ -153,8 +153,8 @@ export const featureRequests = {
     request: Schema.Struct({ userId: Schema.NullOr(Schema.String) }),
     reply: DiscordSettings,
   },
-  'discord.setHome': {
-    request: Schema.Struct({ home: Schema.NullOr(Schema.String) }),
+  'discord.setCopyTo': {
+    request: Schema.Struct({ copyTo: Schema.NullOr(Schema.String) }),
     reply: DiscordSettings,
   },
   'discord.setAllowlist': {
@@ -215,7 +215,7 @@ export const featureRequests = {
       level: Schema.optional(WatchLevel),
       replies: Schema.optional(Schema.Boolean),
       /** Empty for none. */
-      home: Schema.optional(Schema.String),
+      copyTo: Schema.optional(Schema.String),
       ownerUserId: Schema.optional(Schema.String),
       allowedUserIds: Schema.optional(Schema.Array(Schema.String)),
     }),
