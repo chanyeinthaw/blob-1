@@ -40,7 +40,16 @@
         fields.push({ box, kind: kindOf(e), focus: e === at })
         if (fields.length === 100) break
       }
-      const now = JSON.stringify({ t: 'page', url: location.href, title: document.title, fields })
+      // Whether it cannot be scrolled further down, so that a phone may lift it over what covers its end.
+      const root = document.scrollingElement ?? document.documentElement
+      const low = root.scrollTop + innerHeight >= root.scrollHeight - 2
+      const now = JSON.stringify({
+        t: 'page',
+        url: location.href,
+        title: document.title,
+        low,
+        fields,
+      })
       if (now === told) return
       told = now
       try {

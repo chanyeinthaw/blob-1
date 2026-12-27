@@ -86,12 +86,12 @@ struct BrowserScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            bar
-            Divider()
-            PageStageView(link: link)
-                .overlay(alignment: .bottomTrailing) { if !link.isTyping { zoomed } }
-                .overlay { if link.isTaken { taken } }
-            if link.isTyping { keys } else { modes }
+            ZStack(alignment: .bottom) {
+                PageStageView(link: link).ignoresSafeArea(.container, edges: .bottom)
+                if link.isTaken { taken }
+                if !link.isTyping { floating }
+            }
+            if link.isTyping { keys }
         }
         .background(Color(.systemBackground))
         .task { link.open(server, ask.id) }
@@ -106,57 +106,64 @@ struct BrowserScreen: View {
         .alert("Something went wrong", isPresented: .init { !problem.isEmpty } set: { if !$0 { problem = "" } }) { Button("OK") {} } message: { Text(problem) }
     }
 
-    private var bar: some View {
-        HStack(spacing: 4) {
-            Button("Minimize", systemImage: "chevron.down") { close() }.labelStyle(.iconOnly).font(.headline).frame(width: 44, height: 44).contentShape(.rect)
+    /// What floats over the page: a bar, which grows into a trackpad and shrinks while one reads on.
+    private var floating: some View {
+        let isPad = link.mode == .pad && !link.isTaken
+        return Group {
+            if link.isShrunk {
+                Button { link.isShrunk = false } label: { address.padding(.horizontal, 14).frame(minHeight: 30) }
+                    .foregroundStyle(.secondary)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+            } else {
+                VStack(spacing: 8) {
+                    if isPad { TrackpadView(link: link).frame(height: 190).background(.quaternary, in: .rect(cornerRadius: 24)) }
+                    bar(isPad ? .identity : .regular.interactive())
+                }
+                .padding(isPad ? 8 : 0)
+                .glassEffect(isPad ? .regular : .identity, in: .rect(cornerRadius: 32))
+            }
+        }
+        .disabled(isBusy)
+        .padding(.horizontal, 12)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { link.stage.coverTop = $0 - 8 }
+        .onDisappear { link.stage.coverTop = nil }
+        .animation(.snappy, value: link.mode)
+        .animation(.snappy, value: link.isShrunk)
+    }
+
+    private var address: some View {
+        Label(link.host.isEmpty ? ask.host : link.host, systemImage: "lock.fill").labelStyle(.titleAndIcon).labelIconToTitleSpacing(3).font(.caption).lineLimit(1)
+    }
+
+    private func bar(_ glass: Glass) -> some View {
+        HStack(spacing: 8) {
+            Button("Minimize", systemImage: "chevron.down") { close() }.frame(width: 48, height: 48).contentShape(.circle).glassEffect(glass, in: .circle)
             Menu {
                 Button("Back", systemImage: "chevron.left") { link.send("go", ["to": "back"]) }
                 Button("Reload", systemImage: "arrow.clockwise") { link.send("go", ["to": "reload"]) }
+                Picker("Page Size", systemImage: "rectangle.on.rectangle", selection: $link.isWide) {
+                    Text("Phone").tag(false)
+                    Text("Desktop").tag(true)
+                }
+                .pickerStyle(.menu)
+                Button("Keyboard", systemImage: "keyboard") { link.stage.openKeyboard() }
                 Button("Dismiss", systemImage: "xmark", role: .destructive) { send(false) }
             } label: {
                 VStack(spacing: 0) {
                     Text(ask.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Label(link.host.isEmpty ? ask.host : link.host, systemImage: "lock.fill").labelIconToTitleSpacing(3).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    address.foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 48).contentShape(.capsule)
             }
-            .foregroundStyle(Color.primary)
-            Button("Done") { send(true) }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+            .glassEffect(glass, in: .capsule)
+            Button("Trackpad", systemImage: "rectangle.and.hand.point.up.left") { link.mode = link.mode == .pad ? .touch : .pad }
+                .foregroundStyle(link.mode == .pad ? AnyShapeStyle(.brand) : AnyShapeStyle(.primary))
+                .frame(width: 48, height: 48).contentShape(.circle).glassEffect(glass, in: .circle)
+                .accessibilityAddTraits(link.mode == .pad ? .isSelected : [])
+            Button("Done", systemImage: "checkmark") { send(true) }
+                .foregroundStyle(.white).frame(width: 48, height: 48).background(.brand, in: .circle).contentShape(.circle)
         }
-        .disabled(isBusy)
-        .padding(.leading, 4).padding(.trailing, 12).frame(minHeight: 50)
-    }
-
-    private var zoomed: some View {
-        HStack(spacing: 0) {
-            Button("Zoom Out", systemImage: "minus") { link.stage.step(1 / 1.4) }.frame(width: 38, height: 38).contentShape(.rect)
-            Button { link.stage.step(0) } label: { Text("\(link.percent)%").font(.footnote.weight(.semibold)).monospacedDigit().frame(minWidth: 48, minHeight: 38) }
-                .accessibilityLabel("Zoom \(link.percent)%")
-            Button("Zoom In", systemImage: "plus") { link.stage.step(1.4) }.frame(width: 38, height: 38).contentShape(.rect)
-        }
-        .labelStyle(.iconOnly).font(.footnote).buttonStyle(.plain)
-        .glassEffect(.regular, in: .capsule)
-        .padding(10)
-    }
-
-    private var modes: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Picker("Mode", selection: $link.mode) {
-                    Text("Touch").tag(PageLink.Mode.touch)
-                    Text("Trackpad").tag(PageLink.Mode.pad)
-                }
-                .pickerStyle(.segmented)
-                Button("Keyboard", systemImage: "keyboard") { link.stage.openKeyboard() }.labelStyle(.iconOnly).buttonStyle(.bordered)
-                Button(link.isWide ? "Desktop" : "Phone") { link.isWide.toggle() }.buttonStyle(.bordered).accessibilityLabel("Page size: \(link.isWide ? "desktop" : "phone")")
-            }
-            .font(.footnote)
-            if link.mode == .pad {
-                TrackpadView(link: link).frame(height: 200)
-                    .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .labelStyle(.iconOnly).font(.headline).foregroundStyle(Color.primary).buttonStyle(.plain)
     }
 
     private var keys: some View {

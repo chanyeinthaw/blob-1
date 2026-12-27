@@ -16,6 +16,7 @@ const Said = Schema.Union([
     t: Schema.Literal('page'),
     url: Schema.String,
     title: Schema.String,
+    low: Schema.Boolean,
     fields: Schema.Array(Field),
   }),
   Schema.Struct({
@@ -43,6 +44,8 @@ type Mode = 'touch' | 'pad'
 export type ScreenEvent =
   | { readonly _tag: 'Moved'; readonly host: string }
   | { readonly _tag: 'Ended' }
+  | { readonly _tag: 'Minimized' }
+  | { readonly _tag: 'Answered'; readonly yes: boolean }
 
 const DESKTOP_WIDTH = 1280
 const MOST_ZOOM = 5
@@ -111,11 +114,11 @@ const keyboardFor = (kind: string): string => {
   }
 }
 
-const segClass = (on: boolean) =>
-  cn(
-    'h-9 flex-1 rounded-[8px] text-[13px] font-medium',
-    on ? 'bg-card text-foreground shadow-[var(--shadow-card)]' : 'text-muted-foreground',
-  )
+/** What floats over the page on a phone. */
+const glassClass = 'border border-border bg-card/90 shadow-[var(--shadow-popover)] backdrop-blur-md'
+const roundClass = 'grid size-12 shrink-0 place-items-center rounded-full'
+/** Whether the trackpad was open the last time. */
+const PAD_KEY = 'handoff-pad'
 const keyClass =
   'grid h-10 min-w-10 flex-none place-items-center rounded-[8px] bg-secondary px-3 text-[13px] font-medium text-foreground active:bg-accent aria-pressed:bg-primary aria-pressed:text-primary-foreground'
 
@@ -127,7 +130,7 @@ export interface Screen {
 /** Shows the page of `ask` in `node` until `close`. */
 export function openScreen(
   node: HTMLElement,
-  ask: string,
+  { ask, title, host }: { readonly ask: string; readonly title: string; readonly host: string },
   tell: (event: ScreenEvent) => void,
 ): Screen {
   const isPhone = window.matchMedia('(pointer: coarse)').matches
@@ -153,22 +156,6 @@ export function openScreen(
   typing.autocomplete = 'off'
   typing.spellcheck = false
   typing.tabIndex = 0
-  const zoomLabel = el('button', 'h-9 w-13 text-[13px] font-semibold tabular-nums')
-  const zoomOut = el('button', 'grid size-9 place-items-center', icon('<path d="M5 12h14"/>'))
-  const zoomIn = el(
-    'button',
-    'grid size-9 place-items-center',
-    icon('<path d="M5 12h14M12 5v14"/>'),
-  )
-  zoomOut.setAttribute('aria-label', 'Zoom out')
-  zoomIn.setAttribute('aria-label', 'Zoom in')
-  const zoomBar = el(
-    'div',
-    'absolute right-2.5 bottom-2.5 z-10 flex items-center rounded-full border border-border bg-card/95 shadow-[var(--shadow-card)]',
-    zoomOut,
-    zoomLabel,
-    zoomIn,
-  )
   const over = el('div', 'contents')
   const stage = el(
     'div',
@@ -176,40 +163,88 @@ export function openScreen(
     world,
     cursor,
     typing,
-    ...(isPhone ? [zoomBar] : []),
     over,
   )
-  const touchButton = el('button', '', 'Touch')
-  const padButton = el('button', '', 'Trackpad')
-  const keysButton = el('button', '', 'Keyboard')
-  const sizeButton = el(
+  const hostLabel = el('span', 'truncate', host)
+  const smallHostLabel = el('span', 'truncate', host)
+  const lock =
+    '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'
+  const minimizeButton = el('button', '', icon('<path d="m6 9 6 6 6-6"/>', 'size-5'))
+  minimizeButton.setAttribute('aria-label', 'Minimize')
+  const titleButton = el(
     'button',
-    'h-10 rounded-[10px] bg-secondary px-3 text-[13px] font-medium text-foreground',
+    '',
+    el('span', 'max-w-full truncate text-[15px] leading-5 font-semibold', title),
+    el(
+      'span',
+      'flex max-w-full items-center gap-1 text-[12px] leading-4 text-muted-foreground',
+      icon(lock, 'size-2.5'),
+      hostLabel,
+    ),
   )
-  const modes = el(
-    'div',
-    'flex shrink-0 items-center gap-2 border-t border-border bg-card px-3 py-2',
-    el('div', 'flex flex-1 rounded-[10px] bg-secondary p-0.5', touchButton, padButton, keysButton),
-    sizeButton,
+  titleButton.setAttribute('aria-haspopup', 'menu')
+  const padButton = el(
+    'button',
+    '',
+    icon('<rect width="18" height="16" x="3" y="4" rx="3"/><path d="M3 15h18M12 15v5"/>', 'size-5'),
   )
+  padButton.setAttribute('aria-label', 'Trackpad')
+  const doneButton = el(
+    'button',
+    cn(roundClass, 'bg-primary text-primary-foreground'),
+    icon('<path d="M20 6 9 17l-5-5"/>', 'size-5'),
+  )
+  doneButton.setAttribute('aria-label', 'Done')
   const pad = el(
     'div',
-    'mx-3 mb-[calc(0.75rem+env(safe-area-inset-bottom))] h-48 shrink-0 touch-none rounded-[16px] border border-border bg-muted select-none [-webkit-touch-callout:none] [-webkit-user-select:none]',
+    'mb-2 h-48 touch-none rounded-[24px] bg-foreground/[0.06] select-none [-webkit-touch-callout:none] [-webkit-user-select:none]',
   )
   pad.setAttribute('role', 'group')
   pad.setAttribute('aria-label', 'Trackpad')
+  const bar = el(
+    'div',
+    '',
+    pad,
+    el('div', 'flex items-center gap-2', minimizeButton, titleButton, padButton, doneButton),
+  )
+  /** The bar while one reads on. */
+  const smallBar = el(
+    'button',
+    cn(
+      glassClass,
+      'mx-auto flex h-8 max-w-full items-center gap-1 rounded-full px-3.5 text-[12px] text-muted-foreground',
+    ),
+    icon(lock, 'size-2.5'),
+    smallHostLabel,
+  )
+  smallBar.setAttribute('aria-label', 'Show the bar')
+  const floating = el(
+    'div',
+    'absolute inset-x-3 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-10',
+    bar,
+    smallBar,
+  )
   const keyRow = el(
     'div',
     'scrollbar-hide flex shrink-0 gap-1.5 overflow-x-auto border-t border-border bg-card px-2 py-1.5',
   )
-  node.replaceChildren(stage, ...(isPhone ? [modes, pad, keyRow] : []))
+  if (isPhone) stage.insertBefore(floating, over)
+  node.replaceChildren(stage, ...(isPhone ? [keyRow] : []))
 
   // ---- What it knows
 
   let socket: WebSocket | null = null
   let sent = 0
   let isOver = false
-  let mode: Mode = 'touch'
+  let mode: Mode = isPhone && localStorage.getItem(PAD_KEY) === 'yes' ? 'pad' : 'touch'
+  /** Whether the page is being read on, so that the bar makes room. */
+  let isShrunk = false
+  /** Whether the page cannot be scrolled further down. */
+  let isLow = false
+  /** How far the page was scrolled one way. */
+  let travel = 0
+  /** How much of the stage is under what floats over it. The page can be lifted that far. */
+  let covered = 0
   let isTyping = false
   let isWide = false
   let size = { w: 0, h: 0 }
@@ -263,12 +298,11 @@ export function openScreen(
     const high = size.h * zoom
     at = {
       x: wide <= w ? (w - wide) / 2 : clamp(at.x, w - wide, 0),
-      y: high <= h ? 0 : clamp(at.y, h - high, 0),
+      y: Math.min(0, Math.max(h - high - covered, at.y)),
     }
     world.style.transform = `translate(${at.x}px, ${at.y}px) scale(${zoom})`
     cursor.style.transform = `translate(${at.x + pointer.x * zoom - 3}px, ${at.y + pointer.y * zoom - 2}px)`
     cursor.hidden = mode !== 'pad'
-    zoomLabel.textContent = `${Math.round((zoom / least()) * 100)}%`
   }
 
   const toPage = (p: Point): Point => {
@@ -282,12 +316,6 @@ export function openScreen(
     at = { x: at.x + fixed.x * (zoom - to), y: at.y + fixed.y * (zoom - to) }
     zoom = to
     place()
-  }
-
-  const centre = (): Point => {
-    if (mode === 'pad') return pointer
-    const box = stage.getBoundingClientRect()
-    return toPage({ x: box.left + box.width / 2, y: box.top + box.height / 2 })
   }
 
   /** Shows a picture: the page's width and height, two bytes each, and a JPEG. */
@@ -386,6 +414,45 @@ export function openScreen(
     over.replaceChildren(shade, menu)
   }
 
+  /** What the bar has no room for. */
+  const showMenu = () => {
+    const menu = el(
+      'div',
+      cn(
+        glassClass,
+        'absolute inset-x-3 z-20 divide-y divide-border rounded-[24px] px-1.5 py-1 text-[15px]',
+      ),
+    )
+    menu.setAttribute('role', 'menu')
+    menu.style.bottom = `${covered}px`
+    const row = (label: string, act: () => void, value = '', className = '') => {
+      const item = el(
+        'button',
+        cn('flex h-11 w-full items-center px-3 text-left', className),
+        el('span', 'flex-1', label),
+        el('span', 'text-muted-foreground', value),
+      )
+      item.setAttribute('role', 'menuitem')
+      onPress(item, () => {
+        closeOver()
+        act()
+      })
+      menu.append(item)
+    }
+    row('Back', () => send({ t: 'go', to: 'back' }))
+    row('Reload', () => send({ t: 'go', to: 'reload' }))
+    const setWide = () => {
+      isWide = !isWide
+      measure()
+    }
+    row('Page size', setWide, isWide ? 'Desktop' : 'Phone')
+    row('Keyboard', () => openKeyboard(fields.find(f => f.focus)))
+    row('Dismiss', () => tell({ _tag: 'Answered', yes: false }), '', 'text-destructive')
+    const shade = el('div', 'absolute inset-0 z-10')
+    shade.addEventListener('click', closeOver)
+    over.replaceChildren(shade, menu)
+  }
+
   const button = (label: string, isMain: boolean) =>
     el(
       'button',
@@ -454,7 +521,10 @@ export function openScreen(
 
   const learn = (now: Extract<Said, { readonly t: 'page' }>) => {
     fields = now.fields
+    isLow = now.low
+    if (isLow) setShrunk(false)
     const url = URL.canParse(now.url) ? new URL(now.url) : null
+    if (url !== null) hostLabel.textContent = smallHostLabel.textContent = url.host
     tell({ _tag: 'Moved', host: url?.host ?? '' })
     const field = fields.find(f => f.focus)
     if (field !== undefined) typing.inputMode = keyboardFor(field.kind)
@@ -536,7 +606,13 @@ export function openScreen(
     return { x: dx - (from.x - at.x), y: dy - (from.y - at.y) }
   }
   const scroll = (dx: number, dy: number, where: Point, m = 0) => {
-    const rest = pan(dx, dy)
+    // Only at its end the page is lifted over what covers it. Before that it scrolls.
+    const room = Math.max(0, at.y - (stage.clientHeight - size.h * zoom))
+    const up = isLow ? dy : Math.min(dy, room)
+    const left = pan(dx, up)
+    const rest = { x: left.x, y: left.y + dy - up }
+    travel = travel * dy > 0 ? travel + dy : dy
+    if (isPhone && mode === 'touch' && Math.abs(travel) > 30) setShrunk(travel > 0 && !isLow)
     if (Math.abs(rest.x) < 0.5 && Math.abs(rest.y) < 0.5) return
     sendScroll(where, rest.x / zoom, rest.y / zoom, m)
   }
@@ -621,19 +697,23 @@ export function openScreen(
     }, 350)
   }
 
-  const movePointer = (dx: number, dy: number, isDragging: boolean) => {
-    pointer = {
-      x: clamp(pointer.x + (dx * 1.4) / zoom, 0, size.w - 1),
-      y: clamp(pointer.y + (dy * 1.4) / zoom, 0, size.h - 1),
-    }
-    // The view follows once the pointer nears its edge.
+  /** Moves the view once the pointer nears its edge. */
+  const follow = () => {
     const edge = 28
     const x = at.x + pointer.x * zoom
     const y = at.y + pointer.y * zoom
     at = {
       x: at.x + (x < edge ? edge - x : Math.min(0, stage.clientWidth - edge - x)),
-      y: at.y + (y < edge ? edge - y : Math.min(0, stage.clientHeight - edge - y)),
+      y: at.y + (y < edge ? edge - y : Math.min(0, stage.clientHeight - covered - edge - y)),
     }
+  }
+
+  const movePointer = (dx: number, dy: number, isDragging: boolean) => {
+    pointer = {
+      x: clamp(pointer.x + (dx * 1.4) / zoom, 0, size.w - 1),
+      y: clamp(pointer.y + (dy * 1.4) / zoom, 0, size.h - 1),
+    }
+    follow()
     place()
     send({ t: 'mouse', k: 'move', ...pointer, b: 'none', bs: isDragging ? 1 : 0, c: 0 })
   }
@@ -677,7 +757,8 @@ export function openScreen(
     followFingers(area, {
       hands: () => (mode === 'pad' ? pointing : touching),
       isOther: target =>
-        target instanceof Node && (over.contains(target) || zoomBar.contains(target)),
+        target instanceof Node &&
+        (over.contains(target) || (area === stage && floating.contains(target))),
       signal: listeners.signal,
     })
 
@@ -797,17 +878,35 @@ export function openScreen(
 
   const drawControls = () => {
     if (!isPhone) return
-    touchButton.className = segClass(mode === 'touch')
-    padButton.className = segClass(mode === 'pad')
-    keysButton.className = segClass(false)
-    sizeButton.textContent = isWide ? 'Desktop' : 'Phone'
-    sizeButton.setAttribute('aria-label', `Page size: ${isWide ? 'desktop' : 'phone'}`)
-    modes.hidden = isTyping
-    modes.style.paddingBottom = mode === 'pad' ? '' : 'calc(0.5rem + env(safe-area-inset-bottom))'
-    pad.hidden = isTyping || mode !== 'pad'
-    keyRow.hidden = !isTyping
-    zoomBar.hidden = isTyping
-    for (const part of [modes, pad, keyRow, zoomBar]) part.style.display = part.hidden ? 'none' : ''
+    const isPad = mode === 'pad'
+    const look = isPad ? 'bg-foreground/[0.06]' : glassClass
+    bar.className = isPad ? cn(glassClass, 'rounded-[32px] p-2') : ''
+    minimizeButton.className = cn(roundClass, look)
+    titleButton.className = cn(
+      'flex h-12 min-w-0 flex-1 flex-col items-center justify-center rounded-full px-3',
+      look,
+    )
+    padButton.className = cn(roundClass, look, isPad && 'text-primary')
+    padButton.setAttribute('aria-pressed', String(isPad))
+    const shows: ReadonlyArray<readonly [HTMLElement, boolean]> = [
+      [floating, !isTyping],
+      [bar, !isShrunk],
+      [smallBar, isShrunk],
+      [pad, isPad],
+      [keyRow, isTyping],
+    ]
+    for (const [part, isShown] of shows) part.style.display = isShown ? '' : 'none'
+    covered = isTyping
+      ? 0
+      : Math.max(0, stage.getBoundingClientRect().bottom - floating.getBoundingClientRect().top + 8)
+    if (isPad) follow()
+    place()
+  }
+
+  const setShrunk = (next: boolean) => {
+    if (isShrunk === next) return
+    isShrunk = next
+    drawControls()
   }
 
   const setTyping = (next: boolean) => {
@@ -825,25 +924,15 @@ export function openScreen(
   }
 
   const listenToControls = () => {
-    onPress(zoomOut, () => zoomTo(zoom / 1.4, centre()))
-    onPress(zoomIn, () => zoomTo(zoom * 1.4, centre()))
-    onPress(zoomLabel, () => zoomTo(least(), centre()))
-    onPress(touchButton, () => {
-      mode = 'touch'
-      drawControls()
-      measure()
-    })
+    onPress(minimizeButton, () => tell({ _tag: 'Minimized' }))
+    onPress(titleButton, showMenu)
     onPress(padButton, () => {
-      mode = 'pad'
+      mode = mode === 'pad' ? 'touch' : 'pad'
+      localStorage.setItem(PAD_KEY, mode === 'pad' ? 'yes' : 'no')
       drawControls()
-      measure()
     })
-    onPress(keysButton, () => openKeyboard(fields.find(f => f.focus)))
-    onPress(sizeButton, () => {
-      isWide = !isWide
-      drawControls()
-      measure()
-    })
+    onPress(doneButton, () => tell({ _tag: 'Answered', yes: true }))
+    onPress(smallBar, () => setShrunk(false))
     const pasteKey = el('button', keyClass, 'Paste')
     onPress(pasteKey, paste)
     onPress(commandKey, () => setCommand(!isCommand))

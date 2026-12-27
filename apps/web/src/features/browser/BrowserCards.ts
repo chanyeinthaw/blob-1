@@ -27,7 +27,6 @@ const Order = Schema.Struct({ to: Schema.Literals(['back', 'reload']), seq: Sche
 const CardsMessage = UiSchema.TaggedEnum({
   Opened: { id: Schema.String },
   Minimized: {},
-  ToggledMenu: {},
   Ordered: { to: Schema.Literals(['back', 'reload']) },
   Moved: { host: Schema.String },
   Ended: {},
@@ -61,7 +60,14 @@ const keep = (event: Event) => event.stopPropagation()
 /** Shows a page in the element, over everything else and only as high as a phone's keyboard leaves. */
 const AttachScreen = Mount.makeStream(
   'AttachScreen',
-  { args: { ask: Schema.String, order: Schema.NullOr(Order) } },
+  {
+    args: {
+      ask: Schema.String,
+      title: Schema.String,
+      host: Schema.String,
+      order: Schema.NullOr(Order),
+    },
+  },
   (node: HTMLDivElement, initial, changes) =>
     Stream.callback<ScreenEvent>(
       Effect.fnUntraced(function* (queue) {
@@ -80,7 +86,7 @@ const AttachScreen = Mount.makeStream(
             fit()
             viewport?.addEventListener('resize', fit)
             viewport?.addEventListener('scroll', fit)
-            return openScreen(node, initial.ask, event => Queue.offerUnsafe(queue, event))
+            return openScreen(node, initial, event => Queue.offerUnsafe(queue, event))
           }),
           opened =>
             Effect.sync(() => {
@@ -101,8 +107,20 @@ const AttachScreen = Mount.makeStream(
     ),
 )
 
-const mapScreenEvent = (event: ScreenEvent) =>
-  event._tag === 'Moved' ? CardsMessage.Moved({ host: event.host }) : CardsMessage.Ended()
+const mapScreenEvent =
+  (id: string) =>
+  (event: ScreenEvent): typeof CardsMessage.Type => {
+    switch (event._tag) {
+      case 'Moved':
+        return CardsMessage.Moved({ host: event.host })
+      case 'Ended':
+        return CardsMessage.Ended()
+      case 'Minimized':
+        return CardsMessage.Minimized()
+      case 'Answered':
+        return CardsMessage.Clicked({ id, yes: event.yes })
+    }
+  }
 
 /** What the browser needs from the owner, over the composer: a yes to install it, or a hand on a page. */
 export const BrowserCards = Html.component({
@@ -111,26 +129,21 @@ export const BrowserCards = Html.component({
     open: Schema.NullOr(Schema.String),
     host: Schema.String,
     order: Schema.NullOr(Order),
-    menu: Schema.Boolean,
     busy: Schema.Boolean,
     error: Schema.NullOr(Schema.String),
   }),
   message: CardsMessage,
   queries: { asks: { query: BrowserAsksQuery, args: () => ({}) } },
 }).make({
-  init: () => ({ open: null, host: '', order: null, menu: false, busy: false, error: null }),
+  init: () => ({ open: null, host: '', order: null, busy: false, error: null }),
   update: {
-    Opened: ($, { id }) => $.evolve({ open: id, host: '', order: null, menu: false, error: null }),
-    Minimized: $ => $.evolve({ open: null, menu: false }),
-    ToggledMenu: $ => $.evolve({ menu: !$.model.menu }),
-    Ordered: ($, { to }) =>
-      $.evolve({ menu: false, order: { to, seq: ($.model.order?.seq ?? 0) + 1 } }),
+    Opened: ($, { id }) => $.evolve({ open: id, host: '', order: null, error: null }),
+    Minimized: $ => $.evolve({ open: null }),
+    Ordered: ($, { to }) => $.evolve({ order: { to, seq: ($.model.order?.seq ?? 0) + 1 } }),
     Moved: ($, { host }) => $.evolve({ host }),
-    Ended: $ => $.evolve({ open: null, menu: false }),
+    Ended: $ => $.evolve({ open: null }),
     Clicked: ($, args) =>
-      $.model.busy
-        ? $.model
-        : $.evolve({ busy: true, menu: false, error: null }).run(AnswerBrowser.make(args)),
+      $.model.busy ? $.model : $.evolve({ busy: true, error: null }).run(AnswerBrowser.make(args)),
     Answered: $ => $.evolve({ busy: false, open: null }),
     Failed: ($, { error }) => $.evolve({ busy: false, error }),
   },
@@ -224,22 +237,16 @@ function installPill(h: H, ask: BrowserAsk, size: string, busy: boolean) {
 interface CoverState {
   readonly host: string
   readonly order: typeof Order.Type | null
-  readonly menu: boolean
   readonly busy: boolean
   readonly error: string | null
 }
 
 function pageCover(h: H, ask: BrowserAsk, state: CoverState) {
   const host = state.host || ask.host
-  const iconButton = (
-    label: string,
-    icon: typeof XIcon,
-    message: typeof CardsMessage.Type,
-    className = '',
-  ) =>
+  const iconButton = (label: string, icon: typeof XIcon, message: typeof CardsMessage.Type) =>
     h.button
       .attrs({ type: 'button', 'aria-label': label })
-      .class(buttonClass({ variant: 'ghost', size: 'icon', className }))
+      .class(buttonClass({ variant: 'ghost', size: 'icon' }))
       .on('click', message)
       .children(icon(h, { className: 'size-5 md:size-4' }))
   const dismiss = CardsMessage.Clicked({ id: ask.id, yes: false })
@@ -249,12 +256,6 @@ function pageCover(h: H, ask: BrowserAsk, state: CoverState) {
       LockIcon(h, { className: 'size-2.5 shrink-0' }),
       h.span.class('truncate').children(host),
     )
-  const row = (label: string, message: typeof CardsMessage.Type) =>
-    h.button
-      .attrs({ type: 'button', role: 'menuitem' })
-      .class('flex h-11 w-full items-center rounded-[10px] px-3 text-[15px] hover:bg-accent')
-      .on('click', message)
-      .children(label)
   return h.div
     .key(`page-${ask.id}`)
     .attrs({ popover: 'manual', role: 'dialog', 'aria-label': ask.title })
@@ -264,48 +265,19 @@ function pageCover(h: H, ask: BrowserAsk, state: CoverState) {
     .children(
       h.div
         .class(
-          'flex size-full flex-col overflow-hidden bg-card md:rounded-[12px] md:shadow-[var(--shadow-popover)]',
+          'relative flex size-full flex-col overflow-hidden bg-card pointer-coarse:pt-[env(safe-area-inset-top)] md:rounded-[12px] md:shadow-[var(--shadow-popover)]',
         )
         .children(
           h.div
             .class(
-              'relative flex shrink-0 items-center gap-1 border-b border-border px-1.5 pt-[calc(0.25rem+env(safe-area-inset-top))] pb-1 md:px-2 md:py-1.5',
+              // A phone has a bar of its own, over the page.
+              'flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5 pointer-coarse:hidden',
             )
             .children(
-              iconButton('Minimize', ChevronDownIcon, CardsMessage.Minimized(), 'md:hidden'),
-              iconButton(
-                'Back',
-                ChevronLeftIcon,
-                CardsMessage.Ordered({ to: 'back' }),
-                'max-md:hidden',
-              ),
-              iconButton(
-                'Reload',
-                RotateCwIcon,
-                CardsMessage.Ordered({ to: 'reload' }),
-                'max-md:hidden',
-              ),
-              h.button
-                .attrs({
-                  type: 'button',
-                  'aria-haspopup': 'menu',
-                  'aria-expanded': state.menu ? 'true' : 'false',
-                })
-                .class(
-                  cn(
-                    'flex min-w-0 flex-1 flex-col rounded-[8px] py-0.5 md:hidden',
-                    focusRingClassName,
-                  ),
-                )
-                .on('click', CardsMessage.ToggledMenu())
-                .children(
-                  h.span.class('truncate text-[15px] leading-5 font-semibold').children(ask.title),
-                  h.span.class('text-[12px] leading-4').children(address),
-                ),
+              iconButton('Back', ChevronLeftIcon, CardsMessage.Ordered({ to: 'back' })),
+              iconButton('Reload', RotateCwIcon, CardsMessage.Ordered({ to: 'reload' })),
               h.div
-                .class(
-                  'mx-1 h-7 min-w-0 flex-1 rounded-[7px] bg-muted px-2 text-xs leading-7 max-md:hidden',
-                )
+                .class('mx-1 h-7 min-w-0 flex-1 rounded-[7px] bg-muted px-2 text-xs leading-7')
                 .children(address),
               state.error === null
                 ? null
@@ -316,34 +288,31 @@ function pageCover(h: H, ask: BrowserAsk, state: CoverState) {
               h.button
                 .attrs({ type: 'button' })
                 .disabled(state.busy)
-                .class(buttonClass({ variant: 'ghost', className: 'max-md:hidden' }))
+                .class(buttonClass({ variant: 'ghost' }))
                 .on('click', dismiss)
                 .children('Dismiss'),
-              iconButton('Minimize', ChevronDownIcon, CardsMessage.Minimized(), 'max-md:hidden'),
+              iconButton('Minimize', ChevronDownIcon, CardsMessage.Minimized()),
               h.button
                 .attrs({ type: 'button' })
                 .disabled(state.busy)
-                .class(buttonClass({ className: 'max-md:mr-1.5 max-md:h-9 max-md:rounded-full' }))
+                .class(buttonClass())
                 .on('click', CardsMessage.Clicked({ id: ask.id, yes: true }))
                 .children('Done'),
-              state.menu
-                ? h.div
-                    .attrs({ role: 'menu' })
-                    .class(
-                      'absolute inset-x-0 top-full z-30 mx-auto mt-1 w-52 rounded-[16px] border border-border bg-card p-1.5 shadow-[var(--shadow-popover)] md:hidden',
-                    )
-                    .children(
-                      row('Back', CardsMessage.Ordered({ to: 'back' })),
-                      row('Reload', CardsMessage.Ordered({ to: 'reload' })),
-                      row('Dismiss', dismiss),
-                    )
-                : null,
             ),
-          h.div
-            .class('relative flex min-h-0 flex-1 flex-col')
-            .onMount(
-              AttachScreen({ ask: ask.id, order: state.order }).pipe(Mount.map(mapScreenEvent)),
-            ),
+          state.error === null
+            ? null
+            : h.p
+                .attrs({ role: 'alert' })
+                .class('px-4 py-2 text-center text-[13px] text-destructive pointer-fine:hidden')
+                .children(state.error),
+          h.div.class('relative flex min-h-0 flex-1 flex-col').onMount(
+            AttachScreen({
+              ask: ask.id,
+              title: ask.title,
+              host: ask.host,
+              order: state.order,
+            }).pipe(Mount.map(mapScreenEvent(ask.id))),
+          ),
         ),
     )
 }

@@ -30,6 +30,7 @@ final class PageLink {
         let t: String
         var url: String?
         var fields: [Field]?
+        var low: Bool?
         var at: Int?
         var options: [Option]?
         var kind: String?
@@ -46,22 +47,35 @@ final class PageLink {
     var list: List?
     var question: Question?
     var answer = ""
-    var mode = Mode.touch { didSet { stage.place() } }
+    var mode = UserDefaults.standard.bool(forKey: "handoffPad") ? Mode.pad : .touch {
+        didSet {
+            UserDefaults.standard.set(mode == .pad, forKey: "handoffPad")
+            isShrunk = false
+            stage.place()
+        }
+    }
+    /// Whether the page is being read on, so that the bar makes room.
+    var isShrunk = false
     var isWide = false { didSet { stage.measure() } }
     fileprivate(set) var isTyping = false
     /// The next letter goes with ⌘.
     var isCommand = false
-    fileprivate(set) var percent = 100
 
     @ObservationIgnored let stage = PageStage()
     @ObservationIgnored fileprivate var fields: [Field] = []
+    /// Whether the page cannot be scrolled further down.
+    @ObservationIgnored fileprivate var isLow = false
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
     @ObservationIgnored private var sent = 0
     @ObservationIgnored private var scrolled: (on: CGPoint, by: CGPoint)?
     @ObservationIgnored private var server: Server?
     @ObservationIgnored private var ask = ""
 
-    init() { stage.link = self }
+    init() {
+        stage.link = self
+        // The trackpad takes its gestures from the stage, also when it is open from the start.
+        stage.place()
+    }
 
     func open(_ server: Server, _ ask: String) {
         (self.server, self.ask, isTaken, isOver) = (server, ask, false, false)
@@ -145,6 +159,8 @@ final class PageLink {
         switch said.t {
         case "page":
             fields = said.fields ?? []
+            isLow = said.low ?? false
+            if isLow { isShrunk = false }
             host = said.url.flatMap { URL(string: $0)?.host() } ?? ""
             if let field = fields.first(where: \.focus) { stage.suit(field) }
         case "select": list = List(at: said.at ?? -1, options: said.options ?? [])
@@ -207,6 +223,10 @@ final class PageStage: FingerView, UIKeyInput {
     /// Where the page's corner is on the stage.
     private var at = CGPoint.zero
     private var pointer = CGPoint.zero
+    /// Where what floats over the page begins, on the screen. The page can be lifted that far.
+    var coverTop: CGFloat? { didSet { if coverTop != oldValue { uncover() } } }
+    /// How far the page was scrolled one way.
+    private var travel: CGFloat = 0
 
     private let wide: CGFloat = 1280
     private let mostZoom: CGFloat = 5
@@ -268,14 +288,30 @@ final class PageStage: FingerView, UIKeyInput {
         let (w, h) = (size.width * zoom, size.height * zoom)
         at = CGPoint(
             x: w <= bounds.width ? (bounds.width - w) / 2 : min(0, max(bounds.width - w, at.x)),
-            y: h <= bounds.height ? 0 : min(0, max(bounds.height - h, at.y))
+            y: min(0, max(bounds.height - h - covered, at.y))
         )
         page.frame = CGRect(origin: at, size: CGSize(width: w, height: h))
         pointerView.isHidden = link.mode != .pad
         pointerView.frame.origin = CGPoint(x: at.x + pointer.x * zoom - 3, y: at.y + pointer.y * zoom - 2)
         hands = link.mode == .pad ? pointing : touching
-        let percent = Int((zoom / least * 100).rounded())
-        if link.percent != percent { link.percent = percent }
+    }
+
+    /// How much of the stage is under what floats over it.
+    private var covered: CGFloat { coverTop.map { max(0, convert(bounds, to: nil).maxY - $0) } ?? 0 }
+
+    private func uncover() {
+        UIView.animate(withDuration: 0.25) { [self] in
+            if link?.mode == .pad { follow() }
+            place()
+        }
+    }
+
+    /// Moves the view once the pointer nears its edge.
+    private func follow() {
+        let edge: CGFloat = 28
+        let (x, y) = (at.x + pointer.x * zoom, at.y + pointer.y * zoom)
+        at.x += x < edge ? edge - x : min(0, bounds.width - edge - x)
+        at.y += y < edge ? edge - y : min(0, bounds.height - covered - edge - y)
     }
 
     fileprivate func show(_ picture: UIImage, _ size: CGSize) {
@@ -294,16 +330,18 @@ final class PageStage: FingerView, UIKeyInput {
         place()
     }
 
-    /// Zooms by `factor` around the pointer or the middle, or all the way out for 0.
-    func step(_ factor: CGFloat) {
-        zoom(to: factor == 0 ? least : zoom * factor, link?.mode == .pad ? pointer : toPage(CGPoint(x: bounds.midX, y: bounds.midY)))
-    }
-
     /// Moves the view while there is more of it, and hands the rest to the page.
     private func scroll(_ dx: CGFloat, _ dy: CGFloat, _ on: CGPoint) {
-        let rest = pan(dx, dy)
+        guard let link else { return }
+        // Only at its end the page is lifted over what covers it. Before that it scrolls.
+        let room = max(0, at.y - (bounds.height - size.height * zoom))
+        let up = link.isLow ? dy : min(dy, room)
+        let left = pan(dx, up)
+        let rest = CGPoint(x: left.x, y: left.y + dy - up)
+        travel = travel * dy > 0 ? travel + dy : dy
+        if link.mode == .touch, abs(travel) > 30 { link.isShrunk = travel > 0 && !link.isLow }
         guard abs(rest.x) >= 0.5 || abs(rest.y) >= 0.5 else { return }
-        link?.scroll(on, rest.x / zoom, rest.y / zoom)
+        link.scroll(on, rest.x / zoom, rest.y / zoom)
     }
 
     @discardableResult
@@ -375,11 +413,7 @@ final class PageStage: FingerView, UIKeyInput {
 
     private func movePointer(_ dx: CGFloat, _ dy: CGFloat, _ isDragging: Bool) {
         pointer = CGPoint(x: min(size.width - 1, max(0, pointer.x + dx * 1.4 / zoom)), y: min(size.height - 1, max(0, pointer.y + dy * 1.4 / zoom)))
-        // The view follows once the pointer nears its edge.
-        let edge: CGFloat = 28
-        let (x, y) = (at.x + pointer.x * zoom, at.y + pointer.y * zoom)
-        at.x += x < edge ? edge - x : min(0, bounds.width - edge - x)
-        at.y += y < edge ? edge - y : min(0, bounds.height - edge - y)
+        follow()
         place()
         link?.send("mouse", ["k": "move", "x": pointer.x, "y": pointer.y, "b": "none", "bs": isDragging ? 1 : 0, "c": 0])
     }
