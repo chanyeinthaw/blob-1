@@ -5,15 +5,16 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
-import { CopyIcon, Link2Icon, PlusIcon } from '~/components/icons'
+import { CopyIcon, KeyRoundIcon, Link2Icon, PlusIcon } from '~/components/icons'
 import {
-  EmptyLine,
+  EmptyState,
   FieldError,
   FieldRow,
   Page,
   PageError,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
+import { TableSkeleton } from '~/components/layout/Skeleton'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { TipButton } from '~/components/ui/TipButton'
 import {
@@ -192,6 +193,12 @@ export const SecretsPage = Html.component({
     RemoveDone: $ => $.evolve({ busy: false }),
   },
   view: (h, model) => {
+    const isEmpty = queryValue(h.queries.secrets)?.secrets.length === 0
+    const add = h.button
+      .attrs({ type: 'button' })
+      .class(buttonClass({ size: 'sm' }))
+      .on('click', SecretsMessage.OpenedAdd())
+      .children(PlusIcon(h, { className: 'size-3.5' }), 'Add secret')
     const actions = h.div.class('contents').children(
       TipButton(h, {
         key: 'refresh-secrets',
@@ -204,11 +211,7 @@ export const SecretsPage = Html.component({
         },
         onEmit: { Clicked: () => SecretsMessage.RefreshRequested() },
       }),
-      h.button
-        .attrs({ type: 'button' })
-        .class(buttonClass({ size: 'sm' }))
-        .on('click', SecretsMessage.OpenedAdd())
-        .children(PlusIcon(h, { className: 'size-3.5' }), 'Add secret'),
+      isEmpty ? null : add,
     )
 
     const result = h.queries.secrets
@@ -222,7 +225,7 @@ export const SecretsPage = Html.component({
           PageError(h, message, SecretsMessage.RefreshRequested()),
         )
       }
-      return Page(h, { title: 'Secrets', width: 'full' })
+      return Page(h, { title: 'Secrets', width: 'full' }, TableSkeleton(h))
     }
 
     const { publicUrl, secrets } = data
@@ -254,7 +257,7 @@ export const SecretsPage = Html.component({
               )
           : null,
         secrets.length === 0
-          ? EmptyLine(h, 'No secrets yet.')
+          ? EmptyState(h, { icon: KeyRoundIcon, text: 'No secrets yet', action: add })
           : h.div.children(
               h.div
                 .class(

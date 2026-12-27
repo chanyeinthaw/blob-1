@@ -1,0 +1,140 @@
+/// What a page shows before it has loaded, and when it has nothing to show.
+namespace app
+
+/// Whether what loads has taken long enough to say so. A quick page never flashes grey.
+priv fn is_slow(s: App) -> bool { s.waited }
+
+/// Starts the wait anew, for what is loaded from now on.
+pub fn wait_again(mut s: App) { s.waited = false }
+
+/// A grey bar where words will be.
+priv fn bar(mut v: ui.View<Msg>, key: str, w: f32, h: f32) {
+    let st = v.style(ui.Style { radius: std.f32.min(h / 2.0, 6.0), bg: .Some(rgb(SECONDARY)) })
+    v.rect(key, ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: h } })
+}
+
+/// A different width for each row, so they look like words.
+priv fn word(i: u64) -> f32 { [148.0f32, 104.0, 176.0, 128.0, 92.0][i % 5] }
+
+/// Cards of settings, with a label and a control in each row.
+pub fn settings_skeleton(s: App, mut v: ui.View<Msg>) {
+    if !is_slow(s) { return }
+    let rows: [u64; 3] = [3, 4, 2]
+    for c in 0..3u64 {
+        v.col_at("wait", c, ui.Box { w: .Fill, gap: 12.0, pad: pad(0.0, 6.0, 0.0, 16.0) }) { mut v =>
+            bar(mut v, "title", 72.0, 11.0)
+            general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+                for i in 0..rows[c] {
+                    if i > 0 { divider(mut v, "line$i") }
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v =>
+                        bar(mut v, "label", word(c + i), 11.0)
+                        grow(mut v, "grow")
+                        bar(mut v, "control", 120.0, 22.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The rows of a table as wide as the page.
+pub fn table_skeleton(s: App, mut v: ui.View<Msg>) {
+    if !is_slow(s) { return }
+    v.col("wait", ui.Box { w: .Fill }) { mut v =>
+        for i in 0..6u64 {
+            if i > 0 { divider(mut v, "line$i") }
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 24.0, align: .Center }) { mut v =>
+                bar(mut v, "name", word(i), 11.0)
+                grow(mut v, "grow")
+                bar(mut v, "note", 84.0, 11.0)
+                bar(mut v, "end", 52.0, 11.0)
+            }
+        }
+    }
+}
+
+/// Rows of a title and a shorter line, `width` points wide.
+pub fn list_skeleton(s: App, mut v: ui.View<Msg>, width: f32) {
+    if !is_slow(s) { return }
+    v.col("wait", ui.Box { w: .Fill, gap: 22.0, pad: pad_xy(18.0, 16.0) }) { mut v =>
+        for i in 0..6u64 {
+            v.col_ix(i, ui.Box { w: .Fill, gap: 9.0 }) { mut v =>
+                bar(mut v, "title", std.f32.min(word(i), width * 0.6), 11.0)
+                bar(mut v, "line", (width - 36.0) * (if i % 2 == 0 { 0.92 } else { 0.74 }), 9.0)
+            }
+        }
+    }
+}
+
+/// Lines of text, for what opens inside a card.
+pub fn lines_skeleton(s: App, mut v: ui.View<Msg>, width: f32) {
+    if !is_slow(s) { return }
+    v.col("wait", ui.Box { w: .Fill, gap: 10.0, pad: pad_xy(0.0, 5.0) }) { mut v => for i in 0..3u64 { bar(mut v, "l$i", width * [0.8f32, 0.92, 0.55][i], 9.0) } }
+}
+
+/// One block, for a chart.
+pub fn block_skeleton(s: App, mut v: ui.View<Msg>, height: f32) {
+    v.col("wait", ui.Box { w: .Fill, h: .Fixed { pt: height } }) { mut v =>
+        if !is_slow(s) { return }
+        let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(SECONDARY)) })
+        v.rect("block", ui.Box { style: st, w: .Fill, h: .Fill })
+    }
+}
+
+/// The last messages of a conversation, above a composer that takes `room` points.
+pub fn chat_skeleton(s: App, mut v: ui.View<Msg>, column: f32, room: f32) {
+    if !is_slow(s) { return }
+    v.col("wait", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: pad(0.0, 0.0, 0.0, room + 8.0) }) { mut v =>
+        v.col("column", ui.Box { w: .Fixed { pt: column }, gap: 26.0 }) { mut v =>
+            for i in 0..2u64 {
+                v.col_ix(i, ui.Box { w: .Fill, gap: 22.0 }) { mut v =>
+                    v.row("asked", ui.Box { w: .Fill, justify: .End }) { mut v =>
+                        let st = v.style(ui.Style { radius: 14.0, bg: .Some(rgb(SECONDARY)) })
+                        v.rect("bubble", ui.Box { style: st, w: .Fixed { pt: column * (if i == 0 { 0.34 } else { 0.46 }) }, h: .Fixed { pt: 36.0 } })
+                    }
+                    v.col("answer", ui.Box { w: .Fill, gap: 10.0 }) { mut v => for l in 0..3u64 { bar(mut v, "l$l", column * [0.86f32, 0.94, 0.52][l], 11.0) } }
+                }
+            }
+        }
+    }
+}
+
+/// The calendar's days and, at its right, what is scheduled.
+pub fn schedules_skeleton(s: App, mut v: ui.View<Msg>, side: f32) {
+    if !is_slow(s) { return }
+    v.row("wait", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("calendar", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: pad_xy(20.0, 20.0) }) { mut v =>
+            bar(mut v, "title", 132.0, 13.0)
+            for i in 0..4u64 {
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+                    for d in 0..7u64 {
+                        let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(MUTED)) })
+                        v.col_ix(d, ui.Box { style: st, w: .Fill, h: .Fill }) { mut _v => () }
+                    }
+                }
+            }
+        }
+        vline(mut v, "edge", .Fill)
+        v.col("side", ui.Box { w: .Fixed { pt: side }, h: .Fill }) { mut v => list_skeleton(s, mut v, side) }
+    }
+}
+
+/// A glyph in soft circles over a few words, and what to do about it.
+priv fn nothing(mut v: ui.View<Msg>, glyph: u32, text: str, action: |mut ui.View<Msg>| -> ()) {
+    let halo = v.style(ui.Style { radius: 36.0, bg: .Some(rgba(PRIMARY, 0.07)) })
+    v.col("halo", ui.Box { style: halo, w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 72.0 }, align: .Center, justify: .Center }) { mut v =>
+        let disc = v.style(ui.Style { radius: 24.0, bg: .Some(rgba(PRIMARY, 0.13)) })
+        v.col("disc", ui.Box { style: disc, w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", glyph, 22.0, PRIMARY) }
+    }
+    line(mut v, "t", text, 13.0, MEDIUM, MUTED_FOREGROUND, 20.0)
+    action(mut v)
+}
+
+/// What a section shows when it has nothing.
+pub fn empty_section(mut v: ui.View<Msg>, glyph: u32, text: str, action: |mut ui.View<Msg>| -> ()) { v.col("empty", ui.Box { w: .Fill, gap: 12.0, align: .Center, pad: pad_xy(0.0, 48.0) }) { mut v => nothing(mut v, glyph, text, action) } }
+
+/// What a page that is one list shows when it has nothing.
+pub fn empty_page(mut v: ui.View<Msg>, glyph: u32, text: str, action: |mut ui.View<Msg>| -> ()) { v.col("empty", ui.Box { w: .Fill, gap: 12.0, align: .Center, pad: pad(0.0, 150.0, 0.0, 48.0) }) { mut v => nothing(mut v, glyph, text, action) } }
+
+/// The same in the middle of a pane that does not scroll.
+pub fn empty_pane(mut v: ui.View<Msg>, glyph: u32, text: str) { v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center, pad: pad(0.0, 0.0, 0.0, 44.0) }) { mut v => nothing(mut v, glyph, text, { mut _v => () }) } }

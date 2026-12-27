@@ -112,9 +112,10 @@ pub fn tasks_panel(s: App, mut v: ui.View<Msg>) {
         icon_button(mut v, "close", I_X, 26.0, MUTED_FOREGROUND, .Tasks { m: .Close })
     }
     divider(mut v, "line")
-    if s.tasks.loaded && !s.tasks.failed && s.tasks.running.is_empty() { return no_tasks(mut v) }
+    if s.tasks.loaded && !s.tasks.failed && s.tasks.running.is_empty() { return empty_pane(mut v, I_CHECK_CHECK, "No tasks yet") }
+    if !s.tasks.loaded { return list_skeleton(s, mut v, 320.0) }
     scroll_barred(mut v, "list", ui.Box { w: .Fill, h: .Fill }, 3.0) { mut v =>
-        let note = if !s.tasks.loaded { "Loading…" } else if s.tasks.failed { "This server can't list tasks yet." } else { "" }
+        let note = if s.tasks.failed { "This server can't list tasks yet." } else { "" }
         if !note.is_empty() {
             v.row("note", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v => line_fill(mut v, "t", note, 12.0, SANS, MUTED_FOREGROUND, 18.0) }
             return
@@ -130,18 +131,6 @@ pub fn tasks_panel(s: App, mut v: ui.View<Msg>) {
             } else if i > 0 { divider(mut v, "line${i}") }
             task_row(s, mut v, task, live, i)
         }
-    }
-}
-
-/// The panel before any task has run.
-priv fn no_tasks(mut v: ui.View<Msg>) {
-    v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center, pad: pad(0.0, 0.0, 0.0, 44.0) }) { mut v =>
-        let halo = v.style(ui.Style { radius: 36.0, bg: .Some(rgba(PRIMARY, 0.07)) })
-        v.col("halo", ui.Box { style: halo, w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 72.0 }, align: .Center, justify: .Center }) { mut v =>
-            let disc = v.style(ui.Style { radius: 24.0, bg: .Some(rgba(PRIMARY, 0.13)) })
-            v.col("disc", ui.Box { style: disc, w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", I_CHECK_CHECK, 22.0, PRIMARY) }
-        }
-        line(mut v, "t", "No tasks yet", 13.0, MEDIUM, MUTED_FOREGROUND, 20.0)
     }
 }
 

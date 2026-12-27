@@ -293,8 +293,8 @@ priv fn discord_picker(s: App, mut v: ui.View<Msg>, key: str, label: str, shown:
 /// The bot, whose it is, and who else it works for.
 priv fn bot_section(s: App, mut v: ui.View<Msg>) {
     let d = s.discord
-    section(mut v, "bot", "Bot", { mut v => if !d.has_token { button(mut v, "connect", "Connect Bot", 0, .Primary, !d.busy, .Discord { m: .OpenConnect }) } }) { mut v =>
-        if !d.has_token { return empty(mut v, "none", "No bot yet.") }
+    section(mut v, "bot", "Bot", { mut _v => () }) { mut v =>
+        if !d.has_token { return empty_section(mut v, I_CHAT, "No bot yet", { mut v => button(mut v, "connect", "Connect Bot", 0, .Primary, !d.busy, .Discord { m: .OpenConnect }) }) }
         let (color, label) = match d.connection {
             "online" => (OK, "Connected"),
             "connecting" => (RING, "Connecting…"),
@@ -452,8 +452,8 @@ priv fn server_sections(s: App, mut v: ui.View<Msg>) {
     let o = s.discord.options
     let invite = o.invite_url.clone() ?? ""
     if s.discord.connection == "online" {
-        section(mut v, "servers", "Servers", { mut v => if !invite.is_empty() { button(mut v, "add", "Add to Server", 0, .Primary, true, .OpenUrl { url: invite.clone() }) } }) { mut v =>
-            if o.guilds.is_empty() { return empty(mut v, "none", "The bot is in no server yet.") }
+        section(mut v, "servers", "Servers", { mut v => if !invite.is_empty() && !o.guilds.is_empty() { button(mut v, "add", "Add to Server", 0, .Primary, true, .OpenUrl { url: invite.clone() }) } }) { mut v =>
+            if o.guilds.is_empty() { return empty_section(mut v, I_CHAT, "No servers yet", { mut v => if !invite.is_empty() { button(mut v, "add", "Add to Server", 0, .Primary, true, .OpenUrl { url: invite.clone() }) } }) }
             general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
                 for i in 0..o.guilds.len() {
                     if i > 0 { divider(mut v, "line$i") }
@@ -471,7 +471,7 @@ pub fn discord_draw(s: App, mut v: ui.View<Msg>) {
             settings_page(mut v, "Discord", 688.0, { mut v => if s.discord.loaded { icon_button(mut v, "refresh", I_REFRESH, 26.0, MUTED_FOREGROUND, .Discord { m: .Refresh }) } }) { mut v =>
                 if !s.discord.error.is_empty() && !s.discord.connecting { line_fill(mut v, "error", s.discord.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
                 if !s.discord.loaded {
-                    empty(mut v, "loading", "Loading…")
+                    if s.discord.error.is_empty() { settings_skeleton(s, mut v) }
                 } else {
                     bot_section(s, mut v)
                     if s.discord.has_token && s.discord.options.server_levels.is_some() { server_sections(s, mut v) }

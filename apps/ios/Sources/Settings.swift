@@ -77,9 +77,9 @@ struct SettingsForm<Value: Decodable, Content: View>: View {
     @Environment(Server.self) private var server
 
     var body: some View {
-        Form { if let value = data.value { content(value) } }
+        Form { if let value = data.value { content(value) } else if data.loadProblem.isEmpty { SkeletonSections() } }
             .disabled(data.isBusy)
-            .overlay { if data.value == nil { Waiting(problem: data.loadProblem) } }
+            .overlay { if data.value == nil, !data.loadProblem.isEmpty { Waiting(problem: data.loadProblem) } }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { if data.isBusy { ToolbarItem(placement: .topBarTrailing) { ProgressView() } } }

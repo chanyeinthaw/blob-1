@@ -12,10 +12,12 @@ import {
   FileTextIcon,
   FolderSearchIcon,
   PackageIcon,
+  SearchIcon,
+  SparklesIcon,
   XIcon,
 } from '~/components/icons'
 import {
-  EmptyLine,
+  EmptyState,
   FieldError,
   FieldRow,
   Page,
@@ -23,6 +25,7 @@ import {
   focusRingClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
+import { TableSkeleton } from '~/components/layout/Skeleton'
 import { ToolbarSearch } from '~/components/layout/PanelToolbar'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { MarkdownView } from '~/components/ui/Markdown'
@@ -336,7 +339,7 @@ export const SkillsPage = Html.component({
           ),
         )
       }
-      return Page(h, { title: 'Skills', width: 'full' })
+      return Page(h, { title: 'Skills', width: 'full' }, TableSkeleton(h))
     }
 
     const skills = skillsData.skills
@@ -353,35 +356,41 @@ export const SkillsPage = Html.component({
 
     return Page(
       h,
-      { title: 'Skills', width: 'full', actions },
-      h.div
-        .class('contents')
-        .children(
-          skills.length === 0
-            ? EmptyLine(h, 'No skills found.')
-            : filtered.length === 0
-              ? EmptyLine(h, 'No skills match.')
-              : h.div.children(
-                  h.div
-                    .class(
-                      cn(
-                        gridClassName,
-                        'h-9 border-b border-border text-[12px] font-medium text-muted-foreground',
-                      ),
-                    )
-                    .children(
-                      h.span.children('Skill'),
-                      h.span.class('text-right').children('Chat'),
-                      h.span.class('text-right').children('Task'),
-                      h.span,
+      { title: 'Skills', width: 'full', actions: skills.length === 0 ? undefined : actions },
+      h.div.class('contents').children(
+        skills.length === 0
+          ? EmptyState(h, {
+              icon: SparklesIcon,
+              text: 'No skills yet',
+              action: h.button
+                .attrs({ type: 'button' })
+                .class(buttonClass())
+                .on('click', SkillsMessage.OpenedImport())
+                .children(DownloadIcon(h, { className: 'size-3.5' }), 'Import'),
+            })
+          : filtered.length === 0
+            ? EmptyState(h, { icon: SearchIcon, text: 'No skills match' })
+            : h.div.children(
+                h.div
+                  .class(
+                    cn(
+                      gridClassName,
+                      'h-9 border-b border-border text-[12px] font-medium text-muted-foreground',
                     ),
-                  h.ul
-                    .class('flex flex-col divide-y')
-                    .children(filtered.map(skill => renderSkillRow(h, skill, model.busy))),
-                ),
-          renderSkillDetailSheet(h, detailView),
-          renderGithubImportDialog(h, model),
-        ),
+                  )
+                  .children(
+                    h.span.children('Skill'),
+                    h.span.class('text-right').children('Chat'),
+                    h.span.class('text-right').children('Task'),
+                    h.span,
+                  ),
+                h.ul
+                  .class('flex flex-col divide-y')
+                  .children(filtered.map(skill => renderSkillRow(h, skill, model.busy))),
+              ),
+        renderSkillDetailSheet(h, detailView),
+        renderGithubImportDialog(h, model),
+      ),
     )
   },
 })

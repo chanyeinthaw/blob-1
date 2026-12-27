@@ -1051,6 +1051,12 @@ pub fn schedules_draw(s: App, mut v: ui.View<Msg>) {
             }
             v.end(move card)
             }
+        } else {
+            v.col("loading", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let card = header(mut v, "Schedules") { mut _v => () }
+                schedules_skeleton(s, mut v, SIDE)
+                v.end(move card)
+            }
         }
         if s.schedules.menu is .Zone {
             let over = v.style(ui.Style { overlay: true, blocks_input: false })

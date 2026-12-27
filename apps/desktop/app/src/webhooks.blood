@@ -87,13 +87,13 @@ pub fn webhooks_draw(s: App, mut v: ui.View<Msg>) {
     let url_w = flexible - name_w
     v.stack("webhooks", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            settings_page(mut v, "Webhooks", 4000.0, { mut v => button(mut v, "add", "Add webhook", I_PLUS, .Primary, true, .Webhooks { m: .Add }) }) { mut v =>
+            settings_page(mut v, "Webhooks", 4000.0, { mut v => if !s.webhooks.items.is_empty() { button(mut v, "add", "Add webhook", I_PLUS, .Primary, true, .Webhooks { m: .Add }) } }) { mut v =>
                 needs_address(s, mut v, "Webhooks need a Tailscale or public address.")
                 if !s.webhooks.error.is_empty() && !s.webhooks.adding { line_fill(mut v, "error", s.webhooks.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
                 if !s.webhooks.loaded {
-                    empty(mut v, "loading", "Loading…")
+                    if s.webhooks.error.is_empty() { table_skeleton(s, mut v) }
                 } else if s.webhooks.items.is_empty() {
-                    empty(mut v, "none", "No webhooks yet.")
+                    empty_page(mut v, I_SEND, "No webhooks yet", { mut v => button(mut v, "add", "Add webhook", I_PLUS, .Primary, true, .Webhooks { m: .Add }) })
                 } else {
                     v.col("table", ui.Box { w: .Fill }) { mut v =>
                         v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center }) { mut v =>

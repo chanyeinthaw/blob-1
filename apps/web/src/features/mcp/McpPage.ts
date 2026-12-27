@@ -7,15 +7,16 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
-import { Link2Icon, PlusIcon, TerminalIcon } from '~/components/icons'
+import { Link2Icon, PlugIcon, PlusIcon, TerminalIcon } from '~/components/icons'
 import {
-  EmptyLine,
+  EmptyState,
   FieldError,
   FieldRow,
   Page,
   PageError,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
+import { TableSkeleton } from '~/components/layout/Skeleton'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { Switch } from '~/components/ui/Switch'
 import { TipButton } from '~/components/ui/TipButton'
@@ -319,6 +320,12 @@ export const McpPage = Html.component({
     ClickedOauthLogin: ($, { id }) => $.run(NavigateOauthCommand.make({ id }).pipe(Command.asNoop)),
   },
   view: (h, model) => {
+    const isEmpty = queryValue(h.queries.mcp)?.servers.length === 0
+    const add = h.button
+      .attrs({ type: 'button' })
+      .class(buttonClass({ size: 'sm' }))
+      .on('click', McpMessage.OpenedAdd())
+      .children(PlusIcon(h, { className: 'size-3.5' }), 'Add server')
     const actions = h.div.class('contents').children(
       TipButton(h, {
         key: 'refresh-mcp',
@@ -331,11 +338,7 @@ export const McpPage = Html.component({
         },
         onEmit: { Clicked: () => McpMessage.ClickedReconnect({}) },
       }),
-      h.button
-        .attrs({ type: 'button' })
-        .class(buttonClass({ size: 'sm' }))
-        .on('click', McpMessage.OpenedAdd())
-        .children(PlusIcon(h, { className: 'size-3.5' }), 'Add server'),
+      isEmpty ? null : add,
     )
 
     const result = h.queries.mcp
@@ -349,7 +352,7 @@ export const McpPage = Html.component({
           PageError(h, message, McpMessage.RefreshRequested()),
         )
       }
-      return Page(h, { title: 'MCP', width: 'full' })
+      return Page(h, { title: 'MCP', width: 'full' }, TableSkeleton(h))
     }
 
     const servers = data.servers
@@ -365,7 +368,7 @@ export const McpPage = Html.component({
       { title: 'MCP', width: 'full', actions },
       h.div.class('contents').children(
         servers.length === 0
-          ? EmptyLine(h, 'No MCP servers yet.')
+          ? EmptyState(h, { icon: PlugIcon, text: 'No MCP servers yet', action: add })
           : h.div
               .class('@container')
               .children(

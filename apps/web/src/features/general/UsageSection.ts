@@ -1,10 +1,12 @@
+import { CpuIcon } from '~/components/icons'
 import { type UsageKind, UsageSummary } from '@blob-1/contracts'
 import { Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import { EmptyLine, PageError, Section } from '~/components/layout/Page'
+import { EmptyState, PageError, Section } from '~/components/layout/Page'
+import { BlockSkeleton } from '~/components/layout/Skeleton'
 import { InvalidateQueries, UsageQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { cn } from '~/lib/utils'
 
@@ -71,7 +73,7 @@ export const UsageSection = Html.component({
               queryErrorMessage(usage, 'Failed to load usage'),
               UsageMessage.RefreshRequested(),
             )
-          : null
+          : BlockSkeleton(h)
 
     return Section(
       h,
@@ -175,7 +177,7 @@ function renderBreakdownRow<M>(
 function renderUsageBody(h: Html.H<typeof UsageMessage.Type>, data: UsageSummary) {
   const { totals, byKind, byModel } = data
   if (totals.calls === 0) {
-    return EmptyLine(h, 'No model calls in this window.')
+    return EmptyState(h, { icon: CpuIcon, text: 'No model calls in this window' })
   }
 
   const maxKind = Math.max(...byKind.map(b => b.inputTokens + b.outputTokens), 0)

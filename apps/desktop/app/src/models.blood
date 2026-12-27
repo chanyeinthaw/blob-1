@@ -386,7 +386,7 @@ priv fn models_toolbar(s: App, mut v: ui.View<Msg>) -> ui.Group {
 }
 
 priv fn providers_table(s: App, mut v: ui.View<Msg>, width: f32) {
-    if s.models.providers.is_empty() { return empty(mut v, "none", "No providers yet.") }
+    if s.models.providers.is_empty() { return empty_page(mut v, I_CPU, "No providers yet", { mut _v => () }) }
     // The two text columns share what the fixed ones leave, 0.8 to 1.1.
     let spare = std.f32.max(width - 394.0 - 60.0, 120.0)
     let name_w = spare * 0.42
@@ -456,8 +456,8 @@ priv fn catalogue(s: App, mut v: ui.View<Msg>) {
             rows.push(row.clone())
         }
     }
-    if total == 0 { return empty(mut v, "none", "No models discovered yet. Add or refresh a provider.") }
-    if rows.is_empty() { return empty(mut v, "none", "No models match.") }
+    if total == 0 { return empty_page(mut v, I_CPU, "No models yet", { mut _v => () }) }
+    if rows.is_empty() { return empty_page(mut v, I_SEARCH, "No models match", { mut _v => () }) }
     let pages = (rows.len() + MODELS_PER_PAGE - 1) / MODELS_PER_PAGE
     let page = if s.models.page < pages { s.models.page } else { pages - 1 }
     let first = page * MODELS_PER_PAGE
@@ -696,6 +696,7 @@ pub fn models_draw(s: App, mut v: ui.View<Msg>) {
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if !s.models.loaded || !s.models.listed {
                 let card = header(mut v, "Models") { mut _v => () }
+                v.col("loading", ui.Box { w: .Fill, pad: pad(33.0, 14.0, 33.0, 0.0) }) { mut v => table_skeleton(s, mut v) }
                 v.end(move card)
             } else {
                 let card = models_toolbar(s, mut v)

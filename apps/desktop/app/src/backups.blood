@@ -611,6 +611,8 @@ pub fn backups_draw(s: App, mut v: ui.View<Msg>) {
                             button(mut v, "retry", "Try again", 0, .Outline, true, .Backups { m: .Refresh })
                         } else if s.backups.loaded {
                             sections(s, mut v)
+                        } else {
+                            v.col("loading", ui.Box { w: .Fill, gap: 12.0 }) { mut v => settings_skeleton(s, mut v) }
                         }
                     }
                 }

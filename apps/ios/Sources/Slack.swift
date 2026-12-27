@@ -45,20 +45,22 @@ struct SlackSettings: View {
 
     var body: some View {
         SettingsForm(title: "Slack", data: data) { slack in
-            Section("Workspaces") {
-                ForEach(slack.workspaces) { workspace in
-                    NavigationLink { WorkspaceSettings(id: workspace.id, data: data) } label: {
-                        LabeledContent {
-                            Text(WatchLevel.label(workspace.level))
-                        } label: {
-                            Text(workspace.name)
-                            Text(workspace.status).foregroundStyle(workspace.connection == "error" ? Color.red : Color.secondary)
+            if slack.workspaces.isEmpty {
+                EmptySection(title: "No Workspaces Yet", icon: "number") { Button("Add Workspace") { isAdding = true } }
+            } else {
+                Section("Workspaces") {
+                    ForEach(slack.workspaces) { workspace in
+                        NavigationLink { WorkspaceSettings(id: workspace.id, data: data) } label: {
+                            LabeledContent {
+                                Text(WatchLevel.label(workspace.level))
+                            } label: {
+                                Text(workspace.name)
+                                Text(workspace.status).foregroundStyle(workspace.connection == "error" ? Color.red : Color.secondary)
+                            }
                         }
                     }
+                    Button("Add Workspace", systemImage: "plus") { isAdding = true }
                 }
-                Button("Add Workspace", systemImage: "plus") { isAdding = true }
-            }
-            if !slack.workspaces.isEmpty {
                 ReplyChoices(answer: slack.answer, reply: slack.reply) { patch in await data.run(server, "slack.set", patch) }
                 Section { Button("Refresh Channels and People", systemImage: "arrow.clockwise") { Task { await data.run(server, "slack.status", ["refresh": true], within: 60) } } }
             }

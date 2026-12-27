@@ -389,9 +389,9 @@ priv fn breakdown(mut v: ui.View<Msg>, key: str, title: str, rows: Vec<UsageRow>
 priv fn usage(s: App, mut v: ui.View<Msg>) {
     general_panel(mut v, "usage", 20.0, pad_xy(20.0, 20.0)) { mut v =>
         if !s.general.usage_loaded {
-            empty(mut v, "loading", "Loading…")
+            block_skeleton(s, mut v, 180.0)
         } else if s.general.calls == 0 {
-            empty(mut v, "none", "No model calls in this window.")
+            empty_section(mut v, I_CPU, "No model calls in this window", { mut _v => () })
         } else {
             v.row("totals", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
                 stat(mut v, "calls", "Calls", compact(s.general.calls))
@@ -411,7 +411,7 @@ pub fn general_draw(s: App, mut v: ui.View<Msg>) {
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             settings_page(mut v, "General", 688.0, { mut _v => () }) { mut v =>
                 if !s.general.loaded {
-                    empty(mut v, "loading", "Loading…")
+                    settings_skeleton(s, mut v)
                 } else {
                     section(mut v, "instructions", "Instructions", { mut v =>
                         if s.general.saving {

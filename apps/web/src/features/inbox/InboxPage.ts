@@ -18,7 +18,8 @@ import {
   SearchIcon,
   XIcon,
 } from '~/components/icons'
-import { Framed, PageError, focusRingClassName } from '~/components/layout/Page'
+import { Framed, EmptyState, PageError, focusRingClassName } from '~/components/layout/Page'
+import { ListSkeleton } from '~/components/layout/Skeleton'
 import { PhoneHeader } from '~/components/layout/Phone'
 import { MarkdownView } from '~/components/ui/Markdown'
 import { TipButton } from '~/components/ui/TipButton'
@@ -504,7 +505,13 @@ export const InboxPage = Html.component({
             ),
           )
       }
-      return h.div.class(unloadedClassName)
+      return h.div
+        .class(unloadedClassName)
+        .children(
+          h.div
+            .class('w-full md:w-[310px] md:border-r md:border-border/70')
+            .children(ListSkeleton(h)),
+        )
     }
 
     const { sidebarModel, detailModel, selectedItem } = buildInboxViewData(
@@ -530,7 +537,12 @@ export const InboxPage = Html.component({
             h.props.selectedId,
             queryValue(h.queries.catchUp)?.unread ?? 0,
           ),
-          renderInboxDetailPane(h, { ...detailModel, followUps }, h.props.selectedId, selectedItem),
+          renderInboxDetailPane(
+            h,
+            { ...detailModel, followUps, hasItems: sidebarModel.openItems.length > 0 },
+            h.props.selectedId,
+            selectedItem,
+          ),
         ),
     )
   },
@@ -671,16 +683,12 @@ function renderInboxFeed(
     )
     .children(
       opts.feedLoading && opts.visibleItems.length === 0
-        ? null
+        ? ListSkeleton(h)
         : opts.visibleItems.length === 0
-          ? h.div
-              .class(
-                'flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center text-[13px] text-muted-foreground',
-              )
-              .children(
-                InboxIcon(h, { className: 'size-5 opacity-50', strokeWidth: 1.5 }),
-                h.p.children(emptyLabelFor(opts.filter, opts.showArchive, opts.searching)),
-              )
+          ? EmptyState(h, {
+              icon: opts.searching ? SearchIcon : InboxIcon,
+              text: emptyLabelFor(opts.filter, opts.showArchive, opts.searching),
+            })
           : h.ul
               .class('flex flex-col gap-0.5 px-2 py-1.5 md:py-1')
               .children(
@@ -972,12 +980,15 @@ function renderInboxDetailPane(
     readonly followUpFiles: ReadonlyArray<File>
     readonly followUpDragging: boolean
     readonly followUps: ReadonlyArray<ChatMessage>
+    readonly hasItems: boolean
   },
   selectedId: number | undefined,
   selectedItem: InboxItem | null,
 ) {
   let body
-  if (selectedId === undefined) {
+  if (selectedId === undefined && !model.hasItems) {
+    body = null
+  } else if (selectedId === undefined) {
     body = h.div
       .class(
         'm-auto flex flex-col items-center gap-2 px-6 text-center text-[13px] text-muted-foreground',

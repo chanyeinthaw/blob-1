@@ -637,7 +637,7 @@ priv fn ib_sidebar(s: App, mut v: ui.View<Msg>) {
             catchup_places(s, mut v)
         } else if shown.is_empty() {
             let label = if searching { "No matching items" } else if s.inbox.archive { "No archived items" } else if s.inbox.filter == 2 { "No thread updates" } else if s.inbox.filter == 1 { "No notifications" } else { "All caught up" }
-            if s.inbox.loaded { ib_centered_note(mut v, "empty", I_INBOX, label) }
+            if s.inbox.loaded { empty_pane(mut v, if searching { I_SEARCH } else { I_INBOX }, label) } else { list_skeleton(s, mut v, 310.0) }
         } else {
             v.scroll("feed", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("list", ui.Box { w: .Fill, gap: 2.0, pad: pad(8.0, 8.0, 8.0, 8.0) }) { mut v =>
@@ -830,7 +830,7 @@ pub fn inbox_draw(s: App, mut v: ui.View<Msg>) {
             if s.inbox.filter == 3 {
                 catchup_feed(s, mut v, width)
             } else if s.inbox.selected == 0 {
-                if s.inbox.loaded { ib_centered_note(mut v, "none", I_INBOX, "Select an item to read") }
+                if s.inbox.loaded && !(if s.inbox.archive { s.inbox.done } else { s.inbox.open }).is_empty() { ib_centered_note(mut v, "none", I_INBOX, "Select an item to read") }
             } else if ib_selected_entry(s) is .Some(e) {
                 if e.thread { ib_thread_detail(s, mut v, e, width) } else { ib_notification(s, mut v, e, width) }
             } else if s.inbox.remote_missing {

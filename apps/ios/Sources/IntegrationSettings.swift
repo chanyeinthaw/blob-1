@@ -215,7 +215,7 @@ struct WebhookSettings: View {
 
     var body: some View {
         SettingsForm(title: "Webhooks", data: data) { list in
-            if list.webhooks.isEmpty { Text("No webhooks").foregroundStyle(.secondary) }
+            if list.webhooks.isEmpty { EmptySection(title: "No Webhooks Yet", icon: "paperplane") { Button("Add Webhook") { (name, isAdding) = ("", true) } } }
             ForEach(list.webhooks) { hook in
                 Section(hook.name) {
                     Toggle("On", isOn: .init { hook.enabled } set: { on in Task { await data.run(server, "webhooks.setEnabled", ["id": .text(hook.id), "enabled": .flag(on)]) } })
@@ -275,7 +275,7 @@ struct SharingSettings: View {
 
     var body: some View {
         SettingsForm(title: "Sharing", data: data) { list in
-            if list.items.isEmpty { Text("Nothing is shared").foregroundStyle(.secondary) }
+            if list.items.isEmpty { EmptySection(title: "Nothing Is Shared", icon: "link") }
             ForEach(list.items) { item in
                 Section(item.name) {
                     CopyRow(text: item.url)
@@ -329,7 +329,7 @@ struct McpSettings: View {
 
     var body: some View {
         SettingsForm(title: "MCP", data: data) { list in
-            if list.servers.isEmpty { Text("No servers").foregroundStyle(.secondary) }
+            if list.servers.isEmpty { EmptySection(title: "No MCP Servers Yet", icon: "powerplug") { Button("Add Server") { isAdding = true } } }
             ForEach(list.servers) { item in
                 Section(item.id) {
                     Toggle(isOn: .init { item.enabled } set: { change("mcp.setEnabled", item, ["enabled": .flag($0)]) }) {
@@ -454,8 +454,8 @@ struct SecretSettings: View {
                     LabeledContent("Expires", value: Date(timeIntervalSince1970: link.expiresAt).formatted(date: .omitted, time: .shortened))
                 }
             }
+            if list.secrets.isEmpty { EmptySection(title: "No Secrets Yet", icon: "key") { Button("Add Secret") { (name, value, isAdding) = ("", "", true) } } }
             Section {
-                if list.secrets.isEmpty { Text("No secrets").foregroundStyle(.secondary) }
                 ForEach(list.secrets) { item in
                     Menu {
                         Button("Replace Value", systemImage: "pencil") { (name, value, isAdding) = (item.name, "", true) }

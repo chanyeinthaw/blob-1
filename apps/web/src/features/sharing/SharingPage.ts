@@ -5,13 +5,15 @@ import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
+import { Link2Icon } from '~/components/icons'
 import {
-  EmptyLine,
+  EmptyState,
   FieldError,
   Page,
   PageError,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
+import { TableSkeleton } from '~/components/layout/Skeleton'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { TipButton } from '~/components/ui/TipButton'
 import { InvalidateQueries, SharedItemsQuery, queryErrorMessage, queryValue } from '~/lib/queries'
@@ -104,7 +106,7 @@ export const SharingPage = Html.component({
           PageError(h, message, SharingMessage.RefreshRequested()),
         )
       }
-      return Page(h, { title: 'Sharing', width: 'full' })
+      return Page(h, { title: 'Sharing', width: 'full' }, TableSkeleton(h))
     }
 
     const row = (item: SharedItem) =>
@@ -164,7 +166,7 @@ export const SharingPage = Html.component({
         .children(
           model.error !== null ? h.div.class('mb-3').children(FieldError(h, model.error)) : null,
           data.items.length === 0
-            ? EmptyLine(h, 'Nothing is shared.')
+            ? EmptyState(h, { icon: Link2Icon, text: 'Nothing is shared' })
             : h.div.children(
                 h.div
                   .class(

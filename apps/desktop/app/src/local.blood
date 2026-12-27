@@ -664,7 +664,7 @@ pub fn local_draw(s: App, mut v: ui.View<Msg>) {
             settings_page(mut v, "This Mac", 680.0, { mut _v => () }) { mut v =>
                 local_failure(s, mut v)
                 if !s.local.known {
-                    if s.local.error.is_empty() { empty(mut v, "loading", "Loading…") }
+                    if s.local.error.is_empty() { settings_skeleton(s, mut v) }
                 } else if !status.installed {
                     general_panel(mut v, "none", 0.0, pad_xy(0.0, 0.0)) { mut v =>
                         let r = local_row(mut v, "r")

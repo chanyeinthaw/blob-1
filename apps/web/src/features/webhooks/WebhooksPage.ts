@@ -6,15 +6,16 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
-import { PlusIcon } from '~/components/icons'
+import { PlusIcon, SendIcon } from '~/components/icons'
 import {
-  EmptyLine,
+  EmptyState,
   FieldError,
   FieldRow,
   Page,
   PageError,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
+import { TableSkeleton } from '~/components/layout/Skeleton'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { Switch } from '~/components/ui/Switch'
 import { TipButton } from '~/components/ui/TipButton'
@@ -132,7 +133,7 @@ export const WebhooksPage = Html.component({
     Copied: ($, { url }) => $.run(CopyWebhookUrl.make({ url }).pipe(Command.asNoop)),
   },
   view: (h, model) => {
-    const actions = h.button
+    const add = h.button
       .attrs({ type: 'button' })
       .class(buttonClass({ size: 'sm' }))
       .on('click', WebhooksMessage.OpenedAdd())
@@ -149,7 +150,7 @@ export const WebhooksPage = Html.component({
           PageError(h, message, WebhooksMessage.RefreshRequested()),
         )
       }
-      return Page(h, { title: 'Webhooks', width: 'full' })
+      return Page(h, { title: 'Webhooks', width: 'full' }, TableSkeleton(h))
     }
 
     const row = (webhook: Webhook) =>
@@ -217,13 +218,17 @@ export const WebhooksPage = Html.component({
 
     return Page(
       h,
-      { title: 'Webhooks', width: 'full', actions },
+      {
+        title: 'Webhooks',
+        width: 'full',
+        actions: data.webhooks.length === 0 ? undefined : add,
+      },
       h.div.class('contents').children(
         model.error !== null && !model.addOpen
           ? h.div.class('mb-3').children(FieldError(h, model.error))
           : null,
         data.webhooks.length === 0
-          ? EmptyLine(h, 'No webhooks yet.')
+          ? EmptyState(h, { icon: SendIcon, text: 'No webhooks yet', action: add })
           : h.div.children(
               h.div
                 .class(

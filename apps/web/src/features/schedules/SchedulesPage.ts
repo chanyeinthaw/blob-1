@@ -23,6 +23,7 @@ import {
   RepeatIcon,
 } from '~/components/icons'
 import { FieldError, FieldRow, Framed, PageError, panelClassName } from '~/components/layout/Page'
+import { SchedulesSkeleton } from '~/components/layout/Skeleton'
 import { PhoneHeader } from '~/components/layout/Phone'
 import { PanelNavigation } from '~/components/layout/PanelToolbar'
 import { Picker } from '~/components/Picker'
@@ -481,7 +482,7 @@ export const SchedulesPage = Html.component({
           .class(cn(unloadedClassName, 'items-center justify-center p-6'))
           .children(PageError(h, message, SchedulesMessage.RefreshRequested()))
       }
-      return h.div.class(unloadedClassName)
+      return h.div.class(unloadedClassName).children(SchedulesSkeleton(h))
     }
     const occurrences = queryValue(h.queries.occurrences)?.occurrences ?? []
     const today = toZonedDate(model.nowSeconds, data.timezone)

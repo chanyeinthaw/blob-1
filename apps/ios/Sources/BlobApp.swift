@@ -95,12 +95,13 @@ struct BlobApp: App {
     }
 }
 
-/// What a page shows until it has loaded: progress, or why it could not.
+/// What a page shows until it has loaded: its outline, or why it could not.
 struct Waiting: View {
     let problem: String
+    var look = Skeleton.Look.list
 
     var body: some View {
-        if problem.isEmpty { ProgressView() } else { ContentUnavailableView("Couldn't Load", systemImage: "exclamationmark.triangle", description: Text(problem)) }
+        if problem.isEmpty { Skeleton(look: look).allowsHitTesting(false) } else { ContentUnavailableView("Couldn't Load", systemImage: "exclamationmark.triangle", description: Text(problem)) }
     }
 }
 

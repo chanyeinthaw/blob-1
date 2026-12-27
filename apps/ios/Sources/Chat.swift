@@ -78,7 +78,7 @@ struct ConversationView: View {
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 300 } action: { _, away in isAway = away }
         .onScrollPhaseChange { _, _ in server.stillHere() }
-        .overlay { if !chat.isLoaded { Waiting(problem: chat.loadProblem) } }
+        .overlay { if !chat.isLoaded { Waiting(problem: chat.loadProblem, look: .chat) } else if chat.messages.isEmpty, chat.starter == nil, chat.sending == nil { ContentUnavailableView("Say Hello to Blob-1", systemImage: "bubble") } }
         .overlay(alignment: .bottomTrailing) {
             if isAway {
                 Button("Newest message", systemImage: "arrow.down") { withAnimation { position.scrollTo(edge: .bottom) } }

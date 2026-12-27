@@ -9,6 +9,7 @@ import { Html } from 'effect/ui/html'
 import { BlobTile } from '~/components/BlobMark'
 import { ChevronRightIcon, MessageSquareIcon, SearchIcon } from '~/components/icons'
 import { PageError, TitleStrip, focusRingClassName } from '~/components/layout/Page'
+import { ChatSkeleton } from '~/components/layout/Skeleton'
 import { PhoneHeader, phoneButtonClass } from '~/components/layout/Phone'
 import { buttonClass } from '~/components/ui/styles'
 import {
@@ -644,7 +645,7 @@ function renderUnloaded(
   result: Parameters<typeof queryErrorMessage>[0],
 ) {
   const pane = 'linear-canvas flex min-h-0 min-w-0 flex-1 md:my-2 md:mr-2'
-  if (!AsyncResult.isFailure(result)) return h.div.class(pane)
+  if (!AsyncResult.isFailure(result)) return h.div.class(pane).children(ChatSkeleton(h))
   return h.div
     .class(cn(pane, 'items-center justify-center p-6'))
     .children(

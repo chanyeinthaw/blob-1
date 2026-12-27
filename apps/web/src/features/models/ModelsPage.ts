@@ -15,14 +15,15 @@ import { Dialog } from 'effect/ui/kit'
 import {
   ArchiveIcon,
   CpuIcon,
-  type IconRenderer,
   PlusIcon,
+  SearchIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
   XIcon,
+  type IconRenderer,
 } from '~/components/icons'
 import {
-  EmptyLine,
+  EmptyState,
   FieldError,
   FieldRow,
   Framed,
@@ -31,6 +32,7 @@ import {
   columnClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
+import { TableSkeleton } from '~/components/layout/Skeleton'
 import { PanelNavigation, ToolbarSearch } from '~/components/layout/PanelToolbar'
 import { Picker, type PickerOption } from '~/components/Picker'
 import { ProviderIcon, providerLabel, providerName } from '~/components/ProviderIcon'
@@ -531,7 +533,9 @@ export const ModelsPage = Html.component({
       return Page(
         h,
         { title: 'Models', width: 'wide' },
-        message !== null ? PageError(h, message, ModelsMessage.RefreshRequested()) : undefined,
+        message !== null
+          ? PageError(h, message, ModelsMessage.RefreshRequested())
+          : TableSkeleton(h),
       )
     }
 
@@ -953,7 +957,7 @@ function renderProvidersTable(
   refreshingId: string | null,
   busy: boolean,
 ) {
-  if (providers.length === 0) return EmptyLine(h, 'No providers yet.')
+  if (providers.length === 0) return EmptyState(h, { icon: CpuIcon, text: 'No providers yet' })
   return h.div.class('@container').children(
     h.div
       .class(
@@ -1131,9 +1135,8 @@ function renderModelsCatalog(
     return true
   })
 
-  if (entries.length === 0)
-    return EmptyLine(h, 'No models discovered yet. Add or refresh a provider.')
-  if (filtered.length === 0) return EmptyLine(h, 'No models match.')
+  if (entries.length === 0) return EmptyState(h, { icon: CpuIcon, text: 'No models yet' })
+  if (filtered.length === 0) return EmptyState(h, { icon: SearchIcon, text: 'No models match' })
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const safePage = Math.min(state.page, totalPages - 1)

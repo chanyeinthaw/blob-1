@@ -1,3 +1,4 @@
+import { InboxIcon } from '~/components/icons'
 import { Api } from '@blob-1/client/api'
 import { CatchUpItem, CatchUpMessage, type CatchUpOverview } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
@@ -5,7 +6,14 @@ import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import { FieldError, Framed, PageError, focusRingClassName } from '~/components/layout/Page'
+import {
+  FieldError,
+  Framed,
+  EmptyState,
+  PageError,
+  focusRingClassName,
+} from '~/components/layout/Page'
+import { LinesSkeleton, ListSkeleton } from '~/components/layout/Skeleton'
 import { PhoneHeader } from '~/components/layout/Phone'
 import { MarkdownView } from '~/components/ui/Markdown'
 import { buttonClass, inputClass } from '~/components/ui/styles'
@@ -381,7 +389,7 @@ function itemRow(
       open
         ? h.div.class('flex flex-col gap-3 border-t border-border/70 px-4 py-3').children(
             messages === undefined
-              ? h.p.class('text-xs text-muted-foreground').children('Loading…')
+              ? LinesSkeleton(h)
               : h.ol.class('flex flex-col gap-2').children(
                   messages.map((message, index) =>
                     h.li
@@ -453,9 +461,11 @@ function itemList(
   hasMore: boolean,
 ) {
   if (items.length === 0)
-    return h.p
-      .class('py-10 text-center text-[13px] text-muted-foreground')
-      .children('Nothing here yet.')
+    return EmptyState(h, {
+      icon: InboxIcon,
+      text: 'Nothing here yet',
+      className: 'py-20 md:py-40',
+    })
   return h.div
     .class('contents')
     .children(
@@ -465,7 +475,7 @@ function itemList(
 }
 
 function listError(h: H, result: AsyncResult.AsyncResult<unknown, DisplayableError>) {
-  if (!AsyncResult.isFailure(result)) return null
+  if (!AsyncResult.isFailure(result)) return ListSkeleton(h)
   return PageError(
     h,
     queryErrorMessage(result, 'Failed to load Catch Up'),

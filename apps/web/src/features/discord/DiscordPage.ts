@@ -13,13 +13,14 @@ import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
 import {
-  EmptyLine,
+  EmptyState,
   FieldError,
   Page,
   PageError,
   Section,
   focusRingClassName,
 } from '~/components/layout/Page'
+import { SettingsSkeleton } from '~/components/layout/Skeleton'
 import {
   FOLLOW_LEVEL,
   isLevel,
@@ -32,7 +33,7 @@ import {
   repliesSection,
 } from '~/components/MessengerOptions'
 import { Picker, type PickerOption } from '~/components/Picker'
-import { ChevronDownIcon, ChevronRightIcon } from '~/components/icons'
+import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon } from '~/components/icons'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { SaveIcon } from '~/components/ui/SaveIcon'
 import { TipButton } from '~/components/ui/TipButton'
@@ -309,7 +310,15 @@ function botSection(h: H, status: DiscordStatus, busy: boolean) {
       .on('click', DiscordMessage.OpenedConnect())
       .children(label)
   if (!status.hasToken)
-    return Section(h, 'Bot', EmptyLine(h, 'No bot yet.'), { action: connect('Connect Bot', true) })
+    return Section(
+      h,
+      'Bot',
+      EmptyState(h, {
+        icon: MessageSquareIcon,
+        text: 'No bot yet',
+        action: connect('Connect Bot', true),
+      }),
+    )
   return Section(
     h,
     'Bot',
@@ -481,13 +490,20 @@ function serversSection(
   // Without a connection its servers are not known.
   if (status.connection !== 'online') return null
   const { busy, openServer } = options
+  const invite =
+    status.inviteUrl === null
+      ? undefined
+      : h.a
+          .attrs({ href: status.inviteUrl, target: '_blank', rel: 'noreferrer' })
+          .class(buttonClass({ size: 'xs' }))
+          .children('Add to Server')
   const serverLevel = (id: string) =>
     status.serverLevels.find(entry => entry.id === id)?.level ?? 'store'
   return Section(
     h,
     'Servers',
     status.guilds.length === 0
-      ? EmptyLine(h, 'The bot is in no server yet.')
+      ? EmptyState(h, { icon: MessageSquareIcon, text: 'No servers yet', action: invite })
       : h.ul.class(optionListClass).children(
           status.guilds.map(guild => {
             const open = openServer === guild.id
@@ -583,13 +599,7 @@ function serversSection(
           }),
         ),
     {
-      action:
-        status.inviteUrl === null
-          ? undefined
-          : h.a
-              .attrs({ href: status.inviteUrl, target: '_blank', rel: 'noreferrer' })
-              .class(buttonClass({ size: 'xs' }))
-              .children('Add to Server'),
+      action: status.guilds.length === 0 ? undefined : invite,
     },
   )
 }
@@ -648,7 +658,7 @@ export const DiscordPage = Html.component({
           PageError(h, message, DiscordMessage.RefreshRequested()),
         )
       }
-      return Page(h, { title: 'Discord' })
+      return Page(h, { title: 'Discord' }, SettingsSkeleton(h))
     }
 
     const actions = TipButton(h, {

@@ -8,6 +8,7 @@ import { Html } from 'effect/ui/html'
 
 import { DownloadIcon, KeyRoundIcon, ListIcon, PlayIcon, RefreshCwIcon } from '~/components/icons'
 import { EmptyLine, FieldRow, Page, PageError, Section } from '~/components/layout/Page'
+import { SettingsSkeleton } from '~/components/layout/Skeleton'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { Select } from '~/components/ui/Select'
 import { Switch } from '~/components/ui/Switch'
@@ -376,7 +377,7 @@ export const BackupsPage = Html.component({
           ),
         )
       }
-      return Page(h, { title: 'Backups & Security' })
+      return Page(h, { title: 'Backups & Security' }, SettingsSkeleton(h))
     }
 
     const cfg = backupsData.config

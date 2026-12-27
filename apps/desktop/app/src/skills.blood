@@ -265,13 +265,13 @@ priv fn skill_row(s: App, mut v: ui.View<Msg>, skill: SkillRow, i: u64) {
 }
 
 priv fn skill_list(s: App, mut v: ui.View<Msg>) {
-    if s.skills.rows.is_empty() { return empty(mut v, "none", "No skills found.") }
+    if s.skills.rows.is_empty() { return empty_page(mut v, I_SPARKLES, "No skills yet", { mut v => button(mut v, "import", "Import", I_DOWNLOAD, .Primary, true, .Skills { m: .OpenImport }) }) }
     let needle = std.text.lower(s.skills.search.trim())
     let shown: Vec<SkillRow> = []
     for skill in s.skills.rows {
         if needle.is_empty() || std.text.lower(skill.name).contains(needle) || std.text.lower(skill.description).contains(needle) { shown.push(skill.clone()) }
     }
-    if shown.is_empty() { return empty(mut v, "none", "No skills match.") }
+    if shown.is_empty() { return empty_page(mut v, I_SEARCH, "No skills match", { mut _v => () }) }
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
         v.row("name", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => line(mut v, "h", "Skill", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
         v.row("chat", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .End }) { mut v => line(mut v, "h", "Chat", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
@@ -427,7 +427,7 @@ pub fn skills_draw(s: App, mut v: ui.View<Msg>) {
             let row = head_begin(mut v, 8.0, 23.0, 12.0)
             line(mut v, "title", "Skills", 13.0, SEMIBOLD, FOREGROUND, 20.0)
             grow(mut v, "grow")
-            if s.skills.loaded {
+            if s.skills.loaded && !s.skills.rows.is_empty() {
                 let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(INPUT)), border_w: 1.0 })
                 v.row("search", ui.Box { style: frame, w: .Fixed { pt: 192.0 }, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
                     icon(mut v, "i", I_SEARCH, 13.0, MUTED_FOREGROUND)
@@ -442,7 +442,7 @@ pub fn skills_draw(s: App, mut v: ui.View<Msg>) {
             let card = head_end(mut v, move row)
             v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("list", ui.Box { w: .Fill, pad: pad(23.0, 25.0, 23.0, 32.0) }) { mut v =>
-                    if s.skills.loaded { skill_list(s, mut v) }
+                    if s.skills.loaded { skill_list(s, mut v) } else { table_skeleton(s, mut v) }
                 }
             }
             v.end(move card)

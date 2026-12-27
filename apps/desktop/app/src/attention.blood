@@ -142,7 +142,7 @@ pub fn attention_draw(s: App, mut v: ui.View<Msg>) {
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             settings_page(mut v, "Attention", 688.0, { mut _v => () }) { mut v =>
                 if !s.attention.error.is_empty() { line_fill(mut v, "error", s.attention.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
-                if s.attention.loaded { attention_sections(s, mut v) } else { empty(mut v, "loading", "Loading…") }
+                if s.attention.loaded { attention_sections(s, mut v) } else if s.attention.error.is_empty() { settings_skeleton(s, mut v) }
             }
         }
         close_on_outside(mut v, !s.attention.open.is_empty(), .Attention { m: .CloseMenus })

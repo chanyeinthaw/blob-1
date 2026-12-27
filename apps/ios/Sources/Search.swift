@@ -123,7 +123,7 @@ struct FoundPage: View {
                 }
                 .padding(16)
             }
-            .overlay { if messages.isEmpty { Waiting(problem: problem) } }
+            .overlay { if messages.isEmpty { Waiting(problem: problem, look: .chat) } }
             .task {
                 await open()
                 await show(id, .center, scroll)

@@ -43,7 +43,7 @@ struct SkillSettings: View {
 
     var body: some View {
         SettingsForm(title: "Skills", data: data) { list in
-            if list.skills.isEmpty { Text("No skills").foregroundStyle(.secondary) }
+            if list.skills.isEmpty { EmptySection(title: "No Skills Yet", icon: "sparkles") { Button("Import") { isImporting = true } } }
             ForEach(list.skills.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.description.localizedCaseInsensitiveContains(query) }) { skill in
                 NavigationLink { SkillPage(name: skill.name, data: data) } label: {
                     LabeledContent { Text(["both": "On", "chat": "Chat", "task": "Tasks"][skill.mode] ?? "Off") } label: {

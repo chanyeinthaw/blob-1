@@ -143,6 +143,8 @@ pub struct App {
     /// A short message at the bottom of the window, usually an error.
     pub notice: str = ""
     pub notice_left: u64 = 0
+    /// Whether what is loading has taken a moment. See skeleton.blood.
+    pub waited: bool = false
     /// Seconds since 1970, and the local zone's distance from UTC.
     pub now: i64 = 0
     pub zone: i64 = 0
@@ -198,6 +200,7 @@ pub enum Msg {
     /// Jobs finished in Rust.
     Bell,
     Tick,
+    Waited,
     Go { page: Page },
     Ignore,
     OpenUrl { url: str },
@@ -260,6 +263,7 @@ pub fn notify(mut s: App, text: str) {
 }
 
 pub fn open_page(mut s: App) needs { Rust } {
+    wait_again(mut s)
     match s.page {
         .Chat => chat_open(mut s),
         .Inbox => {
@@ -523,9 +527,10 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
 
 fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.DesktopSys, Rust, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     s.now = std.sys.Clock.wall().ns / 1_000_000_000
-    if !(msg is .Tick | .Bell | .Ignore | .Resized) { still_here(mut s) }
+    if !(msg is .Tick | .Waited | .Bell | .Ignore | .Resized) { still_here(mut s) }
     match move msg {
         .Bell => events(mut s),
+        .Waited => s.waited = true,
         .Tick => {
             if s.notice_left > 0 { s.notice_left -= 1 }
             if s.notice_left == 0 { s.notice = "" }
@@ -1023,6 +1028,7 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
                 // Each tick redraws the window, so it runs every second only while something on
                 // screen counts in seconds.
                 if counting(s) { sh.every("tick", std.time.seconds(1), .Tick) } else { sh.every("slow-tick", std.time.seconds(30), .Tick) }
+                if !s.waited { sh.every("waited", std.time.millis(150), .Waited) }
                 if driven { sh.every("drive", std.time.millis(100), .Ignore) }
             },
             |_id, s, mut v| { draw(s, mut v) },

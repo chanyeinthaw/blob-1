@@ -11,8 +11,9 @@ import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema, type View } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import { ChevronDownIcon, ChevronRightIcon } from '~/components/icons'
+import { ChevronDownIcon, ChevronRightIcon, HashIcon } from '~/components/icons'
 import {
+  EmptyState,
   EmptyLine,
   FieldError,
   Page,
@@ -20,6 +21,7 @@ import {
   Section,
   focusRingClassName,
 } from '~/components/layout/Page'
+import { SettingsSkeleton } from '~/components/layout/Skeleton'
 import {
   FOLLOW_LEVEL,
   isLevel,
@@ -599,6 +601,11 @@ function workspacesSection(
   },
 ) {
   const { adding, busy } = model
+  const add = h.button
+    .attrs({ type: 'button' })
+    .class(buttonClass({ size: 'xs' }))
+    .on('click', SlackMessage.StartedAdding({ asOwner: true }))
+    .children('Add Workspace')
   return Section(
     h,
     'Workspaces',
@@ -606,7 +613,7 @@ function workspacesSection(
       adding === null ? null : addingCard(h, adding, busy),
       status.workspaces.length === 0
         ? adding === null
-          ? EmptyLine(h, 'No workspaces yet.')
+          ? EmptyState(h, { icon: HashIcon, text: 'No workspaces yet', action: add })
           : null
         : h.ul.class(optionListClass).children(
             status.workspaces.map(workspace =>
@@ -618,14 +625,7 @@ function workspacesSection(
           ),
     ),
     {
-      action:
-        adding === null
-          ? h.button
-              .attrs({ type: 'button' })
-              .class(buttonClass({ size: 'xs' }))
-              .on('click', SlackMessage.StartedAdding({ asOwner: true }))
-              .children('Add Workspace')
-          : undefined,
+      action: adding === null && status.workspaces.length > 0 ? add : undefined,
     },
   )
 }
@@ -691,7 +691,7 @@ export const SlackPage = Html.component({
     const result = h.queries.slack
     const status = queryValue(result)
     if (status === undefined) {
-      if (!AsyncResult.isFailure(result)) return Page(h, { title: 'Slack' })
+      if (!AsyncResult.isFailure(result)) return Page(h, { title: 'Slack' }, SettingsSkeleton(h))
       const message = queryErrorMessage(result, 'Failed to load Slack')
       return Page(h, { title: 'Slack' }, PageError(h, message, SlackMessage.RefreshRequested()))
     }

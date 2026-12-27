@@ -290,7 +290,7 @@ private struct CatchUpRow: View {
                 }
             }
         } else if problem.isEmpty {
-            ProgressView().task { await load() }
+            SkeletonLines().task { await load() }
         } else {
             Text(problem).font(.footnote).foregroundStyle(.red)
         }

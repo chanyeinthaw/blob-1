@@ -123,6 +123,17 @@
   }
 }
 
+/* Shows after a moment, once, so what loads quickly never flashes a placeholder. */
+@utility wait-a-moment {
+  animation: appear 1ms 150ms both;
+}
+
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

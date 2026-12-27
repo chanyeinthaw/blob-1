@@ -455,6 +455,7 @@ priv fn form_value(value: str) -> str {
 
 /// Opens the thread under the message `id` beside the conversation.
 pub fn chat_show_thread(mut s: App, id: i64) needs { Rust } {
+    wait_again(mut s)
     s.chat.open = Pane { thread: id }
     s.tasks.open = false
     s.search.open = false
@@ -838,7 +839,6 @@ pub fn conversation(s: App, mut v: ui.View<Msg>, pane: Pane, width: f32, thread:
                     let n = pane.starter[0].replies
                     ruled(mut v, "count", if n == 0 { "Start a thread" } else if n == 1 { "1 reply" } else { "$n replies" }, MUTED_FOREGROUND)
                 }
-                if pane.loaded && pane.messages.is_empty() && !thread { empty(mut v, "none", "Say hello to Blob-1.") }
                 let divided = false
                 for i in 0..pane.messages.len() {
                     if !divided && (pane.boundary > 0 || (thread && pane.boundary == 0)) && pane.messages[i].id > pane.boundary && pane.messages[i].bot {
@@ -852,6 +852,7 @@ pub fn conversation(s: App, mut v: ui.View<Msg>, pane: Pane, width: f32, thread:
                 }
             } }
         }
+        if !pane.loaded { chat_skeleton(s, mut v, column, room) } else if pane.messages.is_empty() && !thread { empty_pane(mut v, I_CHAT, "Say hello to Blob-1") }
         // The composer floats over the foot of the list, which scrolls on under it.
         v.col("foot", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 0.0, 0.0, 12.0) }) { mut v =>
             if away(s, thread) || (!thread && s.chat.past.found != 0) { jump_button(mut v, thread) }

@@ -22,7 +22,7 @@ struct TasksPlace: View {
                 } else if !problem.isEmpty {
                     ContentUnavailableView(problem, systemImage: "wifi.slash")
                 } else {
-                    ProgressView()
+                    Skeleton(look: .list)
                 }
             }
             .navigationTitle("Tasks")

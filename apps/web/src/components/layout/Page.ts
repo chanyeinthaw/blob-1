@@ -2,6 +2,7 @@ import type { View } from 'effect/ui'
 import type { Html } from 'effect/ui/html'
 
 import { BlobTile } from '~/components/BlobMark'
+import type { IconRenderer } from '~/components/icons'
 import { PanelNavigation } from '~/components/layout/PanelToolbar'
 import { buttonClass } from '~/components/ui/styles'
 import { isConnectionError } from '~/lib/runtime'
@@ -177,10 +178,33 @@ export function EmptyLine<M>(h: Html.H<M>, text: string) {
   return h.p.class('py-2 text-[15px] text-muted-foreground md:text-[13px]').children(text)
 }
 
-export function Empty<M>(h: Html.H<M>, text: string) {
+/** What a page or a list shows when it has nothing: a glyph in soft circles, and what to do. */
+export function EmptyState<M, R = never>(
+  h: Html.H<M>,
+  options: {
+    readonly icon: IconRenderer
+    readonly text: string
+    readonly action?: View.Content<M, R> | undefined
+    readonly className?: string | undefined
+  },
+) {
   return h.div
-    .class('flex flex-1 items-center justify-center py-12')
-    .children(h.p.class('text-[15px] text-muted-foreground md:text-[13px]').children(text))
+    .class(
+      cn('flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12', options.className),
+    )
+    .children(
+      h.div
+        .class('grid size-[72px] place-items-center rounded-full bg-primary/[0.07]')
+        .children(
+          h.div
+            .class('grid size-12 place-items-center rounded-full bg-primary/[0.13]')
+            .children(options.icon(h, { className: 'size-[22px] text-primary' })),
+        ),
+      h.p
+        .class('text-center text-[15px] font-medium text-muted-foreground md:text-[13px]')
+        .children(options.text),
+      options.action ?? null,
+    )
 }
 
 export function ConnectingState<M>(h: Html.H<M>, label = 'Connecting…') {

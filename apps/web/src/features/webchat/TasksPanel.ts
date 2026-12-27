@@ -1,11 +1,13 @@
 import { Api } from '@blob-1/client/api'
 import type { RunningTask } from '@blob-1/contracts'
 import { Effect, Schema, Stream } from 'effect'
+import { AsyncResult } from 'effect/reactivity'
 import { Command, Subscription, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import { CheckIcon, XIcon } from '~/components/icons'
-import { focusRingClassName } from '~/components/layout/Page'
+import { CheckCheckIcon, CheckIcon, XIcon } from '~/components/icons'
+import { EmptyState, focusRingClassName } from '~/components/layout/Page'
+import { ListSkeleton } from '~/components/layout/Skeleton'
 import { PhoneHeader } from '~/components/layout/Phone'
 import { TipButton } from '~/components/ui/TipButton'
 import { InvalidateQueries, queryErrorMessage, queryValue, TasksQuery } from '~/lib/queries'
@@ -116,11 +118,13 @@ export const TasksPanel = Html.component({
               .children(XIcon(h, { className: 'size-3.5 text-muted-foreground' })),
           ),
         tasks === undefined
-          ? h.p
-              .class('px-3 py-3 text-xs text-muted-foreground')
-              .children(queryErrorMessage(h.queries.tasks, 'Loading…'))
+          ? AsyncResult.isFailure(h.queries.tasks)
+            ? h.p
+                .class('px-3 py-3 text-xs text-muted-foreground')
+                .children(queryErrorMessage(h.queries.tasks, 'Failed to load tasks'))
+            : ListSkeleton(h)
           : tasks.length === 0
-            ? empty(h)
+            ? EmptyState(h, { icon: CheckCheckIcon, text: 'No tasks yet', className: 'pb-11' })
             : h.div
                 .class('min-h-0 flex-1 overflow-y-auto')
                 .children(rows(h, tasks, since, model.stopping)),
@@ -129,21 +133,6 @@ export const TasksPanel = Html.component({
 })
 
 type H = Html.H<typeof TasksMessage.Type>
-
-function empty(h: H) {
-  return h.div
-    .class('flex flex-1 flex-col items-center justify-center gap-3 pb-11')
-    .children(
-      h.div
-        .class('grid size-[72px] place-items-center rounded-full bg-primary/[0.07]')
-        .children(
-          h.div
-            .class('grid size-12 place-items-center rounded-full bg-primary/[0.13]')
-            .children(CheckIcon(h, { className: 'size-[22px] text-primary' })),
-        ),
-      h.p.class('text-[13px] font-medium text-muted-foreground').children('No tasks yet'),
-    )
-}
 
 function mark(h: H, status: string) {
   if (status === 'done') return CheckIcon(h, { className: 'size-3 text-emerald-600' })

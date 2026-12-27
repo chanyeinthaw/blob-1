@@ -6,6 +6,7 @@ import { Html } from 'effect/ui/html'
 
 import { GlobeIcon } from '~/components/icons'
 import { Page, PageError, Section } from '~/components/layout/Page'
+import { SettingsSkeleton } from '~/components/layout/Skeleton'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { Switch } from '~/components/ui/Switch'
 import { buttonClass } from '~/components/ui/styles'
@@ -145,7 +146,7 @@ export const GeneralPage = Html.component({
           PageError(h, message, GeneralMessage.RefreshRequested()),
         )
       }
-      return Page(h, { title: 'General' })
+      return Page(h, { title: 'General' }, SettingsSkeleton(h))
     }
     const draftValue = model.draft ?? data.instructions.text
     const changed = draftValue !== data.instructions.text

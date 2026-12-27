@@ -14,6 +14,7 @@ import {
   RotateCcwIcon,
 } from '~/components/icons'
 import { PageError, focusRingClassName } from '~/components/layout/Page'
+import { ChatSkeleton } from '~/components/layout/Skeleton'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass } from '~/components/ui/styles'
 import {
@@ -395,7 +396,10 @@ export const ThreadPane = Html.component({
     )
 
     if (AsyncResult.isInitial(threadResult)) {
-      return h.aside.attrs({ 'aria-label': 'Thread' }).class(paneClass).children(header)
+      return h.aside
+        .attrs({ 'aria-label': 'Thread' })
+        .class(paneClass)
+        .children(header, ChatSkeleton(h))
     }
     if (AsyncResult.isFailure(threadResult) || page === null || starter === null) {
       return h.aside

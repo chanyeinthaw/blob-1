@@ -6,6 +6,7 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { FieldError, Page, PageError, Section } from '~/components/layout/Page'
+import { SettingsSkeleton } from '~/components/layout/Skeleton'
 import {
   optionListClass,
   optionRow,
@@ -176,7 +177,8 @@ export const AttentionPage = Html.component({
     const result = h.queries.attention
     const settings = queryValue(result)
     if (settings === undefined) {
-      if (!AsyncResult.isFailure(result)) return Page(h, { title: 'Attention' })
+      if (!AsyncResult.isFailure(result))
+        return Page(h, { title: 'Attention' }, SettingsSkeleton(h))
       const message = queryErrorMessage(result, 'Failed to load Attention')
       return Page(h, { title: 'Attention' }, PageError(h, message, AttentionMessage.Retried()))
     }

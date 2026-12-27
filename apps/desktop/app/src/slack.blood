@@ -340,11 +340,11 @@ pub fn slack_draw(s: App, mut v: ui.View<Msg>) {
             settings_page(mut v, "Slack", 688.0, { mut v => if s.slack.loaded { icon_button(mut v, "refresh", I_REFRESH, 26.0, MUTED_FOREGROUND, .Slack { m: .Refresh }) } }) { mut v =>
                 if !s.slack.error.is_empty() && !s.slack.adding { line_fill(mut v, "error", s.slack.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
                 if !s.slack.loaded {
-                    empty(mut v, "loading", "Loading…")
+                    if s.slack.error.is_empty() { settings_skeleton(s, mut v) }
                 } else {
-                    section(mut v, "workspaces", "Workspaces", { mut v => button(mut v, "add", "Add Workspace", 0, .Primary, !s.slack.busy, .Slack { m: .Add }) }) { mut v =>
+                    section(mut v, "workspaces", "Workspaces", { mut v => if !all.is_empty() { button(mut v, "add", "Add Workspace", 0, .Primary, !s.slack.busy, .Slack { m: .Add }) } }) { mut v =>
                         if all.is_empty() {
-                            empty(mut v, "none", "No workspaces yet.")
+                            empty_section(mut v, I_HASH, "No workspaces yet", { mut v => button(mut v, "add", "Add Workspace", 0, .Primary, !s.slack.busy, .Slack { m: .Add }) })
                         } else {
                             general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
                                 for i in 0..all.len() {

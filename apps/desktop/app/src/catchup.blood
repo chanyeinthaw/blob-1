@@ -159,6 +159,7 @@ pub fn catchup_update(mut s: App, m: CatchUpMsg) needs { Rust } {
             for o in s.catchup.opened { was_open = was_open || o.id == id }
             if was_open { s.catchup.opened.retain { o => o.id != id }; return }
             s.catchup.opened.push(CuOpened { id, messages: .None })
+            wait_again(mut s)
             net_call(mut s.net, "catchup.messages", "$id", "{\"id\":$id}")
             for i in 0..s.catchup.items.len() {
                 if s.catchup.items[i].id != id || s.catchup.items[i].read { continue }
@@ -301,7 +302,7 @@ priv fn cu_item(s: App, mut v: ui.View<Msg>, item: CuWireItem, width: f32) {
     divider(mut v, "line")
     v.col("messages", ui.Box { w: .Fill, gap: 9.0 }) { mut v =>
         match open.messages {
-            .None => line(mut v, "wait", "Loading…", 12.0, SANS, MUTED_FOREGROUND, 18.0),
+            .None => lines_skeleton(s, mut v, 480.0),
             .Some(list) => for i in 0..list.len() {
                 v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
                     v.row("who", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, gap: 7.0, align: .Center }) { mut v =>
@@ -331,12 +332,13 @@ priv fn cu_item(s: App, mut v: ui.View<Msg>, item: CuWireItem, width: f32) {
 /// The items, where the Inbox shows what is selected.
 pub fn catchup_feed(s: App, mut v: ui.View<Msg>, width: f32) {
     let column = std.f32.min(width - 48.0, 640.0)
+    if s.catchup.loaded && s.catchup.items.is_empty() && s.catchup.error.is_empty() && s.catchup.brief.is_none() { return empty_pane(mut v, I_INBOX, "Nothing here yet") }
     v.scroll("feed", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
             v.col("column", ui.Box { w: .Fixed { pt: column }, gap: 10.0, pad: pad_xy(0.0, 18.0) }) { mut v =>
                 cu_summary(s, mut v, column)
                 if !s.catchup.error.is_empty() { paragraph(mut v, "error", s.catchup.error, 12.5, SANS, DESTRUCTIVE) }
-                if s.catchup.loaded && s.catchup.items.is_empty() { empty(mut v, "none", "Nothing here yet.") }
+                if !s.catchup.loaded && s.catchup.error.is_empty() { list_skeleton(s, mut v, column) }
                 for i in 0..s.catchup.items.len() {
                     v.col_at("item", i, ui.Box { w: .Fill }) { mut v => general_panel(mut v, "card", 7.0, pad_xy(16.0, 12.0)) { mut v => cu_item(s, mut v, s.catchup.items[i], column - 32.0) } }
                 }
