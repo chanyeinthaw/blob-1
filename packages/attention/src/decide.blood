@@ -2,8 +2,10 @@
 /// over texts with names in place of ids.
 namespace attention
 
+priv fn author_name(m: contracts.Missed) -> str { "${m.author.name}${if m.author.bot == .Some(true) { " (bot)" } else { "" }}" }
+
 /// What a decision needs to know about one new message.
-pub struct Incoming { pub author_id: str, pub author: str, pub text: str, pub attachments: Vec<str> }
+priv struct Incoming { pub author_id: str, pub author: str, pub text: str, pub attachments: Vec<str> }
 
 priv fn with_instructions(state: str) -> str needs { sql.Db, native.Assets, shared.Log } {
     let text = storage.settings.instructions() catch {
@@ -38,7 +40,7 @@ priv fn choose(name: str, state: str, instructions: str, yes: (str, str), no: (s
 pub struct Me { pub id: str, pub name: str }
 
 /// Whether the agent should read messages that nobody addressed to it.
-pub fn should_respond(me: Me, where_to: str, owner: Option<str>, past: Vec<contracts.Missed>, messages: Vec<Incoming>) -> bool needs { sql.Db, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
+priv fn should_respond(me: Me, where_to: str, owner: Option<str>, past: Vec<contracts.Missed>, messages: Vec<Incoming>) -> bool needs { sql.Db, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
     let target = if me.name.is_empty() { "the assistant" } else { me.name.clone() }
     let lines = [incoming_line(m) for m in messages]
     let latest = past.slice(past.len() - std.num.min(10u64, past.len()), past.len())
@@ -91,7 +93,7 @@ priv fn incoming_line(m: Incoming) -> str {
 }
 
 /// Whether an answer belongs in the channel rather than in a thread.
-pub fn should_reply_inline(me: Me, where_to: str, past: Vec<contracts.Missed>, author: str, text: str) -> bool needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
+priv fn should_reply_inline(me: Me, where_to: str, past: Vec<contracts.Missed>, author: str, text: str) -> bool needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
     let lines = ["[${m.author.name}${if m.author.bot == .Some(true) { " (bot)" } else { "" }}]: ${m.text}" for m in past.slice(past.len() - std.num.min(5u64, past.len()), past.len())]
     let recent = if lines.is_empty() { "Recent messages: (none)" } else { "Recent messages:\n${std.text.join(lines, "\n")}" }
     choose("Attention.shouldReplyInline", "Channel: $where_to\n\n$recent\n\nMessage from $author: ${text}",

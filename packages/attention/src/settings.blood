@@ -113,7 +113,18 @@ pub struct Rules {
     pub servers: Option<Vec<Level>>
     /// Channels and threads that differ from their server.
     pub channels: Vec<Level>
+    /// Who can give the agent work besides the owner.
+    pub allowed: Vec<str>
+    /// Servers where the agent only watches.
+    pub silent: Vec<str>
+    /// `auto`, or `mention` to answer only what is for the agent.
+    pub answer: str
+    /// `auto`, `thread` or `inline`.
+    pub reply: str
 }
+
+/// Who may give the agent work.
+priv fn is_allowed(r: Rules, person: str) -> bool { !person.is_empty() && (owner_id(r) == person || r.allowed.contains(person)) }
 
 /// A channel or a thread of a messenger's server.
 @derive(Eq)
@@ -141,11 +152,15 @@ pub fn level_of(rules: Rules, room: Room) -> str {
 /// When the owner last wrote in a room, and how many messages came after.
 pub struct Activity { pub at: str, pub since: i64 }
 
-/// What a messenger is asked while a batch is decided on. Names stand in place of ids in every text.
+/// What a messenger is asked while its messages are decided on.
 pub shareable service Sources {
     /// None for a messenger that is not set up.
     fn rules(messenger: str) -> Option<Rules>
-    /// The latest messages of a room, oldest first, without those in `except`.
+    /// The latest messages of a room as far as they are remembered, named, oldest first, without those in `except`.
     fn context(room: Room, except: Vec<str>) -> Vec<contracts.Missed>
     fn activity(room: Room) -> Option<Activity>
+    /// The messages before one, oldest first, as they are; none when they cannot be read.
+    fn earlier(a: Arrival) -> Option<Vec<contracts.Missed>>
+    /// A message with names in place of ids, or beside them with `keep_ids`.
+    fn named(messenger: str, m: contracts.Missed, keep_ids: bool) -> contracts.Missed
 }

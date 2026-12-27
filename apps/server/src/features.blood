@@ -72,10 +72,12 @@ layer Messengers: messenger.Peers needs { native.Http, native.Variables, discord
 }
 
 /// What `attention` asks of each messenger.
-layer Rooms: attention.Sources needs { discord.State, slack.State, std.sys.Clock } {
+layer Rooms: attention.Sources needs { native.Http, native.Variables, discord.State, slack.State, std.sys.Clock, std.tasks.Tasks } {
     fn rules(messenger: str) -> Option<attention.Rules> { if messenger == "discord" { .Some(discord.rules()) } else { slack.rules(messenger) } }
     fn context(room: attention.Room, except: Vec<str>) -> Vec<contracts.Missed> { if room.messenger == "discord" { discord.context(room, except) } else { slack.context(room, except) } }
     fn activity(room: attention.Room) -> Option<attention.Activity> { if room.messenger == "discord" { discord.activity(room) } else { slack.activity(room) } }
+    fn earlier(a: attention.Arrival) -> Option<Vec<contracts.Missed>> { if a.room.messenger == "discord" { discord.earlier(a) } else { slack.earlier(a) } }
+    fn named(messenger: str, m: contracts.Missed, keep_ids: bool) -> contracts.Missed { if messenger == "discord" { discord.name(m, keep_ids) } else { slack.name(messenger, m, keep_ids) } }
 }
 
 /// The features keep their data under an extension's name, which has to exist.

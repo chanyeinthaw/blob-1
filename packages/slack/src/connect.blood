@@ -67,23 +67,31 @@ priv fn keep_socket(stamp: i64) needs { State, native.Http, native.Links, native
     }
 }
 
+/// Handles the next event of a workspace. False when none waits.
+priv fn do_event(w: Workspace) -> bool needs { sql.Db, State, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(text) = State.take(w.id) else { return false }
+    let p = std.json.decode<Payload>(text) catch { std.json.Bad { .. } => { shared.Log.warn("Cannot read an event from Slack"); return true } }
+    if p.event is .Some(m) { on_message(w, m, false) }
+    true
+}
+
+/// Handles the events that wait in every workspace.
+pub fn catch_up() needs { sql.Db, State, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    for w in State.workspaces() { while do_event(w) {} }
+}
+
 /// Handles a workspace's events in order, until its app is replaced or removed.
-priv fn tend(stamp: i64, path: str) needs { native.Ffi, State, attention.Batches, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+priv fn tend(stamp: i64, path: str) needs { native.Ffi, State, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     let .Some(w) = of_stamp(stamp) else { return }
     try {
         provide { native.Sqlite(path, false) } {
-            let desk = Desk { bursts: [], saved_at: 0, read_at: 0, has_recovered: false }
+            let desk = Desk { saved_at: 0, read_at: 0, has_recovered: false }
             while is_current(w) {
                 // Its settings may have changed since.
                 let .Some(now_is) = State.workspace(w.id) else { return }
                 if now_ms() >= desk.read_at { look_around(now_is, mut desk, now_ms()) }
-                if State.take(w.id) is .Some(text) {
-                    let p = std.json.decode<Payload>(text) catch { std.json.Bad { .. } => { shared.Log.warn("Cannot read an event from Slack"); continue } }
-                    if p.event is .Some(m) { on_message(now_is, mut desk, m, false) }
-                    continue
-                }
+                if do_event(now_is) { continue }
                 let now = now_ms()
-                settle_bursts(now_is, mut desk, "", now)
                 // So that a pause is known afterwards.
                 if now - desk.saved_at > 20_000 && State.connection(w.id) == .Online {
                     desk.saved_at = now
@@ -96,7 +104,7 @@ priv fn tend(stamp: i64, path: str) needs { native.Ffi, State, attention.Batches
 }
 
 /// Connects every workspace and those added later, until cancelled. `path` is the database.
-pub fn run(path: str) needs { native.Ffi, State, attention.Batches, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Links, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+pub fn run(path: str) needs { native.Ffi, State, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Links, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     try { provide { native.Sqlite(path, false) } { load()? } } catch {
         shared.Problem { message, .. } => shared.Log.error("Cannot read the Slack settings: $message"),
         e => shared.Log.error("Cannot read the Slack settings: $e"),

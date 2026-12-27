@@ -7,7 +7,6 @@ priv const MOVED: str = "discord:token-moved"
 priv const ME: str = "discord"
 priv const CONFIG: str = "discord:config"
 priv const WORKERS: u64 = 8
-priv const BURST_WORKERS: u64 = 4
 
 /// Instructions for the memory harness.
 pub const PROMPT: str = "# Discord
@@ -27,8 +26,6 @@ pub fn origins() -> Vec<str> { ["https://discord.com", "https://ptb.discord.com"
 pub fn is_on() -> bool needs { State } { State.token().is_some() }
 
 priv fn is_id(s: str) -> bool { is_digits(s) && s.len() >= 15 && s.len() <= 22 }
-
-priv fn is_allowed(c: Config, user: str) -> bool { c.owner_user_id == .Some(user.clone()) || c.allowed_user_ids.contains(user) }
 
 priv fn save(c: Config) -> Config needs { sql.Db, State, std.sys.Clock } fails { sql.Error } {
     storage.extensions.set(ME, CONFIG, std.json.encode(c), shared.now())?
@@ -317,119 +314,52 @@ priv fn channel_of(id: str, guild: str) -> Option<Known> needs { State, native.H
     State.channel(id)
 }
 
-/// Where a message was written. Its history comes later, because most messages need none.
-priv fn arrival_of(m: Message, bot: attention.Me, c: Config) -> Arrival needs { State, native.Http, native.Variables, std.tasks.Tasks } {
-    let place = contracts.Place { channel: m.channel_id.clone(), thread: .None, dm: true }
-    let where_from = "DM with ${display_name(m.author)}"
-    let in_thread = false
-    if m.guild_id is .Some(guild) {
-        let known = channel_of(m.channel_id, guild)
-        let parent = match known { .Some(k) => or_text(k.parent, ""), .None => "" }
-        in_thread = !parent.is_empty() || (match known { .Some(k) => k.is_thread, .None => false })
-        place = contracts.Place { channel: if parent.is_empty() { m.channel_id.clone() } else { parent }, thread: if in_thread { .Some(m.channel_id.clone()) } else { .None }, dm: false }
-        where_from = "#${match known { .Some(k) => k.name.clone(), .None => m.channel_id.clone() }} in ${guild_name(guild)}"
-    }
-    Arrival { message: m.clone(), place, where_from, is_thread: in_thread, history: .None, config: c.clone(), bot: bot.clone() }
-}
-
-priv fn author_name(m: Message) -> str { "${display_name(m.author)}${if m.author.bot == .Some(true) || m.webhook_id.is_some() { " (bot)" } else { "" }}" }
-
-/// Hands a message to the agent, with the earlier ones it may have missed.
-priv fn deliver(a: Arrival, addressed: bool, in_line: bool) needs { sql.Db, State, messenger.Inbox, shared.Log } {
-    let m = shown(a.message)
-    let tag = (a.bot.id.clone(), a.bot.name.clone())
-    let quote: Option<contracts.Quote> = match m.quote { .Some(q) => .Some(contracts.Quote { text: name_mentions(q.text, true, .Some(tag.clone())), ..q.clone() }), .None => Option<contracts.Quote>.None }
-    let missed: Option<Vec<contracts.Missed>> = match a.history {
-        .Some(h) => .Some([contracts.Missed { text: name_mentions(x.text, true, .Some(tag.clone())), ..x.clone() } for x in h if x.author.id != a.bot.id && is_allowed(a.config, x.author.id)]),
-        .None => .None,
-    }
-    let inbound = contracts.Inbound {
-        author: m.author.clone(),
-        r#where: a.where_from.clone(),
-        r#inline: .Some(in_line),
-        unaddressed: .Some(!addressed),
-        quote,
-        attachments: .Some(m.attachments.clone()),
-        ordered: if missed.is_some() { .Some(true) } else { .None },
-        missed,
-        place: a.place.clone(),
-        message: a.message.id.clone(),
-        text: name_mentions(m.text, true, .Some(tag)),
-    }
-    let _ = messenger.receive(ME, inbound) catch {
-        shared.Problem { message, .. } => return shared.Log.warn("Discord message dropped: $message"),
-        e => return shared.Log.warn("Discord message dropped: database error: $e"),
-    }
-}
-
-priv fn belongs_inline(a: Arrival, text: str) -> bool needs { sql.Db, State, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
-    if a.message.guild_id.is_none() || a.is_thread { return true }
-    if a.config.reply != "auto" { return a.config.reply == "inline" }
-    attention.should_reply_inline(a.bot, a.where_from, briefly(a.history.clone() ?? [], a.bot), author_name(a.message), name_mentions(text, false, .Some((a.bot.id.clone(), a.bot.name.clone()))))
-}
-
-/// Keeps a message for the owner that the agent does not answer.
-priv fn set_aside(a: Arrival) needs { sql.Db, State, attention.Batches, attention.Sources, shared.Log, std.sys.Clock } {
-    let .Some(seen) = seen_of(a.message.guild_id, a.message.channel_id, shown(a.message)) else { return }
-    if seen.is_pinged { attention.triage(seen) } else { attention.store(seen) }
-}
-
-/// Texts as the small models read them: names alone.
-priv fn briefly(past: Vec<contracts.Missed>, me: attention.Me) -> Vec<contracts.Missed> needs { State } {
-    [contracts.Missed { text: name_mentions(m.text, false, .Some((me.id.clone(), me.name.clone()))), ..m.clone() } for m in past]
-}
-
-/// Decides on a burst of messages nobody addressed to the bot.
-priv fn decide_burst(b: Burst) needs { sql.Db, State, attention.Batches, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
-    let items = b.items.clone()
-    items.sort_by({ x, y => if x.message.id == y.message.id { std.Ordering.Equal } else if is_older(x.message.id, y.message.id) { std.Ordering.Less } else { std.Ordering.Greater } })
-    let first = items[0].clone()
-    let messages = [attention.Incoming { author_id: a.message.author.id.clone(), author: author_name(a.message), text: name_mentions(text_of(plain_of(a.message)), false, .Some((a.bot.id.clone(), a.bot.name.clone()))), attachments: [f.filename.clone() for f in a.message.attachments.clone() ?? []] } for a in items]
-    if !attention.should_respond(first.bot, first.where_from, first.config.owner_user_id, briefly(first.history.clone() ?? [], first.bot), messages) {
-        for a in items { set_aside(a) }
-        return
-    }
-    let in_line = belongs_inline(first, std.text.join([m.text.clone() for m in messages], "\n"))
-    for a in items { deliver(a, false, in_line) }
-}
-
 priv fn is_for_bot(m: Message, bot: attention.Me) -> bool {
-    if m.guild_id.is_none() { return true }
     for u in m.mentions.clone() ?? [] { if u.id == bot.id { return true } }
     match m.referenced_message { .Some(q) => q.author.id == bot.id, .None => false }
 }
 
-priv fn on_message(raw: Message, bot: attention.Me) needs { sql.Db, State, attention.Batches, attention.Sources, Bursts, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+priv fn arrival_of(m: Message, bot: attention.Me) -> attention.Arrival needs { State, native.Http, native.Variables, std.tasks.Tasks } {
+    let message = shown(m)
+    let .Some(guild) = m.guild_id else {
+        return attention.Arrival {
+            room: attention.Room { messenger: ME, server_id: "", server: "", id: m.channel_id.clone(), name: "" },
+            url: "",
+            place: contracts.Place { channel: m.channel_id.clone(), thread: .None, dm: true },
+            where_from: "DM with ${display_name(m.author)}",
+            me: bot.clone(),
+            is_for_me: true,
+            names_owner: false,
+            message,
+        }
+    }
+    let known = channel_of(m.channel_id, guild)
+    let parent = match known { .Some(k) => or_text(k.parent, ""), .None => "" }
+    let in_thread = !parent.is_empty() || (match known { .Some(k) => k.is_thread, .None => false })
+    attention.Arrival {
+        room: room_of(guild, m.channel_id),
+        url: "https://discord.com/channels/$guild/${m.channel_id}/${m.id}",
+        place: contracts.Place { channel: if parent.is_empty() { m.channel_id.clone() } else { parent }, thread: if in_thread { .Some(m.channel_id.clone()) } else { .None }, dm: false },
+        where_from: "#${match known { .Some(k) => k.name.clone(), .None => m.channel_id.clone() }} in ${guild_name(guild)}",
+        me: bot.clone(),
+        is_for_me: is_for_bot(m, bot),
+        names_owner: names_owner(message),
+        message,
+    }
+}
+
+priv fn on_message(raw: Message, bot: attention.Me) needs { sql.Db, State, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     if !is_conversation(raw.kind) { return }
-    let c = State.config()
     let is_own = raw.author.id == bot.id
     let m = if is_own { raw.clone() } else { with_quote(raw) }
     State.remember_user(m.author.id, display_name(m.author), m.author.username)
-    State.record(m.channel_id, shown(m), c.owner_user_id, now_ms())
-    let text = text_of(plain_of(m))
-    if is_own || (text.trim().is_empty() && (m.attachments.clone() ?? []).is_empty()) { return }
-    let a = arrival_of(m, bot, c)
-    if !is_allowed(c, m.author.id) {
-        if seen_of(m.guild_id, m.channel_id, shown(m)) is .Some(seen) { attention.triage(seen) }
-        return
-    }
-    if c.owner_user_id == .Some(m.author.id.clone()) { attention.owner_wrote(ME, m.channel_id) }
-    if m.guild_id is .Some(g) && c.silent.contains(g) { return set_aside(a) }
-    if !is_for_bot(m, bot) && c.answer == "mention" { return set_aside(a) }
-    let earlier: Result<Vec<contracts.Missed>, Refusal> = try history(m.channel_id, .Some(m.id.clone()), 10, a.is_thread)
-    if earlier is .Ok(found) { a.history = .Some(found.clone()) }
-    if !is_for_bot(m, bot) { return Bursts.add(a, now_ms()) }
-    // What came just before is decided first, so the agent reads messages in order.
-    if Bursts.take(m.channel_id) is .Some(b) {
-        decide_burst(b)
-        Bursts.done(m.channel_id)
-    }
-    while Bursts.is_running(m.channel_id) { std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => return } }
-    deliver(a, true, belongs_inline(a, text))
+    State.record(m.channel_id, shown(m), State.config().owner_user_id, now_ms())
+    if is_own || (text_of(plain_of(m)).trim().is_empty() && (m.attachments.clone() ?? []).is_empty()) { return }
+    attention.receive(arrival_of(m, bot))
 }
 
 /// Handles a message, and those that reached its channel meanwhile.
-priv fn on_messages(message: Message, bot: attention.Me) needs { sql.Db, State, Work, attention.Batches, attention.Sources, Bursts, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+priv fn on_messages(message: Message, bot: attention.Me) needs { sql.Db, State, Work, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     on_message(message, bot)
     while Work.release(message.channel_id) is .Some(next) {
         let (m, me) = next
@@ -437,7 +367,7 @@ priv fn on_messages(message: Message, bot: attention.Me) needs { sql.Db, State, 
     }
 }
 
-priv fn do_item(item: Item) needs { sql.Db, native.Assets, native.Http, native.Variables, native.Crypto, State, Work, attention.Batches, attention.Sources, Bursts, messenger.Inbox, llm.Language, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+priv fn do_item(item: Item) needs { sql.Db, native.Assets, native.Http, native.Variables, native.Crypto, State, Work, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     match item {
         .Message { message, bot } => on_messages(message, bot),
         .Title { parent, thread, source } => name_thread(parent, thread, source),
@@ -449,39 +379,18 @@ priv fn do_item(item: Item) needs { sql.Db, native.Assets, native.Http, native.V
     }
 }
 
-priv fn do_work(path: str) needs { native.Ffi, native.Assets, native.Http, native.Variables, native.Crypto, State, Work, attention.Batches, attention.Sources, Bursts, messenger.Inbox, llm.Language, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+priv fn do_work(path: str) needs { native.Ffi, native.Assets, native.Http, native.Variables, native.Crypto, State, Work, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     try { provide { native.Sqlite(path, false) } { while Work.next() is .Some(item) { do_item(item) } } } catch { e => shared.Log.error("Discord cannot open the database: $e") }
 }
 
 /// Does everything that waits or is due now, and returns when nothing is left.
-pub fn catch_up() needs { sql.Db, native.Assets, native.Http, native.Variables, native.Crypto, State, Work, attention.Batches, attention.Sources, Bursts, messenger.Inbox, llm.Language, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub fn catch_up() needs { sql.Db, native.Assets, native.Http, native.Variables, native.Crypto, State, Work, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     loop {
         while Work.try_next() is .Some(item) { do_item(item) }
-        if attention.settle_due() { continue }
-        let .Some(b) = Bursts.take_due(now_ms()) else {
-            let .Some(item) = Work.try_next() else { return }
-            do_item(item)
-            continue
-        }
-        decide_burst(b)
-        Bursts.done(b.channel)
+        if attention.settle_next() { continue }
+        let .Some(item) = Work.try_next() else { return }
+        do_item(item)
     }
-}
-
-/// Decides on bursts once they go quiet, until cancelled.
-priv fn do_bursts(path: str) needs { native.Ffi, native.Assets, native.Http, native.Crypto, State, attention.Batches, attention.Sources, Bursts, messenger.Inbox, llm.Language, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
-    try {
-        provide { native.Sqlite(path, false) } {
-            loop {
-                if Bursts.take_due(now_ms()) is .Some(b) {
-                    decide_burst(b)
-                    Bursts.done(b.channel)
-                    continue
-                }
-                std.tasks.sleep(std.time.millis(100)) catch { std.tasks.Cancelled { .. } => return }
-            }
-        }
-    } catch { e => shared.Log.error("Discord cannot open the database: $e") }
 }
 
 /// The saved token, empty when there is none that can be used. Nothing when the database does not answer.
@@ -540,7 +449,7 @@ priv fn supervise(path: str) needs { native.Ffi, native.Crypto, native.Links, na
 }
 
 /// Runs the bot until cancelled. `path` is the database.
-pub fn run(path: str) needs { native.Ffi, native.Assets, native.Http, native.Links, native.Variables, native.Crypto, State, Work, attention.Batches, attention.Sources, Bursts, Pulse, messenger.Inbox, llm.Language, secrets.Keyring, shared.Topics, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub fn run(path: str) needs { native.Ffi, native.Assets, native.Http, native.Links, native.Variables, native.Crypto, State, Work, attention.Batches, attention.Bursts, attention.Sources, Pulse, messenger.Inbox, llm.Language, secrets.Keyring, shared.Topics, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     try { provide { native.Sqlite(path, false) } {
         move_token()?
         load()?
@@ -553,10 +462,6 @@ pub fn run(path: str) needs { native.Ffi, native.Assets, native.Http, native.Lin
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WORKERS {
             let task: std.tasks.Task<(), std.tasks.NoError> = fork { do_work(path) }
-            tasks.push_linear(move task)
-        }
-        for _ in 0..BURST_WORKERS {
-            let task: std.tasks.Task<(), std.tasks.NoError> = fork { do_bursts(path) }
             tasks.push_linear(move task)
         }
         supervise(path)

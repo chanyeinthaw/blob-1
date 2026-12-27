@@ -1,0 +1,114 @@
+/// Who takes a message that a messenger hands over: the agent, at once or together with its neighbours,
+/// or the owner later.
+namespace attention
+
+/// A message as a messenger hands it over. Its text still holds ids, which `Sources.named` knows.
+pub struct Arrival {
+    /// For a private chat only the messenger, the server and the id matter.
+    pub room: Room
+    pub message: contracts.Missed
+    pub url: str
+    pub place: contracts.Place
+    /// The place in words, for the agent.
+    pub where_from: str
+    pub me: Me
+    /// It mentions the agent, answers it, or is private.
+    pub is_for_me: bool
+    /// It names the owner, or answers them.
+    pub names_owner: bool
+    /// It comes from a pause, so nobody waits for an answer unless it is for the agent.
+    pub is_late: bool = false
+}
+
+priv fn seen_of(a: Arrival, r: Rules) -> Seen needs { Sources } {
+    let owner = owner_id(r)
+    Seen { room: a.room.clone(), message: Sources.named(a.room.messenger, a.message, true), url: a.url.clone(), is_pinged: a.names_owner && !owner.is_empty() && a.message.author.id != owner }
+}
+
+/// Keeps a message of someone the agent answers, but did not.
+priv fn set_aside(a: Arrival, r: Rules) needs { sql.Db, Batches, Sources, shared.Log, std.sys.Clock } {
+    if a.place.dm { return }
+    let seen = seen_of(a, r)
+    if seen.is_pinged { triage(seen) } else { store(seen) }
+}
+
+/// Texts as the small models read them: names alone.
+priv fn briefly(a: Arrival, messages: Vec<contracts.Missed>) -> Vec<contracts.Missed> needs { Sources } { [Sources.named(a.room.messenger, m, false) for m in messages] }
+
+priv fn belongs_inline(a: Arrival, r: Rules, past: Vec<contracts.Missed>, text: str) -> bool needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
+    if a.place.dm || a.place.thread.is_some() { return true }
+    if r.reply != "auto" { return r.reply == "inline" }
+    should_reply_inline(a.me, a.where_from, past, author_name(a.message), text)
+}
+
+/// Hands messages of one room to the agent, with the earlier ones it may have missed. `past` is none when
+/// those cannot be read.
+priv fn deliver(items: Vec<Arrival>, r: Rules, past: Option<Vec<contracts.Missed>>, addressed: bool) needs { sql.Db, Sources, messenger.Inbox, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
+    let first = items[0].clone()
+    let text = std.text.join([m.text.clone() for m in briefly(first, [a.message.clone() for a in items])], "\n")
+    let in_line = belongs_inline(first, r, briefly(first, past.clone() ?? []), text)
+    let missed: Option<Vec<contracts.Missed>> = match past {
+        .Some(all) => .Some([Sources.named(first.room.messenger, m, true) for m in all if m.author.id != first.me.id && is_allowed(r, m.author.id)]),
+        .None => .None,
+    }
+    for a in items {
+        let m = Sources.named(a.room.messenger, a.message, true)
+        let inbound = contracts.Inbound {
+            author: m.author.clone(),
+            r#where: a.where_from.clone(),
+            r#inline: .Some(in_line),
+            unaddressed: .Some(!addressed),
+            quote: m.quote.clone(),
+            attachments: .Some(m.attachments.clone()),
+            ordered: if missed.is_some() { .Some(true) } else { .None },
+            missed: missed.clone(),
+            place: a.place.clone(),
+            message: m.message.clone(),
+            text: m.text.clone(),
+        }
+        let _ = messenger.receive(a.room.messenger, inbound) catch {
+            shared.Problem { message, .. } => { shared.Log.warn("Message from ${a.room.messenger} dropped: $message"); continue },
+            e => { shared.Log.warn("Message from ${a.room.messenger} dropped: database error: $e"); continue },
+        }
+    }
+}
+
+/// Decides on messages nobody addressed to the agent.
+priv fn decide_burst(items: Vec<Arrival>) needs { sql.Db, Batches, Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
+    let first = items[0].clone()
+    let .Some(r) = Sources.rules(first.room.messenger) else { return }
+    let past = Sources.earlier(first)
+    let messages = [Incoming { author_id: m.author.id.clone(), author: author_name(m), text: m.text.clone(), attachments: [f.name.clone() for f in m.attachments] } for m in briefly(first, [a.message.clone() for a in items])]
+    let owner: Option<str> = match r.owner { .Some(o) => .Some(o.id.clone()), .None => .None }
+    if should_respond(first.me, first.where_from, owner, briefly(first, past.clone() ?? []), messages) { return deliver(items, r, past, false) }
+    for a in items { set_aside(a, r) }
+}
+
+/// Takes a message of anyone but the agent. Messages of one room have to come in order.
+pub fn receive(a: Arrival) needs { sql.Db, Batches, Bursts, Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(r) = Sources.rules(a.room.messenger) else { return }
+    let author = a.message.author.id.clone()
+    // Strangers may not give the agent work, not even privately.
+    if !is_allowed(r, author) { return if !a.place.dm { triage(seen_of(a, r)) } }
+    if owner_id(r) == author { owner_wrote(a.room.messenger, a.room.id) }
+    if r.silent.contains(a.room.server_id) { return set_aside(a, r) }
+    if !a.is_for_me {
+        if a.is_late || r.answer == "mention" { return set_aside(a, r) }
+        return Bursts.add(a, now_ms())
+    }
+    // What came just before is decided first, so the agent reads messages in order.
+    if Bursts.take(a.room) is .Some(items) {
+        decide_burst(items)
+        Bursts.done(a.room)
+    }
+    while Bursts.is_running(a.room) { std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => return } }
+    deliver([a.clone()], r, Sources.earlier(a), true)
+}
+
+/// Decides on one burst that went quiet. False when none did.
+priv fn settle_burst() -> bool needs { sql.Db, Batches, Bursts, Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
+    let .Some(items) = Bursts.take_due(now_ms()) else { return false }
+    decide_burst(items)
+    Bursts.done(items[0].room)
+    true
+}

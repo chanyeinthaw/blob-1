@@ -1,20 +1,5 @@
-/// What waits for a worker, and messages that may continue before anyone decides on them.
+/// What waits for a worker.
 namespace discord
-
-priv const BURST_QUIET_MS: i64 = 1500
-priv const BURST_LONGEST_MS: i64 = 5000
-
-/// A message with everything needed to act on it.
-priv struct Arrival {
-    priv message: Message
-    priv place: contracts.Place
-    priv where_from: str
-    priv is_thread: bool
-    /// Earlier messages, or nothing when they could not be read.
-    priv history: Option<Vec<contracts.Missed>>
-    priv config: Config
-    priv bot: attention.Me
-}
 
 priv enum Item {
     Message { message: Message, bot: attention.Me },
@@ -70,55 +55,4 @@ pub layer Work.Live: Work {
         }
     }
     fn close() { std.sync.Channel.close(items) }
-}
-
-priv struct Burst { priv channel: str, priv first_at: i64, priv due_at: i64, priv items: Vec<Arrival> }
-
-/// Messages people send in quick succession, decided on together.
-pub shareable service Bursts {
-    fn add(arrival: Arrival, now: i64)
-    /// Takes a channel's burst, or any that is due. Each needs `done`.
-    fn take(channel: str) -> Option<Burst>
-    fn take_due(now: i64) -> Option<Burst>
-    fn done(channel: str)
-    /// Whether a channel's burst is being decided on.
-    fn is_running(channel: str) -> bool
-}
-
-priv struct BurstBox { priv waiting: Map<str, Burst>, priv running: Map<str, i64> }
-
-priv fn take_burst(mut b: BurstBox, channel: str) -> Option<Burst> {
-    let .Some(found) = b.waiting.get_cloned(channel) else { return .None }
-    let _ = b.waiting.remove(channel)
-    b.running.insert(channel.clone(), (b.running.get_cloned(channel) ?? 0) + 1)
-    .Some(found)
-}
-
-pub layer Bursts.Live: Bursts {
-    let held: std.sync.Mutex<BurstBox> = std.sync.Mutex.new(BurstBox { waiting: Map.new(), running: Map.new() })
-
-    fn add(arrival: Arrival, now: i64) {
-        held.with { b =>
-            let channel = arrival.message.channel_id.clone()
-            let old = match b.waiting.get_cloned(channel) { .Some(x) => x.clone(), .None => Burst { channel: channel.clone(), first_at: now, due_at: now, items: [] } }
-            old.items.push(arrival.clone())
-            old.due_at = std.num.min(now + BURST_QUIET_MS, old.first_at + BURST_LONGEST_MS)
-            b.waiting.insert(channel, old)
-        }
-    }
-    fn take(channel: str) -> Option<Burst> { held.with { b => take_burst(mut b, channel) } }
-    fn take_due(now: i64) -> Option<Burst> {
-        held.with { b =>
-            let due = ""
-            for x in b.waiting.values() { if x.due_at <= now { due = x.channel.clone() } }
-            if due.is_empty() { Option<Burst>.None } else { take_burst(mut b, due) }
-        }
-    }
-    fn done(channel: str) {
-        held.with { b =>
-            let left = (b.running.get_cloned(channel) ?? 1) - 1
-            if left <= 0 { let _ = b.running.remove(channel) } else { b.running.insert(channel.clone(), left) }
-        }
-    }
-    fn is_running(channel: str) -> bool { held.with { b => b.running.contains(channel) } }
 }

@@ -117,10 +117,12 @@ pub layer TownPeers: messenger.Peers needs { native.Http, native.Variables, disc
     fn copy_notification(_message: i64, _text: str, _mention: Vec<str>, _files: str) {}
 }
 
-pub layer TownRooms: attention.Sources needs { discord.State, std.sys.Clock } {
+pub layer TownRooms: attention.Sources needs { native.Http, native.Variables, discord.State, std.sys.Clock, std.tasks.Tasks } {
     fn rules(_messenger: str) -> Option<attention.Rules> { .Some(discord.rules()) }
     fn context(room: attention.Room, except: Vec<str>) -> Vec<contracts.Missed> { discord.context(room, except) }
     fn activity(room: attention.Room) -> Option<attention.Activity> { discord.activity(room) }
+    fn earlier(a: attention.Arrival) -> Option<Vec<contracts.Missed>> { discord.earlier(a) }
+    fn named(_messenger: str, m: contracts.Missed, keep_ids: bool) -> contracts.Missed { discord.name(m, keep_ids) }
 }
 
 /// Messages for the memory harness. Unlike the server's, it ends the chat when it is empty.

@@ -1,0 +1,163 @@
+/// People write on Slack and Discord, and the owner changes who answers what.
+namespace simulation.answers
+
+/// Longer than any message waits for its room to go quiet, and any room for its next turn.
+priv const QUIET: i64 = 700
+
+priv enum Act {
+    /// Slack may send one twice. What Discord repeats is dropped by the memory harness, which `messages` plays.
+    Say { said: Said, thread: str, names_owner: bool, copies: u64, pause: i64 },
+    Choose { house: u64, field: str, value: str, room: str },
+    Quiet,
+}
+
+priv const LEVELS: [str; 3] = ["wake", "store", "ignore"]
+
+priv fn choose(mut r: std.rand.Rng, w: World) -> Act needs { Street } {
+    let house = r.below(2)
+    let h = w.houses[house].clone()
+    match simulation.weighted(mut r, [12, 3, 1]) {
+        0 => {
+            let is_private = r.below(8) == 0
+            let author = match r.below(4) { 0 => Author.Stranger, 1 => Author.Owner, _ => Author.Friend }
+            let asks = r.below(3) == 0
+            let is_quick = r.below(2) == 0
+            let room = if is_private { h.private.clone() } else { h.rooms[r.below(h.rooms.len())].clone() }
+            let tops = [x.id.clone() for x in Street.all() if x.house == house && x.room == room && x.thread.is_empty()]
+            let thread = if house == SLACK && !is_private && !tops.is_empty() && r.below(5) == 0 { tops[r.below(tops.len())].clone() } else { "" }
+            let text = "${if asks { "Please " } else { "" }}${if is_quick { "Quick " } else { "" }}message ${w.said.len()}."
+            .Say { said: Said { text, house, room, author, is_private, in_thread: !thread.is_empty(), is_addressed: !is_private && r.below(3) == 0, asks, is_quick }, thread, names_owner: r.below(5) == 0, copies: if house == SLACK && r.below(6) == 0 { 2 } else { 1 }, pause: r.below(4).to_i64() }
+        },
+        1 => match r.below(5) {
+            0 => .Choose { house, field: "answer", value: if r.below(2) == 0 { "auto" } else { "mention" }, room: "" },
+            1 => .Choose { house, field: "reply", value: ["auto", "thread", "inline"][r.below(3)].clone(), room: "" },
+            2 => .Choose { house, field: "replies", value: if r.below(3) == 0 { "off" } else { "on" }, room: "" },
+            3 => .Choose { house, field: "level", value: LEVELS[r.below(3)].clone(), room: "" },
+            _ => .Choose { house, field: "level", value: if r.below(3) == 0 { "" } else { LEVELS[r.below(3)].clone() }, room: h.rooms[r.below(h.rooms.len())].clone() },
+        },
+        _ => .Quiet,
+    }
+}
+
+priv fn describe(w: World, a: Act) -> simulation.Move {
+    match a {
+        .Say { said, thread, names_owner, copies, pause } => simulation.Move { who: match said.author { .Owner => "owner", .Friend => "friend", .Stranger => "alien" }, does: "writes \"${said.text}\" in ${said.room}${if thread.is_empty() { "" } else { ", in thread $thread" }}${if said.is_addressed { ", to the bot" } else { "" }}${if names_owner { ", naming the owner" } else { "" }}${if copies > 1 { ", and it comes twice" } else { "" }}, after $pause s" },
+        .Choose { house, field, value, room } => simulation.Move { who: "owner", does: "sets $field${if room.is_empty() { "" } else { " of $room" }} on ${w.houses[house].id} to \"$value\"" },
+        .Quiet => simulation.Move { who: "time", does: "passes, and nobody writes" },
+    }
+}
+
+priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing fails unexpectedly", what) }
+
+priv fn pass(mut w: World, seconds: i64) needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Variables, llm.Language, secrets.Keyring, shared.Changes, shared.Log, messenger.Inbox, discord.State, discord.Work, slack.State, attention.Batches, attention.Bursts, attention.Sources, simulation.Time, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    simulation.Time.set(simulation.Time.now() + seconds)
+    w.passes(simulation.Time.now())
+    catch_up()
+}
+
+/// First the bursts end, and then what waits for the owner.
+priv fn go_quiet(mut w: World) needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Variables, llm.Language, secrets.Keyring, shared.Changes, shared.Log, messenger.Inbox, discord.State, discord.Work, slack.State, attention.Batches, attention.Bursts, attention.Sources, simulation.Time, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    pass(mut w, 10)
+    pass(mut w, QUIET)
+}
+
+priv fn catch_up() needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Variables, llm.Language, secrets.Keyring, shared.Changes, shared.Log, messenger.Inbox, discord.State, discord.Work, slack.State, attention.Batches, attention.Bursts, attention.Sources, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    slack.catch_up()
+    discord.catch_up()
+}
+
+/// Sends an event as its messenger does: Slack's comes signed to a web address.
+priv fn send(mut ears: discord.Ears, x: Written) needs { discord.State, discord.Work, slack.State, Street, shared.Changes, shared.Log, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    if x.house == DISCORD { return ears.hear("MESSAGE_CREATE", message_json(x)) }
+    let body = shared.bytes("{\"type\":\"event_callback\",\"team_id\":\"$TEAM\",\"event\":${message_json(x)}}")
+    let at = "${simulation.Time.now()}"
+    let signed = shared.bytes("v0:$at:")
+    signed.push_bytes(body)
+    let tag = std.crypto.hmac_sha256(std.bytes.of_str(SECRET), signed)
+    if slack.receive(at, "v0=${std.enc.hex_str(tag)}", body).is_none() { fail unexpected("Slack's event was refused") }
+}
+
+/// Changes a setting the way the settings page does.
+priv fn set(h: House, house: u64, field: str, value: str, room: str) needs { sql.Db, discord.State, slack.State, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    let level: Option<str> = if value.is_empty() { .None } else { .Some(value.clone()) }
+    if field == "answer" || field == "reply" {
+        let patch = "{\"$field\":\"$value\"}"
+        return if house == DISCORD { discord.change(patch)? } else { slack.change(patch)? }
+    }
+    match (house == DISCORD, field[0..]) {
+        (true, "replies") => discord.set_replies(GUILD, value == "on")?,
+        (true, _) => if room.is_empty() { discord.set_level(.Some(GUILD.clone()), .None, level)? } else { discord.set_level(.None, .Some(room.clone()), level)? },
+        (false, "replies") => slack.change_workspace("{\"id\":\"$TEAM\",\"replies\":${value == "on"}}")?,
+        (false, _) => if room.is_empty() { slack.change_workspace("{\"id\":\"$TEAM\",\"level\":\"$value\"}")? } else { slack.set_level(TEAM, room, level)? },
+    }
+}
+
+priv fn make(mut w: World, mut ears: discord.Ears, act: Act) -> str needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Variables, llm.Language, secrets.Keyring, shared.Changes, shared.Log, messenger.Inbox, discord.State, discord.Work, slack.State, attention.Batches, attention.Bursts, attention.Sources, simulation.Errors, simulation.Time, Desk, Street, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+    match act {
+        .Say { said, thread, names_owner, copies, pause } => {
+            pass(mut w, pause)
+            let count = Street.all().len()
+            let house = said.house
+            let id = if house == DISCORD { "${200000000000001000u64 + count}" } else { "${simulation.Time.now()}.${100000u64 + count}" }
+            let text = "${if said.is_addressed { "<@${bot_id(house)}> " } else { "" }}${if names_owner { "<@${person_id(house, .Owner)}> " } else { "" }}${said.text}"
+            let x = Written { id, house, room: said.room.clone(), author: person_id(house, said.author), text, thread: thread.clone() }
+            Street.write(x)
+            for _ in 0..copies { send(mut ears, x)? }
+            w.hears(said, simulation.Time.now())
+            catch_up()
+            check(w, false)?
+            "ok: writes on ${if house == DISCORD { "Discord" } else { "Slack" }}"
+        },
+        .Choose { house, field, value, room } => {
+            // What was written before is decided by what held then.
+            go_quiet(mut w)
+            set(w.houses[house], house, field, value, room) catch { _ => fail unexpected("$field was refused") }
+            match field[0..] {
+                "answer" => w.houses[house].answer = value.clone(),
+                "reply" => w.houses[house].reply = value.clone(),
+                "replies" => w.houses[house].replies = value == "on",
+                _ => if room.is_empty() { w.houses[house].level = value.clone() } else if value.is_empty() { let _ = w.houses[house].levels.remove(room) } else { w.houses[house].levels.insert(room.clone(), value.clone()) },
+            }
+            "ok: sets $field"
+        },
+        .Quiet => {
+            go_quiet(mut w)
+            check(w, true)?
+            "ok: goes quiet"
+        },
+    }
+}
+
+pub fn play(run: simulation.Run) -> simulation.Diary needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Variables, llm.Language, secrets.Keyring, shared.Changes, shared.Log, messenger.Inbox, discord.State, discord.Work, slack.State, attention.Batches, attention.Bursts, attention.Sources, simulation.Errors, simulation.Time, simulation.KeyBox, Desk, Street, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World { houses: [
+        House { id: "discord", rooms: ["200000000000000011", "200000000000000012"], private: CHATS[DISCORD].clone(), levels: Map.new() },
+        House { id: "slack:$TEAM", rooms: ["C1", "C2"], private: CHATS[SLACK].clone(), levels: Map.new() },
+    ] }
+    let ears = discord.Ears.new()
+    try {
+        simulation.prepare_model()?
+        simulation.KeyBox.hold([7u8 for _ in 0..32], "key")
+        try {
+            storage.models.set_slot("utility", .Some("p"), .Some("m"), .None)?
+            for f in ["discord", "slack"] { storage.extensions.add_builtin(f, f, 1)? }
+            let _ = discord.set_owner(.Some(person_id(DISCORD, .Owner)))?
+            let _ = discord.set_allowlist([person_id(DISCORD, .Friend)])?
+            discord.set_level(.Some(GUILD.clone()), .None, .Some("store"))?
+            slack.connect("{\"mode\":\"webhook\",\"botToken\":\"xoxb-1\",\"secret\":\"$SECRET\"}")?
+            slack.change_workspace("{\"id\":\"$TEAM\",\"ownerUserId\":\"${person_id(SLACK, .Owner)}\",\"allowedUserIds\":[\"${person_id(SLACK, .Friend)}\"]}")?
+        } catch { shared.Problem { message, .. } => fail unexpected(message), _ => fail unexpected("Cannot prepare the messengers") }
+        discord.State.set_token(.Some("token"))
+        ears.hear("READY", "{\"user\":{\"id\":\"${bot_id(DISCORD)}\",\"username\":\"blob\"},\"session_id\":\"s\"}")
+        while diary.goes_on() {
+            let act = choose(mut r, w)
+            diary.starts(simulation.Time.now(), describe(w, act))
+            let outcome = make(mut w, mut ears, act)?
+            diary.ends(outcome)
+        }
+        go_quiet(mut w)
+        check(w, true)?
+    } catch { e => diary.breaks(e) }
+    diary
+}

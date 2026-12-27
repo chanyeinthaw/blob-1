@@ -1,0 +1,107 @@
+/// Who wrote what where, what the owner chose, and what has to become of each message.
+namespace simulation.answers
+
+@derive(Copy, Eq)
+pub enum Author { Owner, Friend, Stranger }
+
+@derive(Copy, Eq)
+pub enum Fate {
+    /// In a burst that may still go on.
+    Waiting,
+    /// The agent gets it.
+    Answered,
+    /// The owner finds it in Catch Up.
+    Kept,
+    /// Nobody does.
+    Ignored,
+}
+
+/// A message, by the text only it has. One that asks makes the model answer though nobody addressed the
+/// agent, and a quick one makes it answer in the channel.
+pub struct Said {
+    pub text: str
+    pub house: u64
+    pub room: str
+    pub author: Author
+    pub is_private: bool = false
+    pub in_thread: bool = false
+    pub is_addressed: bool = false
+    pub asks: bool = false
+    pub is_quick: bool = false
+    pub fate: Fate = .Waiting
+    pub is_inline: bool = false
+}
+
+/// What the owner chose for one messenger.
+pub struct House {
+    pub id: str
+    pub rooms: Vec<str>
+    pub private: str
+    pub answer: str = "auto"
+    pub reply: str = "auto"
+    pub replies: bool = true
+    pub level: str = "store"
+    pub levels: Map<str, str>
+}
+
+priv struct Burst { priv house: u64, priv room: str, priv first_at: i64, priv due_at: i64, priv items: Vec<u64> }
+
+pub struct World {
+    pub houses: Vec<House>
+    pub said: Vec<Said> = []
+    priv bursts: Vec<Burst> = []
+}
+
+/// The agent leaves it, so it goes to the owner unless they ignore its room.
+priv fn leave(mut w: World, index: u64) {
+    let s = w.said[index].clone()
+    let level = w.houses[s.house].levels.get_cloned(s.room) ?? w.houses[s.house].level
+    w.said[index].fate = if s.is_private || level == "ignore" { .Ignored } else { .Kept }
+}
+
+priv fn answer(mut w: World, items: Vec<u64>) {
+    let first = w.said[items[0]].clone()
+    let reply = w.houses[first.house].reply.clone()
+    let is_quick = false
+    for i in items { is_quick = is_quick || w.said[i].is_quick }
+    for i in items {
+        w.said[i].fate = .Answered
+        w.said[i].is_inline = first.is_private || first.in_thread || (if reply == "auto" { is_quick } else { reply == "inline" })
+    }
+}
+
+priv fn settle(mut w: World, b: Burst) {
+    let asks = false
+    for i in b.items { asks = asks || w.said[i].asks }
+    if asks { answer(mut w, b.items) } else { for i in b.items { leave(mut w, i) } }
+}
+
+/// Bursts end 1.5 seconds after their last message, and at most 5 after the first.
+pub fn World.passes(mut w: World, now: i64) {
+    let due = [b.clone() for b in w.bursts if b.due_at <= now * 1000]
+    w.bursts.retain { b => b.due_at > now * 1000 }
+    for b in due { settle(mut w, b) }
+}
+
+pub fn World.hears(mut w: World, said: Said, now: i64) {
+    let index = w.said.len()
+    let house = w.houses[said.house].clone()
+    w.said.push(said.clone())
+    if said.author == .Stranger { return leave(mut w, index) }
+    // A Discord server can be silent, but a private chat there belongs to none.
+    if !house.replies && !(said.is_private && said.house == DISCORD) { return leave(mut w, index) }
+    if said.is_addressed || said.is_private {
+        let before = [b.clone() for b in w.bursts if b.house == said.house && b.room == said.room]
+        w.bursts.retain { b => !(b.house == said.house && b.room == said.room) }
+        for b in before { settle(mut w, b) }
+        return answer(mut w, [index])
+    }
+    if house.answer == "mention" { return leave(mut w, index) }
+    for i in 0..w.bursts.len() {
+        if w.bursts[i].house != said.house || w.bursts[i].room != said.room { continue }
+        w.bursts[i].items.push(index)
+        w.bursts[i].due_at = std.num.min(now * 1000 + 1500, w.bursts[i].first_at + 5000)
+        return
+    }
+    w.bursts.push(Burst { house: said.house, room: said.room.clone(), first_at: now * 1000, due_at: now * 1000 + 1500, items: [index] })
+}

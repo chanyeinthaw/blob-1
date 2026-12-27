@@ -1,0 +1,41 @@
+/// What must hold for every message once its fate is known.
+namespace simulation.answers
+
+@derive(sql.Row)
+priv struct Found { priv text: str }
+
+/// `is_quiet` says that nothing waits for the owner's Catch Up any more.
+pub fn check(w: World, is_quiet: bool) needs { sql.Db, Desk, simulation.Errors } fails { simulation.Broken } {
+    for e in simulation.Errors.take() { fail simulation.broken("nothing fails unexpectedly", e) }
+    let given = Desk.all()
+    let missed: Vec<str> = []
+    for i in given { if i.meta is .Message { from } { for m in from.missed.clone() ?? [] { missed.push(m.text.clone()) } } }
+    let kept = sql"select text from inbox_pending union all select messages from inbox_batches".query_as<Found>() catch { _ => fail simulation.broken("nothing fails unexpectedly", "Cannot read the inbox") }
+    let last: Map<str, u64> = Map.new()
+    for n in 0..w.said.len() {
+        let s = w.said[n].clone()
+        if s.fate == .Waiting { continue }
+        let what = "\"${s.text}\" in ${s.room}"
+        let count: u64 = 0
+        for i in 0..given.len() {
+            if !given[i].text.contains(s.text) { continue }
+            count += 1
+            let .Message { from } = given[i].meta else { continue }
+            if from.r#inline != .Some(s.is_inline) { fail simulation.broken("the answer goes where the owner wants it", "$what should be answered ${if s.is_inline { "in the channel" } else { "in a thread" }}") }
+            if from.unaddressed != .Some(!s.is_addressed && !s.is_private) { fail simulation.broken("the agent knows whether it was addressed", what) }
+            if i < (last.get_cloned(s.room) ?? 0) { fail simulation.broken("a room's messages reach the agent in order", what) }
+            last.insert(s.room.clone(), i)
+        }
+        let should: u64 = if s.fate == .Answered { 1 } else { 0 }
+        if count != should { fail simulation.broken("the agent gets what is for it, once, and nothing else", "$what reached it $count times") }
+        let was_missed = false
+        for m in missed { was_missed = was_missed || m.contains(s.text) }
+        if was_missed && s.author == .Stranger { fail simulation.broken("strangers never reach the agent as someone it obeys", what) }
+        let times: u64 = 0
+        for k in kept { if k.text.contains(s.text) { times += 1 } }
+        if times > 1 { fail simulation.broken("the owner finds a message once", "$what is there $times times") }
+        if times > 0 && s.fate != .Kept { fail simulation.broken("the owner finds only what the agent left and they watch", what) }
+        // One that the agent read as missed is no longer news.
+        if is_quiet && times == 0 && s.fate == .Kept && !was_missed { fail simulation.broken("the owner finds what the agent left", what) }
+    }
+}

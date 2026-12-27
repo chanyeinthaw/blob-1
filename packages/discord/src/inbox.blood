@@ -2,9 +2,10 @@
 namespace discord
 
 /// A message with names in place of ids, which stay beside them for the agent.
-priv fn named(m: contracts.Missed) -> contracts.Missed needs { State } {
-    let quote: Option<contracts.Quote> = match m.quote { .Some(q) => .Some(contracts.Quote { text: name_mentions(q.text, true, .None), ..q.clone() }), .None => Option<contracts.Quote>.None }
-    contracts.Missed { text: name_mentions(m.text, true, .None), quote, ..m.clone() }
+priv fn named(m: contracts.Missed, keep_ids: bool) -> contracts.Missed needs { State } {
+    let me: Option<(str, str)> = match State.connection() { .Online { bot, name } => .Some((bot.clone(), name.clone())), _ => .None }
+    let quote: Option<contracts.Quote> = match m.quote { .Some(q) => .Some(contracts.Quote { text: name_mentions(q.text, keep_ids, me), ..q.clone() }), .None => Option<contracts.Quote>.None }
+    contracts.Missed { text: name_mentions(m.text, keep_ids, me), quote, ..m.clone() }
 }
 
 priv fn room_of(guild: str, channel: str) -> attention.Room needs { State } {
@@ -23,24 +24,27 @@ priv fn room_of(guild: str, channel: str) -> attention.Room needs { State } {
 
 priv fn rules_of(c: Config) -> attention.Rules needs { State } {
     let owner: Option<contracts.Person> = match c.owner_user_id { .Some(id) => .Some(contracts.Person { id: id.clone(), name: or_text(State.user_label(id), "unknown") }), .None => Option<contracts.Person>.None }
-    attention.Rules { owner, servers: c.servers.clone(), channels: c.channels.clone() }
+    attention.Rules { owner, servers: c.servers.clone(), channels: c.channels.clone(), allowed: c.allowed_user_ids.clone(), silent: c.silent.clone(), answer: c.answer.clone(), reply: c.reply.clone() }
 }
 
 /// Discord's answers to `attention`. Only its own rooms are asked about.
 pub fn rules() -> attention.Rules needs { State } { rules_of(State.config()) }
-pub fn context(room: attention.Room, except: Vec<str>) -> Vec<contracts.Missed> needs { State, std.sys.Clock } { [named(m) for m in State.context(room.id, except, now_ms())] }
+pub fn context(room: attention.Room, except: Vec<str>) -> Vec<contracts.Missed> needs { State, std.sys.Clock } { [named(m, true) for m in State.context(room.id, except, now_ms())] }
 pub fn activity(room: attention.Room) -> Option<attention.Activity> needs { State } {
     match State.activity(room.id, State.config().owner_user_id) { .Some(a) => .Some(attention.Activity { at: a.at.clone(), since: a.since }), .None => .None }
 }
 
-/// A server's message as `attention` takes it; none for a private one.
-priv fn seen_of(guild: Option<str>, channel: str, m: contracts.Missed) -> Option<attention.Seen> needs { State } {
-    let .Some(g) = guild else { return .None }
-    let owner = or_text(State.config().owner_user_id, "")
-    let is_quoted = match m.quote { .Some(q) => q.author.id == owner, .None => false }
-    let is_named = m.text.contains("<@$owner>") || m.text.contains("<@!$owner>") || is_quoted
+/// The messages before one, from memory when it has them.
+pub fn earlier(a: attention.Arrival) -> Option<Vec<contracts.Missed>> needs { State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } {
+    try history(a.room.id, .Some(a.message.message.clone()), 10, a.place.thread.is_some())
+}
+
+pub fn name(m: contracts.Missed, keep_ids: bool) -> contracts.Missed needs { State } { named(m, keep_ids) }
+
+/// Whether a message mentions the owner or a role of theirs, or answers them.
+priv fn names_owner(m: contracts.Missed) -> bool needs { State } {
+    let .Some(owner) = State.config().owner_user_id else { return false }
     // One of the owner's roles is them too, but not @everyone.
-    for role in State.owner_roles() { if m.text.contains("<@&$role>") { is_named = true } }
-    let is_pinged = !owner.is_empty() && m.author.id != owner && is_named
-    .Some(attention.Seen { room: room_of(g, channel), message: named(m), url: "https://discord.com/channels/$g/$channel/${m.message}", is_pinged })
+    for role in State.owner_roles() { if m.text.contains("<@&$role>") { return true } }
+    m.text.contains("<@$owner>") || m.text.contains("<@!$owner>") || (match m.quote { .Some(q) => q.author.id == owner, .None => false })
 }

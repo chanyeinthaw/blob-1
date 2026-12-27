@@ -1,0 +1,13 @@
+namespace simulation.answers
+
+priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.os.Libc, std.sys.Host, std.tasks.Tasks } fails { sql.Error } {
+    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Errors.Live, simulation.KeptLog, simulation.KeyBox.Live, simulation.BoxedKeyring, Street.Live, StreetHttp, Desk.Live, DeskInbox, LiteralModel, discord.State.Live, discord.Work.Live, slack.State.Live, attention.Batches.Live, attention.Bursts.Live, StreetRooms, shared.Changes.None, native.Assets.Embedded, native.Crypto.Live, native.Variables.Live("blob-1"), native.Sqlite(":memory:", false) } { play(run) }
+}
+
+test "answers: every message reaches the agent, the owner or nobody, as the owner chose" {
+    provide { native.Ffi, std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
+        let diaries: Vec<simulation.Diary> = []
+        for run in simulation.runs(1) { diaries.push(play_one(run)?) }
+        assert simulation.report("answers", diaries)
+    }
+}

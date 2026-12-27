@@ -1,0 +1,133 @@
+/// A Slack workspace and a Discord server with the same people, behind the web addresses the bots call.
+namespace simulation.answers
+
+pub const DISCORD: u64 = 0
+pub const SLACK: u64 = 1
+pub const TEAM: str = "T1"
+pub const GUILD: str = "200000000000000009"
+pub const SECRET: str = "0123456789abcdef0123"
+priv const CHATS: [str; 2] = ["200000000000000010", "D1"]
+
+pub fn person_id(house: u64, a: Author) -> str {
+    if house == DISCORD { match a { .Owner => "200000000000000002", .Friend => "200000000000000003", .Stranger => "200000000000000004" } } else { match a { .Owner => "U2", .Friend => "U3", .Stranger => "U4" } }
+}
+
+pub fn bot_id(house: u64) -> str { if house == DISCORD { "200000000000000001" } else { "U1" } }
+
+pub struct Written { pub id: str, pub house: u64, pub room: str, pub author: str, pub text: str, pub thread: str = "" }
+
+pub shareable service Street {
+    fn write(w: Written)
+    fn all() -> Vec<Written>
+}
+
+pub layer Street.Live: Street {
+    let wall: std.sync.Mutex<Vec<Written>> = std.sync.Mutex.new(Vec.new<Written>())
+    fn write(w: Written) { wall.with { v => v.push(w.clone()) } }
+    fn all() -> Vec<Written> { wall.with { v => v.clone() } }
+}
+
+/// A message as each of them sends it.
+pub fn message_json(w: Written) -> str needs { Street } {
+    let text = std.json.encode(w.text)
+    if w.house == DISCORD {
+        let guild = if w.room == CHATS[DISCORD] { "" } else { "\"guild_id\":\"$GUILD\"," }
+        let mentions = if w.text.contains("<@${bot_id(DISCORD)}>") { "{\"id\":\"${bot_id(DISCORD)}\",\"username\":\"blob\"}" } else { "" }
+        return "{\"id\":\"${w.id}\",\"channel_id\":\"${w.room}\",$guild\"type\":0,\"author\":{\"id\":\"${w.author}\",\"username\":\"p${w.author}\"},\"content\":$text,\"timestamp\":\"2026-01-05T00:00:00Z\",\"mentions\":[$mentions],\"attachments\":[]}"
+    }
+    let thread = ""
+    for x in Street.all() { if x.id == w.thread { thread = ",\"thread_ts\":\"${x.id}\",\"parent_user_id\":\"${x.author}\"" } }
+    "{\"type\":\"message\",\"channel\":\"${w.room}\",\"channel_type\":\"${if w.room == CHATS[SLACK] { "im" } else { "channel" }}\",\"user\":\"${w.author}\",\"text\":$text,\"ts\":\"${w.id}\"$thread}"
+}
+
+priv fn answer_with(body: str) -> native.HttpResponse { native.HttpResponse { status: 200, url: "", headers: [], body: shared.bytes(body) } }
+
+/// The last `limit` messages that are in `room` and older than `before`, oldest first.
+priv fn older(house: u64, room: str, thread: str, before: str, limit: u64) -> Vec<str> needs { Street } {
+    let found = [message_json(w) for w in Street.all() if w.house == house && w.room == room && (before.is_empty() || w.id.cmp(before) == .Less) && (thread.is_empty() || w.thread == thread || w.id == thread)]
+    found.slice(found.len() - std.num.min(limit, found.len()), found.len())
+}
+
+priv fn newest_first(list: Vec<str>) -> str {
+    let out = list.clone()
+    out.reverse()
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn on_discord(path: str) -> str needs { Street } {
+    let cut = path.find("?") ?? path.len()
+    let plain = path[0..cut].clone()
+    let parts = plain.split("/")
+    if parts[0] != "channels" { return "[]" }
+    let query = if cut < path.len() { path[cut + 1..].clone() } else { "" }
+    if parts.len() == 2 { return if parts[1] == CHATS[DISCORD] { "{\"id\":\"${parts[1]}\",\"type\":1}" } else { "{\"id\":\"${parts[1]}\",\"type\":0,\"guild_id\":\"$GUILD\",\"name\":\"room\"}" } }
+    newest_first(older(DISCORD, parts[1], "", std.url.query_param(query, "before") ?? "", std.text.parse_u64(std.url.query_param(query, "limit") ?? "50") ?? 50))
+}
+
+priv fn field(form: str, name: str) -> str { std.url.query_param(form, name) ?? "" }
+
+priv fn on_slack(method: str, form: str) -> str needs { Street } {
+    match method {
+        "auth.test" => "{\"ok\":true,\"url\":\"https://team.slack.com/\",\"team\":\"Team\",\"team_id\":\"$TEAM\",\"user\":\"blob\",\"user_id\":\"${bot_id(SLACK)}\",\"bot_id\":\"B1\"}",
+        "users.info" => "{\"ok\":true,\"user\":{\"id\":\"${field(form, "user")}\",\"name\":\"p${field(form, "user")}\"}}",
+        "conversations.info" => "{\"ok\":true,\"channel\":{\"id\":\"${field(form, "channel")}\",\"name\":\"room\"}}",
+        "conversations.history" => "{\"ok\":true,\"messages\":${newest_first(older(SLACK, field(form, "channel"), "", field(form, "latest"), 10))}}",
+        "conversations.replies" => "{\"ok\":true,\"messages\":[${std.text.join(older(SLACK, field(form, "channel"), field(form, "ts"), field(form, "latest"), 10), ",")}]}",
+        _ => "{\"ok\":true}",
+    }
+}
+
+pub layer StreetHttp: native.Http needs { Street } {
+    fn send(request: native.HttpRequest) -> native.HttpResponse fails { native.Failure } {
+        let sides = request.url.split("/v10/")
+        if sides.len() == 2 { return answer_with(on_discord(sides[1])) }
+        let parts = request.url.split("/")
+        answer_with(on_slack(parts[parts.len() - 1], std.text.from_utf8_lossy(request.body)))
+    }
+    fn open(_request: native.HttpRequest) -> native.HttpStream fails { native.Failure } { fail native.Failure { code: 3, message: "Nothing streams" } }
+    fn chunk(_stream: u64) -> Vec<u8> fails { native.Failure } { [] }
+    fn close(_stream: u64) {}
+}
+
+pub layer StreetRooms: attention.Sources needs { native.Http, native.Variables, discord.State, slack.State, std.sys.Clock, std.tasks.Tasks } {
+    fn rules(messenger: str) -> Option<attention.Rules> { if messenger == "discord" { .Some(discord.rules()) } else { slack.rules(messenger) } }
+    fn context(room: attention.Room, except: Vec<str>) -> Vec<contracts.Missed> { if room.messenger == "discord" { discord.context(room, except) } else { slack.context(room, except) } }
+    fn activity(room: attention.Room) -> Option<attention.Activity> { if room.messenger == "discord" { discord.activity(room) } else { slack.activity(room) } }
+    fn earlier(a: attention.Arrival) -> Option<Vec<contracts.Missed>> { if a.room.messenger == "discord" { discord.earlier(a) } else { slack.earlier(a) } }
+    fn named(messenger: str, m: contracts.Missed, keep_ids: bool) -> contracts.Missed { if messenger == "discord" { discord.name(m, keep_ids) } else { slack.name(messenger, m, keep_ids) } }
+}
+
+/// What reached the agent.
+pub shareable service Desk {
+    fn add(input: messenger.Input)
+    fn all() -> Vec<messenger.Input>
+}
+
+pub layer Desk.Live: Desk {
+    let inputs: std.sync.Mutex<Vec<messenger.Input>> = std.sync.Mutex.new(Vec.new<messenger.Input>())
+    fn add(input: messenger.Input) { inputs.with { v => v.push(input.clone()) } }
+    fn all() -> Vec<messenger.Input> { inputs.with { v => v.clone() } }
+}
+
+pub layer DeskInbox: messenger.Inbox needs { Desk } {
+    fn offer(move input: messenger.Input) { Desk.add(input) }
+    fn take() -> Option<messenger.Input> { .None }
+    fn try_take() -> Option<messenger.Input> { .None }
+    fn close() {}
+}
+
+priv fn since(text: str, mark: str) -> str { text[text.rfind(mark) ?? 0u64..].clone() }
+
+/// Answers when asked, in the channel when it is quick, and wakes for nothing by itself.
+pub layer LiteralModel: llm.Language {
+    fn generate(request: llm.Request) -> llm.Generation fails { shared.Problem } {
+        let system = match request.prompt[0] { .System { text } => text.clone(), _ => "" }
+        let state = match request.prompt[request.prompt.len() - 1] { .User { text, .. } => text.clone(), _ => "" }
+        // Only what is decided on counts, and not the messages before it.
+        let label = if system.contains("\"RESPOND\"") {
+            let latest = if state.contains("Incoming burst") { since(state, "Incoming burst") } else { since(state, "Latest message (") }
+            if latest.contains("Please") { "RESPOND" } else { "IGNORE" }
+        } else if system.contains("\"INLINE\"") { if since(state, "Message from ").contains("Quick") { "INLINE" } else { "THREAD" } } else { "STORE" }
+        llm.Generation { parts: [llm.Part.Text { text: label, item_id: .None }] }
+    }
+}

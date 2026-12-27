@@ -3,8 +3,8 @@ namespace attention
 
 priv const BATCHES: u64 = 128
 
-/// A message as a messenger hands it over, with names in place of ids.
-pub struct Seen {
+/// A message for the owner, with names beside ids.
+priv struct Seen {
     pub room: Room
     pub message: contracts.Missed
     pub url: str

@@ -74,7 +74,7 @@ priv fn kept_of(s: Seen) -> Option<storage.inbox.Kept> {
 priv fn owner_id(r: Rules) -> str { match r.owner { .Some(o) => o.id.clone(), .None => "" } }
 
 /// Keeps a message for the owner's Catch Up, unless they don't watch its channel.
-pub fn store(s: Seen) needs { sql.Db, Sources, shared.Log, std.sys.Clock } {
+priv fn store(s: Seen) needs { sql.Db, Sources, shared.Log, std.sys.Clock } {
     let .Some(rules) = Sources.rules(s.room.messenger) else { return }
     if !settings_or_usual().watch || level_of(rules, s.room) == "ignore" { return }
     let .Some(kept) = kept_of(s) else { return }
@@ -83,7 +83,7 @@ pub fn store(s: Seen) needs { sql.Db, Sources, shared.Log, std.sys.Clock } {
 }
 
 /// Takes a message nobody sent to the agent: into a batch that may wake it, or straight to `store`.
-pub fn triage(s: Seen) needs { sql.Db, Batches, Sources, shared.Log, std.sys.Clock } {
+priv fn triage(s: Seen) needs { sql.Db, Batches, Sources, shared.Log, std.sys.Clock } {
     let .Some(rules) = Sources.rules(s.room.messenger) else { return }
     let own = settings_or_usual()
     let level = level_of(rules, s.room)
@@ -94,7 +94,7 @@ pub fn triage(s: Seen) needs { sql.Db, Batches, Sources, shared.Log, std.sys.Clo
 }
 
 /// The owner wrote in a channel, so they have seen what was there.
-pub fn owner_wrote(messenger: str, channel: str) needs { sql.Db, shared.Changes, shared.Log, std.sys.Clock } {
+priv fn owner_wrote(messenger: str, channel: str) needs { sql.Db, shared.Changes, shared.Log, std.sys.Clock } {
     let was_unread = storage.inbox.see(messenger, channel, now_ms() / 1000) catch { e => return shared.Log.warn("Cannot mark a channel as read: $e") }
     if was_unread { shared.Changes.publish("catchup") }
 }
@@ -143,7 +143,7 @@ priv fn settle(b: Batch, own: Settings) -> bool needs { sql.Db, Sources, llm.Lan
 }
 
 /// Decides on one batch that is due. False when none is.
-pub fn settle_due() -> bool needs { sql.Db, Batches, Sources, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
+priv fn settle_batch() -> bool needs { sql.Db, Batches, Sources, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } {
     if Batches.is_empty() { return false }
     let own = settings_or_usual()
     let .Some(b) = Batches.take_due(own, now_ms()) else { return false }
@@ -152,16 +152,19 @@ pub fn settle_due() -> bool needs { sql.Db, Batches, Sources, llm.Language, nati
     true
 }
 
-priv fn keep_settling(path: str) needs { native.Ffi, Batches, Sources, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+/// Decides on one burst or batch that is due. False when none is.
+pub fn settle_next() -> bool needs { sql.Db, Batches, Bursts, Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock } { settle_burst() || settle_batch() }
+
+priv fn keep_settling(path: str) needs { native.Ffi, Batches, Bursts, Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     try {
         provide { native.Sqlite(path, false) } {
-            loop { if !settle_due() { std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => return } } }
+            loop { if !settle_next() { std.tasks.sleep(std.time.millis(100)) catch { std.tasks.Cancelled { .. } => return } } }
         }
     } catch { e => shared.Log.error("The inbox cannot open the database: $e") }
 }
 
-/// Decides on batches as they come due, `workers` at once, until cancelled.
-pub fn run(path: str, workers: u64) needs { native.Ffi, Batches, Sources, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+/// Decides on bursts and batches as they come due, `workers` at once, until cancelled.
+pub fn run(path: str, workers: u64) needs { native.Ffi, Batches, Bursts, Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..workers {
