@@ -78,6 +78,7 @@ pub fn focus_changed(mut s: App, focused: bool) needs { Rust } {
     s.alerts.active_at = if focused { s.now } else { 0 }
     net_presence(mut s.net, if focused { "active" } else { "idle" })
     if focused {
+        updates_focused(mut s)
         chat_seen(mut s)
         // What arrived meanwhile in an inbox thread is now seen too.
         if s.page is .Inbox && s.inbox.selected != 0 { inbox_open(mut s) }

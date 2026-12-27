@@ -2,8 +2,10 @@
 /// release. The server's launcher and `scripts/update-app.sh` each go back when theirs does not start.
 namespace app
 
-/// How often the app looks for a release, in seconds, and how soon again when it could not.
-priv const EVERY: i64 = 21600
+/// How often the app looks for a release, in seconds, how long that is good enough for one who comes
+/// back to it, and how soon it looks again when it could not.
+priv const EVERY: i64 = 3600
+priv const FRESH: i64 = 900
 priv const AGAIN: i64 = 1800
 /// How long a server gets to come back: its launcher waits 45 seconds before it goes back.
 priv const PATIENCE: i64 = 150
@@ -25,6 +27,7 @@ pub struct Updates {
     /// The newest release, or "" when none is known.
     priv latest: str = ""
     priv check_at: i64 = 0
+    priv checked_at: i64 = 0
     /// What the connected server runs, or "" for one too old to say.
     priv server: str = ""
     priv can_install: bool = false
@@ -76,8 +79,15 @@ pub fn updates_tick(mut s: App) needs { Rust } {
         }
     }
     if s.local.program.is_empty() || s.now < s.updates.check_at || !(s.updates.step is .Nothing) { return }
+    s.updates.checked_at = s.now
     s.updates.check_at = s.now + EVERY
     local_run(mut s, "latest", "")
+}
+
+/// Looks sooner for one who comes back to the app.
+pub fn updates_focused(mut s: App) needs { Rust } {
+    s.updates.check_at = std.num.min(s.updates.check_at, s.updates.checked_at + FRESH)
+    updates_tick(mut s)
 }
 
 /// Asks the server just connected to what it runs.
