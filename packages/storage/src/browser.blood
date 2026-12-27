@@ -1,0 +1,13 @@
+/// The browser's profiles besides the one that is always there.
+namespace storage.browser
+
+@derive(sql.Row)
+pub struct Profile { pub name: str, pub created_at: i64 }
+
+pub fn profiles() -> Vec<Profile> needs { sql.Db } fails { sql.Error } {
+    sql"select name,created_at from browser_profiles order by created_at,name".query_as<Profile>()?
+}
+
+pub fn add_profile(name: str, now: i64) needs { sql.Db } fails { sql.Error } { let _ = sql"insert into browser_profiles values($name,$now)".exec()? }
+
+pub fn remove_profile(name: str) needs { sql.Db } fails { sql.Error } { let _ = sql"delete from browser_profiles where name=$name".exec()? }

@@ -136,41 +136,42 @@ priv fn sel_word_at(text: str, off: u64) -> (u64, u64) {
 pub fn selectable(s: App, mut v: ui.View<Msg>, at: i64, hover: i64, blocks: Vec<MdBlock>, width: f32, size: f32, ink: u32) {
     let mine = s.selection.at == at
     let copy = ""
-    v.stack("select", ui.Box { w: .Fixed { pt: width } }) { mut v =>
-        // Where the tint goes: `(x, y, width, height)` for each selected stretch.
-        let marks: Vec<(f32, f32, f32, f32)> = []
-        if mine && s.selection.mode != SEL_PRESSED {
-            let runs = md_runs(mut v, blocks, width, size)
-            if !runs.is_empty() {
-                let last = runs.len() - 1
-                let from = Spot { run: 0, off: 0 }
-                let to = Spot { run: last, off: runs[last].text.len() }
-                if s.selection.mode != SEL_ALL {
-                    let a = spot(mut v, runs, s.selection.ax, s.selection.ay)
-                    let b = spot(mut v, runs, s.selection.hx, s.selection.hy)
-                    let forward = a.run < b.run || (a.run == b.run && a.off <= b.off)
-                    from = if forward { a } else { b }
-                    to = if forward { b } else { a }
-                    if s.selection.mode == SEL_WORDS {
-                        let (start, _) = sel_word_at(runs[from.run].text, from.off)
-                        let (_, end) = sel_word_at(runs[to.run].text, to.off)
-                        from = Spot { run: from.run, off: start }
-                        to = Spot { run: to.run, off: end }
-                    }
-                }
-                for i in from.run..(to.run + 1) {
-                    let r = runs[i]
-                    let start = if i == from.run { from.off } else { 0 }
-                    let end = if i == to.run { to.off } else { r.text.len() }
-                    if i > from.run { copy.push(r.sep) }
-                    if end <= start { continue }
-                    copy.push(r.text[start..end])
-                    let x0 = run_x(mut v, r, start)
-                    let x1 = std.f32.min(run_x(mut v, r, end), width)
-                    marks.push((x0, r.y, std.f32.max(x1 - x0, 0.0), r.h))
+    // Worked out before the stack: while a key is handled, Blood skips what is inside it.
+    // Where the tint goes: `(x, y, width, height)` for each selected stretch.
+    let marks: Vec<(f32, f32, f32, f32)> = []
+    if mine && s.selection.mode != SEL_PRESSED {
+        let runs = md_runs(mut v, blocks, width, size)
+        if !runs.is_empty() {
+            let last = runs.len() - 1
+            let from = Spot { run: 0, off: 0 }
+            let to = Spot { run: last, off: runs[last].text.len() }
+            if s.selection.mode != SEL_ALL {
+                let a = spot(mut v, runs, s.selection.ax, s.selection.ay)
+                let b = spot(mut v, runs, s.selection.hx, s.selection.hy)
+                let forward = a.run < b.run || (a.run == b.run && a.off <= b.off)
+                from = if forward { a } else { b }
+                to = if forward { b } else { a }
+                if s.selection.mode == SEL_WORDS {
+                    let (start, _) = sel_word_at(runs[from.run].text, from.off)
+                    let (_, end) = sel_word_at(runs[to.run].text, to.off)
+                    from = Spot { run: from.run, off: start }
+                    to = Spot { run: to.run, off: end }
                 }
             }
+            for i in from.run..(to.run + 1) {
+                let r = runs[i]
+                let start = if i == from.run { from.off } else { 0 }
+                let end = if i == to.run { to.off } else { r.text.len() }
+                if i > from.run { copy.push(r.sep) }
+                if end <= start { continue }
+                copy.push(r.text[start..end])
+                let x0 = run_x(mut v, r, start)
+                let x1 = std.f32.min(run_x(mut v, r, end), width)
+                marks.push((x0, r.y, std.f32.max(x1 - x0, 0.0), r.h))
+            }
         }
+    }
+    v.stack("select", ui.Box { w: .Fixed { pt: width } }) { mut v =>
         markdown(mut v, "text", blocks, width, size, ink, s.chat.lit_link)
         // Over the words, as a browser tints them: a code block's own background would hide it beneath.
         let shade = v.style(ui.Style { bg: .Some(if ink == PRIMARY_FOREGROUND { rgba(WHITE, 0.28) } else { rgba(PRIMARY, 0.2) }) })
@@ -186,7 +187,11 @@ pub fn selectable(s: App, mut v: ui.View<Msg>, at: i64, hover: i64, blocks: Vec<
     let text = copy.clone()
     v.on_input() { move event =>
         match event.kind {
-            .Down { button, clicks } => if button is .Left { .Send(.Select { m: .Press { at, x: event.x, y: event.y, clicks } }) } else { .Pass },
+            .Down { button, clicks } => match button {
+                .Left => .Send(.Select { m: .Press { at, x: event.x, y: event.y, clicks } }),
+                .Right => .Send(message_menu(text, blocks)),
+                .Middle => .Pass,
+            },
             .Move => if held { .Send(.Select { m: .Move { x: event.x, y: event.y } }) } else if !hovered { .Send(.Chat { m: .Hover { id: hover } }) } else { .Pass },
             .Up { .. } => .Send(.Select { m: .Release }),
             .Key { key, .. } => {

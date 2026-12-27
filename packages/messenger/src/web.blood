@@ -250,14 +250,17 @@ priv fn notify(id: i64, text: str, title: Option<str>, m: NewWebMessage) needs {
     Chores.queue(.Push { payload: PushPayload { title: heading, body: or_else(preview(text, 140), "New message"), url, tag: "blob-1-$id" } })
 }
 
-/// Asks the owner for secrets in the app, and says so on their phone when no app is open.
+/// Tells the owner's devices about something that waits in the app, unless an app is open.
+pub fn nudge(title: str, body: str, tag: str) needs { sql.Db, Presence, Chores } fails { sql.Error } {
+    if !Presence.has_active(inactive_timeout()?) { Chores.queue(.Push { payload: PushPayload { title: title.clone(), body: body.clone(), url: "/", tag: "blob-1-$tag" } }) }
+}
+
+/// Asks the owner for secrets in the app.
 pub fn ask_secrets(title: str, reason: str, url: str, fields: Vec<secrets.Wanted>, reply: Option<str>) -> str needs { sql.Db, shared.Changes, Presence, Chores, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
     let a = secrets.ask(title, reason, url, fields, reply)?
     shared.Changes.publish("secrets")
-    if !Presence.has_active(inactive_timeout()?) {
-        let n = a.fields.len()
-        Chores.queue(.Push { payload: PushPayload { title: a.title.clone(), body: if n == 1 { "Needs a value from you" } else { "Needs $n values from you" }, url: "/", tag: "blob-1-secret-${a.id}" } })
-    }
+    let n = a.fields.len()
+    nudge(a.title, if n == 1 { "Needs a value from you" } else { "Needs $n values from you" }, "secret-${a.id}")?
     "The owner sees the form in the Blob-1 app. An event follows when they answer or dismiss it. Do not wait for it."
 }
 

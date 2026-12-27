@@ -36,6 +36,7 @@ export const AppRoute = Route.union({
   SettingsAttention: Route.make('/settings/attention'),
   SettingsSlack: Route.make('/settings/slack'),
   SettingsWebhooks: Route.make('/settings/webhooks'),
+  SettingsBrowser: Route.make('/settings/browser'),
   SettingsSharing: Route.make('/settings/sharing'),
   NotFound: Route.make('/*'),
 })

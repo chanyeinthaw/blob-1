@@ -85,7 +85,10 @@ pub fn search_panel(s: App, mut v: ui.View<Msg>) {
         v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
             if s.search.query.is_empty() { v.row("behind", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => line_fill(mut v, "hint", "Search messages…", 13.0, SANS, SUBTLE, 18.0) } }
             let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), font: font(13.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
-            v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => v.field("field", "", s.search.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 24.0 }, style: st }, |move t| .Search { m: .Query { text: t.clone() } }) }
+            v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.field("field", "", s.search.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 24.0 }, style: st }, |move t| .Search { m: .Query { text: t.clone() } })
+                field_menu(mut v)
+            }
         }
         icon_button(mut v, "close", I_X, 26.0, MUTED_FOREGROUND, .Search { m: .Close })
     }

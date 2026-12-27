@@ -2,6 +2,7 @@
 /// each run once the network has been quiet for a moment:
 ///
 ///   click X Y          press and release at a point
+///   right X Y          the same with the right button
 ///   hover X Y          move the pointer there
 ///   focus, blur        give or take the window's focus
 ///   double X Y         two clicks
@@ -10,6 +11,7 @@
 ///   key NAME           enter, tab, escape, backspace, delete, left, right, up, down, home, end
 ///                      or one letter; prefix `shift-` and `cmd-` to hold those keys
 ///   scroll X Y DY [N]  turn the wheel; a positive DY moves down. N times makes one long gesture
+///   pinch N            magnify the browser's page at the pointer, in thousandths
 ///   wait MS            do nothing for a while
 ///   pick FILE          the next file panel returns this file
 ///   shot FILE          save the window as a PNG
@@ -38,6 +40,13 @@ pub fn step_events(step: str) -> Vec<Posted> {
         "blur" => out.push(Posted { kind: 12, a: 0, b: 0 }),
         "focus" => out.push(Posted { kind: 13, a: 0, b: 0 }),
         "hover" => out.push(Posted { kind: 3, a: coordinate(words, 1), b: coordinate(words, 2) }),
+        "right" => {
+            let x = coordinate(words, 1)
+            let y = coordinate(words, 2)
+            out.push(Posted { kind: 3, a: x, b: y })
+            out.push(Posted { kind: 4, mods: 1 << 16, a: x, b: y })
+            out.push(Posted { kind: 5, mods: 1 << 16, a: x, b: y })
+        },
         "click" | "double" => {
             let x = coordinate(words, 1)
             let y = coordinate(words, 2)

@@ -18,12 +18,14 @@ import {
   InvalidateQueries,
   queryErrorMessage,
   queryValue,
+  BrowserAsksQuery,
   SecretCardsQuery,
 } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 import { AppNavigation, AppRoute } from '~/routes'
 
+import { hasBrowserCards } from '~/features/browser/BrowserCards'
 import { mergeFiles } from './ChatImages'
 import {
   AttachChatScroller,
@@ -306,6 +308,7 @@ export const WebChatPage = Html.component({
           : undefined,
     },
     cards: { query: SecretCardsQuery, args: () => ({}) },
+    browser: { query: BrowserAsksQuery, args: () => ({}) },
   },
 }).make({
   init: () => ({
@@ -551,7 +554,9 @@ export const WebChatPage = Html.component({
               h,
               {
                 ...shownPart(model, page),
-                hasSecrets: hasSecretCards(queryValue(h.queries.cards)),
+                hasPills:
+                  hasSecretCards(queryValue(h.queries.cards)) ||
+                  hasBrowserCards(queryValue(h.queries.browser)),
                 lastReadId,
                 initialBoundary: model.initialBoundary ?? lastReadId,
                 scrollToEndSeq: model.scrollToEndSeq,
@@ -770,7 +775,7 @@ function renderChatPane(
     readonly replyTo: ChatMessage | null
     readonly focusSeq: number
     readonly chatRatio: number
-    readonly hasSecrets: boolean
+    readonly hasPills: boolean
   },
   threadId: number | undefined,
 ) {
@@ -815,7 +820,7 @@ function renderChatPane(
             threadId,
             hasReply: model.replyTo !== null,
             hasFiles: model.files.length > 0,
-            hasSecrets: model.hasSecrets,
+            hasPills: model.hasPills,
           }),
           ChatComposerView(h, {
             composerName: 'chat',
@@ -892,7 +897,7 @@ function renderChatTimeline(
     readonly threadId: number | undefined
     readonly hasReply: boolean
     readonly hasFiles: boolean
-    readonly hasSecrets: boolean
+    readonly hasPills: boolean
   },
 ) {
   return h.div
@@ -920,7 +925,7 @@ function renderChatTimeline(
           cn(
             'mx-auto mt-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-20 md:pt-6',
             floatingComposerPaddingClass(opts.hasReply, opts.hasFiles),
-            opts.hasSecrets && '[--composer-extra:38px] md:[--composer-extra:30px]',
+            opts.hasPills && '[--composer-extra:38px] md:[--composer-extra:30px]',
           ),
         )
         .children(

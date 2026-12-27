@@ -23,13 +23,16 @@ pub shareable service Archives {
     fn pack(spec: ArchiveSpec, pass: str, salt: [u8]) fails { Failure }
     /// Unpacks into `folder`, refusing files a backup cannot hold.
     fn unpack(file: str, folder: str, pass: str) fails { Failure }
+    /// Unpacks a zip into `folder`, without the one folder that holds everything in it.
+    fn unzip(file: str, folder: str) fails { Failure }
     /// A file's SHA-256 in hex.
     fn digest(path: str) -> str fails { Failure }
 }
 
-pub layer Archives.Live: Archives needs { Ffi, std.sys.Fs } {
+pub layer Archives.Live: Archives needs { Ffi, std.sys.Fs, std.sys.Poll } {
     fn pack(spec: ArchiveSpec, pass: str, salt: [u8]) fails { Failure } { pack_archive(spec, pass, salt)? }
     fn unpack(file: str, folder: str, pass: str) fails { Failure } { unpack_archive(file, folder, pass)? }
+    fn unzip(file: str, folder: str) fails { Failure } { let _ = wait_job(take_reply(Ffi.unzip(std.bytes.of_str(file), std.bytes.of_str(folder)))?)? }
     fn digest(path: str) -> str fails { Failure } {
         try {
             let fd = std.sys.Fs.open(path, .Read)?

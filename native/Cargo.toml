@@ -9,6 +9,7 @@ name = "blob_native"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+aes = "0.8"
 aes-gcm = "0.10"
 argon2 = "0.5"
 brotli = "8"

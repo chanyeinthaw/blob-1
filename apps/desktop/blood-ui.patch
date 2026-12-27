@@ -1,6 +1,6 @@
 diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
---- a/pkg/ui/app/runner.blood	2026-12-26 13:12:28.098805284 +0900
-+++ b/pkg/ui/app/runner.blood	2026-12-26 13:12:28.125071123 +0900
+--- a/pkg/ui/app/runner.blood	2026-12-27 18:54:44.189317576 +0900
++++ b/pkg/ui/app/runner.blood	2026-12-27 18:54:44.248371569 +0900
 @@ -2828,3 +2828,61 @@
      }
      0u8
@@ -64,8 +64,8 @@ diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 +    done
 +}
 diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
---- a/pkg/ui/app.blood	2026-12-26 13:12:28.098724276 +0900
-+++ b/pkg/ui/app.blood	2026-12-26 13:12:28.125197061 +0900
+--- a/pkg/ui/app.blood	2026-12-27 18:54:44.189239899 +0900
++++ b/pkg/ui/app.blood	2026-12-27 18:54:44.248503811 +0900
 @@ -180,3 +180,166 @@
  pub fn Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id) {
      c.items.push(ui.Effect<Msg>.Authority { change: ui.engine.AuthorityChange.Retire { id } })
@@ -234,8 +234,8 @@ diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
 +    true
 +}
 diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
---- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-26 13:12:28.102666843 +0900
-+++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-26 13:12:28.125257193 +0900
+--- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-27 18:54:44.203297535 +0900
++++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-27 18:54:44.248566223 +0900
 @@ -77,6 +77,7 @@
  @group(0) @binding(5) var<storage, read> images: array<ImageInst>;
  @group(0) @binding(6) var atlas: texture_2d<f32>;
@@ -259,8 +259,8 @@ diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
      if (in.frac.x > 0.0 || in.frac.y > 0.0) {
          // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
 diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
---- a/pkg/ui/linux/text_linux.c	2026-12-26 13:12:28.102841474 +0900
-+++ b/pkg/ui/linux/text_linux.c	2026-12-26 13:12:28.125336341 +0900
+--- a/pkg/ui/linux/text_linux.c	2026-12-27 18:54:44.204559550 +0900
++++ b/pkg/ui/linux/text_linux.c	2026-12-27 18:54:44.248647873 +0900
 @@ -22,19 +22,13 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
@@ -917,7 +917,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      errno = ENOSYS;
 diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 --- a/pkg/ui/linux/ui_fallback.h	1970-01-01 09:00:00.000000000 +0900
-+++ b/pkg/ui/linux/ui_fallback.h	2026-12-26 13:12:28.125439584 +0900
++++ b/pkg/ui/linux/ui_fallback.h	2026-12-27 18:54:44.248754125 +0900
 @@ -0,0 +1,125 @@
 +// Splits a UTF-8 string into stretches that one font can draw, so each is shaped whole: the
 +// requested face where it covers the text, else the font Fontconfig names for it. Shared by drawing
@@ -1045,8 +1045,8 @@ diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 +
 +#endif
 diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
---- a/pkg/ui/linux/ui_linux.h	2026-12-26 13:12:28.103013739 +0900
-+++ b/pkg/ui/linux/ui_linux.h	2026-12-26 13:12:28.125488905 +0900
+--- a/pkg/ui/linux/ui_linux.h	2026-12-27 18:54:44.206280427 +0900
++++ b/pkg/ui/linux/ui_linux.h	2026-12-27 18:54:44.248803656 +0900
 @@ -70,7 +70,7 @@
  // On ELF (Clang or GCC), emit SHT_LLVM_DEPENDENT_LIBRARIES (0x6fff4c04) records only when the
  // matching system headers were present above, so headless links never require desktop -dev libs.
@@ -1066,8 +1066,8 @@ diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
  // out[0..4] = ascent, descent (positive), leading, cap height in points.
  bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
 diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
---- a/pkg/ui/linux/wgpu_linux.c	2026-12-26 13:12:28.103134970 +0900
-+++ b/pkg/ui/linux/wgpu_linux.c	2026-12-26 13:12:28.125617073 +0900
+--- a/pkg/ui/linux/wgpu_linux.c	2026-12-27 18:54:44.207223083 +0900
++++ b/pkg/ui/linux/wgpu_linux.c	2026-12-27 18:54:44.248928875 +0900
 @@ -115,6 +115,8 @@
      WGPUBuffer          stroke_buf;
      WGPUBuffer          image_buf;
@@ -1247,8 +1247,8 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
      if (cacheable) {
 diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
---- a/pkg/ui/mac/metal_mac.m	2026-12-26 13:12:28.103674474 +0900
-+++ b/pkg/ui/mac/metal_mac.m	2026-12-26 13:12:28.126030182 +0900
+--- a/pkg/ui/mac/metal_mac.m	2026-12-27 18:54:44.208559693 +0900
++++ b/pkg/ui/mac/metal_mac.m	2026-12-27 18:54:44.249323055 +0900
 @@ -3625,7 +3625,10 @@
              rclip[0] >= tr->rect[0] - 0.5f &&
              (rclip[0] + rclip[2]) <= (tr->rect[0] + tr->rect[2] + 0.5f);
@@ -1272,9 +1272,9 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
          // A windowed renderer without a drawable layer can never present a frame.
          fprintf(stderr, "ui metal: windowed renderer without a CAMetalLayer\n");
 diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
---- a/pkg/ui/mac/shell_mac.m	2026-12-26 13:12:28.103992741 +0900
-+++ b/pkg/ui/mac/shell_mac.m	2026-12-26 13:12:28.153485636 +0900
-@@ -1420,6 +1420,52 @@
+--- a/pkg/ui/mac/shell_mac.m	2026-12-27 18:54:44.209559728 +0900
++++ b/pkg/ui/mac/shell_mac.m	2026-12-27 18:54:44.271241209 +0900
+@@ -1420,6 +1420,65 @@
  }
  
  @implementation UiMetalView
@@ -1289,6 +1289,19 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
 +    if (n == 0 || n > cap) return 0;
 +    memcpy(out, g_drag, n);
 +    return n;
++}
++
++static double g_pinch = 1;
++
++uint32_t blob_pinched(void) {
++    double by = g_pinch;
++    g_pinch = 1;
++    return (uint32_t)(by * 1000 + 0.5);
++}
++
++- (void)magnifyWithEvent:(NSEvent *)event {
++    g_pinch = fmin(20, fmax(0.05, g_pinch * (1 + event.magnification)));
++    blob_ring();
 +}
 +
 +static NSArray<NSURL *> *dragged_files(id<NSDraggingInfo> info) {
@@ -1327,7 +1340,34 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
  - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
  - (BOOL)isFlipped { return YES; }
  - (BOOL)wantsUpdateLayer { return YES; }
-@@ -1941,6 +1987,104 @@
+@@ -1444,6 +1503,7 @@
+ #endif
+ 
+ - (void)mouseDown:(NSEvent *)e {
++    if (e.modifierFlags & NSEventModifierFlagControl) { [self rightMouseDown:e]; return; }
+     {
+         BORROW_SHELL(s, self.shellHandle);
+         if (s && !s->is_panel) {
+@@ -1462,6 +1522,18 @@
+     [super mouseDown:e];
+ }
+ 
++// A right click is pressed and released at once: the menu it opens takes the real release.
++- (void)rightMouseDown:(NSEvent *)e {
++    BORROW_SHELL(s, self.shellHandle);
++    if (!s || s->is_panel) return;
++    double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
++    NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
++    int32_t x = (int32_t)lround(pt.x * inv_ui * 16.0), y = (int32_t)lround(pt.y * inv_ui * 16.0);
++    uint32_t mods = translate_mods(e.modifierFlags) | (1u << 16);
++    for (uint32_t kind = 3u; kind <= 5u; kind++)
++        inbox_push(s, (HostEvent){ .kind = kind, .mods = kind == 3u ? 0u : mods, .a = x, .b = y, .t_ns = shell_now_ns(s) });
++}
++
+ - (void)updateTrackingAreas {
+     [super updateTrackingAreas];
+     if (_trackingArea) {
+@@ -1941,6 +2013,127 @@
  - (void)cmdQuit:(id)sender;
  @end
  
@@ -1383,6 +1423,29 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
 +- (void)quit:(id)sender { (void)sender; [self choose:3]; }
 +@end
 +
++@interface BlobChoice : NSObject
++@property (nonatomic) uint32_t chosen;
++@end
++@implementation BlobChoice
++- (void)choose:(NSMenuItem *)item { self.chosen = (uint32_t)item.tag; }
++@end
++
++// Shows a menu of `lines` at the pointer and waits: the line chosen, from 1, or 0.
++uint32_t blob_context_menu(const uint8_t *lines, uint64_t len) {
++    @autoreleasepool {
++        BlobChoice *choice = [BlobChoice new];
++        NSMenu *menu = [NSMenu new];
++        NSString *all = [[NSString alloc] initWithBytes:lines length:len encoding:NSUTF8StringEncoding];
++        for (NSString *line in [all componentsSeparatedByString:@"\n"]) {
++            NSMenuItem *item = [menu addItemWithTitle:line action:@selector(choose:) keyEquivalent:@""];
++            item.target = choice;
++            item.tag = menu.numberOfItems;
++        }
++        [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
++        return choice.chosen;
++    }
++}
++
 +// Closing the window: the Dock brings it back, or with a menu bar icon that does, and the Dock is left.
 +void blob_put_away(void) {
 +    [NSApp hide:nil];
@@ -1432,7 +1495,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
  @implementation UiAppDelegate
  - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
      (void)sender;
-@@ -1952,10 +2096,13 @@
+@@ -1952,10 +2145,13 @@
  }
  - (void)cmdQuit:(id)sender {
      (void)sender;
@@ -1446,7 +1509,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      PickReopenCtx ctx = { .handle = 0uLL, .prio = 0u };
      (void)ui_host_table_for_each(&g_shells, visit_pick_reopen_shell, &ctx);
      if (ctx.handle != 0uLL) {
-@@ -2055,6 +2202,10 @@
+@@ -2055,6 +2251,10 @@
  
  // Per-window delegate routing focus, close, failed full-screen transitions, and display-link
  // ticks strictly to its own shell.
@@ -1457,7 +1520,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
  @interface UiWinDelegate : NSObject <NSWindowDelegate>
  @property (nonatomic, assign) uint64_t shellHandle;
  - (void)onDisplayLink:(id)link;
-@@ -2064,6 +2215,7 @@
+@@ -2064,6 +2264,7 @@
  - (void)windowWillEnterFullScreen:(NSNotification *)n {
      NSWindow *target = n ? (NSWindow *)n.object : nil;
      if (!target) return;
@@ -1465,7 +1528,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      bool wake = false;
      {
          BORROW_SHELL(s, self.shellHandle);
-@@ -2100,7 +2252,12 @@
+@@ -2100,7 +2301,12 @@
      }
      if (wake) post_wakeup_event();
  }
@@ -1478,7 +1541,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      notify_fullscreen_transition_failed(
          self.shellHandle, window, @UI_MAC_WINDOW_DID_FAIL_TO_ENTER_FULLSCREEN_NOTIFICATION
      );
-@@ -2145,6 +2302,11 @@
+@@ -2145,6 +2351,11 @@
      if (have) sync_close_menu_item(tabbed);
  }
  - (BOOL)windowShouldClose:(NSWindow *)sender {
@@ -1490,7 +1553,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      (void)sender;
      bool live = false;
      bool wake = false;
-@@ -2556,7 +2718,7 @@
+@@ -2556,7 +2767,7 @@
  #pragma clang diagnostic pop
                  toolbar.displayMode = NSToolbarDisplayModeIconOnly;
                  if (@available(macOS 11.0, *)) {
@@ -1500,8 +1563,8 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
                  win.toolbar = toolbar;
                  [win setContentSize:rect.size];
 diff -ruN a/pkg/ui/package.blood b/pkg/ui/package.blood
---- a/pkg/ui/package.blood	2026-12-26 13:12:28.104891524 +0900
-+++ b/pkg/ui/package.blood	2026-12-26 13:12:28.126659774 +0900
+--- a/pkg/ui/package.blood	2026-12-27 18:54:44.212789275 +0900
++++ b/pkg/ui/package.blood	2026-12-27 18:54:44.249956218 +0900
 @@ -33,17 +33,20 @@
              c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
              libs: [
@@ -1534,8 +1597,8 @@ diff -ruN a/pkg/ui/package.blood b/pkg/ui/package.blood
          // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
          windows: Link {
 diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
---- a/pkg/ui/slab/field.blood	2026-12-26 13:12:28.105942715 +0900
-+++ b/pkg/ui/slab/field.blood	2026-12-26 13:12:28.126714049 +0900
+--- a/pkg/ui/slab/field.blood	2026-12-27 18:54:44.214997222 +0900
++++ b/pkg/ui/slab/field.blood	2026-12-27 18:54:44.250010680 +0900
 @@ -219,6 +219,15 @@
      shown.field_text.clear()
      shown.field_preedit_node = ui.NO_NODE
@@ -1553,8 +1616,8 @@ diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
 diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
---- a/pkg/ui/step.blood	2026-12-26 13:12:28.106499844 +0900
-+++ b/pkg/ui/step.blood	2026-12-26 13:12:28.126888838 +0900
+--- a/pkg/ui/step.blood	2026-12-27 18:54:44.215534931 +0900
++++ b/pkg/ui/step.blood	2026-12-27 18:54:44.250178690 +0900
 @@ -199,6 +199,17 @@
      priv last_projects_paint: bool = false
      /// `auto_confirm` recorded at the latest full commit.

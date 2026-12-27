@@ -187,6 +187,7 @@ struct SettingsSheet: View {
                     NavigationLink { ModelSettings() } label: { Label("Models", systemImage: "cpu") }
                     NavigationLink { SkillSettings() } label: { Label("Skills", systemImage: "sparkles") }
                     NavigationLink { AttentionSettings() } label: { Label("Attention", systemImage: "eye") }
+                    NavigationLink { BrowserSettings() } label: { Label("Browser", systemImage: "globe") }
                 }
                 Section("Integrations") {
                     NavigationLink { DiscordSettings() } label: { Label("Discord", systemImage: "message") }

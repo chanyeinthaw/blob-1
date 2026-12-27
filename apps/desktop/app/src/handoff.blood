@@ -1,0 +1,475 @@
+/// A page of the browser that the agent handed to the owner, over the whole window: its picture as
+/// Chrome draws it, and the mouse, keys and clipboard, which all go to the page. The server's side
+/// is `packages/browser/src/view.blood`.
+namespace app
+
+/// What waits on the page for an answer that Chrome cannot ask for itself.
+pub struct PageList { pub x: f32, pub y: f32, pub h: f32, pub at: i64, pub options: Vec<PageOption> }
+
+@derive(std.Json)
+pub struct PageOption { pub label: str = "", pub off: bool = false }
+
+pub struct PageDialog { pub kind: str, pub message: str }
+
+pub struct Handoff {
+    /// The ask whose page is open, or "".
+    pub ask: str = ""
+    pub host: str = ""
+    /// Another screen has the page.
+    pub taken: bool = false
+    /// Whether the connection was lost, and is to be made again.
+    pub lost: bool = false
+    pub list: Option<PageList> = .None
+    pub dialog: Option<PageDialog> = .None
+    pub draft: str = ""
+    /// How many orders were sent on this connection.
+    pub sent: u64 = 0
+    /// The page's size, which is that of its part of the window.
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// The part in view: its corner on the page, and how much it is enlarged.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub zoom: f32 = 1.0
+    /// The pointer, in the page's part of the window.
+    pub px: f32 = 0.0
+    pub py: f32 = 0.0
+    /// The buttons held, as the web counts them.
+    pub held: u64 = 0
+    /// The newest picture of the whole page.
+    pub pixels: Vec<u8> = []
+    pub pixels_w: u64 = 0
+    pub pixels_h: u64 = 0
+    /// What the window shows, once it has a picture.
+    pub image: ui.ImageId = ui.ImageId.none()
+    /// How many pixels of the screen a point has.
+    pub density: f32 = 1.0
+    /// Whether what is shown is less sharp than the screen, for how many looks, and whether a
+    /// sharp picture was asked for.
+    pub rough: bool = false
+    pub rested: u64 = 0
+    pub asked: bool = false
+}
+
+pub enum HandoffMsg {
+    Open { id: str },
+    Minimize,
+    Answer { yes: bool },
+    Go { to: str },
+    Input { event: ui.InputEvent },
+    Pick { at: u64 },
+    CloseList,
+    Draft { text: str },
+    Reply { ok: bool },
+    TakeOver,
+    /// The page may have come to rest.
+    Look,
+    Retry,
+}
+
+const COVER_PAD: f32 = 24.0
+const BAR: f32 = 41.0
+const MOST_ZOOM: f32 = 5.0
+priv const PAGE_LIMITS: image.Caps = image.Caps { max_pixels: 67108864, max_chunks: 1048576 }
+
+/// The size of the part of the window that shows the page.
+priv fn page_room(s: App) -> (f32, f32) { (std.f32.floor(std.f32.max(s.width - 2.0 * COVER_PAD, 200.0)), std.f32.floor(std.f32.max(s.height - 2.0 * COVER_PAD - BAR, 200.0))) }
+
+priv fn tell(mut s: App, order: str) needs { Rust } {
+    s.hand.sent += 1
+    net_page_send(mut s.net, "{\"n\":${s.hand.sent},$order}")
+}
+
+pub fn handoff_open(mut s: App, id: str) needs { Rust } {
+    s.hand = Handoff { ask: id.clone(), image: s.hand.image, density: s.hand.density }
+    net_page_open(mut s.net, id)
+}
+
+/// Puts the page away. It stays the owner's until it is answered.
+pub fn handoff_close(mut s: App) needs { Rust } {
+    s.hand = Handoff { image: s.hand.image, density: s.hand.density }
+    net_page_close(mut s.net)
+}
+
+/// Gives the page the size of its part of the window.
+pub fn handoff_sized(mut s: App) needs { Rust } {
+    let (w, h) = page_room(s)
+    if s.net.page == 0 || (w == s.hand.w && h == s.hand.h) { return }
+    s.hand.w = w
+    s.hand.h = h
+    s.hand.x = 0.0
+    s.hand.y = 0.0
+    s.hand.zoom = 1.0
+    tell(mut s, "\"t\":\"size\",\"w\":${w.to_i64()},\"h\":${h.to_i64()},\"phone\":false")
+}
+
+pub fn handoff_connected(mut s: App) needs { Rust } {
+    s.hand.lost = false
+    s.hand.sent = 0
+    s.hand.w = 0.0
+    handoff_sized(mut s)
+}
+
+pub fn handoff_lost(mut s: App) { s.hand.lost = !s.hand.ask.is_empty() && !s.hand.taken }
+
+// ---- What the server says ----
+
+@derive(std.Json)
+priv struct WireSaid {
+    priv t: str = ""
+    priv s: i64 = 0
+    priv data: str = ""
+    priv url: str = ""
+    priv r#box: Vec<f64> = []
+    priv at: i64 = -1
+    priv options: Vec<PageOption> = []
+    priv kind: str = ""
+    priv message: str = ""
+    priv value: str = ""
+    priv text: str = ""
+}
+
+priv fn page_host(url: str) -> str {
+    let at = url.find("://") ?? return ""
+    let rest = url[at + 3..]
+    rest[0..rest.find("/") ?? rest.len].clone()
+}
+
+priv fn picture_of(data: str) -> Option<image.Image> {
+    try { image.decode(std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard)?.view_of(), PAGE_LIMITS)? }
+}
+
+pub fn handoff_heard(mut s: App, text: str) needs { Rust } {
+    let said = std.json.decode<WireSaid>(text) catch { std.json.Bad { .. } => return }
+    match said.t {
+        "frame" => {
+            tell(mut s, "\"t\":\"ack\",\"s\":${said.s}")
+            let .Some(got) = picture_of(said.data) else { return }
+            // The first after a new size can still have the old shape.
+            if std.f32.abs(got.w.to_f64().to_f32() - s.hand.w) > 2.0 || std.f32.abs(got.h.to_f64().to_f32() - s.hand.h) > 2.0 { return }
+            s.hand.pixels_w = got.w.to_u64()
+            s.hand.pixels_h = got.h.to_u64()
+            s.hand.pixels = move got.pixels
+            show_page(mut s)
+        },
+        // Nothing moved since it was asked for, or it is of another place.
+        "still" => {
+            if !s.hand.asked { return }
+            s.hand.asked = false
+            let .Some(got) = picture_of(said.data) else { return }
+            s.asks.push(.PagePicture { rgba: got.pixels.clone(), w: got.w.to_u64(), h: got.h.to_u64() })
+        },
+        "page" => s.hand.host = page_host(said.url),
+        "select" => {
+            if said.r#box.len() != 4 { return }
+            s.hand.list = .Some(PageList { x: said.r#box[0].to_f32(), y: said.r#box[1].to_f32(), h: said.r#box[3].to_f32(), at: said.at, options: said.options.clone() })
+        },
+        "dialog" => {
+            s.hand.draft = said.value.clone()
+            s.hand.dialog = if said.kind.is_empty() { .None } else { .Some(PageDialog { kind: said.kind.clone(), message: if said.kind == "beforeunload" { "Leave this page?" } else { said.message.clone() } }) }
+            if said.kind == "prompt" { s.asks.push(.FocusLast) }
+        },
+        "copied" => { if !said.text.is_empty() { s.asks.push(.Copy { text: said.text.clone() }) } },
+        "taken" => {
+            s.hand.taken = true
+            s.hand.list = .None
+            s.hand.dialog = .None
+            net_page_close(mut s.net)
+        },
+        "ended" => handoff_close(mut s),
+        _ => (),
+    }
+}
+
+/// Shows the part of the newest picture that is in view, until a sharper one is there.
+priv fn show_page(mut s: App) {
+    let have = s.hand.pixels_w * s.hand.pixels_h * 4
+    if have == 0 || s.hand.pixels.len() != have || s.hand.w <= 0.0 { return }
+    s.hand.rough = s.hand.zoom * s.hand.density > 1.05
+    s.hand.rested = 0
+    s.hand.asked = false
+    if s.hand.zoom <= 1.0 { return s.asks.push(.PagePicture { rgba: s.hand.pixels.clone(), w: s.hand.pixels_w, h: s.hand.pixels_h }) }
+    let by = s.hand.pixels_w.to_f64().to_f32() / s.hand.w
+    let left = std.num.min((s.hand.x * by).to_u64(), s.hand.pixels_w - 1)
+    let top = std.num.min((s.hand.y * by).to_u64(), s.hand.pixels_h - 1)
+    let w = std.num.clamp((s.hand.w / s.hand.zoom * by).to_u64(), 1, s.hand.pixels_w - left)
+    let h = std.num.clamp((s.hand.h / s.hand.zoom * by).to_u64(), 1, s.hand.pixels_h - top)
+    let part: Vec<u8> = []
+    for row in top..top + h {
+        let from = (row * s.hand.pixels_w + left) * 4
+        part.append_cloned(s.hand.pixels.view_of()[from..from + w * 4].to_vec())
+    }
+    s.asks.push(.PagePicture { rgba: part, w, h })
+}
+
+/// Asks for a picture as sharp as the screen once the page has been at rest for a moment.
+priv fn look(mut s: App) needs { Rust } {
+    s.hand.rested += 1
+    if s.hand.rested < 2 || !s.hand.rough { return }
+    s.hand.rough = false
+    s.hand.asked = true
+    let scale = std.f32.min(s.hand.zoom * s.hand.density, 4.0)
+    tell(mut s, "\"t\":\"still\",\"x\":${s.hand.x},\"y\":${s.hand.y},\"w\":${s.hand.w / s.hand.zoom},\"h\":${s.hand.h / s.hand.zoom},\"scale\":$scale")
+}
+
+// ---- What the owner does ----
+
+priv fn held_mods(m: ui.Mods) -> u64 { (if m.opt { 1u64 } else { 0u64 }) + (if m.ctrl { 2u64 } else { 0u64 }) + (if m.cmd { 4u64 } else { 0u64 }) + (if m.shift { 8u64 } else { 0u64 }) }
+
+/// Moves the view while there is more of the page, and says how far it went.
+priv fn pan(mut s: App, dx: f32, dy: f32) -> (f32, f32) {
+    let from = (s.hand.x, s.hand.y)
+    s.hand.x = std.f32.clamp(s.hand.x + dx, 0.0, s.hand.w - s.hand.w / s.hand.zoom)
+    s.hand.y = std.f32.clamp(s.hand.y + dy, 0.0, s.hand.h - s.hand.h / s.hand.zoom)
+    (s.hand.x - from.0, s.hand.y - from.1)
+}
+
+/// Enlarges the page around the pointer. `by` is in thousandths.
+pub fn handoff_pinched(mut s: App, by: u32) {
+    if by == 1000 || s.hand.ask.is_empty() || s.hand.w <= 0.0 { return }
+    let zoom = std.f32.clamp(s.hand.zoom * by.to_f64().to_f32() / 1000.0, 1.0, MOST_ZOOM)
+    let x = s.hand.x + s.hand.px / s.hand.zoom - s.hand.px / zoom
+    let y = s.hand.y + s.hand.py / s.hand.zoom - s.hand.py / zoom
+    s.hand.zoom = zoom
+    s.hand.x = 0.0
+    s.hand.y = 0.0
+    let _ = pan(mut s, x, y)
+    show_page(mut s)
+}
+
+priv fn mouse(mut s: App, kind: str, button: str, clicks: u32, mods: ui.Mods) needs { Rust } {
+    let x = s.hand.x + s.hand.px / s.hand.zoom
+    let y = s.hand.y + s.hand.py / s.hand.zoom
+    tell(mut s, "\"t\":\"mouse\",\"k\":\"$kind\",\"x\":$x,\"y\":$y,\"b\":\"$button\",\"bs\":${s.hand.held},\"c\":$clicks,\"m\":${held_mods(mods)}")
+}
+
+priv fn button_name(b: ui.Button) -> (str, u64) { match b { .Left => ("left", 1), .Right => ("right", 2), .Middle => ("middle", 4) } }
+
+priv fn key_name(key: ui.KeyIn) -> str {
+    match key {
+        .Tab => "Tab",
+        .Enter => "Enter",
+        .Escape => "Escape",
+        .Backspace => "Backspace",
+        .Space => " ",
+        .Delete => "Delete",
+        .Home => "Home",
+        .End => "End",
+        .PageUp => "PageUp",
+        .PageDown => "PageDown",
+        .Left => "ArrowLeft",
+        .Right => "ArrowRight",
+        .Up => "ArrowUp",
+        .Down => "ArrowDown",
+        .Char { ch } => {
+            let out = ""
+            out.push_char(std.text.Char(ch))
+            out
+        },
+        _ => "",
+    }
+}
+
+priv fn page_input(mut s: App, event: ui.InputEvent) needs { Rust } {
+    match event.kind {
+        .Down { button, clicks } => {
+            let (name, bit) = button_name(button)
+            s.hand.px = event.x
+            s.hand.py = event.y
+            s.hand.held = s.hand.held | bit
+            mouse(mut s, "down", name, clicks, event.mods)
+        },
+        .Up { button } => {
+            let (name, bit) = button_name(button)
+            s.hand.px = event.x
+            s.hand.py = event.y
+            s.hand.held = s.hand.held & (7 ^ bit)
+            mouse(mut s, "up", name, 1, event.mods)
+        },
+        .Move => {
+            s.hand.px = event.x
+            s.hand.py = event.y
+            mouse(mut s, "move", "none", 0, event.mods)
+        },
+        .Wheel { dx, dy, .. } => {
+            let (x, y) = pan(mut s, dx / s.hand.zoom, dy / s.hand.zoom)
+            if x != 0.0 || y != 0.0 { show_page(mut s) }
+            let (left_x, left_y) = (dx / s.hand.zoom - x, dy / s.hand.zoom - y)
+            if std.f32.abs(left_x) < 0.5 && std.f32.abs(left_y) < 0.5 { return }
+            tell(mut s, "\"t\":\"wheel\",\"x\":${s.hand.x + event.x / s.hand.zoom},\"y\":${s.hand.y + event.y / s.hand.zoom},\"dx\":$left_x,\"dy\":$left_y,\"m\":${held_mods(event.mods)}")
+        },
+        .Text { text } => tell(mut s, "\"t\":\"text\",\"text\":${std.json.encode(text)}"),
+        .Key { key, .. } => page_key(mut s, key, event.mods),
+        _ => (),
+    }
+}
+
+priv fn page_key(mut s: App, key: ui.KeyIn, mods: ui.Mods) needs { Rust } {
+    // Chrome waits for the answer to a question, so the keys are for that.
+    if s.hand.dialog.is_some() {
+        if key is .Enter { reply(mut s, true) } else if key is .Escape { reply(mut s, false) }
+        return
+    }
+    if s.hand.list.is_some() && key is .Escape { return s.hand.list = .None }
+    let name = key_name(key)
+    if mods.cmd {
+        let act = match name { "c" => "copy", "x" => "cut", "a" => "selectAll", "z" => if mods.shift { "redo" } else { "undo" }, _ => "" }
+        if name == "v" { s.asks.push(.PagePaste) } else if !act.is_empty() { tell(mut s, "\"t\":\"edit\",\"do\":\"$act\"") }
+        return
+    }
+    if !name.is_empty() { tell(mut s, "\"t\":\"press\",\"key\":${std.json.encode(name)},\"m\":${held_mods(mods)}") }
+}
+
+/// Types the clipboard on the page.
+pub fn handoff_paste(mut s: App, text: str) needs { Rust } {
+    if !text.is_empty() { tell(mut s, "\"t\":\"text\",\"text\":${std.json.encode(text)}") }
+}
+
+priv fn reply(mut s: App, ok: bool) needs { Rust } {
+    s.hand.dialog = .None
+    tell(mut s, "\"t\":\"dialog\",\"ok\":$ok,\"text\":${std.json.encode(s.hand.draft)}")
+}
+
+pub fn handoff_update(mut s: App, m: HandoffMsg) needs { Rust } {
+    match m {
+        .Open { id } => handoff_open(mut s, id),
+        .Minimize => handoff_close(mut s),
+        .Answer { yes } => browser_answer(mut s, s.hand.ask.clone(), yes),
+        .Go { to } => tell(mut s, "\"t\":\"go\",\"to\":\"$to\""),
+        .Input { event } => page_input(mut s, event),
+        .Pick { at } => {
+            s.hand.list = .None
+            tell(mut s, "\"t\":\"pick\",\"at\":$at")
+        },
+        .CloseList => s.hand.list = .None,
+        .Draft { text } => s.hand.draft = text.clone(),
+        .Reply { ok } => reply(mut s, ok),
+        .TakeOver => handoff_open(mut s, s.hand.ask.clone()),
+        .Look => look(mut s),
+        .Retry => {
+            s.hand.lost = false
+            net_page_open(mut s.net, s.hand.ask.clone())
+        },
+    }
+}
+
+// ---- Drawing ----
+
+priv fn hand_msg(m: HandoffMsg) -> Msg { .Handoff { m: m.clone() } }
+
+pub fn handoff_draw(s: App, mut v: ui.View<Msg>) {
+    let title = ""
+    let host = s.hand.host.clone()
+    for a in s.browser.asks {
+        if a.id != s.hand.ask { continue }
+        title = a.title.clone()
+        if host.is_empty() { host = a.host.clone() }
+    }
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.25)), overlay: true })
+    let (w, h) = page_room(s)
+    v.stack("handoff", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        v.on_click(.Ignore)
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, pad: pad_xy(COVER_PAD, COVER_PAD) }) { mut v =>
+            v.on_click(.Ignore)
+            let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), shadow_blur: 48.0, shadow_dy: 10.0, shadow_alpha: 0.2, clip_children: true })
+            v.col("cover", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: h + BAR } }) { mut v =>
+                page_bar(s, mut v, host)
+                divider(mut v, "line")
+                stage(s, mut v, w, h)
+            }
+        }
+    }
+}
+
+priv fn page_bar(s: App, mut v: ui.View<Msg>, host: str) {
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: BAR - 1.0 }, gap: 4.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        icon_button(mut v, "back", I_CHEVRON_LEFT, 28.0, MUTED_FOREGROUND, hand_msg(.Go { to: "back" }))
+        icon_button(mut v, "reload", I_REFRESH, 28.0, MUTED_FOREGROUND, hand_msg(.Go { to: "reload" }))
+        let well = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(MUTED)) })
+        v.row("address", ui.Box { style: well, w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center, justify: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+            icon(mut v, "i", I_LOCK, 10.0, MUTED_FOREGROUND)
+            line(mut v, "t", host, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        }
+        if !s.browser.error.is_empty() { line(mut v, "error", preview(s.browser.error, 60), 12.0, SANS, DESTRUCTIVE, 18.0) }
+        button(mut v, "dismiss", "Dismiss", 0, .Ghost, !s.browser.busy, hand_msg(.Answer { yes: false }))
+        icon_button(mut v, "minimize", I_CHEVRON_DOWN, 28.0, MUTED_FOREGROUND, hand_msg(.Minimize))
+        button(mut v, "done", "Done", 0, .Primary, !s.browser.busy, hand_msg(.Answer { yes: true }))
+    }
+}
+
+priv fn stage(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let under = v.style(ui.Style { bg: .Some(rgb(MUTED)), clip_children: true })
+    v.stack("stage", ui.Box { style: under, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v => if s.hand.pixels_w > 0 && !s.hand.image.is_none() { v.image("picture", ui.Size { w, h }, s.hand.image) } }
+        v.on_input() { move event =>
+            match event.kind {
+                .Down { .. } | .Up { .. } | .Move | .Wheel { .. } | .Key { .. } | .Text { .. } => .Send(.Handoff { m: .Input { event: move event } }),
+                _ => .Pass,
+            }
+        }
+        if s.hand.list is .Some(list) { list_draw(s, mut v, list, w, h) }
+        if s.hand.dialog is .Some(dialog) { dialog_draw(s, mut v, dialog) }
+        if s.hand.taken { taken_draw(mut v) }
+    }
+}
+
+priv fn list_draw(s: App, mut v: ui.View<Msg>, list: PageList, w: f32, h: f32) {
+    let tall = std.f32.min(list.options.len().to_f64().to_f32() * 28.0 + 8.0, 260.0)
+    let left = std.f32.clamp((list.x - s.hand.x) * s.hand.zoom, 4.0, std.f32.max(w - 264.0, 4.0))
+    let below = (list.y + list.h - s.hand.y) * s.hand.zoom + 4.0
+    let top = if below + tall > h { std.f32.max((list.y - s.hand.y) * s.hand.zoom - tall - 4.0, 4.0) } else { below }
+    let over = v.style(ui.Style { overlay: true })
+    v.col("list-over", ui.Box { style: over, w: .Fill, h: .Fill, pad: pad(left, top, 0.0, 0.0) }) { mut v =>
+        v.on_click(hand_msg(.CloseList))
+        let menu = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.1, clip_children: true })
+        v.scroll("list", ui.Box { style: menu, w: .Fixed { pt: 260.0 }, h: .Fixed { pt: tall }, pad: pad_xy(4.0, 4.0) }) { mut v =>
+            for i in 0..list.options.len() {
+                let o = list.options[i]
+                let st = v.style(ui.Style { radius: 6.0, bg: if i.to_i64() == list.at { .Some(rgb(MUTED)) } else { .None }, hover_bg: if o.off { .None } else { .Some(rgb(ACCENT)) } })
+                v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                    v.on_click(if o.off { .Ignore } else { hand_msg(.Pick { at: i }) })
+                    line_fill(mut v, "l", o.label, 12.5, SANS, if o.off { SUBTLE } else { FOREGROUND }, 20.0)
+                }
+            }
+        }
+    }
+}
+
+/// A small card in the middle of the page.
+@inline
+priv fn page_card(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let over = v.style(ui.Style { overlay: true, bg: .Some(rgba(0x000000, 0.2)) })
+    v.stack("card-over", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
+        v.on_click(.Ignore)
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(.Ignore)
+            let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.1 })
+            v.col("card", ui.Box { style: st, w: .Fixed { pt: 320.0 }, gap: 12.0, pad: pad_xy(16.0, 14.0) }) { mut v =>
+                v.on_click(.Ignore)
+                body(mut v)
+            }
+        }
+    }
+}
+
+priv fn dialog_draw(s: App, mut v: ui.View<Msg>, dialog: PageDialog) {
+    page_card(mut v) { mut v =>
+        v.key(.Enter, ui.Mods {}, hand_msg(.Reply { ok: true }))
+        v.key(.Escape, ui.Mods {}, hand_msg(.Reply { ok: false }))
+        paragraph(mut v, "t", dialog.message, 13.0, SANS, FOREGROUND)
+        if dialog.kind == "prompt" { input(mut v, "in", "", s.hand.draft, .Fill, false, |move t| .Handoff { m: .Draft { text: t } }) }
+        v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            if dialog.kind != "alert" { button(mut v, "no", "Cancel", 0, .Outline, true, hand_msg(.Reply { ok: false })) }
+            button(mut v, "yes", "OK", 0, .Primary, true, hand_msg(.Reply { ok: true }))
+        }
+    }
+}
+
+priv fn taken_draw(mut v: ui.View<Msg>) {
+    page_card(mut v) { mut v =>
+        v.col("in", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+            line(mut v, "t", "Open on another device", 13.0, MEDIUM, FOREGROUND, 20.0)
+            button(mut v, "take", "Take over here", 0, .Primary, true, hand_msg(.TakeOver))
+        }
+    }
+}

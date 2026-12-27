@@ -15,6 +15,7 @@ pub fn dialog_open(s: App) -> bool {
         .Mcp => s.mcp.adding || !s.mcp.removing.is_empty(),
         .Secrets => s.secrets.adding || !s.secrets.removing.is_empty(),
         .Backups => s.backups.clearing,
+        .Browser => browser_dialog(s),
         .Chat | .Inbox | .Schedules | .Attention => false,
     }
 }
@@ -63,4 +64,5 @@ pub fn close_dialogs(mut s: App) {
     s.secrets.adding = false
     s.secrets.removing = ""
     s.backups.clearing = false
+    browser_close_dialogs(mut s)
 }

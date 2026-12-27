@@ -21,6 +21,7 @@ pub enum Page {
     Models,
     Skills,
     Attention,
+    Browser,
     Discord,
     Slack,
     Webhooks,
@@ -40,6 +41,7 @@ pub fn page_name(p: Page) -> str {
         .Models => "models",
         .Skills => "skills",
         .Attention => "attention",
+        .Browser => "browser",
         .Discord => "discord",
         .Slack => "slack",
         .Webhooks => "webhooks",
@@ -59,6 +61,7 @@ fn page_named(name: str) -> Page {
         "models" => .Models,
         "skills" => .Skills,
         "attention" => .Attention,
+        "browser" => .Browser,
         "discord" => .Discord,
         "slack" => .Slack,
         "webhooks" => .Webhooks,
@@ -103,8 +106,16 @@ pub enum Ask {
     OpenUrl { url: str },
     /// Type the clipboard into the focused box.
     Paste,
+    /// Press ⌘ and `letter` in the focused box.
+    Shortcut { letter: str },
+    /// A right click's menu: each line with what choosing it asks for.
+    Menu { items: Vec<(str, Ask)> },
     /// Hand a decoded picture's pixels to the window.
     Upload { path: str, rgba: Vec<u8>, w: u64, h: u64 },
+    /// Show the browser's page as these pixels.
+    PagePicture { rgba: Vec<u8>, w: u64, h: u64 },
+    /// Type the clipboard on the browser's page.
+    PagePaste,
     /// Choose the folder the server here works in.
     PickFolder,
     /// Save a text where the user says.
@@ -188,6 +199,8 @@ pub struct App {
     pub setup: Setup = Setup {}
     pub gpt: ChatGpt = ChatGpt {}
     pub attention: Attention = Attention {}
+    pub browser: Browser = Browser {}
+    pub hand: Handoff = Handoff {}
     pub discord: Discord = Discord {}
     pub slack: Slack = Slack {}
     pub webhooks: Webhooks = Webhooks {}
@@ -215,6 +228,7 @@ pub enum Msg {
     OverCorner { on: bool },
     MenuUp { on: bool },
     Paste,
+    Menu { items: Vec<(str, Ask)> },
     Zoom { path: str },
     CloseDialogs,
     /// A press that no control took: whatever was being typed in loses the focus.
@@ -248,6 +262,8 @@ pub enum Msg {
     Setup { m: SetupMsg },
     Gpt { m: GptMsg },
     Attention { m: AttentionMsg },
+    Browser { m: BrowserMsg },
+    Handoff { m: HandoffMsg },
     Discord { m: DiscordMsg },
     Slack { m: SlackMsg },
     Webhooks { m: WebhooksMsg },
@@ -278,6 +294,7 @@ pub fn open_page(mut s: App) needs { Rust } {
         .Models => models_open(mut s),
         .Skills => skills_open(mut s),
         .Attention => attention_open(mut s),
+        .Browser => browser_open(mut s),
         .Discord => discord_open(mut s),
         .Slack => slack_open(mut s),
         .Webhooks => webhooks_open(mut s),
@@ -301,6 +318,7 @@ fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs } {
     if reply.ctx == "setup" { return setup_reply(mut s, reply) }
     if reply.method == "chat.search" { return search_reply(mut s, reply) }
     if reply.method == "chat.stopTask" { return tasks_stopped(mut s) }
+    if reply.method.starts_with("browser.") { return browser_reply(mut s, reply) }
     if reply.method == "discord.link" { return chips_reply(mut s, reply) }
     let area = reply.method.split(".")[0].clone()
     if !reply.ok { notify(mut s, reply.body) }
@@ -423,6 +441,8 @@ pub fn forget_pages(mut s: App) {
     s.setup = Setup {}
     s.gpt = ChatGpt {}
     s.attention = Attention {}
+    s.browser = Browser {}
+    s.hand = Handoff { image: s.hand.image }
     s.discord = Discord {}
     s.slack = Slack {}
     s.webhooks = Webhooks {}
@@ -468,6 +488,7 @@ fn submit(mut s: App) needs { Rust, std.sys.Fs, std.sys.Stdio } {
 
 fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.Stdio } {
     drag_poll(mut s)
+    handoff_pinched(mut s, Rust.pinched())
     for event in net_arrived(mut s.net) {
         match event {
             .Connected => {
@@ -504,7 +525,10 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                 }
             },
             .Http { what, ctx, result } => route_http(mut s, what, ctx, result),
-            .Program { what, ok, body } => if what == "latest" || what == "update" { updates_arrived(mut s, what, ok, body) } else { local_arrived(mut s, what, ok, body) },
+            .Program { what, ok, body } => if what.starts_with("cookie") { cookies_arrived(mut s, what, ok, body) } else if what == "latest" || what == "update" { updates_arrived(mut s, what, ok, body) } else { local_arrived(mut s, what, ok, body) },
+            .PageOpened => handoff_connected(mut s),
+            .PageSaid { text } => handoff_heard(mut s, text),
+            .PageLost => handoff_lost(mut s),
             .Failed { job, why } => {
                 if job is .Session { step: "state-quiet" } {
                     // The check after a dropped connection: the retry goes on without it.
@@ -567,6 +591,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .MenuUp { on } => s.menu_up = on,
         .OverCorner { on } => s.over_corner = on || s.corner.is_some(),
         .Paste => s.asks.push(.Paste),
+        .Menu { items } => s.asks.push(.Menu { items: items.clone() }),
         .Zoom { path } => s.zoom = path.clone(),
         .CloseDialogs => close_dialogs(mut s),
         .Blur => {
@@ -608,6 +633,8 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Setup { m } => setup_update(mut s, m),
         .Gpt { m } => gpt_update(mut s, m),
         .Attention { m } => attention_update(mut s, m),
+        .Browser { m } => browser_update(mut s, m),
+        .Handoff { m } => handoff_update(mut s, m),
         .Discord { m } => discord_update(mut s, m, mut cmds),
         .Slack { m } => slack_update(mut s, m),
         .Webhooks { m } => webhooks_update(mut s, m, mut cmds),
@@ -746,6 +773,7 @@ fn settings_nav(s: App, mut v: ui.View<Msg>) {
         settings_item(mut v, s.page, .Models, I_CPU, "Models")
         settings_item(mut v, s.page, .Skills, I_SPARKLES, "Skills")
         settings_item(mut v, s.page, .Attention, I_EYE, "Attention")
+        settings_item(mut v, s.page, .Browser, I_GLOBE, "Browser")
         v.row("group", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .End, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", "Integrations", 12.0, MEDIUM, MUTED_FOREGROUND, 24.0) }
         settings_item(mut v, s.page, .Discord, I_CHAT, "Discord")
         settings_item(mut v, s.page, .Slack, I_HASH, "Slack")
@@ -846,6 +874,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                                 .Models => models_draw(s, mut v),
                                 .Skills => skills_draw(s, mut v),
                                 .Attention => attention_draw(s, mut v),
+                                .Browser => browser_draw(s, mut v),
                                 .Discord => discord_draw(s, mut v),
                                 .Slack => slack_draw(s, mut v),
                                 .Webhooks => webhooks_draw(s, mut v),
@@ -884,6 +913,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
             v.row("right", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: pad(0.0, 0.0, 0.0, 8.0) }) { mut v => v.rect("strip", ui.Box { style: st, w: .Fixed { pt: 8.0 }, h: .Fill }) }
         }
         if shell && s.was_connected && !s.connected { reconnecting(s, mut v) }
+        if shell && !s.hand.ask.is_empty() { handoff_draw(s, mut v) }
         if !s.files.what.is_empty() { files_draw(s, mut v) }
         if !s.zoom.is_empty() { zoomed(s, mut v) }
         drag_hint(s, mut v)
@@ -1038,6 +1068,8 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
                 // Each tick redraws the window, so it runs every second only while something on
                 // screen counts in seconds.
                 if counting(s) { sh.every("tick", std.time.seconds(1), .Tick) } else { sh.every("slow-tick", std.time.seconds(30), .Tick) }
+                if s.hand.rough { sh.every("look", std.time.millis(80), .Handoff { m: .Look }) }
+                if s.hand.lost { sh.every("page-retry", std.time.seconds(1), .Handoff { m: .Retry }) }
                 if !s.waited { sh.every("waited", std.time.millis(150), .Waited) }
                 if driven { sh.every("drive", std.time.millis(100), .Ignore) }
             },
@@ -1072,7 +1104,11 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
         if r.window(ui.app.MAIN) is .Some(info) && (info.w != s.width || info.h != s.height) && info.w > 0.0 {
             s.width = info.w
             s.height = info.h
+            handoff_sized(mut s)
             r.invalidate_all()
+        }
+        if !s.hand.ask.is_empty() {
+            let _ = r.with_window(ui.app.MAIN) { mut sh => s.hand.density = std.f32.max(sh.pixel_size().w.to_f64().to_f32() / std.f32.max(s.width, 1.0), 1.0) }
         }
         let full_screen = Rust.fullscreen() != 0
         if full_screen != s.full_screen {
@@ -1084,14 +1120,33 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
             submit(mut s)
         }
         let uploads: Vec<(str, ui.ImageId, u64, u64)> = []
+        let chosen_asks: Vec<Ask> = []
         for ask in s.asks {
             match ask {
+                .Menu { items } => {
+                    if menu_choice(items) is .Some(next) {
+                        chosen_asks.push(next.clone())
+                        r.wake_now()
+                    }
+                },
+                .Shortcut { letter } => { let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.post_event(7, 1, letter.byte(0).to_i32(), 0) } },
                 .Upload { path, rgba, w, h } => {
                     let id = ui.ImageId.none()
                     let _ = r.with_window(ui.app.MAIN) { mut sh => id = sh.upload_image(rgba.view_of(), w, h) }
                     uploads.push((path.clone(), id, w, h))
                 },
                 .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.clipboard_write(text) } },
+                .PagePicture { rgba, w, h } => {
+                    let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                        s.hand.image = if s.hand.image.is_none() { sh.upload_image(rgba.view_of(), w, h) } else { sh.replace_image(s.hand.image, rgba.view_of(), w, h) }
+                    }
+                    r.invalidate_all()
+                },
+                .PagePaste => {
+                    let text = ""
+                    let _ = r.with_window(ui.app.MAIN) { mut sh => text = sh.clipboard_read() ?? "" }
+                    handoff_paste(mut s, text)
+                },
                 .OpenUrl { url } => open_url(url),
                 .PickFolder => { if pick_folder() is .Some(path) { local_folder(mut s, path) } },
                 .SaveText { name, text } => {
@@ -1140,7 +1195,7 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
                 },
             }
         }
-        s.asks.clear()
+        s.asks = chosen_asks
         if pasted < pasting.len() {
             let _ = r.with_window(ui.app.MAIN) { mut sh =>
                 let end = if pasting.len() - pasted > 64 { pasted + 64 } else { pasting.len() }
@@ -1224,7 +1279,7 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
         if driven {
             // With no screen there is no frame clock, so send the ticks a display would.
             let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.post_event(1, 0, 0, 0) }
-            quiet = if s.net.calls.is_empty() && s.net.jobs.len() <= 1 && !(s.auth is .Checking) && !s.busy { quiet + 1 } else { 0 }
+            quiet = if s.net.calls.is_empty() && s.net.jobs.len() <= (if s.net.page == 0 { 1 } else { 2 }) && !(s.auth is .Checking) && !s.busy { quiet + 1 } else { 0 }
             if quiet > 12 && std.sys.Clock.now() >= resume_at {
                 quiet = 0
                 if next_step == steps.len() { break }
@@ -1243,6 +1298,8 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
                     }
                     drag_report(mut s, report)
                     r.invalidate_all()
+                } else if step.starts_with("pinch ") {
+                    handoff_pinched(mut s, (std.text.parse_u64(step[6..].trim()) ?? 1000).to_u32())
                 } else if step.starts_with("shot ") {
                     let file = step[5..step.len()].clone()
                     let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.screenshot(file) }

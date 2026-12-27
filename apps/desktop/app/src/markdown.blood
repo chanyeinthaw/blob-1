@@ -292,10 +292,11 @@ priv fn draw_lines(mut v: ui.View<Msg>, lines: Vec<Vec<Piece>>, size: f32, line_
                     }
                 }
                 // After the piece: an input handler attaches to what was declared last.
-                if lines[i][j].style & STYLE_LINK != 0 && !lines[i][j].dest.is_empty() {
+                if lines[i][j].style & (STYLE_LINK | STYLE_CHIP) != 0 && !lines[i][j].dest.is_empty() {
                     v.on_input() { move event =>
                         match event.kind {
                             .Move => .Send(.Chat { m: .Link { over: true, dest: lines[i][j].dest.clone() } }),
+                            .Down { button, .. } => if button is .Right { .Send(link_menu(lines[i][j].dest)) } else { .Pass },
                             .Leave => .Send(.Chat { m: .Link { over: false, dest: "" } }),
                             _ => .Pass,
                         }

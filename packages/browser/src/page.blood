@@ -1,0 +1,166 @@
+/// What can be done with a page.
+namespace browser
+
+/// Where a page is.
+pub struct Place { priv url: str, priv title: str }
+
+/// Runs JavaScript in the page and returns its value.
+pub fn Wire.evaluate(mut w: Wire, code: str) -> std.json.Value needs { native.Links } fails { shared.Problem } {
+    let r = w.call("Runtime.evaluate", "{\"expression\":${std.json.encode(code)},\"awaitPromise\":true,\"returnByValue\":true,\"userGesture\":true}")?
+    value_of(r)?
+}
+
+/// The value inside what a `Runtime` command returned.
+priv fn value_of(r: std.json.Value) -> std.json.Value fails { shared.Problem } {
+    if shared.has_field(r, "exceptionDetails") {
+        let e = shared.field(r, "exceptionDetails")
+        let why = shared.text_field(shared.field(e, "exception"), "description")
+        fail shared.problem(if why.is_empty() { shared.text_field(e, "text") } else { why })
+    }
+    let v = shared.field(r, "result")
+    if shared.has_field(v, "value") { shared.field(v, "value") } else { std.json.Value.Str(shared.text_field(v, "description")) }
+}
+
+/// Runs a function with an element as `this`.
+pub fn Wire.on_element(mut w: Wire, node: i64, code: str, value: str) -> std.json.Value needs { native.Links } fails { shared.Problem } {
+    let found = w.call("DOM.resolveNode", "{\"backendNodeId\":$node}") catch { shared.Problem { .. } => fail shared.problem("That element is gone or hidden. Take a new snapshot") }
+    let object = shared.text_field(shared.field(found, "object"), "objectId")
+    let r = w.call("Runtime.callFunctionOn", "{\"objectId\":${std.json.encode(object)},\"functionDeclaration\":${std.json.encode(code)},\"arguments\":[{\"value\":${std.json.encode(value)}}],\"awaitPromise\":true,\"returnByValue\":true,\"userGesture\":true}")?
+    value_of(r)?
+}
+
+/// Waits until the page has loaded, at most 20 seconds, and says where it is.
+pub fn Wire.settle(mut w: Wire) -> Place needs { native.Links, std.tasks.Tasks } fails { shared.Problem } {
+    let p = Place { url: "", title: "" }
+    for i in 0..100 {
+        std.tasks.sleep(std.time.millis(if i == 0 { 150 } else { 200 })) catch { _ => fail shared.problem("Cancelled") }
+        // Between two pages there is nothing to ask.
+        let v = w.evaluate("[document.readyState, location.href, document.title]") catch { shared.Problem { message, .. } => {
+            if message.starts_with("The page closed") { fail shared.problem(message) }
+            continue
+        } }
+        p = Place { url: (v.at(1) ?? v).as_str() ?? "", title: (v.at(2) ?? v).as_str() ?? "" }
+        if (v.at(0) ?? v).as_str() == .Some("complete") { break }
+    }
+    p
+}
+
+pub fn Wire.navigate(mut w: Wire, url: str) needs { native.Links } fails { shared.Problem } {
+    let lower = std.text.lower(url)
+    if !lower.starts_with("http://") && !lower.starts_with("https://") { fail shared.problem("Supply an address that starts with http:// or https://") }
+    let r = w.call("Page.navigate", "{\"url\":${std.json.encode(url)}}")?
+    let why = shared.text_field(r, "errorText")
+    if !why.is_empty() { fail shared.problem("The page does not open: $why") }
+}
+
+/// Goes back or forward by `by` pages.
+pub fn Wire.travel(mut w: Wire, by: i64) needs { native.Links } fails { shared.Problem } {
+    let h = w.call("Page.getNavigationHistory", "{}")?
+    let at = shared.int_field(h, "currentIndex", 0) + by
+    let there = shared.field(h, "entries").at(std.num.max(at, 0i64).to_u64()) catch { _ => fail shared.problem("There is no such page") }
+    if at < 0 { fail shared.problem("There is no page before this one") }
+    let _ = w.call("Page.navigateToHistoryEntry", "{\"entryId\":${shared.int_field(there, "id", 0)}}")?
+}
+
+/// The node a ref from a snapshot stands for.
+priv fn node_of(name: str) -> i64 fails { shared.Problem } { std.text.parse_i64(name.strip_prefix("e") ?? "") catch { _ => fail shared.problem("Supply a ref from a snapshot, such as e12") } }
+
+/// The middle of an element, scrolled into view.
+pub fn Wire.middle(mut w: Wire, node: i64) -> (f64, f64) needs { native.Links } fails { shared.Problem } {
+    let _ = w.call("DOM.scrollIntoViewIfNeeded", "{\"backendNodeId\":$node}") catch { shared.Problem { .. } => fail shared.problem("That element is gone or hidden. Take a new snapshot") }
+    let box = shared.field(shared.field(w.call("DOM.getBoxModel", "{\"backendNodeId\":$node}")?, "model"), "content")
+    let x = 0.0
+    let y = 0.0
+    for i in 0..8u64 {
+        let n = (box.at(i) ?? box).as_f64() ?? 0.0
+        if i % 2 == 0 { x += n / 4.0 } else { y += n / 4.0 }
+    }
+    (x, y)
+}
+
+pub fn Wire.mouse(mut w: Wire, kind: str, at: (f64, f64), is_down: bool, clicks: i64) needs { native.Links } fails { shared.Problem } {
+    let (x, y) = at
+    let button = if kind == "mouseMoved" { "none" } else { "left" }
+    let _ = w.call("Input.dispatchMouseEvent", "{\"type\":\"$kind\",\"x\":$x,\"y\":$y,\"button\":\"$button\",\"buttons\":${if is_down { "1" } else { "0" }},\"clickCount\":$clicks}")?
+}
+
+pub fn Wire.click(mut w: Wire, at: (f64, f64)) needs { native.Links } fails { shared.Problem } {
+    w.mouse("mouseMoved", at, false, 0)?
+    w.mouse("mousePressed", at, true, 1)?
+    w.mouse("mouseReleased", at, false, 1)?
+}
+
+/// A key by its name: its `code`, its number, and what it types.
+priv fn key_named(key: str) -> Option<(str, i64, str)> {
+    match key {
+        "Enter" => .Some(("Enter", 13, "\r")),
+        "Tab" => .Some(("Tab", 9, "")),
+        "Escape" => .Some(("Escape", 27, "")),
+        "Backspace" => .Some(("Backspace", 8, "")),
+        "Delete" => .Some(("Delete", 46, "")),
+        "ArrowDown" => .Some(("ArrowDown", 40, "")),
+        "ArrowLeft" => .Some(("ArrowLeft", 37, "")),
+        "ArrowRight" => .Some(("ArrowRight", 39, "")),
+        "ArrowUp" => .Some(("ArrowUp", 38, "")),
+        "Home" => .Some(("Home", 36, "")),
+        "End" => .Some(("End", 35, "")),
+        "PageDown" => .Some(("PageDown", 34, "")),
+        "PageUp" => .Some(("PageUp", 33, "")),
+        "Space" | " " => .Some(("Space", 32, " ")),
+        _ => {
+            if key.len() != 1 { return .None }
+            let b = std.text.upper(key).byte(0)
+            if b >= '0' && b <= '9' { return .Some(("Digit$key", b.to_i64(), key.clone())) }
+            if b >= 'A' && b <= 'Z' { return .Some(("Key${std.text.upper(key)}", b.to_i64(), key.clone())) }
+            .Some(("", 0, key.clone()))
+        },
+    }
+}
+
+/// Presses a key, such as `Enter`, `a` or `Control+a`.
+pub fn Wire.press(mut w: Wire, keys: str) needs { native.Links } fails { shared.Problem } {
+    let parts: Vec<str> = if keys == "+" { ["+"] } else { [k.clone() for k in keys.split("+")] }
+    let held: i64 = 0
+    for i in 0..parts.len() - 1 {
+        held += match parts[i] {
+            "Alt" => 1,
+            "Control" => 2,
+            "Meta" => 4,
+            "Shift" => 8,
+            _ => fail shared.problem("Unknown key ${parts[i]}. Hold Alt, Control, Meta or Shift"),
+        }
+    }
+    let name = parts[parts.len() - 1].clone()
+    let .Some((code, number, typed)) = key_named(name) else { fail shared.problem("Unknown key $name. Use a letter, or a name such as Enter, Tab, Escape or ArrowDown") }
+    // With a modifier a key is a command, not text.
+    let types = if held == 0 || held == 8 { typed } else { "" }
+    let about = "\"key\":${std.json.encode(if name == "Space" { " " } else { name })},\"code\":\"$code\",\"windowsVirtualKeyCode\":$number,\"modifiers\":$held"
+    let _ = w.call("Input.dispatchKeyEvent", "{\"type\":\"${if types.is_empty() { "rawKeyDown" } else { "keyDown" }}\",$about${if types.is_empty() { "" } else { ",\"text\":${std.json.encode(types)}" }}}")?
+    let _ = w.call("Input.dispatchKeyEvent", "{\"type\":\"keyUp\",$about}")?
+}
+
+/// Picks an option of a `<select>` by its value or its words.
+priv const CHOOSE: str = "function(wanted) { if (!(this instanceof HTMLSelectElement)) throw new Error('This is not a select. Click it and its option instead'); const all = Array.from(this.options); const o = all.find(o => o.value === wanted) ?? all.find(o => o.label.trim() === wanted.trim()); if (!o) throw new Error('No such option. There are: ' + all.map(o => o.label).join(', ')); this.value = o.value; this.dispatchEvent(new Event('input', { bubbles: true })); this.dispatchEvent(new Event('change', { bubbles: true })) }"
+/// Selects what a field holds, so that typing replaces it.
+priv const SELECT_ALL: str = "function() { if (this.select) this.select(); else if (this.isContentEditable) getSelection().selectAllChildren(this) }"
+
+pub fn Wire.fill(mut w: Wire, node: i64, text: str) needs { native.Links } fails { shared.Problem } {
+    let _ = w.call("DOM.scrollIntoViewIfNeeded", "{\"backendNodeId\":$node}") catch { shared.Problem { .. } => fail shared.problem("That element is gone or hidden. Take a new snapshot") }
+    let _ = w.call("DOM.focus", "{\"backendNodeId\":$node}")?
+    let _ = w.on_element(node, SELECT_ALL, "")?
+    if text.is_empty() { return w.press("Delete")? }
+    let _ = w.call("Input.insertText", "{\"text\":${std.json.encode(text)}}")?
+}
+
+/// A picture of the page as JPEG, of what shows or of all of it.
+pub fn Wire.picture(mut w: Wire, is_whole: bool) -> Vec<u8> needs { native.Links } fails { shared.Problem } {
+    let area = ""
+    if is_whole {
+        let size = shared.field(w.call("Page.getLayoutMetrics", "{}")?, "cssContentSize")
+        let wide = std.num.min(shared.field(size, "width").as_f64() ?? 1280.0, 4000.0)
+        let high = std.num.min(shared.field(size, "height").as_f64() ?? 900.0, 10000.0)
+        area = ",\"captureBeyondViewport\":true,\"clip\":{\"x\":0,\"y\":0,\"width\":$wide,\"height\":$high,\"scale\":1}"
+    }
+    let data = shared.text_field(w.call("Page.captureScreenshot", "{\"format\":\"jpeg\",\"quality\":80$area}")?, "data")
+    std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) catch { _ => fail shared.problem("The picture cannot be read") }
+}

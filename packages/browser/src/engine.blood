@@ -1,0 +1,192 @@
+/// Running Chrome and talking to it. Each piece of work opens its own socket to the page and closes it
+/// again, so nothing has to sort out whose answer is whose.
+namespace browser
+
+/// How long a page may take to answer, in seconds.
+priv const PATIENCE: i64 = 60
+/// How long a Chrome without tabs stays, for the next task.
+priv const IDLE: i64 = 120
+
+/// A conversation with a page or with the browser itself.
+pub struct Wire {
+    priv link: u64
+    priv next: i64 = 1
+    /// What the page said in dialogs, which are closed at once.
+    priv said: Vec<str> = []
+}
+
+priv fn open_wire(e: Engine, path: str) -> Wire needs { State, native.Links, std.sys.Clock } fails { shared.Problem } {
+    let link = native.Links.open("ws://127.0.0.1:${e.port}$path") catch { _ => fail shared.problem("The page is gone") }
+    State.limit(link, shared.now() + PATIENCE)
+    Wire { link }
+}
+
+priv fn page_wire(e: Engine, target: str) -> Wire needs { State, native.Links, std.sys.Clock } fails { shared.Problem } { open_wire(e, "/devtools/page/$target")? }
+
+priv fn close_wire(w: Wire) needs { State, native.Links } {
+    State.unlimit(w.link)
+    native.Links.close(w.link, 1000)
+}
+
+priv fn command(id: i64, method: str, params: str) -> str { "{\"id\":$id,\"method\":\"$method\",\"params\":$params}" }
+
+/// Sends a command and waits for what it returns. `params` is a JSON object.
+pub fn Wire.call(mut w: Wire, method: str, params: str) -> std.json.Value needs { native.Links } fails { shared.Problem } {
+    let id = w.next
+    w.next += 1
+    let gone = shared.problem("The page closed or stopped answering")
+    native.Links.send(w.link, command(id, method, params)) catch { _ => fail gone }
+    loop {
+        let heard = native.Links.read(w.link) catch { _ => fail gone }
+        let .Text { text } = heard else { fail gone }
+        let m = std.json.Value.parse(text) catch { std.json.Bad { .. } => continue }
+        if shared.int_field(m, "id", 0) == id {
+            if shared.has_field(m, "error") { fail shared.problem(shared.text_field(shared.field(m, "error"), "message")) }
+            return shared.field(m, "result")
+        }
+        if shared.text_field(m, "method") == "Page.javascriptDialogOpening" {
+            let d = shared.field(m, "params")
+            w.said.push("${shared.text_field(d, "type")}: ${shared.text_field(d, "message")}")
+            native.Links.send(w.link, command(0, "Page.handleJavaScriptDialog", "{\"accept\":true}")) catch { _ => fail gone }
+        }
+    }
+}
+
+/// Asks the browser itself for one thing.
+priv fn ask_engine(e: Engine, method: str, params: str) -> std.json.Value needs { State, native.Links, std.sys.Clock } fails { shared.Problem } {
+    let w = open_wire(e, e.path)?
+    defer close_wire(w)
+    w.call(method, params)?
+}
+
+/// Asks for something whose failure means that Chrome is gone, and then nothing is left to do.
+priv fn tell_engine(e: Engine, method: str, params: str) needs { State, native.Links, std.sys.Clock } { let _ = ask_engine(e, method, params) catch { shared.Problem { .. } => return } }
+
+/// The folder of a profile. Its name is the owner's, so it cannot be a path itself.
+priv fn folder_of(profile: str) -> str needs { shared.Settings } { "${home()}/profiles/${if profile == DEFAULT { DEFAULT.clone() } else { std.enc.hex_str(std.bytes.of_str(profile)) }}" }
+
+/// How Chrome names itself to sites: as the browser it is, without the word for having no window.
+priv fn user_agent(version: str) -> str {
+    let system = if std.os.target() is .MacOs { "Macintosh; Intel Mac OS X 10_15_7" } else { "X11; Linux x86_64" }
+    "Mozilla/5.0 ($system) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version.split(".")[0]}.0.0.0 Safari/537.36"
+}
+
+/// Where a running Chrome listens, as it writes itself.
+priv fn address(folder: str) -> Option<(i64, str)> needs { std.sys.Fs } {
+    let lines = (std.sys.Fs.read_text("$folder/DevToolsActivePort") ?? "").trim().split("\n")
+    if lines.len() < 2 { return .None }
+    let port: Option<i64> = try std.text.parse_i64(lines[0].trim())
+    .Some((port?, lines[1].trim()))
+}
+
+/// Why Chrome ended before it listened.
+priv fn why_not(log: str) -> str {
+    if log.contains("No usable sandbox") || log.contains("sandbox") { return "The browser's sandbox cannot start on this server, so the browser stays off. The system has to allow unprivileged user namespaces" }
+    if log.contains("error while loading shared libraries") {
+        let from = log.find("libraries: ") ?? 0
+        return "The browser misses a system library: ${shared.clip_bytes(log[from + 11..].clone().split(":")[0], 60)}"
+    }
+    let lines = [l.clone() for l in log.trim().split("\n") if !l.trim().is_empty()]
+    "The browser did not start${if lines.is_empty() { "" } else { ": ${shared.clip_bytes(lines[lines.len() - 1], 200)}" }}"
+}
+
+priv fn start_engine(profile: str) -> Engine needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } {
+    let release = version()
+    let folder = folder_of(profile)
+    let failed = shared.problem("The browser's folder cannot be made")
+    std.sys.Fs.make_dir_all(folder) catch { _ => fail failed }
+    // One that a server left behind when it was killed still holds the profile.
+    if address(folder) is .Some((port, path)) {
+        let left = Engine { profile: profile.clone(), process: 0, port, path, used: 0 }
+        let answered: Option<std.json.Value> = try ask_engine(left, "Browser.close", "{}")
+        if answered.is_some() { std.tasks.sleep(std.time.millis(500)) ?? () }
+        std.sys.Fs.remove("$folder/DevToolsActivePort") ?? ()
+    }
+    let log = "$folder.log"
+    let args: Vec<str> = ["-c", "log=$1; shift; exec \"$@\" >\"$log\" 2>&1", "sh", log.clone(), program(release),
+        "--remote-debugging-port=0", "--user-data-dir=$folder", "--user-agent=${user_agent(release)}", "--window-size=1280,900",
+        "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--use-mock-keychain", "--disable-breakpad"]
+    let process = native.Process.start(native.Spawn { program: "/bin/sh", args, cwd: folder.clone() }) catch { e => fail shared.problem("The browser did not start: ${e.message}") }
+    for _ in 0..400 {
+        if address(folder) is .Some((port, path)) {
+            let e = Engine { profile: profile.clone(), process, port, path, used: shared.now() }
+            State.put_engine(e)
+            restore_session(e, folder)
+            return e
+        }
+        if !native.Process.is_running(process) { break }
+        std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => break }
+    }
+    native.Process.kill(process)
+    fail shared.problem(why_not(std.sys.Fs.read_text(log) ?? ""))
+}
+
+/// The Chrome of a profile, started when it is not running.
+priv fn engine_of(profile: str) -> Engine needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } {
+    while !State.claim(profile) { std.tasks.sleep(std.time.millis(50)) catch { _ => fail shared.problem("Cancelled") } }
+    defer State.release(profile)
+    if State.engine(profile) is .Some(e) {
+        if native.Process.is_running(e.process) {
+            State.use_engine(profile, shared.now())
+            return e
+        }
+        native.Process.kill(e.process)
+        State.drop_engine(profile)
+    }
+    if version().is_empty() { fail shared.problem("The browser is not installed") }
+    start_engine(profile)?
+}
+
+/// Keeps the cookies beside the profile for its next start, one to a line. Chrome forgets those that end
+/// with it, and many sign-ins are such, and writes the others down only every half a minute.
+priv fn save_session(e: Engine, folder: str) needs { State, native.Links, std.sys.Clock, std.sys.Fs } fails { shared.Problem } {
+    let all = shared.field(ask_engine(e, "Storage.getCookies", "{}")?, "cookies")
+    let kept: Vec<str> = []
+    for i in 0..all.len() {
+        let .Some(c) = all.at_view(i) else { break }
+        kept.push(cookie_json(c))
+    }
+    let path = "$folder/blob-cookies.txt"
+    std.sys.Fs.remove(path) ?? ()
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) catch { std.sys.IoError { .. } => fail shared.problem("the profile's folder cannot be written") }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(std.text.join(kept, "\n"))) ?? ()
+}
+
+priv fn restore_session(e: Engine, folder: str) needs { State, native.Links, std.sys.Clock, std.sys.Fs } {
+    let saved = std.sys.Fs.read_text("$folder/blob-cookies.txt") ?? ""
+    // Each on its own, since Chrome refuses all of them for one it does not take.
+    for cookie in saved.split("\n") { if !cookie.is_empty() { tell_engine(e, "Storage.setCookies", "{\"cookies\":[$cookie]}") } }
+}
+
+/// A cookie as `Storage.setCookies` takes it. One for a single host is set by an address, since
+/// `domain` would hand it to every host below.
+priv fn cookie_json(c: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    let domain = shared.text_field(c, "domain")
+    if domain.starts_with(".") { parts.push("\"domain\":${std.json.encode(domain)}") } else {
+        let scheme = if shared.field(c, "secure").as_bool() ?? false { "https" } else { "http" }
+        parts.push("\"url\":${std.json.encode("$scheme://$domain/")}")
+    }
+    for name in ["name", "value", "path", "httpOnly", "secure", "sameSite", "partitionKey"] { if shared.has_field(c, name) { parts.push("\"$name\":${shared.field(c, name).encode()}") } }
+    let is_session = shared.field(c, "session").as_bool() ?? false
+    if !is_session && shared.has_field(c, "expires") { parts.push("\"expires\":${shared.field(c, "expires").encode()}") }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// Ends a profile's Chrome, letting it write what it holds.
+priv fn stop_engine(profile: str) needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    while !State.claim(profile) { std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => return } }
+    defer State.release(profile)
+    let .Some(e) = State.engine(profile) else { return }
+    State.drop_engine(profile)
+    let folder = folder_of(profile)
+    save_session(e, folder) ?? ()
+    tell_engine(e, "Browser.close", "{}")
+    for _ in 0..40 {
+        if !native.Process.is_running(e.process) { break }
+        std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => break }
+    }
+    native.Process.kill(e.process)
+    std.sys.Fs.remove("$folder/DevToolsActivePort") ?? ()
+}

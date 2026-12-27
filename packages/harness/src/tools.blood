@@ -114,7 +114,7 @@ priv fn shared_tool(c: Context, name: str, p: std.json.Value, origin: Origin) ->
         "zoom" => zoom_tool(p)?,
         "date" => shown(memory.read(shared.int_field(p, "id", 0))?.row.date),
         "secret" => shown(secret_tool(p, c.task, origin)?),
-        _ => shown(Features.run(name, p.encode())?),
+        _ => Features.run(name, p.encode(), c.task.clone() ?? "")?,
     }
 }
 

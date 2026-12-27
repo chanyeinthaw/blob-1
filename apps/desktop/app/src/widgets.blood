@@ -168,7 +168,8 @@ priv fn select_in(s: App, mut v: ui.View<Msg>, key: str, options: [str], current
     }
 }
 
-priv fn select_menu(mut v: ui.View<Msg>, options: [str], current: u64, face: u8, tall: f32, pick: |u64| -> Msg) {
+/// The list of a dropdown on its own, for one that must lie over what is declared after its button.
+pub fn select_menu(mut v: ui.View<Msg>, options: [str], current: u64, face: u8, tall: f32, pick: |u64| -> Msg) {
     let menu = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.1, clip_children: true })
     v.scroll("menu", ui.Box { style: menu, w: .Fill, h: .Fixed { pt: tall }, pad: pad_xy(4.0, 4.0) }) { mut v =>
         for i in 0..options.len() {

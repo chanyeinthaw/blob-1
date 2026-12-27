@@ -285,7 +285,8 @@ pub layer QuietEnvironment: environment.Environment {
 pub layer NoFeatures: harness.Features {
     fn prompts(_kind: str) -> Vec<str> { [] }
     fn tools(_kind: str) -> Vec<harness.ToolSpec> fails { shared.Problem } { [] }
-    fn run(_name: str, _args: str) -> str fails { shared.Problem } { fail shared.problem("Nothing here") }
+    fn run(_name: str, _args: str, _task: str) -> environment.Shown fails { shared.Problem } { fail shared.problem("Nothing here") }
+    fn ended(_task: str) {}
 }
 
 pub layer NoActions: shared.Actions {

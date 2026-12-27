@@ -6,6 +6,7 @@ import {
   CpuIcon,
   HardDriveIcon,
   EyeIcon,
+  GlobeIcon,
   HashIcon,
   KeyRoundIcon,
   Link2Icon,
@@ -22,6 +23,7 @@ import { SplitGroupLabel, SplitItem } from '~/components/layout/SplitPage'
 import { BackupsPage } from '~/features/backups/BackupsPage'
 import { SkillsPage } from '~/features/bots/BotSkillsPage'
 import { AttentionPage } from '~/features/attention/AttentionPage'
+import { BrowserPage } from '~/features/browser/BrowserPage'
 import { DiscordPage } from '~/features/discord/DiscordPage'
 import { SlackPage } from '~/features/slack/SlackPage'
 import { GeneralPage } from '~/features/general/GeneralPage'
@@ -42,6 +44,7 @@ export const SettingsSection = Schema.Literals([
   'discord',
   'slack',
   'webhooks',
+  'browser',
   'sharing',
   'skills',
   'secrets',
@@ -59,6 +62,7 @@ const SECTION_TITLES = {
   discord: 'Discord',
   slack: 'Slack',
   webhooks: 'Webhooks',
+  browser: 'Browser',
   sharing: 'Sharing',
   skills: 'Skills',
   secrets: 'Secrets',
@@ -98,6 +102,7 @@ function renderSettingsContent(
     attention: () => AttentionPage(h, { key: 'settings-attention' }),
     discord: () => DiscordPage(h, { key: 'settings-discord' }),
     slack: () => SlackPage(h, { key: 'settings-slack' }),
+    browser: () => BrowserPage(h, { key: 'settings-browser' }),
     webhooks: () => WebhooksPage(h, { key: 'settings-webhooks' }),
     sharing: () => SharingPage(h, { key: 'settings-sharing' }),
   }
@@ -172,6 +177,13 @@ export const SettingsLayout = Html.component({
               label: 'Attention',
               icon: EyeIcon(h, { className: iconCls, strokeWidth: 1.75 }),
               isActive: section === 'attention',
+            }),
+            SplitItem(h, {
+              key: 'nav-browser',
+              href: AppRoute.SettingsBrowser.href(),
+              label: 'Browser',
+              icon: GlobeIcon(h, { className: iconCls, strokeWidth: 1.75 }),
+              isActive: section === 'browser',
             }),
             SplitGroupLabel(h, 'Integrations'),
             SplitItem(h, {

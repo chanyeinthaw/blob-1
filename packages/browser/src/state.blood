@@ -1,0 +1,290 @@
+/// What is running: one Chrome for each profile in use, the tabs of tasks, what waits for the owner, and
+/// the screens that show a page. None of it outlives the server.
+namespace browser
+
+/// The profile every task uses unless it names another.
+pub const DEFAULT: str = "default"
+
+pub struct Engine {
+    pub profile: str
+    pub process: u64
+    pub port: i64
+    /// The path of the browser's own socket. Pages have theirs.
+    pub path: str
+    /// When a task or the owner last did something with it.
+    pub used: i64
+}
+
+pub struct Tab {
+    pub id: str
+    /// Chrome's id for the page.
+    pub target: str
+    pub profile: str
+    pub task: str
+}
+
+/// `Closed` is when Chrome or the task is gone, which nobody needs to hear about.
+@derive(Copy, Eq)
+pub enum Answer { Waiting, Yes, No, Late, Closed }
+
+/// Something that waits for the owner: whether to install the browser, or a page to finish something on.
+pub struct Ask {
+    pub id: str
+    /// `install` or `handoff`.
+    pub kind: str
+    pub title: str
+    pub host: str
+    pub tab: str
+    pub task: str
+    pub expires_at: i64
+    pub answer: Answer = Answer.Waiting
+}
+
+/// `stage` is "", `downloading`, `unpacking` or `failed`.
+pub struct Install { pub stage: str = "", pub done: i64 = 0, pub total: i64 = 0, pub error: str = "" }
+
+/// A screen of the owner that shows a page.
+pub struct View {
+    pub socket: u64
+    pub ask: str
+    /// The page's socket, or 0 between two pages.
+    pub link: u64 = 0
+    /// The page's size there. 0 until the screen says how large it is.
+    pub width: i64 = 0
+    pub height: i64 = 0
+    /// How the page is laid out: as on a phone or not.
+    pub is_phone: bool = false
+    /// Whether something sends it the page already.
+    pub is_served: bool = false
+}
+
+/// The messages of one screen. Several workers take them in, so each carries its number.
+priv struct Line { priv socket: u64, priv next: i64 = 1, priv early: Vec<(i64, str)> = [], priv is_busy: bool = false }
+
+priv struct Memory {
+    priv engines: Vec<Engine> = []
+    /// Profiles whose Chrome is starting or stopping.
+    priv claimed: Vec<str> = []
+    priv tabs: Vec<Tab> = []
+    priv asks: Vec<Ask> = []
+    priv install: Install = Install {}
+    priv is_install_wanted: bool = false
+    priv views: Vec<View> = []
+    priv lines: Vec<Line> = []
+    /// Sockets to close when their time is up.
+    priv limits: Vec<(u64, i64)> = []
+    priv count: i64 = 0
+}
+
+pub shareable service State {
+    /// A number not used before.
+    fn next() -> i64
+    fn engine(profile: str) -> Option<Engine>
+    fn engines() -> Vec<Engine>
+    fn put_engine(engine: Engine)
+    fn drop_engine(profile: str)
+    fn use_engine(profile: str, now: i64)
+    /// Whether the caller may start or stop a profile's Chrome. Then it calls `release`.
+    fn claim(profile: str) -> bool
+    fn release(profile: str)
+    fn tabs() -> Vec<Tab>
+    fn put_tab(tab: Tab)
+    fn drop_tab(id: str)
+    /// Those that still wait.
+    fn asks() -> Vec<Ask>
+    fn ask(id: str) -> Option<Ask>
+    fn put_ask(ask: Ask)
+    /// Answers what still waits. False when nothing did.
+    fn answer(id: str, answer: Answer) -> bool
+    /// Forgets the answered ones that no screen shows.
+    fn sweep_asks()
+    fn install() -> Install
+    fn set_install(install: Install)
+    /// Whether the caller may install. False while it already runs.
+    fn begin_install() -> bool
+    /// Whether an install waits to be done. True once for each.
+    fn take_install() -> bool
+    fn view(socket: u64) -> Option<View>
+    fn view_of(ask: str) -> Option<View>
+    fn views() -> Vec<View>
+    fn put_view(view: View)
+    fn size_view(socket: u64, width: i64, height: i64, is_phone: bool)
+    /// A screen that is ready and that nothing serves yet. The caller does from now on.
+    fn next_view() -> Option<View>
+    fn set_link(socket: u64, link: u64)
+    fn drop_view(socket: u64)
+    /// Takes in message `n` of a screen.
+    fn hear(socket: u64, n: i64, text: str)
+    /// The messages that are due, in order, for one caller at a time. Then it calls `heard`, and asks again.
+    fn due(socket: u64) -> Vec<str>
+    fn heard(socket: u64)
+    /// Closes a socket at `until` unless `unlimit` comes first.
+    fn limit(link: u64, until: i64)
+    fn unlimit(link: u64)
+    /// The sockets whose time is up, once.
+    fn overdue(now: i64) -> Vec<u64>
+}
+
+pub layer State.Live: State {
+    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory {})
+    fn next() -> i64 {
+        held.with { m =>
+            m.count += 1
+            m.count
+        }
+    }
+    fn engine(profile: str) -> Option<Engine> {
+        held.with { m =>
+            for e in m.engines { if e.profile == profile { return Option.Some(e.clone()) } }
+            Option<Engine>.None
+        }
+    }
+    fn engines() -> Vec<Engine> { held.with { m => m.engines.clone() } }
+    fn put_engine(engine: Engine) { held.with { m => m.engines.push(engine.clone()) } }
+    fn drop_engine(profile: str) {
+        held.with { m =>
+            m.engines.retain { e => e.profile != profile }
+            m.tabs.retain { t => t.profile != profile }
+        }
+    }
+    fn use_engine(profile: str, now: i64) { held.with { m => for i in 0..m.engines.len() { if m.engines[i].profile == profile { m.engines[i].used = now } } } }
+    fn claim(profile: str) -> bool {
+        held.with { m =>
+            if m.claimed.contains(profile) { return false }
+            m.claimed.push(profile.clone())
+            true
+        }
+    }
+    fn release(profile: str) { held.with { m => m.claimed.retain { p => p != profile } } }
+    fn tabs() -> Vec<Tab> { held.with { m => m.tabs.clone() } }
+    fn put_tab(tab: Tab) { held.with { m => m.tabs.push(tab.clone()) } }
+    fn drop_tab(id: str) { held.with { m => m.tabs.retain { t => t.id != id } } }
+    fn asks() -> Vec<Ask> { held.with { m => [a.clone() for a in m.asks if a.answer == .Waiting] } }
+    fn ask(id: str) -> Option<Ask> {
+        held.with { m =>
+            for a in m.asks { if a.id == id { return Option.Some(a.clone()) } }
+            Option<Ask>.None
+        }
+    }
+    fn put_ask(ask: Ask) { held.with { m => m.asks.push(ask.clone()) } }
+    fn answer(id: str, answer: Answer) -> bool {
+        held.with { m =>
+            for i in 0..m.asks.len() {
+                if m.asks[i].id == id && m.asks[i].answer == .Waiting {
+                    m.asks[i].answer = answer
+                    return true
+                }
+            }
+            false
+        }
+    }
+    fn sweep_asks() {
+        held.with { m =>
+            let shown = [v.ask.clone() for v in m.views]
+            m.asks.retain { a => a.answer == .Waiting || shown.contains(a.id) }
+        }
+    }
+    fn install() -> Install { held.with { m => m.install.clone() } }
+    fn set_install(install: Install) { held.with { m => m.install = install.clone() } }
+    fn begin_install() -> bool {
+        held.with { m =>
+            if m.install.stage == "downloading" || m.install.stage == "unpacking" { return false }
+            m.install = Install { stage: "downloading" }
+            m.is_install_wanted = true
+            true
+        }
+    }
+    fn take_install() -> bool {
+        held.with { m =>
+            let was = m.is_install_wanted
+            m.is_install_wanted = false
+            was
+        }
+    }
+    fn view(socket: u64) -> Option<View> {
+        held.with { m =>
+            for v in m.views { if v.socket == socket { return Option.Some(v.clone()) } }
+            Option<View>.None
+        }
+    }
+    fn view_of(ask: str) -> Option<View> {
+        held.with { m =>
+            for v in m.views { if v.ask == ask { return Option.Some(v.clone()) } }
+            Option<View>.None
+        }
+    }
+    fn views() -> Vec<View> { held.with { m => m.views.clone() } }
+    fn put_view(view: View) {
+        held.with { m =>
+            m.views.retain { v => v.socket != view.socket }
+            m.views.push(view.clone())
+        }
+    }
+    fn size_view(socket: u64, width: i64, height: i64, is_phone: bool) {
+        held.with { m =>
+            for i in 0..m.views.len() {
+                if m.views[i].socket != socket { continue }
+                m.views[i].width = width
+                m.views[i].height = height
+                m.views[i].is_phone = is_phone
+            }
+        }
+    }
+    fn next_view() -> Option<View> {
+        held.with { m =>
+            for i in 0..m.views.len() {
+                if m.views[i].is_served || m.views[i].width == 0 { continue }
+                m.views[i].is_served = true
+                return Option.Some(m.views[i].clone())
+            }
+            Option<View>.None
+        }
+    }
+    fn set_link(socket: u64, link: u64) { held.with { m => for i in 0..m.views.len() { if m.views[i].socket == socket { m.views[i].link = link } } } }
+    fn drop_view(socket: u64) {
+        held.with { m =>
+            m.views.retain { v => v.socket != socket }
+            m.lines.retain { l => l.socket != socket }
+        }
+    }
+    fn hear(socket: u64, n: i64, text: str) {
+        held.with { m =>
+            for i in 0..m.lines.len() {
+                if m.lines[i].socket == socket {
+                    m.lines[i].early.push((n, text.clone()))
+                    return
+                }
+            }
+            m.lines.push(Line { socket, early: [(n, text.clone())] })
+        }
+    }
+    fn due(socket: u64) -> Vec<str> {
+        held.with { m =>
+            let out: Vec<str> = []
+            for i in 0..m.lines.len() {
+                if m.lines[i].socket != socket || m.lines[i].is_busy { continue }
+                loop {
+                    let found: Option<str> = .None
+                    for e in m.lines[i].early { if e.0 == m.lines[i].next { found = .Some(e.1.clone()) } }
+                    let .Some(text) = found else { break }
+                    out.push(text)
+                    m.lines[i].next += 1
+                }
+                let next = m.lines[i].next
+                m.lines[i].early.retain { e => e.0 >= next }
+                m.lines[i].is_busy = !out.is_empty()
+            }
+            out
+        }
+    }
+    fn heard(socket: u64) { held.with { m => for i in 0..m.lines.len() { if m.lines[i].socket == socket { m.lines[i].is_busy = false } } } }
+    fn limit(link: u64, until: i64) { held.with { m => m.limits.push((link, until)) } }
+    fn unlimit(link: u64) { held.with { m => m.limits.retain { l => l.0 != link } } }
+    fn overdue(now: i64) -> Vec<u64> {
+        held.with { m =>
+            let out = [l.0 for l in m.limits if l.1 <= now]
+            m.limits.retain { l => l.1 > now }
+            out
+        }
+    }
+}

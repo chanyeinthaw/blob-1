@@ -1,0 +1,122 @@
+/// A page as text: what a screen reader would find on it, with a ref on everything that can be used.
+namespace browser
+
+priv const MOST_TREE: u64 = 40960
+
+priv fn is_usable(role: str) -> bool {
+    match role {
+        "link" | "button" | "textbox" | "searchbox" | "combobox" | "listbox" | "option" | "checkbox" | "radio" | "menuitem" | "menuitemcheckbox" | "menuitemradio" | "tab" | "switch" | "slider" | "spinbutton" | "treeitem" => true,
+        _ => false,
+    }
+}
+
+priv fn is_telling(role: str) -> bool {
+    match role {
+        "heading" | "statictext" | "paragraph" | "listitem" | "image" | "cell" | "gridcell" | "rowheader" | "columnheader" | "definition" | "alert" | "dialog" | "iframe" => true,
+        _ => false,
+    }
+}
+
+/// The text of a node's `role`, `name` or `value`, on one line.
+priv fn said_by(node: std.json.Value, key: str) -> str {
+    let v = shared.field(shared.field(node, key), "value")
+    let text = v.as_str() ?? (if v.is_number() || v.is_bool() { v.encode() } else { "" })
+    std.text.join([w.clone() for w in text.replace("\n", " ").split(" ") if !w.trim().is_empty()], " ")
+}
+
+/// What is special about a node, such as ` checked` or ` disabled`.
+priv fn traits_of(node: std.json.Value) -> str {
+    let out = ""
+    let .Some(all) = node.get_view("properties") else { return out }
+    for i in 0..all.len() {
+        let .Some(p) = all.at_view(i) else { break }
+        let name = shared.text_field(p, "name")
+        let v = shared.field(shared.field(p, "value"), "value")
+        let is_on = v.as_bool() ?? ((v.as_str() ?? "") == "true")
+        match name {
+            "checked" | "disabled" | "expanded" | "selected" | "pressed" | "focused" | "required" => if is_on { out.push(" $name") },
+            _ => (),
+        }
+    }
+    out
+}
+
+priv struct Drawing {
+    priv nodes: Vec<std.json.Value> = []
+    priv places: Map<str, u64> = Map.new()
+    priv text: str = ""
+    priv is_full: bool = false
+}
+
+pub fn Drawing.node(mut d: Drawing, id: str, depth: u64, parent: str) {
+    // A page cannot nest this deep without meaning harm.
+    if d.is_full || depth > 200 { return }
+    let at = d.places.get(id) catch { std.NotFound { .. } => return }
+    let role = std.text.lower(said_by(d.nodes[at], "role"))
+    let name = said_by(d.nodes[at], "name")
+    let usable = is_usable(role)
+    let is_ignored = shared.field(d.nodes[at], "ignored").as_bool() ?? false
+    // A link's own words are its name already.
+    let is_repeat = role == "statictext" && parent.contains(name)
+    let is_shown = !is_ignored && (usable || !name.is_empty() && is_telling(role) && !is_repeat)
+    let below = depth
+    let said = parent.clone()
+    if is_shown {
+        let value = said_by(d.nodes[at], "value")
+        let line = "${" ".repeat(depth * 2)}${if role == "statictext" { "text" } else { role }}${if name.is_empty() { "" } else { " ${std.json.encode(name)}" }}${if value.is_empty() || value == name { "" } else { " = ${std.json.encode(value)}" }}${traits_of(d.nodes[at])}"
+        let backend = shared.int_field(d.nodes[at], "backendDOMNodeId", 0)
+        if usable && backend > 0 { line.push(" [e$backend]") }
+        if d.text.len() + line.len() > MOST_TREE {
+            d.text.push("… the page goes on\n")
+            d.is_full = true
+            return
+        }
+        d.text.push("$line\n")
+        below += 1
+        said = "$name $value"
+    }
+    let children: Vec<str> = []
+    if d.nodes[at].get_view("childIds") is .Some(ids) { for i in 0..ids.len() { if ids.at_view(i) is .Some(c) { children.push(c.as_str() ?? "") } } }
+    for c in children { d.node(c, below, said) }
+}
+
+/// Draws what `Accessibility.getFullAXTree` returned.
+priv fn draw_tree(tree: std.json.Value) -> str {
+    let d = Drawing {}
+    let .Some(all) = tree.get_view("nodes") else { return "" }
+    let root = ""
+    for i in 0..all.len() {
+        let .Some(n) = all.at_view(i) else { break }
+        let id = shared.text_field(n, "nodeId")
+        if root.is_empty() { root = id.clone() }
+        d.nodes.push(n.to_owned())
+        d.places.insert(id, i)
+    }
+    d.node(root, 0, "")
+    d.text
+}
+
+/// The frames inside a frame that this page's process holds. Those of other sites answer elsewhere.
+priv fn frames_in(tree: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(all) = tree.get_view("childFrames") else { return out }
+    for i in 0..all.len() {
+        let .Some(c) = all.at_view(i) else { break }
+        let f = shared.field(c, "frame")
+        out.push((shared.text_field(f, "id"), shared.text_field(f, "url")))
+        for inner in frames_in(c) { out.push(inner.clone()) }
+    }
+    out
+}
+
+pub fn Wire.snapshot(mut w: Wire) -> str needs { native.Links } fails { shared.Problem } {
+    let text = draw_tree(w.call("Accessibility.getFullAXTree", "{}")?)
+    let frames = frames_in(shared.field(w.call("Page.getFrameTree", "{}")?, "frameTree"))
+    for f in frames {
+        let (id, url) = f
+        let tree = w.call("Accessibility.getFullAXTree", "{\"frameId\":${std.json.encode(id)}}") catch { shared.Problem { .. } => continue }
+        let inner = draw_tree(tree)
+        if !inner.is_empty() && text.len() + inner.len() < MOST_TREE * 2 { text.push("frame $url\n$inner") }
+    }
+    text
+}

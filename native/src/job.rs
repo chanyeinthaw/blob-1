@@ -53,6 +53,13 @@ pub extern "C" fn blob_ring() {
     ring(0);
 }
 
+/// Only the Mac window hears a trackpad's pinch.
+#[cfg(not(target_os = "macos"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_pinched() -> u32 {
+    1000
+}
+
 /// Only the Mac window reports dragged files.
 #[cfg(not(target_os = "macos"))]
 #[unsafe(no_mangle)]
@@ -72,6 +79,13 @@ pub extern "C" fn blob_put_away() {}
 #[cfg(not(target_os = "macos"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn blob_menu_take() -> u32 {
+    0
+}
+
+/// Only the Mac app has right-click menus.
+#[cfg(not(target_os = "macos"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_context_menu(_lines: *const u8, _len: usize) -> u32 {
     0
 }
 

@@ -1,0 +1,229 @@
+/// Showing a page to the owner while they use it. Chrome's pictures go to their screen and what they do comes
+/// back. A screen sends its messages with numbers, because several workers take them in.
+namespace browser
+
+/// How many pages can be shown at once.
+priv const SCREENS: u64 = 4
+/// Commands whose answers go to the screen have ids from here.
+priv const STILL: i64 = 1000
+priv const COPIED: i64 = 1001
+
+/// Takes in the owner's new screen for a page.
+pub fn open_view(socket: u64, ask: str) needs { State } fails { shared.Problem } {
+    let gone = shared.Problem { message: "This is over already", status: 404 }
+    let .Some(a) = State.ask(ask) else { fail gone }
+    if a.kind != "handoff" || a.answer != .Waiting { fail gone }
+    State.put_view(View { socket, ask: ask.clone() })
+}
+
+pub fn close_view(socket: u64) needs { State, native.Links } {
+    let .Some(v) = State.view(socket) else { return }
+    State.drop_view(socket)
+    if v.link > 0 { native.Links.close(v.link, 1000) }
+}
+
+pub fn is_view(socket: u64) -> bool needs { State } { State.view(socket).is_some() }
+
+/// Does what a screen asks for.
+pub fn hear(socket: u64, text: str) needs { State, native.Links, native.Server } {
+    let m = std.json.Value.parse(text) catch { std.json.Bad { .. } => return }
+    State.hear(socket, shared.int_field(m, "n", 0), text)
+    loop {
+        let all = State.due(socket)
+        if all.is_empty() { return }
+        for i in 0..all.len() {
+            // Of moves in a row only the last matters.
+            if i + 1 < all.len() && all[i].contains("\"k\":\"move\"") && all[i + 1].contains("\"k\":\"move\"") { continue }
+            if State.view(socket) is .Some(v) { obey(v, std.json.Value.parse(all[i]) ?? std.json.Value.Null) }
+        }
+        State.heard(socket)
+    }
+}
+
+priv fn order(v: View, id: i64, method: str, params: str) needs { native.Links } {
+    // A page that just closed takes nothing, and its reader notices.
+    if v.link > 0 { native.Links.send(v.link, command(id, method, params)) ?? () }
+}
+
+priv fn number(m: std.json.Value, key: str) -> str { "${shared.field(m, key).as_f64() ?? 0.0}" }
+
+/// The size of the page, as a command.
+priv fn metrics(v: View) -> str { "{\"width\":${v.width},\"height\":${v.height},\"deviceScaleFactor\":1,\"mobile\":${v.is_phone},\"screenWidth\":${v.width},\"screenHeight\":${v.height}}" }
+
+priv fn cast(v: View) -> str { "{\"format\":\"jpeg\",\"quality\":70,\"maxWidth\":${v.width},\"maxHeight\":${v.height}}" }
+
+/// What is selected on the page, also in a field.
+priv const SELECTED: str = "(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; return e?.type === 'password' ? '' : typeof e?.selectionStart === 'number' ? e.value.slice(e.selectionStart, e.selectionEnd) : String(getSelection()) })()"
+
+priv fn obey(v: View, m: std.json.Value) needs { State, native.Links, native.Server } {
+    match shared.text_field(m, "t") {
+        "size" => {
+            let width = std.num.clamp(shared.int_field(m, "w", 1280), 200i64, 3840i64)
+            let height = std.num.clamp(shared.int_field(m, "h", 800), 200i64, 2160i64)
+            let is_phone = shared.field(m, "phone").as_bool() ?? false
+            // The newest screen has the page. Another one can take it back.
+            if v.width == 0 { for other in State.views() { if other.ask == v.ask && other.socket != v.socket {
+                native.Server.send(other.socket, "{\"t\":\"taken\"}")
+                close_view(other.socket)
+            } } }
+            State.size_view(v.socket, width, height, is_phone)
+            let sized = View { width, height, is_phone, ..v.clone() }
+            order(sized, 0, "Emulation.setDeviceMetricsOverride", metrics(sized))
+            order(sized, 0, "Page.startScreencast", cast(sized))
+        },
+        "ack" => order(v, 0, "Page.screencastFrameAck", "{\"sessionId\":${shared.int_field(m, "s", 0)}}"),
+        "mouse" => {
+            let k = shared.text_field(m, "k")
+            let kind = match k { "down" => "mousePressed", "up" => "mouseReleased", _ => "mouseMoved" }
+            order(v, 0, "Input.dispatchMouseEvent", "{\"type\":\"$kind\",\"x\":${number(m, "x")},\"y\":${number(m, "y")},\"button\":${std.json.encode(if shared.has_field(m, "b") { shared.text_field(m, "b") } else { "none" })},\"buttons\":${shared.int_field(m, "bs", 0)},\"clickCount\":${shared.int_field(m, "c", 0)},\"modifiers\":${shared.int_field(m, "m", 0)}}")
+        },
+        // A finger's tap, which the page's script first moves to what was meant.
+        "tap" => order(v, 0, "Runtime.evaluate", "{\"expression\":\"dispatchEvent(new CustomEvent('blob-aim', { detail: '${number(m, "x")} ${number(m, "y")} ${number(m, "r")}' }))\"}"),
+        "wheel" => order(v, 0, "Input.dispatchMouseEvent", "{\"type\":\"mouseWheel\",\"x\":${number(m, "x")},\"y\":${number(m, "y")},\"deltaX\":${number(m, "dx")},\"deltaY\":${number(m, "dy")},\"modifiers\":${shared.int_field(m, "m", 0)}}"),
+        "key" => {
+            let text = shared.text_field(m, "text")
+            let kind = if shared.text_field(m, "k") == "up" { "keyUp" } else if text.is_empty() { "rawKeyDown" } else { "keyDown" }
+            order(v, 0, "Input.dispatchKeyEvent", "{\"type\":\"$kind\",\"key\":${std.json.encode(shared.text_field(m, "key"))},\"code\":${std.json.encode(shared.text_field(m, "code"))},\"windowsVirtualKeyCode\":${shared.int_field(m, "num", 0)},\"modifiers\":${shared.int_field(m, "m", 0)}${if text.is_empty() { "" } else { ",\"text\":${std.json.encode(text)}" }}}")
+        },
+        "press" => {
+            let key = shared.text_field(m, "key")
+            let .Some((code, num, plain)) = key_named(key) else { return }
+            // With Alt, Control or Command held it types nothing.
+            let typed = if shared.int_field(m, "m", 0) & 7 == 0 { plain } else { "" }
+            let about = "\"key\":${std.json.encode(key)},\"code\":\"$code\",\"windowsVirtualKeyCode\":$num,\"modifiers\":${shared.int_field(m, "m", 0)}"
+            order(v, 0, "Input.dispatchKeyEvent", "{\"type\":\"${if typed.is_empty() { "rawKeyDown" } else { "keyDown" }}\",$about${if typed.is_empty() { "" } else { ",\"text\":${std.json.encode(typed)}" }}}")
+            order(v, 0, "Input.dispatchKeyEvent", "{\"type\":\"keyUp\",$about}")
+        },
+        "text" => order(v, 0, "Input.insertText", "{\"text\":${std.json.encode(shared.text_field(m, "text"))}}"),
+        "edit" => edit(v, shared.text_field(m, "do")),
+        "go" => match shared.text_field(m, "to") {
+            "back" => order(v, 0, "Runtime.evaluate", "{\"expression\":\"history.back()\"}"),
+            "reload" => order(v, 0, "Page.reload", "{}"),
+            _ => (),
+        },
+        "dialog" => order(v, 0, "Page.handleJavaScriptDialog", "{\"accept\":${shared.field(m, "ok").as_bool() ?? false},\"promptText\":${std.json.encode(shared.text_field(m, "text"))}}"),
+        "pick" => order(v, 0, "Runtime.evaluate", "{\"expression\":\"dispatchEvent(new CustomEvent('blob-pick', { detail: ${shared.int_field(m, "at", -1)} }))\"}"),
+        "still" => order(v, STILL, "Page.captureScreenshot", "{\"format\":\"jpeg\",\"quality\":80,\"clip\":{\"x\":${number(m, "x")},\"y\":${number(m, "y")},\"width\":${number(m, "w")},\"height\":${number(m, "h")},\"scale\":${number(m, "scale")}}}"),
+        _ => (),
+    }
+}
+
+/// The editing keys, which mean the same whatever computer the owner has.
+priv fn edit(v: View, what: str) needs { native.Links } {
+    if what == "copy" || what == "cut" { order(v, COPIED, "Runtime.evaluate", "{\"expression\":${std.json.encode(SELECTED)},\"returnByValue\":true}") }
+    let act = match what { "cut" => "delete", "selectAll" | "undo" | "redo" => what, _ => return }
+    order(v, 0, "Input.dispatchKeyEvent", "{\"type\":\"rawKeyDown\",\"commands\":[\"$act\"]}")
+}
+
+/// Shows pages to the screens that open, one after another, until cancelled.
+priv fn run_screens() needs { State, native.Assets, native.Links, native.Server, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => return }
+        if State.next_view() is .Some(v) { show_page(v) }
+    }
+}
+
+/// Whether the owner still has the page, on this screen.
+priv fn is_wanted(v: View) -> bool needs { State } {
+    let .Some(a) = State.ask(v.ask) else { return false }
+    a.answer == .Waiting && is_view(v.socket)
+}
+
+/// Shows the page of an ask on a screen, and what that page opens, until either is gone.
+priv fn show_page(v: View) needs { State, native.Assets, native.Links, native.Server, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    let script = native.Assets.text("page.js") catch { e => return shared.Log.error("Cannot show a page: ${e.message}") }
+    let first: Option<Tab> = .None
+    if State.ask(v.ask) is .Some(a) { for t in State.tabs() { if t.id == a.tab { first = .Some(t.clone()) } } }
+    // Pages over pages, such as a sign-in window over the page that asked for it.
+    let open: Vec<Tab> = []
+    if first is .Some(t) { open.push(t.clone()) }
+    while !open.is_empty() && is_wanted(v) {
+        let t = open[open.len() - 1].clone()
+        let .Some(e) = State.engine(t.profile) else { break }
+        State.use_engine(t.profile, shared.now())
+        let next = watch_page(v, t, e, script)
+        if next is .Some(found) {
+            open.push(found.clone())
+            continue
+        }
+        // The page closed, or only its socket did.
+        let _ = find_popups(e) catch { shared.Problem { .. } => break }
+        open = [o.clone() for o in open if std.slice.any(State.tabs(), { k => k.id == o.id })]
+    }
+    let answer: Answer = match State.ask(v.ask) { .Some(a) => a.answer, .None => .Closed }
+    if answer == .Waiting && is_view(v.socket) { let _ = State.answer(v.ask, .Closed) }
+    if !is_view(v.socket) { return }
+    native.Server.send(v.socket, "{\"t\":\"ended\",\"why\":\"${match answer { .Late => "late", .Yes | .No => "done", _ => "gone" }}\"}")
+    State.drop_view(v.socket)
+}
+
+/// Passes on one page until its socket closes, or until it opens another, which is returned.
+priv fn watch_page(v: View, t: Tab, e: Engine, script: str) -> Option<Tab> needs { State, native.Links, native.Server, std.sys.Clock, std.tasks.Tasks } {
+    let link = native.Links.open("ws://127.0.0.1:${e.port}/devtools/page/${t.target}") catch { native.Failure { .. } => {
+        std.tasks.sleep(std.time.millis(200)) ?? ()
+        return .None
+    } }
+    defer native.Links.close(link, 1000)
+    State.set_link(v.socket, link)
+    // It may have ended before there was a socket to close.
+    let .Some(now) = State.view(v.socket) else { return .None }
+    if !is_wanted(v) { return .None }
+    order(now, 0, "Page.enable", "{}")
+    order(now, 0, "Runtime.enable", "{}")
+    order(now, 0, "Runtime.addBinding", "{\"name\":\"blobSay\",\"executionContextName\":\"blob\"}")
+    order(now, 0, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${std.json.encode(script)},\"worldName\":\"blob\",\"runImmediately\":true}")
+    order(now, 0, "Emulation.setDeviceMetricsOverride", metrics(now))
+    order(now, 0, "Page.bringToFront", "{}")
+    order(now, 0, "Page.startScreencast", cast(now))
+    loop {
+        let .Text { text } = (native.Links.read(link) catch { native.Failure { .. } => return .None }) else { return .None }
+        let m = std.json.Value.parse(text) catch { std.json.Bad { .. } => continue }
+        let p = shared.field(m, "params")
+        match shared.text_field(m, "method") {
+            "Page.screencastFrame" => pass_frame(v, p, link),
+            "Runtime.bindingCalled" => {
+                let said = shared.text_field(p, "payload")
+                if said.starts_with("{\"t\":\"aim\"") { tap(link, std.json.Value.parse(said) ?? p) } else { native.Server.send(v.socket, said) }
+            },
+            "Page.javascriptDialogOpening" => native.Server.send(v.socket, "{\"t\":\"dialog\",\"kind\":${shared.field(p, "type").encode()},\"message\":${shared.field(p, "message").encode()},\"value\":${std.json.encode(shared.text_field(p, "defaultPrompt"))}}"),
+            "Page.javascriptDialogClosed" => native.Server.send(v.socket, "{\"t\":\"dialog\",\"kind\":\"\"}"),
+            "Page.windowOpen" => if opened_by(t, e) is .Some(found) { return .Some(found) },
+            "" => match shared.int_field(m, "id", 0) {
+                STILL => {
+                    let data = shared.field(shared.field(m, "result"), "data")
+                    native.Server.send(v.socket, "{\"t\":\"still\",\"data\":${if data.is_null() { "\"\"" } else { data.encode() }}}")
+                },
+                COPIED => native.Server.send(v.socket, "{\"t\":\"copied\",\"text\":${std.json.encode(shared.text_field(shared.field(shared.field(m, "result"), "result"), "value"))}}"),
+                _ => (),
+            },
+            _ => (),
+        }
+    }
+}
+
+priv fn tap(link: u64, at: std.json.Value) needs { native.Links } {
+    let where = "\"x\":${number(at, "x")},\"y\":${number(at, "y")}"
+    for step in ["\"type\":\"mouseMoved\"", "\"type\":\"mousePressed\",\"button\":\"left\",\"buttons\":1,\"clickCount\":1", "\"type\":\"mouseReleased\",\"button\":\"left\",\"clickCount\":1"] {
+        native.Links.send(link, command(0, "Input.dispatchMouseEvent", "{$step,$where}")) ?? ()
+    }
+}
+
+priv fn pass_frame(v: View, p: std.json.Value, link: u64) needs { State, native.Links, native.Server } {
+    let about = shared.field(p, "metadata")
+    let wide = (shared.field(about, "deviceWidth").as_f64() ?? 0.0).to_i64()
+    let session = shared.int_field(p, "sessionId", 0)
+    let .Some(now) = State.view(v.socket) else { return }
+    // After a still, Chrome sends one more of its size.
+    if wide != now.width { return native.Links.send(link, command(0, "Page.screencastFrameAck", "{\"sessionId\":$session}")) ?? () }
+    native.Server.send(v.socket, "{\"t\":\"frame\",\"s\":$session,\"w\":$wide,\"h\":${(shared.field(about, "deviceHeight").as_f64() ?? 0.0).to_i64()},\"data\":${shared.field(p, "data").encode()}}")
+}
+
+/// The page that a page just opened. Chrome takes a moment to list it.
+priv fn opened_by(t: Tab, e: Engine) -> Option<Tab> needs { State, native.Links, std.sys.Clock, std.tasks.Tasks } {
+    for _ in 0..10 {
+        let new = find_popups(e) catch { shared.Problem { .. } => return .None }
+        for n in new { if n.task == t.task { return .Some(n.clone()) } }
+        std.tasks.sleep(std.time.millis(100)) catch { std.tasks.Cancelled { .. } => return .None }
+    }
+    .None
+}

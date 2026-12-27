@@ -1,0 +1,119 @@
+/// Getting Chrome. The server never carries it: the owner says yes once, and it comes from Google.
+namespace browser
+
+/// Google's list of the newest builds.
+priv const BUILDS: str = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json"
+/// What a download weighs, for the question.
+pub const SIZE: str = "125 MB"
+
+priv fn home() -> str needs { shared.Settings } { "${shared.Settings.data_dir()}/browser" }
+
+/// Google's name for this computer.
+priv fn platform() -> str needs { native.Process } fails { shared.Problem } {
+    let unknown = shared.problem("Cannot tell what computer this is")
+    let id = native.Process.start(native.Spawn { program: "uname", args: ["-m"], cwd: "/" }) catch { _ => fail unknown }
+    defer native.Process.kill(id)
+    let machine = std.text.from_utf8_lossy(native.Process.read(id) catch { _ => fail unknown }).trim()
+    let is_arm = machine == "arm64" || machine == "aarch64"
+    if std.os.target() is .MacOs { if is_arm { "mac-arm64" } else { "mac-x64" } } else if is_arm { "linux-arm64" } else { "linux64" }
+}
+
+/// The installed version, or "".
+pub fn version() -> str needs { shared.Settings, std.sys.Fs } { (std.sys.Fs.read_text("${home()}/version") ?? "").trim() }
+
+priv fn program(version: str) -> str needs { shared.Settings } { "${home()}/chrome-$version/chrome-headless-shell" }
+
+/// The newest version and where it is.
+priv fn newest() -> (str, str) needs { native.Http, native.Process } fails { shared.Problem } {
+    let answer = native.Http.send(native.HttpRequest { url: BUILDS.clone(), timeout_ms: 30000 }) catch { e => fail shared.problem("Cannot reach Google: ${e.message}") }
+    let list = std.json.Value.parse(std.text.from_utf8_lossy(answer.body)) catch { _ => fail shared.problem("Google's list of browsers cannot be read") }
+    let stable = shared.field(shared.field(list, "channels"), "Stable")
+    let version = shared.text_field(stable, "version")
+    let is_plain = version.skip_bytes(0, { b => b == '.' || b >= '0' && b <= '9' }) == version.len()
+    let wanted = platform()?
+    let builds = shared.field(shared.field(stable, "downloads"), "chrome-headless-shell")
+    for i in 0..builds.len() {
+        let .Some(b) = builds.at_view(i) else { break }
+        let url = shared.text_field(b, "url")
+        if shared.text_field(b, "platform") == wanted && !version.is_empty() && is_plain && url.starts_with("https://") { return (version, url) }
+    }
+    fail shared.problem("There is no browser for this computer")
+}
+
+priv fn show_install(i: Install) needs { State, shared.Changes } {
+    State.set_install(i)
+    shared.Changes.publish("browser")
+}
+
+/// Downloads a file, and shows how far it is.
+priv fn download(url: str, to: str, is_quiet: bool) needs { State, native.Http, shared.Changes, std.sys.Fs } fails { shared.Problem } {
+    let s = native.Http.open(native.HttpRequest { url: url.clone(), max_bytes: 1073741824 }) catch { e => fail shared.problem("The download failed: ${e.message}") }
+    defer native.Http.close(s.id)
+    if s.response.status != 200 { fail shared.problem("The download failed: Google answered ${s.response.status}") }
+    let total: i64 = 0
+    for h in s.response.headers { if h.0 == "content-length" { total = std.text.parse_i64(h.1) ?? 0 } }
+    let full = shared.problem("The download cannot be saved. Is the disk full?")
+    let out = std.sys.Fs.open(to, .ReadWriteCreateTrunc) catch { _ => fail full }
+    defer std.sys.Fs.close_quiet(move out)
+    let done: i64 = 0
+    let told: i64 = 0
+    loop {
+        let piece = native.Http.chunk(s.id) catch { e => fail shared.problem("The download failed: ${e.message}") }
+        if piece.is_empty() { break }
+        std.sys.Fs.write_all(out, piece) catch { _ => fail full }
+        done += piece.len().to_i64()
+        if done - told > 2000000 && !is_quiet {
+            told = done
+            show_install(Install { stage: "downloading", done, total })
+        }
+    }
+    if total > 0 && done != total { fail shared.problem("The download broke off") }
+}
+
+/// Gets the newest version. A quiet one shows no progress.
+priv fn fetch_browser(is_quiet: bool) needs { State, native.Archives, native.Http, native.Process, shared.Changes, shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    let (fresh, url) = newest()?
+    let old: str = version()
+    if fresh == old && (std.sys.Fs.exists(program(fresh)) ?? false) { return }
+    let folder = "${home()}/chrome-$fresh"
+    let zip = "${home()}/download.zip"
+    let full = shared.problem("The browser cannot be saved. Is the disk full?")
+    std.sys.Fs.make_dir_all(home()) catch { _ => fail full }
+    defer std.sys.Fs.remove(zip) ?? ()
+    download(url, zip, is_quiet)?
+    if !is_quiet { show_install(Install { stage: "unpacking" }) }
+    std.sys.Fs.remove_tree(folder) ?? ()
+    native.Archives.unzip(zip, folder) catch { e => fail shared.problem("The browser cannot be unpacked: ${e.message}") }
+    std.sys.write_text("${home()}/version", fresh) catch { _ => fail full }
+    if !old.is_empty() && old != fresh { std.sys.Fs.remove_tree("${home()}/chrome-$old") ?? () }
+}
+
+/// Starts installing the browser, unless that runs already.
+pub fn start_install() needs { State, shared.Changes } { if State.begin_install() { shared.Changes.publish("browser") } }
+
+/// Installs what `start_install` asked for, and once a day a newer version, until cancelled.
+priv fn run_installs() needs { State, native.Archives, native.Http, native.Process, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let checked = shared.now()
+    loop {
+        std.tasks.sleep(std.time.millis(300)) catch { std.tasks.Cancelled { .. } => return }
+        if State.take_install() {
+            let end = Install {}
+            fetch_browser(false) catch { shared.Problem { message, .. } => {
+                shared.Log.error("Cannot install the browser: $message")
+                end = Install { stage: "failed", error: message }
+            } }
+            show_install(end)
+        } else if shared.now() - checked > 86400 && State.engines().is_empty() && !version().is_empty() {
+            checked = shared.now()
+            fetch_browser(true) catch { shared.Problem { message, .. } => shared.Log.warn("Cannot update the browser: $message") }
+        }
+    }
+}
+
+/// Removes the browser. Profiles stay.
+pub fn uninstall() needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    for e in State.engines() { stop_engine(e.profile) }
+    let old: str = version()
+    std.sys.Fs.remove("${home()}/version") ?? ()
+    if !old.is_empty() { std.sys.Fs.remove_tree("${home()}/chrome-$old") ?? () }
+}

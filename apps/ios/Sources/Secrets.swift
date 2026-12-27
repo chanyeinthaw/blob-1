@@ -31,7 +31,7 @@ func minutesLeft(_ end: Double) -> String {
 }
 
 /// What waits for the owner, over the composer of the main chat.
-struct SecretPills: View {
+struct OwnerPills: View {
     private struct Cards: Decodable {
         var asks: [SecretAsk] = []
         var shares: [SecretShare] = []
@@ -41,13 +41,15 @@ struct SecretPills: View {
     @State private var cards = Cards()
     @State private var ask: SecretAsk?
     @State private var share: SecretShare?
+    @State private var browser: BrowserAsks?
+    @State private var page: BrowserAsk?
     /// What was typed, by request and name, so that a form put aside keeps it.
     @State private var typed: [String: [String: String]] = [:]
 
     var body: some View {
         // Always there, because a view without content would not load anything.
         VStack(spacing: 0) {
-            if !cards.asks.isEmpty || !cards.shares.isEmpty {
+            if !cards.asks.isEmpty || !cards.shares.isEmpty || browser?.isEmpty == false {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(cards.asks) { item in
@@ -75,6 +77,7 @@ struct SecretPills: View {
                             }
                             .glassEffect(.regular.interactive(), in: .capsule)
                         }
+                        if let browser { BrowserPills(data: browser) { page = $0 } answer: { ask, yes in Task { await answer(ask, yes) } } }
                     }
                     .font(.footnote).buttonStyle(.plain)
                     .padding(.horizontal, 12).padding(.bottom, 8)
@@ -90,11 +93,18 @@ struct SecretPills: View {
             }
         }
         .sheet(item: $share) { ShareSheet(share: $0, done: load) }
+        .fullScreenCover(item: $page) { BrowserScreen(ask: $0, done: load) }
     }
 
     private func load() async {
         // A server from before this call has none to show.
         if let fresh = try? await server.call("secrets.cards", as: Cards.self) { cards = fresh }
+        if let fresh = try? await server.call("browser.asks", as: BrowserAsks.self) { browser = fresh }
+    }
+
+    private func answer(_ ask: BrowserAsk, _ yes: Bool) async {
+        try? await server.run("browser.answer", JSON.object(["id": .text(ask.id), "yes": .flag(yes)]))
+        await load()
     }
 
     private func dismiss(_ item: SecretShare) async {

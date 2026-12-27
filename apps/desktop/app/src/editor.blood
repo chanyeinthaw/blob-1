@@ -365,6 +365,8 @@ priv enum Edit {
     Cut { caret: Caret, text: str },
     Copy { text: str },
     Paste { caret: Caret },
+    /// A right click, with the caret where it was made.
+    Menu { caret: Caret },
     Submit,
 }
 
@@ -449,7 +451,14 @@ priv fn key_edit(event: ui.InputEvent, c: Caret, box: Drawn) -> Edit {
     let cmd = event.mods.cmd || event.mods.ctrl
     let word = event.mods.opt
     match event.kind {
-        .Down { clicks, .. } => pointer(c, box, event, clicks),
+        .Down { button, clicks } => {
+            if !(button is .Right) { return pointer(c, box, event, clicks) }
+            let to = point(box, event.x, event.y)
+            // A press inside the selection keeps it.
+            let out = if lo != hi && to >= lo && to <= hi { c.clone() } else { moved(c, to, false) }
+            out.blurred = false
+            .Menu { caret: out }
+        },
         .Move => {
             if !c.dragging { .Pass } else {
                 let to = point(box, event.x, event.y)
@@ -747,6 +756,7 @@ priv fn area_input(mut v: ui.View<Msg>, start: Caret, box: Drawn, submit: Option
             .Cut { caret, text } => .Send(.Typed { caret: caret.clone(), then: [change(caret.value.clone()), .Clip { text: text.clone() }] }),
             .Copy { text } => .Send(.Clip { text: text.clone() }),
             .Paste { caret } => .Send(.Typed { caret: caret.clone(), then: [.Paste] }),
+            .Menu { caret } => .Send(.Typed { caret: caret.clone(), then: [text_menu(low(caret) != high(caret))] }),
             .Submit => match submit.clone() { .Some(send) => .Send(send), .None => .Take },
         }
     }

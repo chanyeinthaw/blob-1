@@ -84,6 +84,7 @@ pub const I_QUOTE: u32 = 0xe238
 pub const I_UPLOAD: u32 = 0xe19d
 pub const I_POWER: u32 = 0xe143
 pub const I_PLAY: u32 = 0xe13f
+pub const I_LOCK: u32 = 0xe10e
 pub const I_LAPTOP: u32 = 0xe1cc
 
 pub fn rgb(c: u32) -> ui.Color {
@@ -187,6 +188,7 @@ pub fn input(mut v: ui.View<Msg>, key: str, hint: str, value: str, w: ui.Sizing,
         v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), font: font(13.0, if mono { MONO } else { SANS }), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
             v.field("field", "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, change)
+            field_menu(mut v)
         }
     }
 }

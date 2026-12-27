@@ -88,7 +88,7 @@ struct ConversationView: View {
         }
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 0) {
-                if chat.thread == nil { SecretPills() }
+                if chat.thread == nil { OwnerPills() }
                 Composer(chat: chat) { position.scrollTo(edge: .bottom) }
             }
         }

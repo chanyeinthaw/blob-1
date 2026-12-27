@@ -1,0 +1,475 @@
+/// The server's browser: what it asks of the owner over the composer, and its settings page with
+/// the profiles. A page the agent hands over is in `handoff.blood`.
+namespace app
+
+@derive(std.Json)
+pub struct BrowserAsk { pub id: str = "", pub kind: str = "", pub title: str = "", pub host: str = "" }
+
+@derive(std.Json)
+pub struct BrowserInstall { pub stage: str = "", pub done: f64 = 0.0, pub total: f64 = 0.0, pub error: str = "" }
+
+@derive(std.Json)
+priv struct WireAsks { priv asks: Vec<BrowserAsk> = [], priv install: BrowserInstall = BrowserInstall {}, priv size: str = "" }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct BrowserProfile { pub name: str = "", pub is_running: bool = false }
+
+@derive(std.Json)
+priv struct WireBrowser { priv version: str = "", priv size: str = "", priv install: BrowserInstall = BrowserInstall {}, priv profiles: Vec<BrowserProfile> = [] }
+
+/// A profile of a browser on this Mac, with the sites it has cookies of.
+@derive(std.Json)
+pub struct CookieSource { pub label: str = "", pub path: str = "", pub service: str = "", pub sites: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct WireCount { priv count: u64 = 0 }
+
+/// Taking the sign-ins of a browser on this Mac to a profile.
+pub struct CookieImport {
+    pub open: bool = false
+    pub sources: Vec<CookieSource> = []
+    pub loaded: bool = false
+    pub from: u64 = 0
+    /// The profile they go to, or "" for a new one named after where they come from.
+    pub to: str = ""
+    pub from_menu: bool = false
+    pub to_menu: bool = false
+    /// What was read, until its new profile is there.
+    pub cookies: str = ""
+    /// Whether only `chosen` are taken, and not every site.
+    pub choosing: bool = false
+    pub filter: str = ""
+    pub chosen: Vec<str> = []
+}
+
+pub struct Browser {
+    pub asks: Vec<BrowserAsk> = []
+    pub install: BrowserInstall = BrowserInstall {}
+    /// How much the browser takes to download, in words.
+    pub size: str = ""
+    pub loaded: bool = false
+    /// Empty when it is not installed.
+    pub version: str = ""
+    pub profiles: Vec<BrowserProfile> = []
+    pub busy: bool = false
+    pub error: str = ""
+    pub adding: bool = false
+    pub name: str = ""
+    pub clearing: str = ""
+    pub removing: str = ""
+    pub uninstalling: bool = false
+    pub import: CookieImport = CookieImport {}
+}
+
+pub enum BrowserMsg {
+    Answer { id: str, yes: bool },
+    Install,
+    Add,
+    Name { text: str },
+    Create,
+    AskClear { name: str },
+    AskRemove { name: str },
+    AskUninstall,
+    Close,
+    Confirm,
+    Import,
+    ToggleFrom,
+    From { at: u64 },
+    ToggleTo,
+    To { at: u64 },
+    Choosing { on: bool },
+    Filter { text: str },
+    Choose { site: str },
+    TakeCookies,
+}
+
+pub fn browser_asks(mut s: App) needs { Rust } { net_call(mut s.net, "browser.asks", "", "{}") }
+
+pub fn browser_open(mut s: App) needs { Rust } { net_call(mut s.net, "browser.status", "", "{}") }
+
+pub fn browser_answer(mut s: App, id: str, yes: bool) needs { Rust } {
+    if s.browser.busy { return }
+    s.browser.busy = true
+    s.browser.error = ""
+    net_call(mut s.net, "browser.answer", "", "{\"id\":${std.json.encode(id)},\"yes\":$yes}")
+}
+
+priv fn browser_change(mut s: App, what: str, payload: str) needs { Rust } {
+    if s.browser.busy { return }
+    s.browser.busy = true
+    s.browser.error = ""
+    net_call(mut s.net, "browser.$what", "", payload)
+}
+
+pub fn browser_dialog(s: App) -> bool { s.browser.adding || s.browser.uninstalling || !s.browser.clearing.is_empty() || !s.browser.removing.is_empty() || s.browser.import.open }
+
+pub fn browser_close_dialogs(mut s: App) {
+    s.browser.adding = false
+    s.browser.uninstalling = false
+    s.browser.clearing = ""
+    s.browser.removing = ""
+    s.browser.import = CookieImport {}
+    s.browser.error = ""
+}
+
+pub fn browser_update(mut s: App, m: BrowserMsg) needs { Rust } {
+    match m {
+        .Answer { id, yes } => browser_answer(mut s, id, yes),
+        .Install => browser_change(mut s, "install", "{}"),
+        .Add => {
+            s.browser.adding = true
+            s.browser.name = ""
+            s.browser.error = ""
+            s.asks.push(.FocusLast)
+        },
+        .Name { text } => {
+            if text.len() <= 60 { s.browser.name = text.clone() }
+            s.browser.error = ""
+        },
+        .Create => { if !s.browser.name.trim().is_empty() { browser_change(mut s, "addProfile", "{\"name\":${std.json.encode(s.browser.name.trim())}}") } },
+        .AskClear { name } => s.browser.clearing = name.clone(),
+        .AskRemove { name } => s.browser.removing = name.clone(),
+        .AskUninstall => s.browser.uninstalling = true,
+        .Close => browser_close_dialogs(mut s),
+        .Confirm => {
+            if s.browser.uninstalling { return browser_change(mut s, "uninstall", "{}") }
+            let clear = !s.browser.clearing.is_empty()
+            let name = if clear { s.browser.clearing.clone() } else { s.browser.removing.clone() }
+            browser_change(mut s, if clear { "clearProfile" } else { "removeProfile" }, "{\"name\":${std.json.encode(name)}}")
+        },
+        .Import => {
+            s.browser.error = ""
+            s.browser.import = CookieImport { open: true }
+            if net_cookies(mut s.net, "", "cookie-sources") is .Some(why) { s.browser.error = why }
+        },
+        .ToggleFrom => {
+            s.browser.import.from_menu = !s.browser.import.from_menu
+            s.browser.import.to_menu = false
+        },
+        .From { at } => import_from(mut s, at),
+        .ToggleTo => {
+            s.browser.import.to_menu = !s.browser.import.to_menu
+            s.browser.import.from_menu = false
+        },
+        .To { at } => {
+            s.browser.import.to_menu = false
+            let profiles = import_targets(s)
+            if at < profiles.len() { s.browser.import.to = profiles[at].clone() }
+        },
+        .Choosing { on } => {
+            s.browser.import.choosing = on
+            s.browser.import.chosen.clear()
+        },
+        .Filter { text } => s.browser.import.filter = text.clone(),
+        .Choose { site } => {
+            let kept: Vec<str> = []
+            for c in s.browser.import.chosen { if c != site { kept.push(c.clone()) } }
+            if kept.len() == s.browser.import.chosen.len() { kept.push(site.clone()) }
+            s.browser.import.chosen = kept
+        },
+        .TakeCookies => {
+            let i = s.browser.import
+            if s.browser.busy || (i.choosing && i.chosen.is_empty()) || i.from >= i.sources.len() { return }
+            let from = i.sources[i.from]
+            s.browser.busy = true
+            s.browser.error = ""
+            let head = "{\"path\":${std.json.encode(from.path)},\"service\":${std.json.encode(from.service)},\"sites\":${std.json.encode(i.chosen)}}"
+            if net_cookies(mut s.net, head, "cookies") is .Some(why) { import_failed(mut s, why) }
+        },
+    }
+}
+
+/// What a profile made for a source is called.
+priv fn import_name(s: App) -> str { if s.browser.import.from < s.browser.import.sources.len() { preview(s.browser.import.sources[s.browser.import.from].label.replace(",", ""), 50) } else { "" } }
+
+/// The profiles to choose from. "" makes a new one, unless an earlier import made it.
+priv fn import_targets(s: App) -> Vec<str> {
+    let all: Vec<str> = []
+    let name = import_name(s)
+    let made = false
+    for p in s.browser.profiles { if p.name == name { made = true } }
+    if !made { all.push("") }
+    for p in s.browser.profiles { all.push(p.name.clone()) }
+    all
+}
+
+priv fn import_from(mut s: App, at: u64) {
+    s.browser.import.from = at
+    s.browser.import.from_menu = false
+    s.browser.import.chosen.clear()
+    // Back into the profile an earlier import made.
+    let name = import_name(s)
+    s.browser.import.to = if import_targets(s).contains("") { "" } else { name }
+}
+
+priv fn send_cookies(mut s: App, profile: str) needs { Rust } {
+    let cookies = s.browser.import.cookies.clone()
+    s.browser.import.cookies = ""
+    net_call(mut s.net, "browser.importCookies", "", "{\"profile\":${std.json.encode(profile)},\"cookies\":$cookies}")
+}
+
+priv fn import_failed(mut s: App, why: str) {
+    s.browser.busy = false
+    s.browser.error = why.clone()
+}
+
+/// What this Mac's browsers hold. The cookies go on to the server and are not kept here.
+pub fn cookies_arrived(mut s: App, what: str, ok: bool, body: str) needs { Rust } {
+    // The dialog was closed meanwhile.
+    if !s.browser.import.open {
+        s.browser.busy = false
+        return
+    }
+    if !ok { return import_failed(mut s, body) }
+    if what == "cookies" {
+        s.browser.import.cookies = body.clone()
+        if !s.browser.import.to.is_empty() { return send_cookies(mut s, s.browser.import.to.clone()) }
+        return net_call(mut s.net, "browser.addProfile", "import", "{\"name\":${std.json.encode(import_name(s))}}")
+    }
+    s.browser.import.sources = std.json.decode<Vec<CookieSource>>(body) catch { std.json.Bad { .. } => return import_failed(mut s, "The browsers cannot be read") }
+    s.browser.import.loaded = true
+    import_from(mut s, 0)
+}
+
+pub fn browser_reply(mut s: App, reply: Reply) needs { Rust } {
+    let problem = if reply.ok { "" } else { reply.body.clone() }
+    match reply.method {
+        "browser.asks" => {
+            // A server from before this call has none to show.
+            if !reply.ok { return }
+            let got = std.json.decode<WireAsks>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to browser.asks") }
+            s.browser.asks = got.asks.clone()
+            s.browser.install = got.install.clone()
+            s.browser.size = got.size.clone()
+        },
+        "browser.status" => {
+            if !reply.ok { return s.browser.error = problem }
+            let got = std.json.decode<WireBrowser>(reply.body) catch { std.json.Bad { .. } => return notify(mut s, "Unexpected reply to browser.status") }
+            s.browser.version = got.version.clone()
+            s.browser.size = got.size.clone()
+            s.browser.install = got.install.clone()
+            s.browser.profiles = got.profiles.clone()
+            s.browser.loaded = true
+        },
+        "browser.answer" => {
+            s.browser.busy = false
+            browser_asks(mut s)
+            if reply.ok { handoff_close(mut s) } else if s.hand.ask.is_empty() { notify(mut s, problem) } else { s.browser.error = problem }
+        },
+        _ => {
+            if reply.ok && reply.ctx == "import" && s.browser.import.open { return send_cookies(mut s, import_name(s)) }
+            s.browser.busy = false
+            if !reply.ok { return s.browser.error = problem }
+            if reply.method == "browser.importCookies" {
+                let got = std.json.decode<WireCount>(reply.body) catch { std.json.Bad { .. } => WireCount {} }
+                notify(mut s, if got.count == 1 { "1 cookie imported" } else { "${got.count} cookies imported" })
+            }
+            browser_close_dialogs(mut s)
+            browser_open(mut s)
+        },
+    }
+}
+
+// ---- Over the composer ----
+
+/// How far the install is, or "" when there is none.
+priv fn install_progress(i: BrowserInstall) -> str {
+    if i.stage == "unpacking" { return "Installing browser" }
+    if i.stage != "downloading" { return "" }
+    if i.total <= 0.0 { "Downloading browser" } else { "Downloading browser ${(i.done / i.total * 100.0).to_i64()}%" }
+}
+
+/// How many pills the browser has over the composer.
+pub fn browser_pills(s: App) -> u64 { s.browser.asks.len() + (if install_progress(s.browser.install).is_empty() { 0 } else { 1 }) }
+
+pub fn browser_pill(s: App, mut v: ui.View<Msg>, i: u64) {
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(ACCENT)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.04 })
+    let still = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.04 })
+    if i >= s.browser.asks.len() {
+        v.row("install", ui.Box { style: still, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+            icon(mut v, "i", I_DOWNLOAD, 12.0, PRIMARY)
+            line(mut v, "t", install_progress(s.browser.install), 12.0, SANS, MUTED_FOREGROUND, 16.0)
+        }
+        return
+    }
+    let a = s.browser.asks[i]
+    if a.kind == "handoff" {
+        v.row(a.id, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+            v.on_click(.Handoff { m: .Open { id: a.id.clone() } })
+            icon(mut v, "i", I_GLOBE, 12.0, PRIMARY)
+            line(mut v, "t", preview(a.title, 32), 12.0, SANS, FOREGROUND, 16.0)
+        }
+        return
+    }
+    v.row(a.id, ui.Box { style: still, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: pad(10.0, 0.0, 4.0, 0.0) }) { mut v =>
+        icon(mut v, "i", I_GLOBE, 12.0, PRIMARY)
+        line(mut v, "t", a.title, 12.0, SANS, FOREGROUND, 16.0)
+        line(mut v, "s", s.browser.size, 12.0, SANS, MUTED_FOREGROUND, 16.0)
+        v.row("choice", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+            icon_button(mut v, "yes", I_CHECK, 18.0, PRIMARY, .Browser { m: .Answer { id: a.id.clone(), yes: true } })
+            icon_button(mut v, "no", I_X, 18.0, MUTED_FOREGROUND, .Browser { m: .Answer { id: a.id.clone(), yes: false } })
+        }
+    }
+}
+
+// ---- Settings ----
+
+priv fn shown_name(name: str) -> str { if name == "default" { "Default" } else { name.clone() } }
+
+priv fn profile_row(s: App, mut v: ui.View<Msg>, p: BrowserProfile) {
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(MUTED)) })
+    v.row("row", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        line(mut v, "name", shown_name(p.name), 13.0, MEDIUM, FOREGROUND, 20.0)
+        if p.is_running { line(mut v, "use", "In use", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+        grow(mut v, "grow")
+        button(mut v, "clear", "Clear", 0, .Ghost, !s.browser.busy, .Browser { m: .AskClear { name: p.name.clone() } })
+        if p.name != "default" { button(mut v, "remove", "Remove", 0, .Ghost, !s.browser.busy, .Browser { m: .AskRemove { name: p.name.clone() } }) }
+    }
+}
+
+priv fn close_msg() -> Msg { .Browser { m: .Close } }
+
+pub fn browser_draw(s: App, mut v: ui.View<Msg>) {
+    let b = s.browser
+    let none = b.loaded && b.version.is_empty()
+    v.stack("browser", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            settings_page(mut v, "Browser", 4000.0, { mut v =>
+                if !b.loaded || none { return }
+                if std.os.target() is .MacOs || !s.local.program.is_empty() { button(mut v, "import", "Import from a browser", I_DOWNLOAD, .Outline, !b.busy, .Browser { m: .Import }) }
+                button(mut v, "add", "Add profile", I_PLUS, .Primary, true, .Browser { m: .Add })
+            }) { mut v =>
+                let error = if !b.error.is_empty() { b.error.clone() } else if none && b.install.stage == "failed" { b.install.error.clone() } else { "" }
+                if !error.is_empty() && !browser_dialog(s) { line_fill(mut v, "error", error, 12.5, SANS, DESTRUCTIVE, 18.0) }
+                if !b.loaded {
+                    if b.error.is_empty() { table_skeleton(s, mut v) }
+                } else if none {
+                    let progress = install_progress(b.install)
+                    empty_page(mut v, I_GLOBE, "No browser yet", { mut v => button(mut v, "install", if progress.is_empty() { "Install, ${b.size}" } else { progress }, I_DOWNLOAD, .Primary, progress.is_empty() && !b.busy, .Browser { m: .Install }) })
+                } else {
+                    v.col("table", ui.Box { w: .Fill }) { mut v =>
+                        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", "Profiles", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+                        divider(mut v, "head-line")
+                        for i in 0..b.profiles.len() { v.col_ix(i, ui.Box { w: .Fill }) { mut v => profile_row(s, mut v, b.profiles[i]) } }
+                    }
+                    divider(mut v, "foot-line")
+                    v.row("version", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                        icon(mut v, "i", I_GLOBE, 14.0, MUTED_FOREGROUND)
+                        line(mut v, "t", "Chrome ${b.version}", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+                        grow(mut v, "grow")
+                        button(mut v, "remove", "Remove", 0, .Ghost, !b.busy, .Browser { m: .AskUninstall })
+                    }
+                }
+            }
+        }
+        if browser_dialog(s) { v.key(.Escape, ui.Mods {}, close_msg()) }
+        if b.adding {
+            modal(mut v, "Add profile", 400.0, close_msg()) { mut v =>
+                v.key(.Enter, ui.Mods {}, .Browser { m: .Create })
+                input(mut v, "name", "Work", b.name, .Fill, false, |move t| .Browser { m: .Name { text: t } })
+                dialog_foot(s, mut v, "Create", .Primary, !b.name.trim().is_empty(), .Browser { m: .Create })
+            }
+        }
+        if !b.clearing.is_empty() { sure(s, mut v, "Clear ${shown_name(b.clearing)}?", "It is signed out everywhere, and its history goes.", "Clear") }
+        if !b.removing.is_empty() { sure(s, mut v, "Remove ${b.removing}?", "Its sign-ins go with it.", "Remove") }
+        if b.uninstalling { sure(s, mut v, "Remove the browser?", "Profiles stay.", "Remove") }
+        if b.import.open { import_dialog(s, mut v) }
+    }
+}
+
+priv fn dialog_foot(s: App, mut v: ui.View<Msg>, label: str, kind: ButtonKind, ready: bool, move msg: Msg) {
+    if !s.browser.error.is_empty() { paragraph(mut v, "error", s.browser.error, 12.5, SANS, DESTRUCTIVE) }
+    v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        button(mut v, "cancel", "Cancel", 0, .Ghost, true, close_msg())
+        button(mut v, "confirm", label, 0, kind, ready && !s.browser.busy, msg)
+    }
+}
+
+priv fn sure(s: App, mut v: ui.View<Msg>, title: str, detail: str, label: str) {
+    modal(mut v, title, 420.0, close_msg()) { mut v =>
+        line_fill(mut v, "detail", detail, 13.0, SANS, MUTED_FOREGROUND, 20.0)
+        dialog_foot(s, mut v, label, .Danger, true, .Browser { m: .Confirm })
+    }
+}
+
+priv fn import_dialog(s: App, mut v: ui.View<Msg>) {
+    let i = s.browser.import
+    modal(mut v, "Import from a browser", 420.0, close_msg()) { mut v =>
+        if !i.loaded {
+            if s.browser.error.is_empty() { lines_skeleton(s, mut v, 388.0) }
+        } else if i.sources.is_empty() {
+            line_fill(mut v, "none", "No browser with sign-ins on this Mac", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+        } else {
+            import_choices(s, mut v)
+        }
+        let n = i.chosen.len()
+        let label = if s.browser.busy { "Importing…" } else if !i.choosing { "Import everything" } else if n == 0 { "Import" } else if n == 1 { "Import 1 site" } else { "Import $n sites" }
+        dialog_foot(s, mut v, label, .Primary, i.loaded && !i.sources.is_empty() && (!i.choosing || n > 0), .Browser { m: .TakeCookies })
+    }
+}
+
+priv fn import_choices(s: App, mut v: ui.View<Msg>) {
+    let i = s.browser.import
+    let labels: Vec<str> = []
+    for from in i.sources { labels.push(from.label.clone()) }
+    let targets = import_targets(s)
+    let names: Vec<str> = []
+    let to: u64 = 0
+    for at in 0..targets.len() {
+        names.push(if targets[at].is_empty() { "New profile, ${import_name(s)}" } else { shown_name(targets[at]) })
+        if targets[at] == i.to { to = at }
+    }
+    v.stack("choices", ui.Box { w: .Fill }) { mut v =>
+        v.col("rows", ui.Box { w: .Fill, gap: 12.0 }, { mut v =>
+            v.row("from", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                v.row("label", ui.Box { w: .Fixed { pt: 60.0 } }) { mut v => line(mut v, "t", "From", 12.5, MEDIUM, FOREGROUND, 18.0) }
+                select(s, mut v, "in", labels.view_of(), i.from, 328.0, false, .Browser { m: .ToggleFrom }, |at| .Browser { m: .From { at } })
+            }
+            v.row("to", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                v.row("label", ui.Box { w: .Fixed { pt: 60.0 } }) { mut v => line(mut v, "t", "To", 12.5, MEDIUM, FOREGROUND, 18.0) }
+                select(s, mut v, "in", names.view_of(), to, 328.0, false, .Browser { m: .ToggleTo }, |at| .Browser { m: .To { at } })
+            }
+            v.row("which", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                v.row("label", ui.Box { w: .Fixed { pt: 60.0 } }) { mut v => line(mut v, "t", "Sites", 12.5, MEDIUM, FOREGROUND, 18.0) }
+                tabs(mut v, "in", ["All ${i.sources[i.from].sites.len()}", "Choose"], if i.choosing { 1 } else { 0 }, |at| .Browser { m: .Choosing { on: at == 1 } })
+            }
+            if i.choosing { site_list(s, mut v) }
+        })
+        if !i.from_menu && !i.to_menu { return }
+        // Declared last, so it lies over the rows.
+        let over = v.style(ui.Style { overlay: true })
+        let tall = std.f32.min((if i.from_menu { labels.len() } else { names.len() }).to_f64().to_f32() * 28.0 + 8.0, 220.0)
+        v.col("menu-over", ui.Box { style: over, w: .Fill, h: .Fill, pad: pad(60.0, if i.from_menu { 34.0 } else { 76.0 }, 0.0, 0.0) }) { mut v =>
+            v.on_click(if i.from_menu { .Browser { m: .ToggleFrom } } else { .Browser { m: .ToggleTo } })
+            if i.from_menu {
+                select_menu(mut v, labels.view_of(), i.from, SANS, tall, |at| .Browser { m: .From { at } })
+            } else {
+                select_menu(mut v, names.view_of(), to, SANS, tall, |at| .Browser { m: .To { at } })
+            }
+        }
+    }
+}
+
+priv fn site_list(s: App, mut v: ui.View<Msg>) {
+    let i = s.browser.import
+    input(mut v, "filter", "Filter sites", i.filter, .Fill, false, |move t| .Browser { m: .Filter { text: t } })
+    let lined = v.style(ui.Style { radius: 8.0, border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true })
+    scroll_barred(mut v, "sites", ui.Box { style: lined, w: .Fill, h: .Fixed { pt: 240.0 } }, 4.0) { mut v =>
+        v.col("list", ui.Box { w: .Fill, pad: pad_xy(4.0, 4.0) }) { mut v =>
+            let find = std.text.lower(i.filter.trim())
+            for at in 0..i.sources[i.from].sites.len() {
+                let site = i.sources[i.from].sites[at]
+                if !find.is_empty() && !site.contains(find) { continue }
+                let on = i.chosen.contains(site)
+                let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(ACCENT)) })
+                v.row_ix(at, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                    v.on_click(.Browser { m: .Choose { site: site.clone() } })
+                    let tick = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(if on { PRIMARY } else { CARD })), border: .Some(rgb(if on { PRIMARY } else { INPUT })), border_w: 1.0 })
+                    v.row("tick", ui.Box { style: tick, w: .Fixed { pt: 15.0 }, h: .Fixed { pt: 15.0 }, align: .Center, justify: .Center }) { mut v => if on { icon(mut v, "i", I_CHECK, 10.0, PRIMARY_FOREGROUND) } }
+                    line_fill(mut v, "t", site, 12.5, SANS, FOREGROUND, 20.0)
+                }
+            }
+        }
+    }
+}

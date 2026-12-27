@@ -1,0 +1,253 @@
+/// The `browse` tool of tasks.
+namespace browser
+
+/// What the chat agent is told, since only its tasks have the tool.
+pub fn prompt() -> str needs { shared.Settings, std.sys.Fs } {
+    "# Browser\nTasks have a browser${if version().is_empty() { ", though it is not installed yet. The first task that needs it asks the owner" } else { "" }}. It keeps sign-ins between tasks. When a page needs the owner, such as to sign in, the task hands it to them in the app. If the owner names a profile of the browser, tell the task its name."
+}
+
+/// The most text an answer holds.
+priv const MOST_TEXT: u64 = 40000
+
+priv fn text_answer(text: str) -> environment.Shown { environment.Shown { text: text.clone() } }
+
+/// Makes sure that there is a browser, asking the owner when there is none.
+priv fn need_browser(task: str) needs { sql.Db, State, native.Links, messenger.Chores, messenger.Presence, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { shared.Problem } {
+    if !version().is_empty() { return }
+    // Another task may have asked already, or the owner installs it from Settings.
+    let stage = State.install().stage
+    if stage != "downloading" && stage != "unpacking" && !std.slice.any(State.asks(), { a => a.kind == "install" }) {
+        match wait_for("install", "Install a browser?", Tab { id: "", target: "", profile: "", task: task.clone() }, "")? {
+            .Yes => (),
+            .Late => fail shared.problem("The owner did not answer whether to install a browser. Go on without one, or say that it is needed"),
+            _ => fail shared.problem("The owner does not want a browser installed. Go on without one"),
+        }
+    }
+    loop {
+        if !version().is_empty() { return }
+        let i = State.install()
+        if i.stage == "failed" { fail shared.problem("The browser could not be installed: ${i.error}") }
+        if i.stage.is_empty() && !std.slice.any(State.asks(), { a => a.kind == "install" }) { fail shared.problem("The owner does not want a browser installed. Go on without one") }
+        std.tasks.sleep(std.time.millis(300)) catch { _ => fail shared.problem("Cancelled") }
+    }
+}
+
+/// A task's own tab.
+priv fn tab_of(id: str, task: str) -> Tab needs { State } fails { shared.Problem } {
+    let mine: Vec<str> = []
+    for t in State.tabs() {
+        if t.task != task { continue }
+        if t.id == id { return t.clone() }
+        mine.push(t.id.clone())
+    }
+    fail shared.problem(if mine.is_empty() { "No tab is open. Open one first" } else { "There is no tab \"$id\". Open are: ${std.text.join(mine, ", ")}" })
+}
+
+/// Takes in pages that a task's own pages opened, and lets go of tabs that closed. Returns the new ones.
+priv fn find_popups(e: Engine) -> Vec<Tab> needs { State, native.Links, std.sys.Clock } fails { shared.Problem } {
+    let all = shared.field(ask_engine(e, "Target.getTargets", "{}")?, "targetInfos")
+    let there: Vec<str> = []
+    let new: Vec<Tab> = []
+    let known = State.tabs()
+    for i in 0..all.len() {
+        let .Some(t) = all.at_view(i) else { break }
+        if shared.text_field(t, "type") != "page" { continue }
+        let target = shared.text_field(t, "targetId")
+        there.push(target.clone())
+        let opener = shared.text_field(t, "openerId")
+        if std.slice.any(known, { k => k.target == target }) { continue }
+        for k in known {
+            if k.target != opener || k.profile != e.profile { continue }
+            let tab = Tab { id: "t${State.next()}", target: target.clone(), profile: e.profile.clone(), task: k.task.clone() }
+            State.put_tab(tab)
+            new.push(tab)
+        }
+    }
+    for k in known { if k.profile == e.profile && !there.contains(k.target) { State.drop_tab(k.id) } }
+    new
+}
+
+@derive(std.Json)
+priv struct OpenTab { priv tab: str, priv profile: str, priv url: str, priv title: str }
+
+priv fn list_tabs(task: str) -> str needs { State, native.Links, std.sys.Clock } fails { shared.Problem } {
+    for e in State.engines() { let _ = find_popups(e)? }
+    let out: Vec<OpenTab> = []
+    for t in State.tabs() {
+        if t.task != task { continue }
+        let .Some(e) = State.engine(t.profile) else { continue }
+        let i = shared.field(ask_engine(e, "Target.getTargetInfo", "{\"targetId\":\"${t.target}\"}")?, "targetInfo")
+        out.push(OpenTab { tab: t.id.clone(), profile: t.profile.clone(), url: shared.text_field(i, "url"), title: shared.text_field(i, "title") })
+    }
+    std.json.encode(out)
+}
+
+priv fn open_tab(p: std.json.Value, task: str) -> str needs { sql.Db, State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let e = engine_of(find_profile(shared.text_field(p, "profile"))?)?
+    let target = shared.text_field(ask_engine(e, "Target.createTarget", "{\"url\":\"about:blank\"}")?, "targetId")
+    let id = "t${State.next()}"
+    State.put_tab(Tab { id: id.clone(), target: target.clone(), profile: e.profile.clone(), task: task.clone() })
+    try {
+        let page = page_wire(e, target)?
+        defer close_wire(page)
+        let _ = page.call("Page.enable", "{}")?
+        page.navigate(shared.text_field(p, "url"))?
+        let at = page.settle()?
+        // Nothing lies before the first page.
+        let _ = page.call("Page.resetNavigationHistory", "{}")?
+        told(id, at, page.said, [])
+    } catch {
+        shared.Problem { message, status } => {
+            close_tab(State.tabs(), id)
+            fail shared.Problem { message, status }
+        },
+    }
+}
+
+/// Closes one of `tabs` by its id, or every one of a task when `id` is that task's.
+priv fn close_tab(tabs: Vec<Tab>, id: str) needs { State, native.Links, std.sys.Clock } {
+    for t in tabs {
+        if t.id != id && t.task != id { continue }
+        State.drop_tab(t.id)
+        let .Some(e) = State.engine(t.profile) else { continue }
+        State.use_engine(t.profile, shared.now())
+        tell_engine(e, "Target.closeTarget", "{\"targetId\":\"${t.target}\"}")
+    }
+}
+
+/// Closes what a task leaves open.
+pub fn ended(task: str) needs { State, native.Links, std.sys.Clock } { close_tab(State.tabs(), task) }
+
+/// Where a tab is after something was done with it.
+priv fn told(tab: str, at: Place, said: Vec<str>, new: Vec<Tab>) -> str {
+    let out = "$tab: ${at.title}\n${at.url}"
+    for d in said { out.push("\nThe page said (${d})") }
+    for t in new { out.push("\nIt opened tab ${t.id}") }
+    out
+}
+
+/// Hands a page to the owner and waits for them.
+priv fn hand_off(t: Tab, e: Engine, title: str) -> str needs { sql.Db, State, native.Links, messenger.Chores, messenger.Presence, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { shared.Problem } {
+    let plain = title.trim()
+    if plain.is_empty() || shared.char_count(plain) > 60 { fail shared.problem("Supply a title of up to 60 characters that says what the owner should do, such as \"Sign in to Acme\"") }
+    let before = page_wire(e, t.target)?
+    let at = try { before.settle()? } catch { shared.Problem { message, status } => {
+        close_wire(before)
+        fail shared.Problem { message, status }
+    } }
+    close_wire(before)
+    match wait_for("handoff", plain, t, host_of(at.url))? {
+        .Yes => (),
+        .No => return "The owner dismissed it without finishing. Do not hand it over again unless they ask. Go on without it, or say what is missing",
+        .Late => {
+            close_tab(State.tabs(), t.id)
+            return "The owner did not come within 10 minutes, so the tab was closed. Say what is missing and stop here"
+        },
+        _ => fail shared.problem("The tab is gone"),
+    }
+    // Their sign-in must outlive a crash of the server.
+    save_session(e, folder_of(t.profile)) catch { shared.Problem { message, .. } => shared.Log.warn("Cannot keep the browser's session: $message") }
+    let after = page_wire(e, t.target)?
+    defer close_wire(after)
+    "The owner is done. ${told(t.id, after.settle()?, [], find_popups(e)?)}"
+}
+
+/// Does one thing on a page and says where that led.
+priv fn act_on(t: Tab, e: Engine, action: str, p: std.json.Value) -> environment.Shown needs { sql.Db, State, native.Crypto, native.Links, secrets.Keyring, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let w = page_wire(e, t.target)?
+    defer close_wire(w)
+    let _ = w.call("Page.enable", "{}")?
+    let given = shared.text_field(p, "ref")
+    match action {
+        "snapshot" => {
+            let at = w.settle()?
+            return text_answer("${told(t.id, at, w.said, [])}\n\n${w.snapshot()?}")
+        },
+        "screenshot" => {
+            let _ = w.settle()?
+            return environment.Shown { text: "Tab ${t.id}", images: [storage.sessions.Image { mime: "image/jpeg", data: w.picture(shared.field(p, "full_page").as_bool() ?? false)? }] }
+        },
+        "evaluate" => {
+            let v = w.evaluate(shared.text_field(p, "expression"))?.encode()
+            return text_answer(if v.len() > MOST_TEXT { "${shared.clip_bytes(v, MOST_TEXT)}\n… cut at $MOST_TEXT bytes" } else { v })
+        },
+        "navigate" => w.navigate(shared.text_field(p, "url"))?,
+        "back" => w.travel(-1)?,
+        "forward" => w.travel(1)?,
+        "reload" => { let _ = w.call("Page.reload", "{}")? },
+        "click" | "hover" => {
+            let at = if given.is_empty() {
+                let .Some(x) = shared.field(p, "x").as_f64() else { fail shared.problem("Supply a ref from a snapshot, or x and y from a screenshot") }
+                (x, shared.field(p, "y").as_f64() ?? 0.0)
+            } else { w.middle(node_of(given)?)? }
+            if action == "click" { w.click(at)? } else { w.mouse("mouseMoved", at, false, 0)? }
+        },
+        "type" => {
+            let secret = shared.text_field(p, "secret")
+            let text = if secret.is_empty() { shared.text_field(p, "text") } else { secrets.value(secret)? }
+            if given.is_empty() { let _ = w.call("Input.insertText", "{\"text\":${std.json.encode(text)}}")? } else { w.fill(node_of(given)?, text)? }
+            if shared.field(p, "submit").as_bool() ?? false { w.press("Enter")? }
+        },
+        "press" => {
+            if !given.is_empty() { let _ = w.call("DOM.focus", "{\"backendNodeId\":${node_of(given)?}}")? }
+            w.press(shared.text_field(p, "key"))?
+        },
+        "select" => { let _ = w.on_element(node_of(given)?, CHOOSE, shared.text_field(p, "value"))? },
+        _ => fail shared.problem("Unknown action $action"),
+    }
+    let at = w.settle()?
+    text_answer(told(t.id, at, w.said, find_popups(e)?))
+}
+
+pub fn run_tool(args: str, task: str) -> environment.Shown needs { sql.Db, State, native.Crypto, native.Links, native.Process, messenger.Chores, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let p = std.json.Value.parse(args) catch { _ => fail shared.problem("Invalid arguments") }
+    let action = shared.text_field(p, "action")
+    if action == "tabs" { return text_answer(list_tabs(task)?) }
+    if action == "open" {
+        need_browser(task)?
+        return text_answer(open_tab(p, task)?)
+    }
+    let t = tab_of(shared.text_field(p, "tab"), task)?
+    if std.slice.any(State.asks(), { a => a.tab == t.id }) { fail shared.problem("The owner is using this tab. Wait until they are done") }
+    if action == "close" {
+        close_tab(State.tabs(), t.id)
+        return text_answer("Closed ${t.id}")
+    }
+    let .Some(e) = State.engine(t.profile) else { fail shared.problem("The browser has stopped. Open the page again") }
+    State.use_engine(t.profile, shared.now())
+    if action == "handoff" { return text_answer(hand_off(t, e, shared.text_field(p, "title"))?) }
+    act_on(t, e, action, p)?
+}
+
+/// Closes sockets that wait too long and Chromes that nobody uses, until cancelled.
+priv fn tend() needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    loop {
+        std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => break }
+        let now = shared.now()
+        State.sweep_asks()
+        for link in State.overdue(now) { native.Links.close(link, 1000) }
+        for e in State.engines() {
+            let is_used = std.slice.any(State.tabs(), { t => t.profile == e.profile })
+            if !native.Process.is_running(e.process) {
+                native.Process.kill(e.process)
+                State.drop_engine(e.profile)
+            } else if !is_used && now - e.used > IDLE { stop_engine(e.profile) }
+        }
+    }
+    for e in State.engines() { native.Process.stop(e.process, 2000) }
+}
+
+/// Looks after the browser until cancelled.
+pub fn run() needs { State, native.Archives, native.Assets, native.Http, native.Links, native.Process, native.Server, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    scope {
+        let installs: std.tasks.Task<(), std.tasks.NoError> = fork { run_installs() }
+        let screens: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..SCREENS {
+            let screen: std.tasks.Task<(), std.tasks.NoError> = fork { run_screens() }
+            screens.push_linear(move screen)
+        }
+        tend()
+        std.tasks.Task.cancel(move installs)
+        for s in move screens { std.tasks.Task.cancel(move s) }
+    }
+}

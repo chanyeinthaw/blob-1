@@ -1,0 +1,50 @@
+/// The menus of a right click: what a link, a message or a text box offers. macOS draws them.
+namespace app
+
+pub fn link_menu(dest: str) -> Msg {
+    .Menu { items: [("Open Link", .OpenUrl { url: dest.clone() }), ("Copy Link", .Copy { text: dest.clone() })] }
+}
+
+/// `selected` is what is selected in the message, or "".
+pub fn message_menu(selected: str, blocks: Vec<MdBlock>) -> Msg {
+    if !selected.is_empty() { return .Menu { items: [("Copy", .Copy { text: selected.clone() })] } }
+    let whole = ""
+    for b in blocks {
+        if !whole.is_empty() { whole.push("\n") }
+        for span in b.spans { whole.push(span.text) }
+    }
+    .Menu { items: [("Copy Message", .Copy { text: whole })] }
+}
+
+/// A text box's menu presses the same keys as its shortcuts, so both do the same.
+pub fn text_menu(selected: bool) -> Msg {
+    let items: Vec<(str, Ask)> = []
+    if selected {
+        items.push(("Cut", .Shortcut { letter: "x" }))
+        items.push(("Copy", .Shortcut { letter: "c" }))
+    }
+    items.push(("Paste", .Shortcut { letter: "v" }))
+    items.push(("Select All", .Shortcut { letter: "a" }))
+    .Menu { items }
+}
+
+/// Gives the one-line text field declared last its menu.
+pub fn field_menu(mut v: ui.View<Msg>) {
+    v.on_input() { move event =>
+        match event.kind {
+            .Down { button, .. } => if button is .Right { .Send(text_menu(true)) } else { .Pass },
+            _ => .Pass,
+        }
+    }
+}
+
+/// Shows the menu at the pointer until it is closed; what was chosen, or none.
+pub fn menu_choice(items: Vec<(str, Ask)>) -> Option<Ask> needs { Rust } {
+    let labels = ""
+    for item in items {
+        if !labels.is_empty() { labels.push("\n") }
+        labels.push(item.0)
+    }
+    let chosen = Rust.context_menu(std.bytes.of_str(labels)).to_u64()
+    if chosen == 0 || chosen > items.len() { .None } else { .Some(items[chosen - 1].1.clone()) }
+}

@@ -3,12 +3,14 @@
 
 mod assets;
 mod callback;
+mod cookies;
 mod crypto;
 mod http;
 mod job;
 mod program;
 mod push;
 mod sqlite;
+mod unzip;
 mod websocket;
 
 use std::collections::HashMap;

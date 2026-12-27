@@ -1,0 +1,68 @@
+/// What waits for the owner over the composer: whether to install the browser, and pages to finish something
+/// on. Only the task that asked waits.
+namespace browser
+
+/// How long the owner has, in seconds.
+priv const TIME_LIMIT: i64 = 600
+
+/// Something that waits, as the apps show it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Waiting { pub id: str, pub kind: str, pub title: str, pub host: str, pub expires_at: i64 }
+
+/// How far the download is. `stage` is "", `downloading`, `unpacking` or `failed`.
+@derive(std.Json)
+pub struct Progress { pub stage: str, pub done: i64, pub total: i64, pub error: str }
+
+@derive(std.Json)
+pub struct Asks { pub asks: Vec<Waiting>, pub install: Progress, pub size: str }
+
+pub fn asks() -> Asks needs { State } {
+    let i = State.install()
+    Asks {
+        asks: [Waiting { id: a.id.clone(), kind: a.kind.clone(), title: a.title.clone(), host: a.host.clone(), expires_at: a.expires_at } for a in State.asks()],
+        install: Progress { stage: i.stage.clone(), done: i.done, total: i.total, error: i.error.clone() },
+        size: SIZE.clone(),
+    }
+}
+
+/// The owner's answer: yes to install or when they are done, no to neither.
+pub fn answer(id: str, is_yes: bool) needs { State, shared.Changes } fails { shared.Problem } {
+    let found = State.ask(id)
+    if !State.answer(id, if is_yes { .Yes } else { .No }) { fail shared.problem("This is over already") }
+    if found is .Some(a) && a.kind == "install" && is_yes { start_install() }
+    shared.Changes.publish("browser")
+}
+
+priv fn host_of(url: str) -> str {
+    let from = (url.find("://") catch { std.NotFound { .. } => return "" }) + 3
+    let rest = url[from..].clone()
+    rest.split("/")[0].clone()
+}
+
+/// Asks the owner and waits. Cancelling the task takes the question back.
+priv fn wait_for(kind: str, title: str, tab: Tab, host: str) -> Answer needs { sql.Db, State, native.Links, messenger.Chores, messenger.Presence, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { shared.Problem } {
+    let id = shared.token()?[0..16].clone()
+    let until = shared.now() + TIME_LIMIT
+    State.put_ask(Ask { id: id.clone(), kind: kind.clone(), title: title.clone(), host: host.clone(), tab: tab.id.clone(), task: tab.task.clone(), expires_at: until })
+    shared.Changes.publish("browser")
+    defer {
+        // What shows the page finds out that it is over.
+        if State.view_of(id) is .Some(v) && v.link > 0 { native.Links.close(v.link, 1000) }
+        shared.Changes.publish("browser")
+    }
+    messenger.nudge(title, if kind == "install" { "A task needs a browser" } else { "A task needs you on ${if host.is_empty() { "a page" } else { host }}" }, "browser-$id") catch { e => shared.Log.warn("Cannot tell the owner's devices: $e") }
+    loop {
+        std.tasks.sleep(std.time.millis(200)) catch { _ => {
+            let _ = State.answer(id, .Closed)
+            fail shared.problem("Cancelled")
+        } }
+        let .Some(a) = State.ask(id) else { return .Closed }
+        if a.answer != .Waiting { return a.answer }
+        if kind == "install" && !version().is_empty() { return .Yes }
+        if shared.now() >= until {
+            let _ = State.answer(id, .Late)
+            return .Late
+        }
+    }
+}

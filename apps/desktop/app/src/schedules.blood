@@ -223,6 +223,7 @@ priv fn minutes_field(mut v: ui.View<Msg>, value: str) {
         v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 3.0), font: font(12.0, SANS), color: .Some(rgb(FOREGROUND)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
             v.field("field", "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 18.0 }, style: st }, |move t| .Schedules { m: .EveryDraft { text: t } })
+            field_menu(mut v)
         }
     }
 }

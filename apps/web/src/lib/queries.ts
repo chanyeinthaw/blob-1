@@ -241,6 +241,31 @@ export class SecretCardsQuery extends Query.Service<SecretCardsQuery>()('blob1/s
   static readonly layer = this.toLayer(apiLayerFor('secrets.cards'))
 }
 
+export class BrowserAsksQuery extends Query.Service<BrowserAsksQuery>()('blob1/browser.asks', {
+  args: requests['browser.asks'].request,
+  success: requests['browser.asks'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['browser', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('browser.asks'))
+}
+
+export class BrowserStatusQuery extends Query.Service<BrowserStatusQuery>()(
+  'blob1/browser.status',
+  {
+    args: requests['browser.status'].request,
+    success: requests['browser.status'].reply,
+    error: ApiError,
+    staleTime: STALE_TIME,
+    idleTimeToLive: IDLE_TTL,
+    reactivityKeys: () => ['browser', 'resync'],
+  },
+) {
+  static readonly layer = this.toLayer(apiLayerFor('browser.status'))
+}
+
 export class SecretLinksQuery extends Query.Service<SecretLinksQuery>()('blob1/secrets.links', {
   args: requests['secrets.links'].request,
   success: requests['secrets.links'].reply,
@@ -428,6 +453,8 @@ export const AllQueryFetchersLayer = Layer.mergeAll(
   SkillDetailQuery.layer,
   SecretsQuery.layer,
   SecretCardsQuery.layer,
+  BrowserAsksQuery.layer,
+  BrowserStatusQuery.layer,
   SecretLinksQuery.layer,
   McpQuery.layer,
   BackupsQuery.layer,

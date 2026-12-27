@@ -1,4 +1,4 @@
-/// The built-in features: Discord, Slack, webhooks and sharing.
+/// The built-in features: Discord, Slack, webhooks, sharing and the browser.
 namespace server
 
 @derive(std.Json)
@@ -34,9 +34,10 @@ priv fn own_words(path: str) -> str needs { native.Ffi } fails { shared.Problem 
     }
 }
 
-layer BuiltIn(path: str): harness.Features needs { shared.Log, native.Ffi, native.Assets, native.Http, native.Variables, discord.State, slack.State, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+layer BuiltIn(path: str): harness.Features needs { shared.Log, native.Ffi, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.Variables, browser.State, discord.State, slack.State, messenger.Chores, messenger.Presence, secrets.Keyring, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     fn prompts(kind: str) -> Vec<str> {
         let out: Vec<str> = []
+        if kind == "chat" { out.push(browser.prompt()) }
         if kind == "chat" && discord.is_on() { out.push(discord.PROMPT.clone()) }
         if kind == "chat" && slack.is_on() { out.push(slack.PROMPT.clone()) }
         if kind == "chat" {
@@ -46,12 +47,13 @@ layer BuiltIn(path: str): harness.Features needs { shared.Log, native.Ffi, nativ
         out
     }
     fn tools(kind: str) -> Vec<harness.ToolSpec> fails { shared.Problem } { tools_of(kind)? }
-    fn run(name: str, args: str) -> str fails { shared.Problem } {
-        try { provide { native.Sqlite(path, false) } { run_feature_tool(name, args)? } } catch {
+    fn run(name: str, args: str, task: str) -> environment.Shown fails { shared.Problem } {
+        try { provide { native.Sqlite(path, false) } { if name == "browse" { browser.run_tool(args, task)? } else { environment.Shown { text: run_feature_tool(name, args)? } } } } catch {
             shared.Problem { message, status } => fail shared.Problem { message, status },
             _ => fail shared.problem("Database error"),
         }
     }
+    fn ended(task: str) { browser.ended(task) }
 }
 
 /// The messengers besides the web chat. Each Slack workspace is one.
@@ -173,4 +175,20 @@ priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
         },
         _ => fail unknown(name),
     }
+}
+
+priv fn call_browser(name: str, p: std.json.Value) -> str needs { sql.Db, native.Links, native.Process, browser.State, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    match name {
+        "browser.status" => return std.json.encode(browser.status()?),
+        "browser.asks" => return std.json.encode(browser.asks()),
+        "browser.answer" => browser.answer(text(p, "id")?, flag(p, "yes")?)?,
+        "browser.install" => browser.start_install(),
+        "browser.uninstall" => browser.uninstall(),
+        "browser.addProfile" => browser.add_profile(text(p, "name")?)?,
+        "browser.clearProfile" => browser.clear_profile(text(p, "name")?)?,
+        "browser.removeProfile" => browser.remove_profile(text(p, "name")?)?,
+        "browser.importCookies" => return "{\"count\":${browser.import_cookies(text(p, "profile")?, shared.field(p, "cookies"))?}}",
+        _ => fail unknown(name),
+    }
+    OK
 }

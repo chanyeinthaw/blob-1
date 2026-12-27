@@ -274,6 +274,7 @@ priv fn token_field(mut v: ui.View<Msg>, key: str, hint: str, value: str, change
         }
         let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), font: font(13.0, MONO), color: .Some(rgba(FOREGROUND, 0.0)), caret_ink: .Some(rgb(FOREGROUND)), bg: .Some(rgba(CARD, 0.0)), hover_bg: .Some(rgba(CARD, 0.0)) })
         v.field("field", "", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st }, change)
+        field_menu(mut v)
     }
 }
 

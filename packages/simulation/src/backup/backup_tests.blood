@@ -1,7 +1,7 @@
 namespace simulation.backup
 
 /// One run in a folder of its own.
-priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.sys.Fs, std.sys.ProcSys } {
+priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.sys.Fs, std.sys.Poll, std.sys.ProcSys } {
     let root = "/tmp/blob-1-simulation-${run.seed}"
     std.sys.Fs.remove_tree(root) ?? ()
     defer std.sys.Fs.remove_tree(root) ?? ()

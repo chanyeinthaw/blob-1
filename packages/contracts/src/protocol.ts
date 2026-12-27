@@ -6,6 +6,7 @@ import { usageRequests } from './usage.ts'
 import { scheduleRequests } from './schedules.ts'
 import { skillRequests } from './skills.ts'
 import { secretRequests } from './secrets.ts'
+import { browserRequests } from './browser.ts'
 import { featureRequests } from './features.ts'
 import { catchUpRequests } from './catchup.ts'
 import { mcpRequests } from './mcp.ts'
@@ -73,6 +74,7 @@ export {
   SecretShare,
   SecretsPayload,
 } from './secrets.ts'
+export { BrowserAsk, BrowserAsks, BrowserInstall, BrowserStatus } from './browser.ts'
 export { CatchUpItem, CatchUpOverview, CatchUpMessage } from './catchup.ts'
 export {
   DiscordPerson,
@@ -132,6 +134,7 @@ export const requests = {
   ...modelRequests,
   ...backupRequests,
   ...securityRequests,
+  ...browserRequests,
   ...updateRequests,
 } as const
 

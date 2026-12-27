@@ -1,0 +1,79 @@
+/// The browser as Settings shows it, and its profiles. Only the owner makes and removes those.
+namespace browser
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ProfileInfo { pub name: str, pub is_running: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Status {
+    /// "" when it is not installed.
+    pub version: str
+    pub size: str
+    pub install: Progress
+    pub profiles: Vec<ProfileInfo>
+}
+
+pub fn status() -> Status needs { sql.Db, State, shared.Settings, std.sys.Fs } fails { sql.Error } {
+    let names: Vec<str> = [DEFAULT.clone()]
+    for p in storage.browser.profiles()? { names.push(p.name.clone()) }
+    Status { version: version(), size: SIZE.clone(), install: asks().install, profiles: [ProfileInfo { name: n.clone(), is_running: State.engine(n).is_some() } for n in names] }
+}
+
+/// The profile meant by `name`, whatever its case. An empty name is the usual one.
+priv fn find_profile(name: str) -> str needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let wanted = std.text.lower(name.trim())
+    if wanted.is_empty() || wanted == DEFAULT { return DEFAULT.clone() }
+    let all = storage.browser.profiles()?
+    for p in all { if std.text.lower(p.name) == wanted { return p.name.clone() } }
+    let names: Vec<str> = [DEFAULT.clone()]
+    for p in all { names.push(p.name.clone()) }
+    fail shared.problem("There is no profile \"$name\". There are: ${std.text.join(names, ", ")}. The owner adds profiles in Settings, so ask them which one to use")
+}
+
+pub fn add_profile(name: str) needs { sql.Db, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    let plain = name.trim()
+    if plain.is_empty() || plain.len() > 60 { fail shared.problem("Supply a name of up to 60 characters") }
+    let wanted = std.text.lower(plain)
+    let taken = shared.problem("There is a profile with this name already")
+    if wanted == DEFAULT { fail taken }
+    for p in storage.browser.profiles()? { if std.text.lower(p.name) == wanted { fail taken } }
+    storage.browser.add_profile(plain, shared.now())?
+}
+
+/// Forgets everything a profile holds: sign-ins, cookies and history.
+pub fn clear_profile(name: str) needs { sql.Db, State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let profile = find_profile(name)?
+    stop_engine(profile)
+    let folder = folder_of(profile)
+    if !(std.sys.Fs.exists(folder) ?? true) { return }
+    std.sys.Fs.remove_tree(folder) catch {
+        e => fail shared.problem("The profile cannot be cleared: ${shared.io_reason(e)}"),
+    }
+}
+
+pub fn remove_profile(name: str) needs { sql.Db, State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let profile = find_profile(name)?
+    if profile == DEFAULT { fail shared.problem("This profile stays. It can be cleared") }
+    clear_profile(profile)?
+    storage.browser.remove_profile(profile)?
+}
+
+/// Puts cookies of another browser into a profile. Returns how many Chrome took.
+pub fn import_cookies(name: str, cookies: std.json.Value) -> i64 needs { sql.Db, State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let profile = find_profile(name)?
+    if !cookies.is_array() || cookies.len() == 0 { fail shared.problem("There are no cookies to import") }
+    let e = engine_of(profile)?
+    let w = open_wire(e, e.path)?
+    defer close_wire(w)
+    let taken: i64 = 0
+    for i in 0..cookies.len() {
+        let .Some(c) = cookies.at_view(i) else { break }
+        // One that Chrome refuses must not hold up the rest.
+        let _ = w.call("Storage.setCookies", "{\"cookies\":[${cookie_json(c)}]}") catch { shared.Problem { .. } => continue }
+        taken += 1
+    }
+    save_session(e, folder_of(profile))?
+    taken
+}

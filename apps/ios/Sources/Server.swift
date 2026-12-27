@@ -250,14 +250,19 @@ final class Server {
         try await withCheckedThrowingContinuation { opening.append($0) }
     }
 
-    private func connect() {
-        guard socket == nil, isActive, phase == .signedIn, let token else { return failOpening() }
-        guard let url = URL(string: address.replacing(/^http/, with: "ws") + "/ws?changes=1") else { return failOpening() }
+    /// A signed-in WebSocket to `path`, which the caller starts.
+    func webSocket(_ path: String) -> URLSessionWebSocketTask? {
+        guard let token, let url = URL(string: address.replacing(/^http/, with: "ws") + path) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.httpShouldHandleCookies = false
         request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
         let next = URLSession.shared.webSocketTask(with: request)
         next.maximumMessageSize = 64 << 20
+        return next
+    }
+
+    private func connect() {
+        guard socket == nil, isActive, phase == .signedIn, let next = webSocket("/ws?changes=1") else { return failOpening() }
         next.delegate = Opened { [weak self] in Task { @MainActor in self?.didOpen(next) } }
         socket = next
         next.resume()
