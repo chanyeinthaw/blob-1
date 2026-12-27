@@ -2,7 +2,7 @@
 
 Code we carry because of a bug or limit in Blood. Check every entry when the compiler version changes, and drop the ones Blood has fixed.
 
-Last checked with Blood 0.0.23.
+Last checked with Blood 0.0.25.
 
 ## Setting a spawned program's working directory
 
@@ -68,7 +68,7 @@ pub fn main() -> u8 {
 
 `scripts/setup.sh` fetches psychoscript's Blood port at a pinned commit into `.toolchain/psychoscript`, because `blood pkg` cannot fetch a package from a subfolder whose workspace is not the repository's root. If that works, use a `.Git` dependency instead.
 
-`scripts/psychoscript.patch` makes a program that returns a promise wait for it, as the TypeScript version does. To check a newer commit, change `script_rev`, drop the patch, and run a program that ends in `return tools.bash({ command: "echo 1" })`.
+A `.Git` dependency also cannot carry our patch. `scripts/psychoscript.patch` makes a program that returns a promise wait for it, as the TypeScript version does. To check a newer commit, change `script_rev`, drop the patch, and run a program that ends in `return tools.bash({ command: "echo 1" })`.
 
 ## Scrollbars and scroll gestures in the Mac app
 
@@ -79,11 +79,8 @@ Blood's scroll views have no scrollbar, so `place_thumbs` in `apps/desktop/blood
 
 ## The Mac app on Linux
 
-We draw the app on Linux only to check it without a screen. Two parts of `apps/desktop/blood-ui.patch` are for that:
-
-- `package.blood` and `ui_linux.h`: Blood's `optional=` libraries are not linked, so the build fails with undefined references. To check, remove those parts and run `scripts/native-app.sh`.
-- `text_linux.c`, `ui_fallback.h`, `wgpu_linux.c` and `shaders.wgsl.inc`: Blood has one fallback font and no colour emoji on Linux.
+We draw the app on Linux only to check it without a screen. `text_linux.c`, `ui_fallback.h`, `ui_linux.h`, `wgpu_linux.c` and `shaders.wgsl.inc` in `apps/desktop/blood-ui.patch` are for that: Blood has one fallback font and no colour emoji on Linux.
 
 ## The Mac window
 
-`shell_mac.m` in the patch reports full screen (`blob_fullscreen`), reports dragged files (`blob_dragged`), makes the close button hide the app, and uses the compact title bar, which Blood's `Toolbar.Unified` has no setting for.
+`shell_mac.m` in the patch reports full screen (`blob_fullscreen`), reports dragged files (`blob_dragged`), makes the close button hide the app, and uses the compact title bar, which Blood's `Toolbar.Unified` has no setting for. A right click is released at once (`rightMouseDown:`), because the menu it opens takes the real release.

@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 root=$PWD
 scripts/setup.sh
 
-blood_version=0.0.23
+blood_version=0.0.25
 src=.toolchain/blood-src-$blood_version
 if [ ! -d "$src" ]; then
   rm -rf "$src.tmp"
@@ -24,7 +24,7 @@ suffix=${BLOB_1_STAGE:+-$BLOB_1_STAGE}
 stage=.blood/native-app$suffix
 rm -rf "$stage/pkg" "$stage/app" "$stage/packages" "$stage/apps" "$stage/psychoscript"
 mkdir -p "$stage/pkg"
-cp -r "$src/pkg/ui" "$src/pkg/abi" "$src/pkg/verify" "$stage/pkg/"
+for p in ui abi verify color gpu motion; do cp -r "$src/pkg/$p" "$stage/pkg/"; done
 # BLOB_1_APP and BLOB_1_PATCH build other copies of the app and of the UI patch.
 cp -r "${BLOB_1_APP:-apps/desktop/app}" "$stage/app"
 # The server is part of the app, so that one program can also run Blob-1 on this Mac.
@@ -35,7 +35,7 @@ mkdir "$stage/apps/server"
 cp -r apps/server/src apps/server/package.blood "$stage/apps/server/"
 sed "s/^pub const VERSION: str = .*/pub const VERSION: str = \"${BLOB_1_VERSION:-0.0.0}\"/" packages/shared/src/shared.blood >"$stage/packages/shared/src/shared.blood"
 grants=$(sed -n '/grants: \[/,/^    \]/p' workspace.blood)
-printf 'Workspace { members: ["packages/*", "apps/server", "psychoscript", "app", "pkg/verify", "pkg/abi", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"]\n%s\n}\n' "$grants" >"$stage/workspace.blood"
+printf 'Workspace { members: ["packages/*", "apps/server", "psychoscript", "app", "pkg/verify", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"]\n%s\n}\n' "$grants" >"$stage/workspace.blood"
 
 if [ "$(uname -s)" = Linux ]; then
   # wgpu-native draws the window on Linux. The app loads it from beside itself.
@@ -50,15 +50,16 @@ if [ "$(uname -s)" = Linux ]; then
   fi
   ui=$stage/pkg/ui
   cp -r "$wgpu/include/webgpu" "$ui/linux/third_party/"
-  mkdir -p "$ui/wgpu"
   # Shared, not static: it carries its own Rust std, which would clash with blob_native's.
-  cp "$wgpu/lib/libwgpu_native.so" "$ui/wgpu/"
+  mkdir -p "$stage/wgpu"
+  cp "$wgpu/lib/libwgpu_native.so" "$stage/wgpu/"
+  export LIBRARY_PATH="$root/$stage/wgpu${LIBRARY_PATH:+:$LIBRARY_PATH}"
   mkdir -p apps/desktop/bin
   # Left alone when unchanged: a running app may have it mapped.
   cmp -s "$wgpu/lib/libwgpu_native.so" apps/desktop/bin/libwgpu_native.so || cp "$wgpu/lib/libwgpu_native.so" apps/desktop/bin/
 fi
-# Our changes to Blood's UI: what the app calls on every platform, and on Linux what lets Blood
-# 0.0.23 link its host, with font fallback and colour emoji.
+# Our changes to Blood's UI: what the app calls on every platform, and on Linux font fallback and
+# colour emoji.
 patch -s -p1 -d "$stage" <"${BLOB_1_PATCH:-apps/desktop/blood-ui.patch}"
 
 # Networking is the server's Rust library, for its TLS.

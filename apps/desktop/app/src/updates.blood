@@ -231,7 +231,7 @@ pub fn updates_button(s: App, mut v: ui.View<Msg>) -> bool {
     v.stack("update", ui.Box { style: st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
         v.on_click(.Updates { m: if at_work || failed || u.step is .Asking { .Pin } else { .Begin } })
         if at_work {
-            let share = v.spring("share", update_share(u), ui.motion.SETTLE)
+            let share = v.spring("share", update_share(u), motion.SETTLE)
             v.canvas("ring", ui.Size { w: 32.0, h: 32.0 }) { mut c, _t =>
                 let middle = ui.canvas.Pt.new(16.0, 16.0)
                 c.arc(middle, 14.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 2.5, ink: rgba(PRIMARY, 0.18) })

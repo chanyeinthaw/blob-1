@@ -47,7 +47,7 @@ priv fn tip_width(mut v: ui.View<Msg>, label: str) -> f32 { v.measure_text(label
 pub fn tip(mut v: ui.View<Msg>, id: ui.Id, label: str, under: f32, dx: f32, dy: f32) {
     if label.is_empty() { return }
     // The spring is the short wait before a tooltip appears.
-    let rest = v.spring("tip", if v.hover_within(id) { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+    let rest = v.spring("tip", if v.hover_within(id) { 1.0 } else { 0.0 }, motion.SETTLE)
     if !v.hover_within(id) || rest < 0.9 { return }
     let w = tip_width(mut v, label)
     // As wide as the control with no height: a label wider than that is centred under it, and one
@@ -67,7 +67,7 @@ pub fn tip(mut v: ui.View<Msg>, id: ui.Id, label: str, under: f32, dx: f32, dy: 
 /// `tip` to the left of the control, for one whose right side is drawn over by what follows it.
 pub fn tip_left(mut v: ui.View<Msg>, id: ui.Id, label: str) {
     // The spring is the short wait before a tooltip appears.
-    let rest = v.spring("tip", if v.hover_within(id) { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+    let rest = v.spring("tip", if v.hover_within(id) { 1.0 } else { 0.0 }, motion.SETTLE)
     if !v.hover_within(id) || rest < 0.9 { return }
     let w = tip_width(mut v, label)
     // No width, and its content ending there, so the label lies wholly to the left.

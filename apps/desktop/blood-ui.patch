@@ -1,6 +1,6 @@
 diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
---- a/pkg/ui/app/runner.blood	2026-12-27 18:54:44.189317576 +0900
-+++ b/pkg/ui/app/runner.blood	2026-12-27 18:54:44.248371569 +0900
+--- a/pkg/ui/app/runner.blood	2026-12-27 21:00:50.066946151 +0900
++++ b/pkg/ui/app/runner.blood	2026-12-27 21:00:50.080018206 +0900
 @@ -2828,3 +2828,61 @@
      }
      0u8
@@ -64,8 +64,8 @@ diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 +    done
 +}
 diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
---- a/pkg/ui/app.blood	2026-12-27 18:54:44.189239899 +0900
-+++ b/pkg/ui/app.blood	2026-12-27 18:54:44.248503811 +0900
+--- a/pkg/ui/app.blood	2026-12-27 21:00:50.066872214 +0900
++++ b/pkg/ui/app.blood	2026-12-27 21:00:50.086685853 +0900
 @@ -180,3 +180,166 @@
  pub fn Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id) {
      c.items.push(ui.Effect<Msg>.Authority { change: ui.engine.AuthorityChange.Retire { id } })
@@ -234,8 +234,8 @@ diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
 +    true
 +}
 diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
---- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-27 18:54:44.203297535 +0900
-+++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-27 18:54:44.248566223 +0900
+--- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-27 21:00:50.070497022 +0900
++++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-27 21:00:50.082271167 +0900
 @@ -77,6 +77,7 @@
  @group(0) @binding(5) var<storage, read> images: array<ImageInst>;
  @group(0) @binding(6) var atlas: texture_2d<f32>;
@@ -244,7 +244,7 @@ diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
  @group(1) @binding(0) var image_tex: texture_2d<f32>;
  @group(1) @binding(1) var image_samp: sampler;
  
-@@ -502,6 +503,13 @@
+@@ -503,6 +504,13 @@
              coverage_scale = coverage_scale * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
          }
      }
@@ -259,8 +259,8 @@ diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
      if (in.frac.x > 0.0 || in.frac.y > 0.0) {
          // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
 diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
---- a/pkg/ui/linux/text_linux.c	2026-12-27 18:54:44.204559550 +0900
-+++ b/pkg/ui/linux/text_linux.c	2026-12-27 18:54:44.248647873 +0900
+--- a/pkg/ui/linux/text_linux.c	2026-12-27 21:00:50.070664783 +0900
++++ b/pkg/ui/linux/text_linux.c	2026-12-27 21:00:50.082287336 +0900
 @@ -22,19 +22,13 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
@@ -917,7 +917,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      errno = ENOSYS;
 diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 --- a/pkg/ui/linux/ui_fallback.h	1970-01-01 09:00:00.000000000 +0900
-+++ b/pkg/ui/linux/ui_fallback.h	2026-12-27 18:54:44.248754125 +0900
++++ b/pkg/ui/linux/ui_fallback.h	2026-12-27 21:00:50.082303324 +0900
 @@ -0,0 +1,125 @@
 +// Splits a UTF-8 string into stretches that one font can draw, so each is shaped whole: the
 +// requested face where it covers the text, else the font Fontconfig names for it. Shared by drawing
@@ -1045,18 +1045,9 @@ diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 +
 +#endif
 diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
---- a/pkg/ui/linux/ui_linux.h	2026-12-27 18:54:44.206280427 +0900
-+++ b/pkg/ui/linux/ui_linux.h	2026-12-27 18:54:44.248803656 +0900
-@@ -70,7 +70,7 @@
- // On ELF (Clang or GCC), emit SHT_LLVM_DEPENDENT_LIBRARIES (0x6fff4c04) records only when the
- // matching system headers were present above, so headless links never require desktop -dev libs.
- // Numeric `%0x6fff4c04` is portable across x86_64, aarch64, and 32-bit ARM gas.
--#if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
-+#if 0
- #  define UI_LINUX_DEP_LIB(lib) \
-      __asm__(".section .deplibs,\"MS\",%0x6fff4c04,1\n.asciz \"" lib "\"\n.previous")
- #else
-@@ -179,6 +179,8 @@
+--- a/pkg/ui/linux/ui_linux.h	2026-12-27 21:00:50.070834544 +0900
++++ b/pkg/ui/linux/ui_linux.h	2026-12-27 21:00:50.082310381 +0900
+@@ -182,6 +182,8 @@
  // The atlas rows written since the last call, [*y0, *y1); false when there are none.
  bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
  const uint8_t *ui_text_atlas(const UiText *t);
@@ -1066,8 +1057,8 @@ diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
  // out[0..4] = ascent, descent (positive), leading, cap height in points.
  bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
 diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
---- a/pkg/ui/linux/wgpu_linux.c	2026-12-27 18:54:44.207223083 +0900
-+++ b/pkg/ui/linux/wgpu_linux.c	2026-12-27 18:54:44.248928875 +0900
+--- a/pkg/ui/linux/wgpu_linux.c	2026-12-27 21:00:50.070958597 +0900
++++ b/pkg/ui/linux/wgpu_linux.c	2026-12-27 21:00:50.082326900 +0900
 @@ -115,6 +115,8 @@
      WGPUBuffer          stroke_buf;
      WGPUBuffer          image_buf;
@@ -1116,7 +1107,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      return wgpuDeviceCreateBindGroup(g->device, &bgd);
  }
  
-@@ -692,6 +696,12 @@
+@@ -707,6 +711,12 @@
      g->atlas_tex = wgpuDeviceCreateTexture(g->device, &ad);
      g->atlas_view = g->atlas_tex ? wgpuTextureCreateView(g->atlas_tex, NULL) : NULL;
  
@@ -1129,7 +1120,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
      sd.addressModeU = WGPUAddressMode_ClampToEdge;
      sd.addressModeV = WGPUAddressMode_ClampToEdge;
-@@ -1432,6 +1442,16 @@
+@@ -1464,6 +1474,16 @@
          WGPUExtent3D ext = { UI_ATLAS_DIM, dy1 - dy0, 1 };
          wgpuQueueWriteTexture(g->queue, &dst, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)(dy1 - dy0) * UI_ATLAS_DIM, &lay, &ext);
      }
@@ -1145,8 +1136,8 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
 +    }
      FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
      wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
-     if (in_n) wgpuQueueWriteBuffer(g->queue, g->image_buf, 0, g->imgs, (size_t)in_n * sizeof(ImageInst));
-@@ -1962,6 +1982,8 @@
+     if (gn) wgpuQueueWriteBuffer(g->queue, g->glyph_buf, 0, g->glyphs, (size_t)gn * sizeof(GlyphInst));
+@@ -1996,6 +2016,8 @@
      if (g->nearest) wgpuSamplerRelease(g->nearest);
      if (g->atlas_view) wgpuTextureViewRelease(g->atlas_view);
      if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
@@ -1155,7 +1146,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
      for (int i = 0; i < 6; i++) if (bufs[i]) wgpuBufferRelease(bufs[i]);
      WGPURenderPipeline psos[5] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso };
-@@ -2194,6 +2216,7 @@
+@@ -2228,6 +2250,7 @@
  #include FT_FREETYPE_H
  #include <hb.h>
  #include <hb-ft.h>
@@ -1163,7 +1154,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
  
  #define MEASURE_PATH_CAP  1024u
  #define MEASURE_FONT_CAP  64u
-@@ -2231,7 +2254,6 @@
+@@ -2265,7 +2288,6 @@
      FT_Library        ft;
      hb_buffer_t      *buf;
      MeasureFaceFile   sys_faces[UI_FACE_USER];
@@ -1171,7 +1162,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      MeasureRegFace    reg_faces[MEASURE_REG_CAP];
      MeasureSizedFont  fonts[MEASURE_FONT_CAP];
      uint64_t          clock;
-@@ -2325,10 +2347,6 @@
+@@ -2359,10 +2381,6 @@
      ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
      ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
      ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
@@ -1182,7 +1173,7 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      if (!g_measure.sys_faces[0].set) {
          g_measure.failed = true;
          return false;
-@@ -2538,35 +2556,36 @@
+@@ -2572,35 +2590,36 @@
          if (!ff) ff = &g_measure.sys_faces[0];
      }
  
@@ -1247,9 +1238,9 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
      if (cacheable) {
 diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
---- a/pkg/ui/mac/metal_mac.m	2026-12-27 18:54:44.208559693 +0900
-+++ b/pkg/ui/mac/metal_mac.m	2026-12-27 18:54:44.249323055 +0900
-@@ -3625,7 +3625,10 @@
+--- a/pkg/ui/mac/metal_mac.m	2026-12-27 21:00:50.071435061 +0900
++++ b/pkg/ui/mac/metal_mac.m	2026-12-27 21:00:50.082754612 +0900
+@@ -3784,7 +3784,10 @@
              rclip[0] >= tr->rect[0] - 0.5f &&
              (rclip[0] + rclip[2]) <= (tr->rect[0] + tr->rect[2] + 0.5f);
          float reach_w = self_clipped_scroll ? (tr->rect[2] - shift_x) : tr->rect[2];
@@ -1261,7 +1252,7 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
          if (has_clip) {
              float x0 = fmaxf(cx, rclip[0]);
              float y0 = fmaxf(cy, rclip[1]);
-@@ -5359,7 +5362,8 @@
+@@ -5518,7 +5521,8 @@
          m->layer.contentsScale = m->scale;
          m->layer.drawableSize = CGSizeMake(width_pt * m->scale, height_pt * m->scale);
          // Keep 3 on the main layer to match RING_COUNT for stall-free 120 Hz ProMotion triple buffering.
@@ -1272,9 +1263,9 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
          // A windowed renderer without a drawable layer can never present a frame.
          fprintf(stderr, "ui metal: windowed renderer without a CAMetalLayer\n");
 diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
---- a/pkg/ui/mac/shell_mac.m	2026-12-27 18:54:44.209559728 +0900
-+++ b/pkg/ui/mac/shell_mac.m	2026-12-27 18:54:44.271241209 +0900
-@@ -1420,6 +1420,65 @@
+--- a/pkg/ui/mac/shell_mac.m	2026-12-27 21:00:50.071755191 +0900
++++ b/pkg/ui/mac/shell_mac.m	2026-12-27 21:00:50.082896693 +0900
+@@ -1434,6 +1434,65 @@
  }
  
  @implementation UiMetalView
@@ -1340,35 +1331,42 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
  - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
  - (BOOL)isFlipped { return YES; }
  - (BOOL)wantsUpdateLayer { return YES; }
-@@ -1444,6 +1503,7 @@
+@@ -1458,6 +1517,9 @@
  #endif
  
- - (void)mouseDown:(NSEvent *)e {
-+    if (e.modifierFlags & NSEventModifierFlagControl) { [self rightMouseDown:e]; return; }
+ - (void)pushNonPanelMouseDown:(NSEvent *)e button:(uint32_t)button {
++    [self pushNonPanelMouse:4u event:e button:button];
++}
++- (void)pushNonPanelMouse:(uint32_t)kind event:(NSEvent *)e button:(uint32_t)button {
      {
          BORROW_SHELL(s, self.shellHandle);
          if (s && !s->is_panel) {
-@@ -1462,6 +1522,18 @@
+@@ -1465,7 +1527,7 @@
+             double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+             NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+             inbox_push(s, (HostEvent){
+-                .kind = 4u,
++                .kind = kind,
+                 .mods = translate_mods(e.modifierFlags) | (button << UI_BUTTON_SHIFT),
+                 .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                 .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+@@ -1475,11 +1537,14 @@
+     }
+ }
+ - (void)mouseDown:(NSEvent *)e {
++    if (e.modifierFlags & NSEventModifierFlagControl) { [self rightMouseDown:e]; return; }
+     [self pushNonPanelMouseDown:e button:UI_BUTTON_LEFT];
      [super mouseDown:e];
  }
- 
-+// A right click is pressed and released at once: the menu it opens takes the real release.
-+- (void)rightMouseDown:(NSEvent *)e {
-+    BORROW_SHELL(s, self.shellHandle);
-+    if (!s || s->is_panel) return;
-+    double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
-+    NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
-+    int32_t x = (int32_t)lround(pt.x * inv_ui * 16.0), y = (int32_t)lround(pt.y * inv_ui * 16.0);
-+    uint32_t mods = translate_mods(e.modifierFlags) | (1u << 16);
-+    for (uint32_t kind = 3u; kind <= 5u; kind++)
-+        inbox_push(s, (HostEvent){ .kind = kind, .mods = kind == 3u ? 0u : mods, .a = x, .b = y, .t_ns = shell_now_ns(s) });
-+}
-+
- - (void)updateTrackingAreas {
-     [super updateTrackingAreas];
-     if (_trackingArea) {
-@@ -1941,6 +2013,127 @@
- - (void)cmdQuit:(id)sender;
+ - (void)rightMouseDown:(NSEvent *)e {
+     [self pushNonPanelMouseDown:e button:UI_BUTTON_RIGHT];
++    // Released at once: the menu it opens takes the real release.
++    [self pushNonPanelMouse:5u event:e button:UI_BUTTON_RIGHT];
+     [super rightMouseDown:e];
+ }
+ - (void)otherMouseDown:(NSEvent *)e {
+@@ -1968,6 +2033,127 @@
+               withReplyEvent:(NSAppleEventDescriptor *)replyEvent;
  @end
  
 +// The menu bar's icon, for the server this Mac runs. The app says what it shows, and reads which
@@ -1495,7 +1493,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
  @implementation UiAppDelegate
  - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
      (void)sender;
-@@ -1952,10 +2145,13 @@
+@@ -1979,6 +2165,8 @@
  }
  - (void)cmdQuit:(id)sender {
      (void)sender;
@@ -1503,13 +1501,16 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
 +    if (g_blob_menu && [g_blob_menu.state.title hasPrefix:@"Running"]) { blob_put_away(); return; }
      (void)fan_out_quit_app();
  }
+ - (void)handleQuitAppleEvent:(NSAppleEventDescriptor *)event
+@@ -2001,6 +2189,7 @@
+ }
  - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
      (void)sender;
 +    if (g_blob_menu) [g_blob_menu open:nil];
      PickReopenCtx ctx = { .handle = 0uLL, .prio = 0u };
      (void)ui_host_table_for_each(&g_shells, visit_pick_reopen_shell, &ctx);
      if (ctx.handle != 0uLL) {
-@@ -2055,6 +2251,10 @@
+@@ -2100,6 +2289,10 @@
  
  // Per-window delegate routing focus, close, failed full-screen transitions, and display-link
  // ticks strictly to its own shell.
@@ -1520,7 +1521,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
  @interface UiWinDelegate : NSObject <NSWindowDelegate>
  @property (nonatomic, assign) uint64_t shellHandle;
  - (void)onDisplayLink:(id)link;
-@@ -2064,6 +2264,7 @@
+@@ -2109,6 +2302,7 @@
  - (void)windowWillEnterFullScreen:(NSNotification *)n {
      NSWindow *target = n ? (NSWindow *)n.object : nil;
      if (!target) return;
@@ -1528,7 +1529,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      bool wake = false;
      {
          BORROW_SHELL(s, self.shellHandle);
-@@ -2100,7 +2301,12 @@
+@@ -2145,7 +2339,12 @@
      }
      if (wake) post_wakeup_event();
  }
@@ -1541,7 +1542,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      notify_fullscreen_transition_failed(
          self.shellHandle, window, @UI_MAC_WINDOW_DID_FAIL_TO_ENTER_FULLSCREEN_NOTIFICATION
      );
-@@ -2145,6 +2351,11 @@
+@@ -2188,6 +2387,11 @@
      if (have) sync_close_menu_item(tabbed);
  }
  - (BOOL)windowShouldClose:(NSWindow *)sender {
@@ -1553,7 +1554,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      (void)sender;
      bool live = false;
      bool wake = false;
-@@ -2556,7 +2767,7 @@
+@@ -2607,7 +2811,7 @@
  #pragma clang diagnostic pop
                  toolbar.displayMode = NSToolbarDisplayModeIconOnly;
                  if (@available(macOS 11.0, *)) {
@@ -1562,43 +1563,9 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
                  }
                  win.toolbar = toolbar;
                  [win setContentSize:rect.size];
-diff -ruN a/pkg/ui/package.blood b/pkg/ui/package.blood
---- a/pkg/ui/package.blood	2026-12-27 18:54:44.212789275 +0900
-+++ b/pkg/ui/package.blood	2026-12-27 18:54:44.249956218 +0900
-@@ -33,17 +33,20 @@
-             c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
-             libs: [
-                 "m",
--                "optional=wayland-client",
--                "optional=xkbcommon",
--                "optional=xcb",
--                "optional=xcb-randr",
--                "optional=wgpu_native",
--                "optional=harfbuzz",
--                "optional=fontconfig",
--                "optional=freetype",
--                "optional=dbus-1",
-+                "wayland-client",
-+                "xkbcommon",
-+                "xcb",
-+                "xcb-randr",
-+                "wgpu_native",
-+                "dl",
-+                "pthread",
-+                "gcc_s",
-+                "harfbuzz",
-+                "fontconfig",
-+                "freetype",
-+                "dbus-1",
-             ]
--            ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
-+            lib_dirs: ["wgpu"]
-         }
-         // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
-         windows: Link {
 diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
---- a/pkg/ui/slab/field.blood	2026-12-27 18:54:44.214997222 +0900
-+++ b/pkg/ui/slab/field.blood	2026-12-27 18:54:44.250010680 +0900
+--- a/pkg/ui/slab/field.blood	2026-12-27 21:00:50.073609694 +0900
++++ b/pkg/ui/slab/field.blood	2026-12-27 21:00:50.084039804 +0900
 @@ -219,6 +219,15 @@
      shown.field_text.clear()
      shown.field_preedit_node = ui.NO_NODE
@@ -1616,9 +1583,9 @@ diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
 diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
---- a/pkg/ui/step.blood	2026-12-27 18:54:44.215534931 +0900
-+++ b/pkg/ui/step.blood	2026-12-27 18:54:44.250178690 +0900
-@@ -199,6 +199,17 @@
+--- a/pkg/ui/step.blood	2026-12-27 21:00:50.074163465 +0900
++++ b/pkg/ui/step.blood	2026-12-27 21:00:50.086697596 +0900
+@@ -204,6 +204,17 @@
      priv last_projects_paint: bool = false
      /// `auto_confirm` recorded at the latest full commit.
      priv last_commit_auto_confirm: bool = true
@@ -1636,7 +1603,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
      /// `eph.scroll_clock` recorded at the latest full commit.
      priv last_commit_scroll_clock: u64 = 0u64
      /// `sidecars` recorded at the latest full commit (invalidates if `Scene.trim` resets `prev`).
-@@ -603,7 +614,7 @@
+@@ -610,7 +621,7 @@
  
  @budget(max_heap_allocs: 0)
  priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
@@ -1645,7 +1612,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
  }
  
  /// Internal to `pkg/ui`: swaps `w.slab.v` and `w.draft` so single-site inline pump loops always
-@@ -1345,6 +1356,8 @@
+@@ -1356,6 +1367,8 @@
          }
          if w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, w.now_ns) { w.scroll_moved = true }
          w.slab.ran.push(ui.engine.Phase.Layout)
@@ -1654,7 +1621,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
      }
      w.surfaces_dirty = false
      if paint {
-@@ -1388,6 +1401,7 @@
+@@ -1399,6 +1412,7 @@
              w.slab.swap_shown()
              w.prev_pose_gen = old_shown_gen
              ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
@@ -1662,7 +1629,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
              w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
              let focus_before = w.eph.focus
              let vis_before = w.slab.shown.focus_visible
-@@ -2945,6 +2959,7 @@
+@@ -2980,6 +2994,7 @@
              return (move d, move p)
          }
          ui.Input.Wheel { x, y, dy, dx, precise, .. } => {
@@ -1670,7 +1637,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
              if w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, _)) {
                  w.input_stashed = .Some(clone_input(ev))
                  let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx, dy, precise }, x, y, rect, meta.mods, meta.time_ns))
-@@ -4082,6 +4097,8 @@
+@@ -4149,6 +4164,8 @@
  }
  
  @budget(max_heap_allocs: 0)
@@ -1679,7 +1646,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
  priv fn on_wheel<Msg>(
      mut w: Scene<Msg>,
      x: f32,
-@@ -4091,6 +4108,9 @@
+@@ -4158,6 +4175,9 @@
      momentum_phase: ui.ScrollPhase,
      precise: bool,
  ) -> ui.engine.FrameKind {
@@ -1689,7 +1656,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
      w.hover_only_paint = false
      w.eph.pointer_x = x
      w.eph.pointer_y = y
-@@ -4100,6 +4120,15 @@
+@@ -4167,6 +4187,15 @@
      let allow_stretch = w.motion.pref is .Full
      let has_dy = std.f32.is_finite(dy) && dy != 0.0
      let moved = false
@@ -1705,7 +1672,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
      if has_dy || (is_direct && phase is .Began) {
          let rem = if has_dy { dy } else { 0.0 }
          let cursor = w.pointer_routes_len()
-@@ -4120,6 +4149,9 @@
+@@ -4187,6 +4216,9 @@
                  let before = w.eph.scroll_at(id, w.now_ns).x
                  if w.eph.scroll_by(id, rem, s.most, w.now_ns) {
                      moved = true
@@ -1715,7 +1682,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
                      let after = w.eph.scroll_at(id, w.now_ns).x
                      let used = after - before
                      if can_stretch && w.eph.stretch_active(id) {
-@@ -4385,6 +4417,9 @@
+@@ -4467,6 +4499,9 @@
          }
          ui.Input.Tick { now_ns } => {
              w.now_ns = now_ns
@@ -1725,7 +1692,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
              let _ = w.clock.advance(now_ns)
              let n = w.later.len()
              let any_due = for i in 0..n {
-@@ -4504,3 +4539,8 @@
+@@ -4586,3 +4621,8 @@
      }
      done = true
  }
