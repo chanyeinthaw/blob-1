@@ -1,0 +1,261 @@
+/// The owner writes, saves, imports and removes skills, while the disk and the database fail now and then.
+namespace simulation.skill_moves
+
+priv struct World {
+    /// What was saved.
+    priv saved: Vec<Work> = []
+    /// What is in the owner's own folder.
+    priv own: Vec<Work> = []
+    priv modes: Map<str, str>
+    priv version: u64 = 0
+    /// A fault or a hand has spoiled the copies on the disk, which the next start puts right.
+    priv is_spoiled: bool = false
+}
+
+priv enum Fault { Nothing, Disk { count: u64 }, Database { count: u64 } }
+
+priv enum Act {
+    Write { work: Work },
+    Adopt { name: str },
+    Save { work: Work },
+    Import { works: Vec<Work>, is_bad: bool, is_branch: bool },
+    Remove { name: str },
+    Mode { name: str, mode: str },
+    Spoil { name: str },
+    Restart,
+}
+
+priv const NAMES: [str; 4] = ["one", "two", "Notes v2", "မှတ်စု"]
+priv const BAD: [str; 3] = ["../out", ".hidden", "a/b"]
+priv const FOLDERS: [str; 4] = ["a", "b", "one", "z"]
+priv const MODES: [str; 4] = ["both", "chat", "task", "off"]
+
+priv fn draw(mut r: std.rand.Rng, mut w: World) -> Work {
+    w.version += 1
+    let name = if r.below(8) == 0 { BAD[r.below(3)].clone() } else { NAMES[r.below(4)].clone() }
+    Work { folder: FOLDERS[r.below(4)].clone(), name, version: w.version }
+}
+
+priv fn choose(mut r: std.rand.Rng, mut w: World) -> Act {
+    let name = NAMES[r.below(4)].clone()
+    match simulation.weighted(mut r, [4, 4, 4, 4, 4, 3, 1, 2]) {
+        0 => .Write { work: draw(mut r, mut w) },
+        1 => .Adopt { name },
+        2 => .Save { work: draw(mut r, mut w) },
+        3 => {
+            let first = draw(mut r, mut w)
+            let second = draw(mut r, mut w)
+            let works: Vec<Work> = [first.clone()]
+            if first.folder != second.folder { works.push(second) }
+            .Import { works, is_bad: r.below(6) == 0, is_branch: r.below(2) == 0 }
+        },
+        4 => .Remove { name },
+        5 => .Mode { name, mode: MODES[r.below(4)].clone() },
+        6 => .Spoil { name },
+        _ => .Restart,
+    }
+}
+
+priv fn describe(a: Act, f: Fault) -> simulation.Move {
+    let but = match f { .Nothing => "", .Disk { count } => ", but the disk refuses change $count", .Database { count } => ", but the database refuses statement $count" }
+    let does = match a {
+        .Write { work } => "writes \"${work.name}\" version ${work.version} in their folder ${work.folder}",
+        .Adopt { name } => "takes over \"$name\"",
+        .Save { work } => "saves \"${work.name}\" version ${work.version}",
+        .Import { works, is_bad, .. } => "imports ${std.text.join(["\"${x.name}\" version ${x.version}" for x in works], " and ")}${if is_bad { " from an archive that leads outside" } else { "" }}",
+        .Remove { name } => "removes \"$name\"",
+        .Mode { name, mode } => "shows \"$name\" to $mode",
+        .Spoil { name } => "deletes the copy of \"$name\"",
+        .Restart => "restarts the server",
+    }
+    simulation.Move { who: "owner", does: "$does$but" }
+}
+
+priv fn is_good(name: str) -> bool { std.slice.any(NAMES, { n => n == name }) }
+
+/// The skills there should be, the saved ones first, and which of them are saved.
+priv fn expected(w: World) -> Vec<(Work, bool)> {
+    let out: Vec<(Work, bool)> = [(x.clone(), true) for x in w.saved]
+    let own = [x.clone() for x in w.own if is_good(x.name)]
+    own.sort_by { a, b => a.folder.cmp(b.folder) }
+    for x in own {
+        let is_new = true
+        for o in out { is_new = is_new && o.0.name != x.name }
+        if is_new { out.push((x.clone(), false)) }
+    }
+    out
+}
+
+priv fn look(w: World, name: str) -> Option<(Work, bool)> {
+    for x in expected(w) { if x.0.name == name { return .Some(x.clone()) } }
+    .None
+}
+
+priv fn keep(mut list: Vec<Work>, x: Work) {
+    list.retain { o => o.name != x.name }
+    list.push(x.clone())
+}
+
+priv fn write_out(root: str, w: Work) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+    std.sys.Fs.make_dir_all("$root/scripts")?
+    for f in files_of(w) {
+        let (path, mode, text) = f
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$root/$path"), .Truncate, mode)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+    }
+}
+
+priv fn seen(w: World) -> str { std.text.join(["${x.0.name} ${x.0.version} ${if x.1 { "managed" } else { "detected" }} ${w.modes.get_cloned(x.0.name) ?? "both"}" for x in expected(w)], ", ") }
+
+/// What everyone sees, against what there should be.
+priv fn check(w: World, root: str) needs { sql.Db, shared.Settings, std.sys.Fs } fails { simulation.Broken } {
+    let list = skills.list() catch { _ => fail simulation.broken("nothing fails unexpectedly", "The skills cannot be listed") }
+    let shown = ["${s.name} ${s.description.strip_prefix("Version ") ?? s.description} ${s.source} ${s.mode}" for s in list]
+    let wanted = seen(w).split(", ")
+    if expected(w).is_empty() { wanted = [] }
+    // The order of the saved ones is nobody's promise.
+    shown.sort_by { a, b => a.cmp(b) }
+    let sorted = [x.clone() for x in wanted]
+    sorted.sort_by { a, b => a.cmp(b) }
+    if shown != sorted { fail simulation.broken("a skill is listed as it was saved, and what failed changed nothing", "Listed: ${std.text.join(shown, ", ")}. Expected: ${std.text.join(sorted, ", ")}") }
+    for s in list {
+        let .Some(x) = look(w, s.name) else { continue }
+        let d = skills.read(s.name) catch { _ => fail simulation.broken("a listed skill can be read", s.name) }
+        if !d.content.ends_with("Body ${x.0.version}") || d.files.len() != 3 { fail simulation.broken("a skill has the files of its version", "\"${s.name}\" has ${std.text.join(d.files, ", ")}") }
+        if x.1 && w.is_spoiled { continue }
+        let folder = std.path.parent(s.location) ?? "/"
+        for f in files_of(x.0) {
+            let (path, mode, text) = f
+            if (std.sys.Fs.read_text("$folder/$path") ?? "nothing") != text { fail simulation.broken("the agent finds what was saved", "$path of \"${s.name}\" differs") }
+            let stat: Option<u32> = try { (std.sys.Fs.lstat("$folder/$path")?.mode & 0o777).to_u32() }
+            if stat != .Some(mode) { fail simulation.broken("a script can still be run", "$path of \"${s.name}\"") }
+        }
+        if (std.sys.Fs.list(folder) ?? []).len() != 3 { fail simulation.broken("nothing of an older version is left", s.name) }
+    }
+    if !w.is_spoiled && (std.sys.Fs.list("$root/data/skills") ?? []).len() != w.saved.len() { fail simulation.broken("the folder holds the saved skills and nothing else", "${(std.sys.Fs.list("$root/data/skills") ?? []).len()} folders for ${w.saved.len()} skills") }
+    if (std.sys.Fs.exists("$root/out") ?? true) || (std.sys.Fs.exists("$root/data/out") ?? true) { fail simulation.broken("no skill leads out of its folder", "Something was written outside") }
+}
+
+/// Does what the owner asked. None is a refusal.
+priv fn ask(a: Act, root: str) -> Option<()> needs { sql.Db, native.Http, Shelf, shared.Settings, std.sys.Fs, std.sys.Random } {
+    try {
+        match a {
+            .Adopt { name } => { let _ = skills.adopt(name)? },
+            .Save { .. } => { let _ = skills.save_folder("draft")? },
+            .Import { works, is_branch, .. } => {
+                let p = skills.preview(if is_branch { "https://github.com/some/repo/tree/feat/one/skills" } else { "https://github.com/some/repo" }, "")?
+                let _ = skills.import_github(p.repo, p.commit, ["skills/${x.folder}" for x in works])?
+            },
+            .Remove { name } => skills.remove(name)?,
+            .Mode { name, mode } => skills.set_mode(name, mode)?,
+            .Restart => skills.restore()?,
+            _ => (),
+        }
+    }
+}
+
+priv fn make(mut w: World, a: Act, f: Fault, root: str) -> str needs { sql.Db, native.Http, Shelf, simulation.Faults, shared.Settings, std.sys.Fs, std.sys.Random } fails { simulation.Broken } {
+    let ready: Option<()> = try {
+        match a {
+            .Write { work } => write_out("$root/own/${work.folder}", work)?,
+            .Save { work } => write_out("$root/work/draft", work)?,
+            .Spoil { name } => std.sys.Fs.remove_tree("$root/data/skills/$name") ?? (),
+            .Import { works, is_bad, .. } => Shelf.put(Repo { works: works.clone(), is_bad }),
+            _ => (),
+        }
+    }
+    if ready.is_none() { fail simulation.broken("nothing fails unexpectedly", "The game cannot write its files") }
+    match f { .Nothing => (), .Disk { count } => simulation.Faults.break_disk(count), .Database { count } => simulation.Faults.break_database(count) }
+    let is_done = ask(a, root).is_some()
+    let did_fail = simulation.Faults.settle()
+    if did_fail { w.is_spoiled = true }
+    let next = w.clone()
+    let can = true
+    let what = match a {
+        .Write { work } => {
+            next.own.retain { x => x.folder != work.folder }
+            next.own.push(work.clone())
+            "writes a skill"
+        },
+        .Adopt { name } => {
+            // It goes by the folder as well.
+            can = false
+            for x in expected(w) {
+                if can || x.1 || (x.0.name != name && x.0.folder != name) { continue }
+                can = true
+                keep(mut next.saved, x.0)
+            }
+            "takes over"
+        },
+        .Save { work } => {
+            can = is_good(work.name)
+            if can { keep(mut next.saved, work) }
+            "saves"
+        },
+        .Import { works, is_bad, .. } => {
+            can = !is_bad
+            for x in works { can = can && is_good(x.name) }
+            if can { for x in works { keep(mut next.saved, x) } }
+            "imports"
+        },
+        .Remove { name } => {
+            match look(w, name) {
+                .Some(x) => if x.1 { next.saved.retain { o => o.name != name } } else { next.own.retain { o => o.folder != x.0.folder } },
+                .None => can = false,
+            }
+            let _ = next.modes.remove(name) ?? ""
+            "removes"
+        },
+        .Mode { name, mode } => {
+            next.modes.insert(name.clone(), mode.clone())
+            "changes who sees it"
+        },
+        .Spoil { name } => {
+            for x in w.saved { if x.name == name { next.is_spoiled = true } }
+            "deletes a copy"
+        },
+        .Restart => {
+            next.is_spoiled = did_fail
+            "restarts"
+        },
+    }
+    if is_done && !can { fail simulation.broken("what cannot be a skill is refused", what) }
+    if !is_done && can && !did_fail { fail simulation.broken("nothing fails unexpectedly", "It was refused: $what") }
+    if is_done { w = next } else if a is .Import { works, .. } {
+        // They are saved one after another, so the ones before the trouble stay.
+        for x in works {
+            let is_kept = false
+            for s in skills.list() ?? [] { is_kept = is_kept || (s.source == "managed" && s.description == "Version ${x.version}") }
+            if !is_kept { break }
+            keep(mut w.saved, x)
+        }
+    }
+    check(w, root)?
+    "${if is_done { "ok" } else if did_fail { "failed" } else { "refused" }}: $what"
+}
+
+pub fn play(run: simulation.Run, root: str) -> simulation.Diary needs { sql.Db, native.Assets, native.Http, Shelf, simulation.Faults, simulation.Time, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World { modes: Map.new() }
+    std.sys.Fs.remove_tree(root) ?? ()
+    try {
+        try {
+            db.schema.init()?
+            for d in ["own", "work"] { std.sys.Fs.make_dir_all("$root/$d")? }
+            skills.restore()?
+        } catch { _ => fail simulation.broken("nothing fails unexpectedly", "The first start failed") }
+        while diary.goes_on() {
+            let act = choose(mut r, mut w)
+            let count = 1 + r.below(8)
+            let fault: Fault = match r.below(8) { 0 => .Disk { count }, 1 => .Database { count }, _ => .Nothing }
+            diary.starts(simulation.Time.now(), describe(act, fault))
+            let outcome = make(mut w, act, fault, root)?
+            diary.ends(outcome)
+        }
+    } catch { e => diary.breaks(e) }
+    std.sys.Fs.remove_tree(root) ?? ()
+    diary
+}

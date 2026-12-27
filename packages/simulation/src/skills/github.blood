@@ -1,0 +1,57 @@
+/// A pretend GitHub with one repository, whose folders are what `Shelf` holds.
+namespace simulation.skill_moves
+
+/// A skill as someone wrote it. Its files follow from the name and the version.
+pub struct Work { pub folder: str, pub name: str, pub version: u64 }
+
+pub fn files_of(w: Work) -> Vec<(str, u32, str)> {
+    let out: Vec<(str, u32, str)> = [("SKILL.md", 0o644, "---\nname: ${w.name}\ndescription: Version ${w.version}\n---\nBody ${w.version}"), ("scripts/run.sh", 0o755, "echo ${w.version}")]
+    // Each version has a file that no other has, so one left behind shows.
+    out.push(("only-${w.version}.txt", 0o644, "x"))
+    out
+}
+
+pub struct Repo { pub works: Vec<Work>, pub is_bad: bool }
+
+pub shareable service Shelf {
+    fn put(r: Repo)
+    fn get() -> Repo
+}
+
+pub layer Shelf.Live: Shelf {
+    let held: std.sync.Mutex<Repo> = std.sync.Mutex.new(Repo { works: [], is_bad: false })
+    fn put(r: Repo) { held.with { h => h = r.clone() } }
+    fn get() -> Repo { held.with { h => h.clone() } }
+}
+
+priv fn failed(message: str) -> native.Failure { native.Failure { code: 3, message: message.clone() } }
+
+priv fn pack(r: Repo) -> Vec<u8> fails { native.Failure } {
+    let w = tar.Writer.for_format(.Gnu, tar.Options.raw())
+    let plain: Vec<u8> = []
+    for x in r.works {
+        for f in files_of(x) {
+            let (path, mode, text) = f
+            w.write_entry(tar.Header { path: "repo-1/skills/${x.folder}/$path", size: text.len(), mode }, shared.bytes(text), mut plain) catch { e => fail failed("$e") }
+        }
+    }
+    if r.is_bad { w.write_entry(tar.Header { path: "repo-1/skills/x/../../../../../out", size: 1, mode: 0o644 }, shared.bytes("x"), mut plain) catch { e => fail failed("$e") } }
+    w.finish(mut plain) catch { e => fail failed("$e") }
+    let packed: Vec<u8> = []
+    let _ = std.compress.gzip.compress_into(plain, mut packed)
+    packed
+}
+
+pub layer ShelfHttp: native.Http needs { Shelf } {
+    fn send(request: native.HttpRequest) -> native.HttpResponse fails { native.Failure } {
+        if request.url.starts_with("https://api.github.com/repos/some/repo/commits/") {
+            // Only this branch is there, and its name has a slash.
+            if request.url.ends_with("/feat%2Fone") || request.url.ends_with("/HEAD") { return native.HttpResponse { status: 200, url: request.url.clone(), headers: [], body: shared.bytes("{\"sha\":\"00112233445566778899aabbccddeeff00112233\"}") } }
+            return native.HttpResponse { status: 404, url: request.url.clone(), headers: [], body: [] }
+        }
+        native.HttpResponse { status: 200, url: request.url.clone(), headers: [], body: pack(Shelf.get())? }
+    }
+    fn open(_request: native.HttpRequest) -> native.HttpStream fails { native.Failure } { fail failed("Nothing streams here") }
+    fn chunk(_stream: u64) -> Vec<u8> fails { native.Failure } { [] }
+    fn close(_stream: u64) {}
+}

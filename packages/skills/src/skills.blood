@@ -154,8 +154,9 @@ priv fn put(files: Vec<db.skills.Asset>) -> str needs { sql.Db, shared.Settings,
             db.skills.save(m.name, m.description, hash)?
             for f in files { db.skills.file(m.name, f)? }
         }
+        // Last, so a disk that refuses it leaves nothing saved.
+        install(m.name, files)?
     }?
-    install(m.name, files)?
     m.name.clone()
 }
 
@@ -236,9 +237,13 @@ pub fn adopt(name: str) -> str needs { sql.Db, shared.Settings, std.sys.Fs, std.
 pub fn remove(name: str) needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let .Some(s) = find(name)? else { fail shared.problem("Unknown skill") }
     let folder = std.path.parent(s.location) ?? "/"
-    std.sys.Fs.remove_tree(folder) catch { e => fail failed("Cannot remove $folder", e) }
-    db.skills.remove(name)?
-    db.skills.clear_mode(name)?
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            db.skills.remove(name)?
+            db.skills.clear_mode(name)?
+        }
+        remove_folder(folder) catch { e => fail failed("Cannot remove $folder", e) }
+    }?
 }
 
 pub fn set_mode(name: str, mode: str) needs { sql.Db } fails { sql.Error } {

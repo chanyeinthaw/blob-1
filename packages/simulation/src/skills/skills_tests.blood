@@ -1,0 +1,16 @@
+namespace simulation.skill_moves
+
+priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.os.Libc, std.sys.Host } fails { sql.Error } {
+    let root = "/tmp/blob-1-simulation-skills-${run.seed}"
+    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Faults.Live, Shelf.Live, ShelfHttp, shared.Settings.Fixed("$root/data", "$root/work", "$root/own", .None), native.Assets.Embedded, native.Sqlite(":memory:", false) } {
+        provide { simulation.FaultyDb, simulation.FaultyFs } { play(run, root) }
+    }
+}
+
+test "skills: what was saved is what the agent finds" {
+    provide { native.Ffi, std.os.Libc, std.sys.Host } {
+        let diaries: Vec<simulation.Diary> = []
+        for run in simulation.runs(1) { diaries.push(play_one(run)?) }
+        assert simulation.report("skills", diaries)
+    }
+}
