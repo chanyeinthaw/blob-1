@@ -18,9 +18,6 @@ pub struct Caret {
     /// Text the input method is still composing, shown in place of the selection.
     pub composing: str = ""
     pub composing_at: u64 = 0
-    /// Lines scrolled out of view at the top, in points; `wheeled` lets it leave the caret.
-    pub scroll: f32 = 0.0
-    pub wheeled: bool = false
     /// The column up and down aim for, or a negative number.
     pub goal: f32 = -1.0
     pub undo: Vec<TextSnapshot> = []
@@ -254,6 +251,8 @@ pub struct Area {
     pub hint: str = ""
     pub value: str
     pub width: f32
+    /// Width and height kept free in the bottom right corner, for a button over the box: text and scrollbar stay out.
+    pub button: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     /// The height a box starts with, which its corner changes and past which the text scrolls; 0 grows with the text
     /// up to `max_lines`.
     pub height: f32 = 0.0
@@ -290,7 +289,6 @@ priv fn moved(c: Caret, to: u64, extend: bool) -> Caret {
     out.at = to
     if !extend { out.anchor = to }
     out.blurred = false
-    out.wheeled = false
     out.typed_ns = 0
     out.goal = -1.0
     out
@@ -309,7 +307,6 @@ priv fn replaced(c: Caret, lo: u64, hi: u64, piece: str, now_ns: u64, typing: bo
     out.anchor = out.at
     out.composing = ""
     out.blurred = false
-    out.wheeled = false
     out.goal = -1.0
     out.typed_ns = if typing { now_ns } else { 0 }
     out
@@ -335,20 +332,15 @@ priv fn stepped(c: Caret, again: bool) -> Option<Caret> {
     out.at = from[last].at
     out.anchor = from[last].anchor
     out.typed_ns = 0
-    out.wheeled = false
     out.blurred = false
     .Some(out)
 }
 
 /// What the input handler needs to know about the box as drawn.
 priv struct Drawn {
-    /// It is in a scroll view, which takes the wheel.
-    priv tall: bool
     priv lines: Vec<Row>
     priv places: Vec<Stop>
-    priv first: u64
     priv current: u64
-    priv shown: u64
     priv line_h: f32
     priv pad_x: f32
     priv pad_y: f32
@@ -371,8 +363,8 @@ priv enum Edit {
 }
 
 priv fn point(box: Drawn, x: f32, y: f32) -> u64 {
-    let index = box.first
-    while index + 1 < box.lines.len() && (index - box.first + 1).to_f64().to_f32() * box.line_h <= y - box.pad_y { index += 1 }
+    let index: u64 = 0
+    while index + 1 < box.lines.len() && (index + 1).to_f64().to_f32() * box.line_h <= y - box.pad_y { index += 1 }
     nearest(box.places, index, x - box.pad_x, box.lines[index].end)
 }
 
@@ -485,19 +477,6 @@ priv fn key_edit(event: ui.InputEvent, c: Caret, box: Drawn) -> Edit {
                 .Keep { caret: out }
             }
         },
-        .Wheel { dy, .. } => {
-            if box.tall { return .Pass }
-            let most = if box.lines.len() > box.shown { (box.lines.len() - box.shown).to_f64().to_f32() * box.line_h } else { 0.0 }
-            let from = if c.wheeled { c.scroll } else { box.first.to_f64().to_f32() * box.line_h }
-            let to = std.f32.max(std.f32.min(from + dy, most), 0.0)
-            // At either end the page around it scrolls instead.
-            if to == from { .Pass } else {
-                let out = c.clone()
-                out.scroll = to
-                out.wheeled = true
-                .Keep { caret: out }
-            }
-        },
         .Composing { text, caret } => {
             let out = moved(c, c.at, true)
             out.composing = text.clone()
@@ -551,13 +530,11 @@ priv fn key_edit(event: ui.InputEvent, c: Caret, box: Drawn) -> Edit {
 /// A many-line input. `change` sends the new text. With `submit`, Enter sends it and Shift+Enter
 /// breaks the line.
 pub fn area(s: App, mut v: ui.View<Msg>, spec: Area, submit: Option<Msg>, change: |move str| -> Msg) {
-    let tall = spec.height > 0.0
-    let full = if tall { area_height(s, spec.key, spec.height) } else { 0.0 }
     let f = font(spec.size, spec.face)
     let line_h = if spec.face == MONO { 20.0 } else { 22.0 }
     let pad_x: f32 = if spec.framed { 10.0 } else { 0.0 }
     let pad_y: f32 = if spec.framed { 8.0 } else { 0.0 }
-    let inner = spec.width - pad_x * 2.0 - 2.0
+    let inner = spec.width - pad_x * 2.0 - 2.0 - spec.button.w
     let mine = s.caret.field == spec.key && s.caret.value == spec.value
     let c = caret_for(s.caret, spec.key, spec.value)
     let focused = !c.blurred
@@ -570,47 +547,25 @@ pub fn area(s: App, mut v: ui.View<Msg>, spec: Area, submit: Option<Msg>, change
     let (lines, places) = laid(mut v, text, f, inner)
     let current: u64 = 0
     for i in 0..lines.len() { if at >= lines[i].start { current = i } }
-    let count = lines.len()
-    // A box of a set height draws every line, and the scroll view it is in moves them.
-    let most = if tall { count.to_f64().to_f32() } else { spec.max_lines.to_f64().to_f32() }
-    let shown: u64 = 1
-    while (shown + 1).to_f64().to_f32() <= most { shown += 1 }
-    // Lines above the box: where it was left, moved as little as keeps the caret in view. A box
-    // not yet used shows its start.
-    let first: u64 = 0
-    while (first + 1).to_f64().to_f32() * line_h <= c.scroll + 0.5 { first += 1 }
-    if focused && !c.wheeled {
-        if current < first { first = current }
-        if current >= first + shown { first = current - shown + 1 }
-    }
-    let end = if count > shown { count - shown } else { 0 }
-    if first > end { first = end }
-    let visible = if count - first < shown { count - first } else { shown }
-    let height = if tall { full } else { visible.to_f64().to_f32() * line_h + pad_y * 2.0 }
+    let sized = spec.height > 0.0
+    let shown = std.num.min(lines.len(), spec.max_lines)
+    let height = if sized { area_height(s, spec.key, spec.height) } else { shown.to_f64().to_f32() * line_h + pad_y * 2.0 }
 
     // Rounded only with a frame: the clip rounds too, and would take the corner off the first
     // letter of a box whose text starts at its edge.
     let frame = v.style(ui.Style { radius: if spec.framed { 8.0 } else { 0.0 }, bg: if spec.framed { .Some(rgb(CARD)) } else { .None }, border: if spec.framed { .Some(rgb(if focused { RING } else { INPUT })) } else { .None }, border_w: if spec.framed { 1.0 } else { 0.0 }, clip_children: true })
     // A box used for the first time takes its caret from the first event, with focus.
     let start = c.clone()
-    // While the wheel moves it, the exact place is kept: rounding it to a line here would throw
-    // away every small step downwards, as a trackpad sends.
-    if !start.wheeled { start.scroll = first.to_f64().to_f32() * line_h }
     if !mine { start.blurred = s.caret.field != spec.key }
-    let look = Look { text: text.clone(), hint: spec.hint.clone(), lines: lines.clone(), first, visible, current, at, lo, hi, focused, composing, from: low(c), to: low(c) + c.composing.len(), size: spec.size, face: spec.face, line_h }
-    let box = Drawn { tall, lines, places, first, current, shown, line_h, pad_x, pad_y, enters: submit.is_some() }
-    if !tall {
-        v.col(spec.key, ui.Box { style: frame, w: .Fixed { pt: spec.width }, h: .Fixed { pt: height }, pad: pad_xy(pad_x, pad_y) }) { mut v => area_lines(mut v, look) }
-        area_input(mut v, start, box, submit, change)
-        return
-    }
+    let look = Look { text: text.clone(), hint: spec.hint.clone(), lines: lines.clone(), current, at, lo, hi, focused, composing, from: low(c), to: low(c) + c.composing.len(), size: spec.size, face: spec.face, line_h }
+    let box = Drawn { lines, places, current, line_h, pad_x, pad_y, enters: submit.is_some() }
     v.stack(spec.key, ui.Box { style: frame, w: .Fixed { pt: spec.width }, h: .Fixed { pt: height } }) { mut v =>
-        scroll_barred(mut v, "scroll", ui.Box { w: .Fill, h: .Fill }, 14.0) { mut v =>
+        scroll_barred(mut v, "scroll", ui.Box { w: .Fill, h: .Fill }, if sized { 14.0 } else { std.f32.max(spec.button.h, 3.0) }) { mut v =>
             // At least as tall as the box, so a press below the text lands in it.
             v.col("lines", ui.Box { w: .Fill, min_h: height - 2.0, pad: pad_xy(pad_x, pad_y) }) { mut v => area_lines(mut v, look) }
             area_input(mut v, start, box, submit, change)
         }
-        area_corner(s, mut v, spec.key, height)
+        if sized { area_corner(s, mut v, spec.key, height) }
     }
 }
 
@@ -619,8 +574,6 @@ priv struct Look {
     priv text: str
     priv hint: str
     priv lines: Vec<Row>
-    priv first: u64
-    priv visible: u64
     priv current: u64
     priv at: u64
     priv lo: u64
@@ -644,8 +597,8 @@ priv fn area_lines(mut v: ui.View<Msg>, k: Look) {
             line(mut v, "t", k.hint, k.size, k.face, SUBTLE, line_h)
         }
     } else {
-        for i in 0..k.visible {
-            let row = k.lines[k.first + i]
+        for i in 0..k.lines.len() {
+            let row = k.lines[i]
             v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: line_h } }) { mut v =>
                 if k.focused && k.lo < k.hi && k.lo <= row.end && k.hi > row.start {
                     let from = if k.lo > row.start { k.lo } else { row.start }
@@ -674,7 +627,7 @@ priv fn area_lines(mut v: ui.View<Msg>, k: Look) {
                         }
                     }
                 }
-                if k.focused && k.first + i == k.current {
+                if k.focused && i == k.current {
                     let x = v.measure_text(k.text[row.start..k.at].clone(), f)
                     v.row("caret", ui.Box { w: .Fill, h: .Fixed { pt: line_h }, align: .Center }) { mut v =>
                         space(mut v, "to", x, 1.0)

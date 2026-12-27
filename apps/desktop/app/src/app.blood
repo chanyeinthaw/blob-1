@@ -582,8 +582,8 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         },
         .Typed { caret, then } => {
             if caret.field != s.caret.field { close_menus(mut s) }
-            // A press leaves the text where it is: what was pressed is in view.
-            if !caret.dragging && !caret.blurred { s.show_caret = 2 }
+            // A press leaves the text where it is: what was pressed is in view. A drag on past the edge moves it.
+            if (!caret.dragging || s.caret.dragging) && !caret.blurred { s.show_caret = 2 }
             s.caret = caret.clone()
             for m in then { update(mut s, m.clone(), mut cmds) }
         },

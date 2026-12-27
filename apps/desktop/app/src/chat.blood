@@ -717,16 +717,21 @@ priv fn composer(s: App, mut v: ui.View<Msg>, pane: Pane, hint: str, column: f32
             }
         }
         let frame = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.05 })
-        v.row("box", ui.Box { style: frame, w: .Fill, h: .Hug, min_h: 42.0, gap: 8.0, align: .End, pad: pad(7.0, 7.0, 7.0, 7.0) }) { mut v =>
-            icon_button(mut v, "attach", I_IMAGE_PLUS, 28.0, MUTED_FOREGROUND, .Chat { m: .Attach { thread } })
-            v.col("entry", ui.Box { w: .Fill, pad: pad(0.0, 3.0, 0.0, 3.0) }) { mut v =>
-                area(s, mut v, Area { key: if thread { "reply" } else { "message" }, hint: hint.clone(), value: pane.draft.clone(), width: column - 92.0, size: 14.0, face: SANS, framed: false }, .Some(.Chat { m: .Send { thread } }), |move t| .Chat { m: .Draft { thread, text: t.clone() } })
+        v.stack("box", ui.Box { style: frame, w: .Fill, h: .Hug, min_h: 42.0 }) { mut v =>
+            v.row("in", ui.Box { w: .Fill, h: .Hug, min_h: 42.0, gap: 8.0, align: .End, pad: pad(7.0, 0.0, 7.0, 7.0) }) { mut v =>
+                icon_button(mut v, "attach", I_IMAGE_PLUS, 28.0, MUTED_FOREGROUND, .Chat { m: .Attach { thread } })
+                v.col("entry", ui.Box { w: .Fill, pad: pad(0.0, 0.0, 0.0, 3.0) }) { mut v =>
+                    // Up to the frame, so that is where its scrollbar is.
+                    area(s, mut v, Area { key: if thread { "reply" } else { "message" }, hint: hint.clone(), value: pane.draft.clone(), width: column - 44.0, button: ui.Size { w: 48.0, h: 32.0 }, size: 14.0, face: SANS, framed: false }, .Some(.Chat { m: .Send { thread } }), |move t| .Chat { m: .Draft { thread, text: t.clone() } })
+                }
             }
-            let can = (!pane.draft.trim().is_empty() || !pane.images.is_empty()) && !pane.sending && pane.uploading == 0
-            let send_st = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(if can { PRIMARY } else { PRIMARY_FAINT })) })
-            v.row("send", ui.Box { style: send_st, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
-                if can { v.on_click(.Chat { m: .Send { thread } }) }
-                icon(mut v, "i", I_ARROW_UP, 15.0, WHITE)
+            v.col("over", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: pad(7.0, 7.0, 7.0, 7.0) }) { mut v =>
+                let can = (!pane.draft.trim().is_empty() || !pane.images.is_empty()) && !pane.sending && pane.uploading == 0
+                let send_st = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(if can { PRIMARY } else { PRIMARY_FAINT })) })
+                v.row("send", ui.Box { style: send_st, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                    if can { v.on_click(.Chat { m: .Send { thread } }) }
+                    icon(mut v, "i", I_ARROW_UP, 15.0, WHITE)
+                }
             }
         }
     }
