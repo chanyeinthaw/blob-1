@@ -19,7 +19,7 @@ import {
   ImportGithubSkills,
   PreviewGithubSkills,
   RunSkillAction,
-} from '~/features/bots/BotSkillsPage'
+} from '~/features/skills/SkillsPage'
 import {
   AskAboutCatchUp,
   FetchCatchUpMessages,

@@ -159,7 +159,7 @@ pub fn play(run: simulation.Run, path: str) -> simulation.Diary needs { sql.Db, 
         simulation.prepare_model()?
         try {
             storage.models.set_slot("utility", .Some("p"), .Some("m"), .None)?
-            storage.extensions.insert_builtin("discord", "Discord", 1)?
+            storage.extensions.add_builtin("discord", "Discord", 1)?
             let _ = discord.set_owner(.Some(OWNER.clone()))?
             let _ = discord.set_allowlist([FRIEND.clone()])?
             memory.open()?

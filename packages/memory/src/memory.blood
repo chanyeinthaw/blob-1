@@ -362,14 +362,6 @@ pub fn settle() -> str needs { sql.Db, Memory, shared.Log, std.tasks.Tasks } fai
     }
 }
 
-/// Whether no summary is being written.
-pub fn is_idle() -> bool needs { Memory } fails { shared.Problem } {
-    let e = Memory.take()?
-    let idle = e.running.is_empty()
-    Memory.put(move e)
-    idle
-}
-
 /// Writes up to `workers` summaries at once until memory closes. `path` is the database, which each
 /// worker opens for itself. Finishing order can change what a later prompt shows of `seen`.
 pub fn run(path: str, workers: u64) needs { Memory, llm.Language, shared.Log, native.Ffi, std.tasks.Tasks, std.sys.Clock } {
