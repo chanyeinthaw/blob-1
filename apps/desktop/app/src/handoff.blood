@@ -345,17 +345,20 @@ pub fn handoff_draw(s: App, mut v: ui.View<Msg>) {
         v.col("middle", ui.Box { w: .Fill, h: .Fill, pad: pad_xy(COVER_PAD, COVER_PAD) }) { mut v =>
             v.on_click(.Ignore)
             let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), shadow_blur: 48.0, shadow_dy: 10.0, shadow_alpha: 0.2, clip_children: true })
-            v.col("cover", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: h + BAR } }) { mut v =>
+            v.stack("cover", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: h + BAR } }) { mut v =>
+                v.col("under-bar", ui.Box { w: .Fill, h: .Fill, pad: pad(0.0, BAR - 1.0, 0.0, 0.0) }) { mut v =>
+                    divider(mut v, "line")
+                    stage(s, mut v, w, h)
+                }
+                // After the page, so that the labels of its buttons are over it.
                 page_bar(s, mut v, host)
-                divider(mut v, "line")
-                stage(s, mut v, w, h)
             }
         }
     }
 }
 
 priv fn page_bar(s: App, mut v: ui.View<Msg>, host: str) {
-    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: BAR - 1.0 }, gap: 4.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: BAR - 1.0 }, gap: 4.0, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v =>
         icon_button(mut v, "back", I_CHEVRON_LEFT, 28.0, MUTED_FOREGROUND, hand_msg(.Go { to: "back" }))
         icon_button(mut v, "reload", I_REFRESH, 28.0, MUTED_FOREGROUND, hand_msg(.Go { to: "reload" }))
         let well = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(MUTED)) })
