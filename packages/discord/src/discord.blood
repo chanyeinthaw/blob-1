@@ -147,6 +147,24 @@ pub fn set_level(server: Option<str>, channel: Option<str>, level: Option<str>) 
     let _ = save(Config { servers: .Some(attention.with_level(c.servers.clone() ?? [], id, level)), ..c.clone() })?
 }
 
+/// Sets whether the bot answers in a server.
+pub fn set_replies(server: str, on: bool) needs { sql.Db, State, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    if !is_id(server) { fail shared.problem("Invalid Discord server ID") }
+    let c = State.config()
+    let silent = [id.clone() for id in c.silent if id != server]
+    if !on { silent.push(server.clone()) }
+    let _ = save(Config { silent, ..c.clone() })?
+}
+
+/// Whether the owner has the bot only watch the server of a channel.
+priv fn is_silent(channel: str) -> bool needs { State } {
+    let guild = match State.channel(channel) { .Some(c) => or_text(c.guild, ""), .None => "" }
+    !guild.is_empty() && State.config().silent.contains(guild)
+}
+
+/// What the bot may do in a server it is added to: read, write, attach files, react, and open and name threads.
+priv const PERMISSIONS: i64 = 1024 + 2048 + 16384 + 32768 + 65536 + 64 + 17179869184 + 34359738368 + 274877906944
+
 /// Lists the servers the bot was in before servers had levels, which it woke for.
 priv fn list_old_servers(d: Directory) needs { sql.Db, State, std.sys.Clock } fails { sql.Error } {
     let c = State.config()
@@ -175,6 +193,10 @@ pub struct Status {
     /// What is not listed is `store`, and a channel follows its server.
     pub server_levels: Vec<attention.Level>
     pub channel_levels: Vec<attention.Level>
+    /// Servers where the bot does not answer.
+    pub silent_servers: Vec<str>
+    /// Discord's page that adds the bot to a server, once it is connected.
+    pub invite_url: Option<str>
     pub guilds: Vec<Guild>
     pub channels: Vec<HomeChoice>
     pub people: Vec<Person>
@@ -183,7 +205,7 @@ pub struct Status {
 /// What the settings page shows. `refresh` reads servers and members again.
 pub fn status(refresh: bool) -> Status needs { sql.Db, State, native.Http, native.Variables, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
     let c = State.config()
-    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: storage.secrets.bot_token(ME)?.is_some(), owner_user_id: c.owner_user_id.clone(), home: c.home.clone(), allowed_user_ids: c.allowed_user_ids.clone(), answer: c.answer.clone(), reply: c.reply.clone(), server_levels: c.servers.clone() ?? [], channel_levels: c.channels.clone(), guilds: [], channels: [], people: [] }
+    let out = Status { connection: "off", bot_id: .None, bot_name: .None, error: .None, has_token: storage.secrets.bot_token(ME)?.is_some(), owner_user_id: c.owner_user_id.clone(), home: c.home.clone(), allowed_user_ids: c.allowed_user_ids.clone(), answer: c.answer.clone(), reply: c.reply.clone(), server_levels: c.servers.clone() ?? [], channel_levels: c.channels.clone(), silent_servers: c.silent.clone(), invite_url: .None, guilds: [], channels: [], people: [] }
     match State.connection() {
         .Off => (),
         .Connecting => out.connection = "connecting",
@@ -195,6 +217,7 @@ pub fn status(refresh: bool) -> Status needs { sql.Db, State, native.Http, nativ
             out.connection = "online"
             out.bot_id = .Some(bot.clone())
             out.bot_name = .Some(name.clone())
+            out.invite_url = .Some("https://discord.com/oauth2/authorize?client_id=$bot&scope=bot&permissions=$PERMISSIONS")
             let d = directory(refresh) catch { Refusal { .. } => return out }
             out.guilds = d.guilds.clone()
             out.channels = [HomeChoice { id: x.id.clone(), name: x.name.clone(), guild_id: x.guild.clone() } for x in d.channels if x.kind == 0 || x.kind == 5]
@@ -211,6 +234,7 @@ pub fn request(frame: str) -> str needs { State, Work, native.Http, native.Varia
     match method {
         "send" => {
             let q = std.json.decode<SendRequest>(frame) catch { e => fail shared.bad_arguments(e) }
+            if is_silent(q.place.channel) { fail shared.problem("The owner turned replies off in this server. Use notify instead.") }
             send(q) catch { r => fail as_problem(r) }
             "null"
         },
@@ -390,6 +414,7 @@ priv fn on_message(raw: Message, bot: attention.Me) needs { sql.Db, State, atten
         return
     }
     if c.owner_user_id == .Some(m.author.id.clone()) { attention.owner_wrote(ME, m.channel_id) }
+    if m.guild_id is .Some(g) && c.silent.contains(g) { return set_aside(a) }
     // An ignored channel is no conversation to join uninvited.
     let is_ignored = match m.guild_id { .Some(g) => attention.level_of(rules_of(c), room_of(g, m.channel_id)) == "ignore", .None => false }
     if !is_for_bot(m, bot) && (c.answer == "mention" || is_ignored) { return set_aside(a) }

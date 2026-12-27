@@ -10,6 +10,7 @@ import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
+import { Dialog } from 'effect/ui/kit'
 
 import {
   EmptyLine,
@@ -25,14 +26,25 @@ import {
   levelLabel,
   levelOptions,
   optionListClass,
+  optionRow,
   optionSelect,
+  optionSwitch,
   repliesSection,
 } from '~/components/MessengerOptions'
 import { Picker, type PickerOption } from '~/components/Picker'
 import { ChevronDownIcon, ChevronRightIcon } from '~/components/icons'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
+import { SaveIcon } from '~/components/ui/SaveIcon'
 import { TipButton } from '~/components/ui/TipButton'
-import { buttonClass, inputClass } from '~/components/ui/styles'
+import {
+  buttonClass,
+  dialogBackdropClass,
+  dialogHeaderClass,
+  dialogPopupClass,
+  dialogTitleClass,
+  dialogViewportClass,
+  inputClass,
+} from '~/components/ui/styles'
 import { DiscordQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
@@ -45,6 +57,11 @@ const Change = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('owner'), userId: Schema.NullOr(Schema.String) }),
   Schema.Struct({ kind: Schema.Literal('home'), home: Schema.NullOr(Schema.String) }),
   Schema.Struct({ kind: Schema.Literal('allowlist'), userIds: Schema.Array(Schema.String) }),
+  Schema.Struct({
+    kind: Schema.Literal('replies'),
+    serverId: Schema.String,
+    replies: Schema.Boolean,
+  }),
   Schema.Struct({ kind: Schema.Literal('options'), options: requests['discord.set'].request }),
   Schema.Struct({
     kind: Schema.Literal('level'),
@@ -59,6 +76,8 @@ const DiscordMessage = UiSchema.TaggedEnum({
   TypedToken: { value: Schema.String },
   SubmittedToken: {},
   Changed: { change: Change },
+  OpenedConnect: {},
+  ClosedConnect: {},
   ToggledServer: { id: Schema.String },
   Done: { error: Schema.NullOr(Schema.String) },
 })
@@ -81,6 +100,11 @@ export class ChangeDiscord extends Command.Service<ChangeDiscord>()('discord/Cha
             return api.request('discord.setHome', { home: change.home })
           case 'allowlist':
             return api.request('discord.setAllowlist', { userIds: change.userIds })
+          case 'replies':
+            return api.request('discord.setReplies', {
+              serverId: change.serverId,
+              replies: change.replies,
+            })
           case 'options':
             return api.request('discord.set', change.options)
           case 'level': {
@@ -144,10 +168,8 @@ function homeOptions(status: DiscordStatus): ReadonlyArray<PickerOption> {
 
 function statusLabel(status: DiscordStatus): string {
   switch (status.connection) {
-    case 'online': {
-      const count = status.guilds.length
-      return `${status.botName ?? 'Bot'} · ${count} ${count === 1 ? 'server' : 'servers'}`
-    }
+    case 'online':
+      return 'Connected'
     case 'connecting':
       return 'Connecting…'
     case 'error':
@@ -164,97 +186,289 @@ const DOT_CLASS = {
   off: 'bg-ring',
 } satisfies Record<DiscordStatus['connection'], string>
 
-function personRow(
-  h: Html.H<typeof DiscordMessage.Type>,
-  options: {
-    readonly id: string
-    readonly person: DiscordPerson | undefined
-    readonly action: string
-    readonly disabled: boolean
-    readonly onRemove: typeof DiscordMessage.Type
-  },
-) {
-  const name = options.person?.name ?? options.id
-  const detail = options.person ? `@${options.person.username} · ${options.id}` : options.id
-  return h.li
-    .key(options.id)
-    .class('flex min-h-12 items-center gap-3 px-4 py-2')
-    .children(
-      h.span
-        .attrs({ 'aria-hidden': 'true' })
-        .class(
-          'grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-[13px] font-medium text-muted-foreground uppercase',
-        )
-        .children(name.slice(0, 1)),
-      h.div
-        .class('min-w-0 flex-1')
-        .children(
-          h.p.class('truncate text-[13px] font-medium text-foreground').children(name),
-          h.p.class('truncate text-xs text-muted-foreground').children(detail),
-        ),
-      h.button
-        .attrs({ type: 'button', 'aria-label': `${options.action} ${name}` })
-        .disabled(options.disabled)
-        .class(buttonClass({ variant: 'ghost', size: 'xs' }))
-        .on('click', options.onRemove)
-        .children(options.action),
-    )
-}
-
 function errorLine(h: Html.H<typeof DiscordMessage.Type>, error: string | null) {
   return error === null ? null : h.div.class('mb-4').children(FieldError(h, error))
 }
 
 const changed = (value: typeof Change.Type) => DiscordMessage.Changed({ change: value })
 
-function tokenSection(
-  h: Html.H<typeof DiscordMessage.Type>,
-  options: { readonly hasToken: boolean; readonly busy: boolean; readonly token: string },
-) {
+type H = Html.H<typeof DiscordMessage.Type>
+
+/** Rows under a row, for what belongs to it. */
+const nestedRowClass =
+  'flex min-h-11 items-center justify-between gap-3 py-1.5 pr-4 pl-7 md:pl-10 text-[14px] md:text-[13px]'
+
+function peopleRow(h: H, status: DiscordStatus, busy: boolean) {
+  return optionRow(
+    h,
+    'You',
+    h.div.class('w-[240px] max-w-[56%] shrink-0 md:max-w-none').children(
+      Picker(h, {
+        key: 'owner',
+        props: {
+          items: status.people.filter(person => !person.bot).map(personOption),
+          value: status.ownerUserId,
+          freeform: USER_ID,
+          placeholder: 'Choose your account',
+          ariaLabel: 'Your Discord account',
+          disabled: busy,
+          limit: 50,
+        },
+        onEmit: { Changed: ({ value }) => changed({ kind: 'owner', userId: value }) },
+      }),
+    ),
+  )
+}
+
+function homeRow(h: H, status: DiscordStatus, busy: boolean) {
+  return optionRow(
+    h,
+    'Copy notifications to',
+    h.div.class('w-[240px] max-w-[56%] shrink-0 md:max-w-none').children(
+      Picker(h, {
+        key: 'home',
+        props: {
+          items: homeOptions(status),
+          value: status.home ?? HOME_OFF,
+          placeholder: 'Search servers and channels',
+          ariaLabel: 'Copy notifications to',
+          disabled: busy,
+        },
+        onEmit: {
+          Changed: ({ value }) =>
+            value === null
+              ? undefined
+              : changed({ kind: 'home', home: value === HOME_OFF ? null : value }),
+        },
+      }),
+    ),
+  )
+}
+
+function allowedRows(h: H, status: DiscordStatus, busy: boolean) {
+  const { allowedUserIds } = status
+  const nameOf = (id: string) => status.people.find(person => person.id === id)?.name ?? id
+  return h.div.children(
+    optionRow(
+      h,
+      'Allowed people',
+      h.div.class('w-[240px] max-w-[56%] shrink-0 md:max-w-none').children(
+        Picker(h, {
+          key: `allow-${allowedUserIds.length}`,
+          props: {
+            items: status.people
+              .filter(
+                person => person.id !== status.ownerUserId && !allowedUserIds.includes(person.id),
+              )
+              .map(personOption),
+            value: null,
+            freeform: USER_ID,
+            placeholder: 'Add someone',
+            ariaLabel: 'Add an allowed person',
+            disabled: busy,
+            limit: 50,
+          },
+          onEmit: {
+            Changed: ({ value }) =>
+              value === null
+                ? undefined
+                : changed({ kind: 'allowlist', userIds: [...allowedUserIds, value] }),
+          },
+        }),
+      ),
+    ),
+    allowedUserIds.map(id =>
+      h.div
+        .key(id)
+        .class(nestedRowClass)
+        .children(
+          h.span.class('truncate').children(nameOf(id)),
+          h.button
+            .attrs({ type: 'button', 'aria-label': `Remove ${nameOf(id)}` })
+            .disabled(busy)
+            .class(buttonClass({ variant: 'ghost', size: 'xs' }))
+            .on(
+              'click',
+              changed({
+                kind: 'allowlist',
+                userIds: allowedUserIds.filter(other => other !== id),
+              }),
+            )
+            .children('Remove'),
+        ),
+    ),
+  )
+}
+
+function botSection(h: H, status: DiscordStatus, busy: boolean) {
+  const connect = (label: string, primary: boolean) =>
+    h.button
+      .attrs({ type: 'button' })
+      .disabled(busy)
+      .class(buttonClass({ size: 'xs', variant: primary ? 'default' : 'outline' }))
+      .on('click', DiscordMessage.OpenedConnect())
+      .children(label)
+  if (!status.hasToken)
+    return Section(h, 'Bot', EmptyLine(h, 'No bot yet.'), { action: connect('Connect Bot', true) })
   return Section(
     h,
-    'Bot token',
-    h.form
-      .class('flex items-center gap-2')
-      .on('submit', DiscordMessage.SubmittedToken())
-      .children(
-        h.input
-          .attrs({
-            type: 'password',
-            autocomplete: 'off',
-            'aria-label': 'Bot token',
-            placeholder: options.hasToken ? 'Replace token' : 'Paste token',
-          })
-          .value(options.token)
-          .disabled(options.busy)
-          .class(cn(inputClass(), 'flex-1'))
-          .on('input', ({ value }) => DiscordMessage.TypedToken({ value })),
-        h.button
-          .attrs({ type: 'submit' })
-          .disabled(options.busy || options.token.trim() === '')
-          .class(buttonClass())
-          .children('Save'),
-        options.hasToken
-          ? ConfirmDialog(h, {
-              key: 'remove-token',
-              props: {
-                title: 'Remove the bot token?',
-                detail: 'Discord disconnects.',
-                confirmLabel: 'Remove',
-                triggerAriaLabel: 'Remove bot token',
-                triggerVariant: 'ghost',
-                triggerSize: 'icon',
-                icon: 'trash-2',
-                tooltip: 'Remove token',
-                disabled: options.busy,
-                triggerClassName:
-                  'text-muted-foreground hover:bg-destructive/10 hover:text-destructive',
-              },
-              onEmit: { Confirmed: () => changed({ kind: 'token', token: null }) },
-            })
-          : null,
+    'Bot',
+    h.div.class(optionListClass).children(
+      h.div.class('flex min-h-14 items-center gap-3 px-4 py-2').children(
+        h.span
+          .attrs({ 'aria-hidden': 'true' })
+          .class(
+            'grid size-8 shrink-0 place-items-center rounded-[8px] bg-secondary text-[13px] font-medium text-muted-foreground uppercase',
+          )
+          .children((status.botName ?? 'B').slice(0, 1)),
+        h.div.class('min-w-0 flex-1').children(
+          h.p
+            .class('truncate text-[15px] font-medium md:text-[13px]')
+            .children(status.botName ?? 'Bot'),
+          h.p
+            .attrs({ role: 'status' })
+            .class('flex items-center gap-1.5 text-xs text-muted-foreground')
+            .children(
+              h.span
+                .attrs({ 'aria-hidden': 'true' })
+                .class(cn('size-1.5 shrink-0 rounded-full', DOT_CLASS[status.connection])),
+              h.span.class('min-w-0').children(statusLabel(status)),
+            ),
+        ),
+        connect('Replace Token', false),
+        ConfirmDialog(h, {
+          key: 'remove-token',
+          props: {
+            title: 'Remove the bot?',
+            detail: 'Blob-1 leaves Discord. Your settings stay for the next bot.',
+            confirmLabel: 'Remove',
+            triggerAriaLabel: 'Remove bot',
+            triggerVariant: 'ghost',
+            triggerSize: 'icon-xs',
+            icon: 'trash-2',
+            tooltip: 'Remove bot',
+            disabled: busy,
+            triggerClassName:
+              'text-muted-foreground hover:bg-destructive/10 hover:text-destructive',
+          },
+          onEmit: { Confirmed: () => changed({ kind: 'token', token: null }) },
+        }),
       ),
+      peopleRow(h, status, busy),
+      homeRow(h, status, busy),
+      allowedRows(h, status, busy),
+    ),
   )
+}
+
+const CONNECT_STEPS: ReadonlyArray<readonly [title: string, note: string]> = [
+  ['Create the bot', 'Make a new application there, add the icon, and open its Bot page.'],
+  ['Turn on two switches', 'On the Bot page: Message Content Intent and Server Members Intent.'],
+  ['Paste its token', 'Press Reset Token there and copy it.'],
+]
+
+function connectDialog(
+  h: H,
+  model: {
+    readonly connecting: boolean
+    readonly busy: boolean
+    readonly token: string
+    readonly error: string | null
+  },
+) {
+  const step = (index: number) => {
+    const [title, note] = CONNECT_STEPS[index] ?? ['', '']
+    return h.div.class('flex gap-3').children(
+      h.span
+        .attrs({ 'aria-hidden': 'true' })
+        .class(
+          'grid size-6 shrink-0 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground',
+        )
+        .children(String(index + 1)),
+      h.div
+        .class('min-w-0 pt-0.5')
+        .children(
+          h.p.class('text-[13px] font-medium').children(title),
+          h.p.class('mt-0.5 text-xs leading-relaxed text-muted-foreground').children(note),
+        ),
+    )
+  }
+  return Dialog(h, {
+    props: { open: model.connecting },
+    onEmit: {
+      RequestedOpen: () => undefined,
+      RequestedClose: () => DiscordMessage.ClosedConnect(),
+      Settled: () => undefined,
+    },
+    view: dialog =>
+      dialog.portal(h.div)?.children(
+        dialog.backdrop(h.div)?.class(dialogBackdropClass) ?? null,
+        dialog
+          .viewport(h.div)
+          .class(dialogViewportClass)
+          .children(
+            dialog
+              .popup(h.div)
+              .class(`${dialogPopupClass} sm:max-w-md`)
+              .children(
+                h.div
+                  .class(dialogHeaderClass)
+                  .children(
+                    dialog.title(h.h2).class(dialogTitleClass).children('Connect a Discord bot'),
+                  ),
+                h.form
+                  .class('flex flex-col gap-4')
+                  .on('submit', DiscordMessage.SubmittedToken())
+                  .children(
+                    step(0),
+                    h.div.class('-mt-2 flex gap-2 pl-9').children(
+                      h.a
+                        .attrs({
+                          href: 'https://discord.com/developers/applications',
+                          target: '_blank',
+                          rel: 'noreferrer',
+                        })
+                        .class(buttonClass({ size: 'sm' }))
+                        .children('Open Discord'),
+                      SaveIcon(h),
+                    ),
+                    step(1),
+                    step(2),
+                    h.input
+                      .attrs({
+                        type: 'password',
+                        autocomplete: 'off',
+                        'aria-label': 'Bot token',
+                        placeholder: 'Bot token',
+                      })
+                      .value(model.token)
+                      .disabled(model.busy)
+                      .class(cn(inputClass(), '-mt-2 ml-9 w-auto'))
+                      .on('input', ({ value }) => DiscordMessage.TypedToken({ value })),
+                    model.error === null ? null : FieldError(h, model.error),
+                    h.div.class('flex justify-end gap-2').children(
+                      h.button
+                        .attrs({ type: 'button' })
+                        .class(buttonClass({ variant: 'ghost' }))
+                        .on('click', DiscordMessage.ClosedConnect())
+                        .children('Cancel'),
+                      h.button
+                        .attrs({ type: 'submit' })
+                        .disabled(model.busy || model.token.trim() === '')
+                        .class(buttonClass())
+                        .children(model.busy ? 'Connecting…' : 'Connect'),
+                    ),
+                  ),
+              ),
+          ),
+      ) ?? h.text(''),
+  })
+}
+
+/** How many of a server's channels there are, and how many differ from it. */
+function channelCount(total: number, own: number): string {
+  const count = `${total} channel${total === 1 ? '' : 's'}`
+  return own === 0 ? count : `${count} · ${own} different`
 }
 
 const setOptions = (options: RequestPayload<'discord.set'>) => changed({ kind: 'options', options })
@@ -264,90 +478,119 @@ function serversSection(
   status: DiscordStatus,
   options: { readonly busy: boolean; readonly openServer: string | null },
 ) {
-  if (status.guilds.length === 0) return null
+  // Without a connection its servers are not known.
+  if (status.connection !== 'online') return null
   const { busy, openServer } = options
   const serverLevel = (id: string) =>
     status.serverLevels.find(entry => entry.id === id)?.level ?? 'store'
   return Section(
     h,
     'Servers',
-    h.ul.class(optionListClass).children(
-      status.guilds.map(guild => {
-        const open = openServer === guild.id
-        const level = serverLevel(guild.id)
-        const channels = status.channels
-          .filter(channel => channel.guildId === guild.id)
-          .toSorted((a, b) => a.name.localeCompare(b.name))
-        return h.li.key(guild.id).children(
-          h.div.class('flex min-h-12 items-center gap-3 py-2 pr-4 pl-2').children(
-            h.button
-              .attrs({ type: 'button', 'aria-expanded': open ? 'true' : 'false' })
-              .class(
-                cn(
-                  'flex min-w-0 flex-1 items-center gap-2 rounded-[7px] px-2 py-1 text-left',
-                  focusRingClassName,
-                ),
-              )
-              .on('click', DiscordMessage.ToggledServer({ id: guild.id }))
-              .children(
-                (open ? ChevronDownIcon : ChevronRightIcon)(h, {
-                  className: 'size-3.5 shrink-0 text-muted-foreground',
-                }),
-                h.span
-                  .class('truncate text-[15px] font-medium md:text-[13px]')
-                  .children(guild.name),
-              ),
-            optionSelect(h, {
-              key: `server-${guild.id}`,
-              label: guild.name,
-              value: level,
-              items: levelOptions,
-              disabled: busy,
-              pick: value =>
-                changed({
-                  kind: 'level',
-                  serverId: guild.id,
-                  channelId: null,
-                  level: isLevel(value) ? value : null,
-                }),
-            }),
-          ),
-          open
-            ? h.ul.class('divide-y divide-border/70 border-t border-border bg-muted/40').children(
-                channels.map(channel =>
-                  h.li
-                    .key(channel.id)
-                    .class('flex min-h-11 items-center justify-between gap-3 py-1.5 pr-4 pl-10')
-                    .children(
-                      h.span
-                        .class('min-w-0 truncate text-[14px] md:text-[13px]')
-                        .children(`#${channel.name}`),
-                      optionSelect(h, {
-                        key: `channel-${channel.id}`,
-                        label: channel.name,
-                        value:
-                          status.channelLevels.find(entry => entry.id === channel.id)?.level ??
-                          FOLLOW_LEVEL,
-                        items: [
-                          { value: FOLLOW_LEVEL, label: `Server (${levelLabel(level)})` },
-                          ...levelOptions,
-                        ],
-                        disabled: busy,
-                        pick: value =>
-                          changed({
-                            kind: 'level',
-                            serverId: null,
-                            channelId: channel.id,
-                            level: isLevel(value) ? value : null,
-                          }),
-                      }),
+    status.guilds.length === 0
+      ? EmptyLine(h, 'The bot is in no server yet.')
+      : h.ul.class(optionListClass).children(
+          status.guilds.map(guild => {
+            const open = openServer === guild.id
+            const level = serverLevel(guild.id)
+            const channels = status.channels
+              .filter(channel => channel.guildId === guild.id)
+              .toSorted((a, b) => a.name.localeCompare(b.name))
+            const own = channels.filter(channel =>
+              status.channelLevels.some(entry => entry.id === channel.id),
+            ).length
+            return h.li.key(guild.id).children(
+              h.div.class('flex min-h-12 items-center gap-3 py-2 pr-4 pl-2').children(
+                h.button
+                  .attrs({ type: 'button', 'aria-expanded': open ? 'true' : 'false' })
+                  .class(
+                    cn(
+                      'flex min-w-0 flex-1 items-center gap-2 rounded-[7px] px-2 py-1 text-left',
+                      focusRingClassName,
                     ),
-                ),
-              )
-            : null,
-        )
-      }),
-    ),
+                  )
+                  .on('click', DiscordMessage.ToggledServer({ id: guild.id }))
+                  .children(
+                    (open ? ChevronDownIcon : ChevronRightIcon)(h, {
+                      className: 'size-3.5 shrink-0 text-muted-foreground',
+                    }),
+                    h.span
+                      .class('min-w-0')
+                      .children(
+                        h.span
+                          .class('block truncate text-[15px] font-medium md:text-[13px]')
+                          .children(guild.name),
+                        h.span
+                          .class('block truncate text-xs text-muted-foreground')
+                          .children(channelCount(channels.length, own)),
+                      ),
+                  ),
+                optionSelect(h, {
+                  key: `server-${guild.id}`,
+                  label: guild.name,
+                  value: level,
+                  items: levelOptions,
+                  disabled: busy,
+                  pick: value =>
+                    changed({
+                      kind: 'level',
+                      serverId: guild.id,
+                      channelId: null,
+                      level: isLevel(value) ? value : null,
+                    }),
+                }),
+              ),
+              open
+                ? h.div
+                    .class('divide-y divide-border/70 border-t border-border bg-muted/40')
+                    .children(
+                      optionSwitch(h, {
+                        label: 'Bot replies',
+                        checked: !status.silentServers.includes(guild.id),
+                        disabled: busy,
+                        change: replies =>
+                          changed({ kind: 'replies', serverId: guild.id, replies }),
+                      }),
+                      channels.map(channel =>
+                        h.div
+                          .key(channel.id)
+                          .class(nestedRowClass)
+                          .children(
+                            h.span.class('min-w-0 truncate').children(`#${channel.name}`),
+                            optionSelect(h, {
+                              key: `channel-${channel.id}`,
+                              label: channel.name,
+                              value:
+                                status.channelLevels.find(entry => entry.id === channel.id)
+                                  ?.level ?? FOLLOW_LEVEL,
+                              items: [
+                                { value: FOLLOW_LEVEL, label: `Default (${levelLabel(level)})` },
+                                ...levelOptions,
+                              ],
+                              disabled: busy,
+                              pick: value =>
+                                changed({
+                                  kind: 'level',
+                                  serverId: null,
+                                  channelId: channel.id,
+                                  level: isLevel(value) ? value : null,
+                                }),
+                            }),
+                          ),
+                      ),
+                    )
+                : null,
+            )
+          }),
+        ),
+    {
+      action:
+        status.inviteUrl === null
+          ? undefined
+          : h.a
+              .attrs({ href: status.inviteUrl, target: '_blank', rel: 'noreferrer' })
+              .class(buttonClass({ size: 'xs' }))
+              .children('Add to Server'),
+    },
   )
 }
 
@@ -358,6 +601,8 @@ export const DiscordPage = Html.component({
     token: Schema.String,
     error: Schema.NullOr(Schema.String),
     openServer: Schema.NullOr(Schema.String),
+    /** Whether the steps to connect a bot are open. */
+    connecting: Schema.Boolean,
   }),
   message: DiscordMessage,
   queries: {
@@ -367,10 +612,12 @@ export const DiscordPage = Html.component({
     },
   },
 }).make({
-  init: () => ({ busy: false, token: '', error: null, openServer: null }),
+  init: () => ({ busy: false, token: '', error: null, openServer: null, connecting: false }),
   update: {
     RefreshRequested: $ => $.evolve({ busy: true, error: null }).run(RefreshDiscord.make()),
     ToggledServer: ($, { id }) => $.evolve({ openServer: $.model.openServer === id ? null : id }),
+    OpenedConnect: $ => $.evolve({ connecting: true, token: '', error: null }),
+    ClosedConnect: $ => $.evolve({ connecting: false, token: '', error: null }),
     TypedToken: ($, { value }) => $.evolve({ token: value, error: null }),
     SubmittedToken: $ => {
       const token = $.model.token.trim()
@@ -382,7 +629,12 @@ export const DiscordPage = Html.component({
     Changed: ($, { change }) =>
       $.evolve({ busy: true, error: null }).run(ChangeDiscord.make({ change })),
     Done: ($, { error }) =>
-      $.evolve({ busy: false, error, token: error === null ? '' : $.model.token }),
+      $.evolve({
+        busy: false,
+        error,
+        token: error === null ? '' : $.model.token,
+        connecting: error === null ? false : $.model.connecting,
+      }),
   },
   view: (h, model) => {
     const result = h.queries.discord
@@ -399,149 +651,34 @@ export const DiscordPage = Html.component({
       return Page(h, { title: 'Discord' })
     }
 
-    const people = new Map(status.people.map(person => [person.id, person]))
-    const actions = h.div.class('flex min-w-0 items-center gap-2').children(
-      h.span
-        .attrs({ role: 'status' })
-        .class('flex min-w-0 items-center gap-2 text-xs text-muted-foreground')
-        .children(
-          h.span
-            .attrs({ 'aria-hidden': 'true' })
-            .class(cn('size-2 shrink-0 rounded-full', DOT_CLASS[status.connection])),
-          h.span.class('truncate').children(statusLabel(status)),
-        ),
-      TipButton(h, {
-        key: 'refresh-discord',
-        props: {
-          tip: 'Refresh',
-          ariaLabel: 'Refresh Discord',
-          icon: 'refresh-cw',
-          variant: 'ghost',
-          size: 'icon-sm',
-          disabled: model.busy,
-        },
-        onEmit: { Clicked: () => DiscordMessage.RefreshRequested() },
-      }),
-    )
-
-    const token = tokenSection(h, { ...model, hasToken: status.hasToken })
-    const error = errorLine(h, model.error)
-
-    if (!status.hasToken) {
-      return Page(h, { title: 'Discord', actions }, h.div.class('contents').children(error, token))
-    }
-
+    const actions = TipButton(h, {
+      key: 'refresh-discord',
+      props: {
+        tip: 'Refresh',
+        ariaLabel: 'Refresh Discord',
+        icon: 'refresh-cw',
+        variant: 'ghost',
+        size: 'icon-sm',
+        disabled: model.busy,
+      },
+      onEmit: { Clicked: () => DiscordMessage.RefreshRequested() },
+    })
     return Page(
       h,
       { title: 'Discord', actions },
-      h.div.class('contents').children(
-        error,
-        token,
-        Section(
-          h,
-          'Your account',
-          h.div.children(
-            status.ownerUserId !== null
-              ? h.ul.class(optionListClass).children(
-                  personRow(h, {
-                    id: status.ownerUserId,
-                    person: people.get(status.ownerUserId),
-                    action: 'Clear',
-                    disabled: model.busy,
-                    onRemove: changed({ kind: 'owner', userId: null }),
-                  }),
-                )
-              : null,
-            Picker(h, {
-              key: `owner-${status.ownerUserId ?? 'none'}`,
-              props: {
-                items: status.people.filter(person => !person.bot).map(personOption),
-                value: null,
-                freeform: USER_ID,
-                placeholder:
-                  status.ownerUserId === null
-                    ? 'Search members or paste a user ID'
-                    : 'Change account',
-                ariaLabel: 'Your Discord account',
-                disabled: model.busy,
-                limit: 50,
-              },
-              onEmit: {
-                Changed: ({ value }) =>
-                  value !== null ? changed({ kind: 'owner', userId: value }) : undefined,
-              },
-            }),
-          ),
+      h.div
+        .class('contents')
+        .children(
+          model.connecting ? null : errorLine(h, model.error),
+          botSection(h, status, model.busy),
+          status.hasToken
+            ? serversSection(h, status, { busy: model.busy, openServer: model.openServer })
+            : null,
+          status.hasToken
+            ? repliesSection(h, { status, disabled: model.busy, change: setOptions })
+            : null,
+          connectDialog(h, model),
         ),
-        Section(
-          h,
-          'Home',
-          Picker(h, {
-            key: 'home',
-            props: {
-              items: homeOptions(status),
-              value: status.home ?? HOME_OFF,
-              placeholder: 'Search servers and channels',
-              ariaLabel: 'Home destination',
-              disabled: model.busy,
-            },
-            onEmit: {
-              Changed: ({ value }) =>
-                value !== null
-                  ? changed({ kind: 'home', home: value === HOME_OFF ? null : value })
-                  : undefined,
-            },
-          }),
-        ),
-        Section(
-          h,
-          'Allowed users',
-          h.div.children(
-            status.allowedUserIds.length > 0
-              ? h.ul.class(optionListClass).children(
-                  status.allowedUserIds.map(id =>
-                    personRow(h, {
-                      id,
-                      person: people.get(id),
-                      action: 'Remove',
-                      disabled: model.busy,
-                      onRemove: changed({
-                        kind: 'allowlist',
-                        userIds: status.allowedUserIds.filter(other => other !== id),
-                      }),
-                    }),
-                  ),
-                )
-              : EmptyLine(h, 'Only you.'),
-            Picker(h, {
-              key: `allow-${status.allowedUserIds.length}`,
-              props: {
-                items: status.people
-                  .filter(
-                    person =>
-                      person.id !== status.ownerUserId &&
-                      !status.allowedUserIds.includes(person.id),
-                  )
-                  .map(personOption),
-                value: null,
-                freeform: USER_ID,
-                placeholder: 'Search members or paste a user ID',
-                ariaLabel: 'Add allowed user',
-                disabled: model.busy,
-                limit: 50,
-              },
-              onEmit: {
-                Changed: ({ value }) =>
-                  value !== null
-                    ? changed({ kind: 'allowlist', userIds: [...status.allowedUserIds, value] })
-                    : undefined,
-              },
-            }),
-          ),
-        ),
-        repliesSection(h, { status, disabled: model.busy, change: setOptions }),
-        serversSection(h, status, { busy: model.busy, openServer: model.openServer }),
-      ),
     )
   },
 })

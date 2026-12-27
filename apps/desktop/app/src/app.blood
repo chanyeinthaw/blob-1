@@ -201,6 +201,8 @@ pub enum Msg {
     Go { page: Page },
     Ignore,
     OpenUrl { url: str },
+    /// Saves Blob-1's icon to Downloads, for a new bot or app.
+    SaveIcon,
     Copy { text: str },
     Resized { width: f32, height: f32 },
     /// A text area moved its caret, and `then` holds what that changed.
@@ -323,9 +325,22 @@ pub fn picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys.Fs }
     if what.starts_with("chat") { chat_picked(mut s, what, paths) } else if what.starts_with("inbox") { inbox_picked(mut s, what, paths) }
 }
 
+/// Puts Blob-1's icon in Downloads.
+fn save_icon(mut s: App, result: HttpResult) needs { std.sys.Fs } {
+    if result.status != 200 { return notify(mut s, "Could not get the icon") }
+    let folder = "${user_home(s.home)}/Downloads"
+    let path = "$folder/blob-1-icon.png"
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(path, result.body.view_of())?
+        notify(mut s, "Saved $path")
+    } catch { std.sys.IoError { .. } => notify(mut s, "Could not save $path") }
+}
+
 /// The answer to an HTTP request a page made, routed by the start of `what`.
 fn route_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
     if what == "picture" { return picture_http(mut s, ctx, result) }
+    if what == "icon" { return save_icon(mut s, result) }
     if what.starts_with("chat") { chat_http(mut s, what, ctx, result) } else if what.starts_with("inbox") { inbox_http(mut s, what, ctx, result) } else if what.starts_with("backup") { backups_http(mut s, what, ctx, result) }
 }
 
@@ -532,6 +547,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         },
         .Ignore => (),
         .OpenUrl { url } => s.asks.push(.OpenUrl { url: url.clone() }),
+        .SaveIcon => { let _ = net_http(mut s.net, "GET", "/blob-1-icon.png", "", std.bytes.of_str(""), .Http { what: "icon", ctx: "" }) },
         .Copy { text } => {
             s.asks.push(.Copy { text: text.clone() })
             notify(mut s, "Copied")

@@ -23,6 +23,8 @@ priv struct DiscordWireStatus {
     /// None from a server that has no levels yet.
     priv server_levels: Option<Vec<DiscordLevel>> = .None
     priv channel_levels: Vec<DiscordLevel> = []
+    priv silent_servers: Vec<str> = []
+    priv invite_url: Option<str> = .None
     priv owner_user_id: Option<str> = .None
     priv home: Option<str> = .None
     priv allowed_user_ids: Vec<str> = []
@@ -63,6 +65,8 @@ pub struct Discord {
     pub busy: bool = false
     pub error: str = ""
     pub confirm_remove: bool = false
+    /// Whether the steps to connect a bot are open.
+    pub connecting: bool = false
     /// The open picker: "owner", "home", "allow", an option's name, `s` or `c` with a server's or
     /// channel's id, or "".
     pub open: str = ""
@@ -73,6 +77,10 @@ pub enum DiscordMsg {
     Refresh,
     Token { text: str },
     SaveToken,
+    OpenConnect,
+    CloseConnect,
+    /// Whether the bot answers in a server.
+    Replies { server: str, on: bool },
     AskRemoveToken,
     CloseRemoveToken,
     RemoveToken,
@@ -133,6 +141,17 @@ pub fn discord_update(mut s: App, m: DiscordMsg, mut cmds: ui.Cmds<Msg>) needs {
             if token.is_empty() || s.discord.busy { return }
             change(mut s, "discord.setToken", "{\"token\":${std.json.encode(token)}}")
         },
+        .OpenConnect => {
+            s.discord.connecting = true
+            s.discord.token = ""
+            s.discord.error = ""
+        },
+        .CloseConnect => {
+            s.discord.connecting = false
+            s.discord.token = ""
+            s.discord.error = ""
+        },
+        .Replies { server, on } => change(mut s, "discord.setReplies", "{\"serverId\":${std.json.encode(server)},\"replies\":$on}"),
         .AskRemoveToken => s.discord.confirm_remove = true,
         .CloseRemoveToken => s.discord.confirm_remove = false,
         .RemoveToken => {
@@ -190,7 +209,10 @@ pub fn discord_reply(mut s: App, reply: Reply) needs { Rust } {
             s.discord.error = reply.body.clone()
             return
         }
-        if reply.method == "discord.setToken" { s.discord.token = "" }
+        if reply.method == "discord.setToken" {
+            s.discord.token = ""
+            s.discord.connecting = false
+        }
         return discord_open(mut s)
     }
     if reply.ctx == "refresh" { s.discord.busy = false }
@@ -237,32 +259,6 @@ priv fn member_choices(s: App, for_owner: bool) -> Vec<Choice> {
     out
 }
 
-priv fn person_row(s: App, mut v: ui.View<Msg>, id: str, action: str, move msg: Msg) {
-    let name = id.clone()
-    let detail = id.clone()
-    for p in s.discord.people {
-        if p.id == id {
-            name = p.name.clone()
-            detail = "@${p.username} · $id"
-        }
-    }
-    let initial = ""
-    for c in name.chars() {
-        initial.push_char(c)
-        break
-    }
-    initial = std.text.upper(initial)
-    v.row("person", ui.Box { w: .Fill, h: .Fixed { pt: 50.0 }, gap: 12.0, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v =>
-        let circle = v.style(ui.Style { radius: 16.0, bg: .Some(rgb(SECONDARY)) })
-        v.row("initial", ui.Box { style: circle, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v => line(mut v, "c", initial, 13.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
-        v.col("words", ui.Box { w: .Fill }) { mut v =>
-            line_fill(mut v, "name", name, 13.0, MEDIUM, FOREGROUND, 18.0)
-            line_fill(mut v, "detail", detail, 12.0, SANS, MUTED_FOREGROUND, 17.0)
-        }
-        button(mut v, "action", action, 0, .Ghost, !s.discord.busy, msg)
-    }
-}
-
 /// A token field that shows dots: the text is drawn clear over them.
 priv fn token_field(mut v: ui.View<Msg>, key: str, hint: str, value: str, change: |move str| -> Msg) {
     let frame = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(INPUT)), border_w: 1.0, clip_children: true })
@@ -281,47 +277,84 @@ priv fn token_field(mut v: ui.View<Msg>, key: str, hint: str, value: str, change
     }
 }
 
-priv fn token_section(s: App, mut v: ui.View<Msg>) {
-    section(mut v, "token", "Bot token", { mut _v => () }) { mut v =>
-        v.row("form", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            v.key(.Enter, ui.Mods {}, .Discord { m: .SaveToken })
-            token_field(mut v, "token", if s.discord.has_token { "Replace token" } else { "Paste token" }, s.discord.token, |move t| .Discord { m: .Token { text: t } })
-            button(mut v, "save", "Save", 0, .Primary, !s.discord.busy && !s.discord.token.trim().is_empty(), .Discord { m: .SaveToken })
-            if s.discord.has_token { icon_button(mut v, "remove", I_TRASH, 28.0, MUTED_FOREGROUND, .Discord { m: .AskRemoveToken }) }
+priv fn discord_person(s: App, id: str) -> str {
+    for p in s.discord.people { if p.id == id { return p.name.clone() } }
+    id.clone()
+}
+
+/// A row with a searchable dropdown.
+priv fn discord_picker(s: App, mut v: ui.View<Msg>, key: str, label: str, shown: str, dim: bool, choices: Vec<Choice>, current: str, limit: u64, pick: |str| -> Msg) {
+    let row = option_row(mut v, key, label)
+    let open = s.discord.open == key
+    picker(mut v, "pick", shown, dim, false, if open { choices.clone() } else { [] }, current, .Fixed { pt: 260.0 }, open, s.discord.query, limit, .Discord { m: .Open { which: key.clone() } }, |move t| .Discord { m: .Query { text: t } }, pick)
+    v.end(move row)
+}
+
+/// The bot, whose it is, and who else it works for.
+priv fn bot_section(s: App, mut v: ui.View<Msg>) {
+    let d = s.discord
+    section(mut v, "bot", "Bot", { mut v => if !d.has_token { button(mut v, "connect", "Connect Bot", 0, .Primary, !d.busy, .Discord { m: .OpenConnect }) } }) { mut v =>
+        if !d.has_token { return empty(mut v, "none", "No bot yet.") }
+        let (color, label) = match d.connection {
+            "online" => (OK, "Connected"),
+            "connecting" => (RING, "Connecting…"),
+            "error" => (DESTRUCTIVE, d.connection_error.clone()),
+            _ => (RING, "Offline"),
+        }
+        general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 58.0 }, gap: 11.0, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v =>
+                let tile = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(SECONDARY)) })
+                v.row("tile", ui.Box { style: tile, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", I_CHAT, 15.0, MUTED_FOREGROUND) }
+                v.col("words", ui.Box { w: .Fill }) { mut v =>
+                    line_fill(mut v, "name", d.bot_name, 13.0, MEDIUM, FOREGROUND, 18.0)
+                    v.row("status", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(color)) })
+                        v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                        line_fill(mut v, "l", label, 12.0, SANS, MUTED_FOREGROUND, 17.0)
+                    }
+                }
+                button(mut v, "replace", "Replace Token", 0, .Outline, !d.busy, .Discord { m: .OpenConnect })
+                icon_button(mut v, "remove", I_TRASH, 28.0, MUTED_FOREGROUND, .Discord { m: .AskRemoveToken })
+            }
+            divider(mut v, "l1")
+            discord_picker(s, mut v, "owner", "You", if d.owner.is_empty() { "Choose your account" } else { discord_person(s, d.owner) }, d.owner.is_empty(), member_choices(s, true), d.owner, 50, |id| .Discord { m: .Owner { id: id.clone() } })
+            divider(mut v, "l2")
+            let home = if d.home.is_empty() { "off" } else { d.home.clone() }
+            let shown = "Off"
+            for c in d.homes { if c.value == home { shown = c.label.clone() } }
+            discord_picker(s, mut v, "home", "Copy notifications to", shown, false, d.homes.clone(), home, 1000, |value| .Discord { m: .Home { value: value.clone() } })
+            divider(mut v, "l3")
+            discord_picker(s, mut v, "allow", "Allowed people", "Add someone", true, member_choices(s, false), "", 50, |id| .Discord { m: .Allow { id: id.clone() } })
+            for i in 0..d.allowed.len() {
+                let id = d.allowed[i].clone()
+                v.row_at("allowed", i, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: pad(32.0, 0.0, 16.0, 0.0) }) { mut v =>
+                    line_fill(mut v, "l", discord_person(s, id), 13.0, SANS, FOREGROUND, 20.0)
+                    button(mut v, "drop", "Remove", 0, .Ghost, !d.busy, .Discord { m: .Disallow { id: id.clone() } })
+                }
+            }
         }
     }
 }
 
-priv fn account_sections(s: App, mut v: ui.View<Msg>) {
-    section(mut v, "account", "Your account", { mut _v => () }) { mut v =>
-        if !s.discord.owner.is_empty() {
-            general_panel(mut v, "owner", 0.0, pad_xy(1.0, 1.0)) { mut v => person_row(s, mut v, s.discord.owner, "Clear", .Discord { m: .ClearOwner }) }
+/// The steps to a new bot.
+priv fn connect_form(s: App, mut v: ui.View<Msg>) {
+    v.key(.Enter, ui.Mods {}, .Discord { m: .SaveToken })
+    step(mut v, "create", "1. Create the bot") { mut v =>
+        paragraph(mut v, "note", "Make a new application there, add the icon, and open its Bot page.", 12.0, SANS, MUTED_FOREGROUND)
+        v.row("buttons", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            button(mut v, "open", "Open Discord", 0, .Primary, true, .OpenUrl { url: "https://discord.com/developers/applications" })
+            button(mut v, "icon", "Save Icon", 0, .Outline, true, .SaveIcon)
         }
-        let open = s.discord.open == "owner"
-        picker(mut v, "pick-owner", if s.discord.owner.is_empty() { "Search members or paste a user ID" } else { "Change account" }, true, false, if open { member_choices(s, true) } else { [] }, "", .Fill, open, s.discord.query, 50, .Discord { m: .Open { which: "owner" } }, |move t| .Discord { m: .Query { text: t } }, |id| .Discord { m: .Owner { id: id.clone() } })
     }
-    section(mut v, "home", "Home", { mut _v => () }) { mut v =>
-        let current = if s.discord.home.is_empty() { "off" } else { s.discord.home.clone() }
-        let shown = "Off"
-        for c in s.discord.homes { if c.value == current { shown = c.label.clone() } }
-        let open = s.discord.open == "home"
-        picker(mut v, "pick-home", shown, false, false, if open { s.discord.homes.clone() } else { [] }, current, .Fill, open, s.discord.query, 1000, .Discord { m: .Open { which: "home" } }, |move t| .Discord { m: .Query { text: t } }, |value| .Discord { m: .Home { value: value.clone() } })
+    step(mut v, "switches", "2. Turn on two switches") { mut v => paragraph(mut v, "note", "On the Bot page: Message Content Intent and Server Members Intent.", 12.0, SANS, MUTED_FOREGROUND) }
+    step(mut v, "paste", "3. Paste its token") { mut v =>
+        paragraph(mut v, "note", "Press Reset Token there and copy it.", 12.0, SANS, MUTED_FOREGROUND)
+        token_field(mut v, "token", "Bot token", s.discord.token, |move t| .Discord { m: .Token { text: t } })
     }
-    section(mut v, "allowed", "Allowed users", { mut _v => () }) { mut v =>
-        if s.discord.allowed.is_empty() {
-            empty(mut v, "only", "Only you.")
-        } else {
-            general_panel(mut v, "list", 0.0, pad_xy(1.0, 1.0)) { mut v =>
-                for i in 0..s.discord.allowed.len() {
-                    v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
-                        if i > 0 { divider(mut v, "line") }
-                        person_row(s, mut v, s.discord.allowed[i], "Remove", .Discord { m: .Disallow { id: s.discord.allowed[i].clone() } })
-                    }
-                }
-            }
-        }
-        let open = s.discord.open == "allow"
-        picker(mut v, "pick-allow", "Search members or paste a user ID", true, false, if open { member_choices(s, false) } else { [] }, "", .Fill, open, s.discord.query, 50, .Discord { m: .Open { which: "allow" } }, |move t| .Discord { m: .Query { text: t } }, |id| .Discord { m: .Allow { id: id.clone() } })
+    if !s.discord.error.is_empty() { paragraph(mut v, "error", s.discord.error, 12.5, SANS, DESTRUCTIVE) }
+    v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Discord { m: .CloseConnect })
+        button(mut v, "connect", if s.discord.busy { "Connecting…" } else { "Connect" }, 0, .Primary, !s.discord.busy && !s.discord.token.trim().is_empty(), .Discord { m: .SaveToken })
     }
 }
 
@@ -334,7 +367,7 @@ priv fn option_row(mut v: ui.View<Msg>, key: str, label: str) -> ui.Group {
 /// A row that picks one of `labels`, as a dropdown that is `open`.
 priv fn option_select(s: App, mut v: ui.View<Msg>, key: str, label: str, labels: [str], at: u64, open: bool, move toggle: Msg, pick: |u64| -> Msg) {
     let row = option_row(mut v, key, label)
-    select(s, mut v, "pick", labels, at, 170.0, open, move toggle, pick)
+    select(s, mut v, "pick", labels, at, 192.0, open, move toggle, pick)
     v.end(move row)
 }
 
@@ -372,20 +405,33 @@ priv fn server_rows(s: App, mut v: ui.View<Msg>, guild: DiscordWireGuild) {
     let o = s.discord.options
     let level = level_index(level_in(o.server_levels.clone() ?? [], guild.id))
     let open = s.discord.open_server == guild.id
-    v.row("server", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 8.0, align: .Center, pad: pad(12.0, 0.0, 16.0, 0.0) }) { mut v =>
+    let names: Vec<str> = []
+    let differing: u64 = 0
+    for c in o.channels {
+        if c.guild_id != guild.id { continue }
+        names.push("${c.name}\n${c.id}")
+        if !level_in(o.channel_levels, c.id).is_empty() { differing += 1 }
+    }
+    names.sort()
+    v.row("server", ui.Box { w: .Fill, h: .Fixed { pt: 54.0 }, gap: 8.0, align: .Center, pad: pad(12.0, 0.0, 16.0, 0.0) }) { mut v =>
         v.row("name", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
             v.on_click(.Discord { m: .OpenServer { id: guild.id.clone() } })
             icon(mut v, "i", if open { I_CHEVRON_DOWN } else { I_CHEVRON_RIGHT }, 13.0, MUTED_FOREGROUND)
-            line_fill(mut v, "l", guild.name, 13.0, MEDIUM, FOREGROUND, 20.0)
+            v.col("words", ui.Box { w: .Fill }) { mut v =>
+                line_fill(mut v, "l", guild.name, 13.0, MEDIUM, FOREGROUND, 18.0)
+                line_fill(mut v, "n", "${names.len()} ${if names.len() == 1 { "channel" } else { "channels" }}${if differing > 0 { " · $differing different" } else { "" }}", 12.0, SANS, MUTED_FOREGROUND, 17.0)
+            }
         }
         let key = "s${guild.id}"
-        select(s, mut v, "level", LEVEL_LABELS, level, 170.0, s.discord.open == key, .Discord { m: .Open { which: key.clone() } }, |i| .Discord { m: .Level { server: guild.id.clone(), channel: "", level: LEVELS[i].clone() } })
+        select(s, mut v, "level", LEVEL_LABELS, level, 192.0, s.discord.open == key, .Discord { m: .Open { which: key.clone() } }, |i| .Discord { m: .Level { server: guild.id.clone(), channel: "", level: LEVELS[i].clone() } })
     }
     if !open { return }
-    let names: Vec<str> = []
-    for c in o.channels { if c.guild_id == guild.id { names.push("${c.name}\n${c.id}") } }
-    names.sort()
-    let labels: [str; 4] = ["Server (${LEVEL_LABELS[level]})", "Wake & store", "Store only", "Ignore"]
+    divider(mut v, "replies-line")
+    let is_silent = o.silent_servers.contains(guild.id)
+    let replies = option_row(mut v, "replies", "Bot replies")
+    toggle(mut v, "on", !is_silent, if s.discord.busy { .Ignore } else { .Discord { m: .Replies { server: guild.id.clone(), on: is_silent } } })
+    v.end(move replies)
+    let labels: [str; 4] = ["Default (${LEVEL_LABELS[level]})", "Wake & store", "Store only", "Ignore"]
     for i in 0..names.len() {
         let parts = names[i].split("\n")
         let id = parts[1].clone()
@@ -393,64 +439,55 @@ priv fn server_rows(s: App, mut v: ui.View<Msg>, guild: DiscordWireGuild) {
         let key = "c$id"
         v.col_at("channel", i, ui.Box { w: .Fill }) { mut v =>
             divider(mut v, "line")
-            v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad(48.0, 0.0, 16.0, 0.0) }) { mut v =>
+            v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad(32.0, 0.0, 16.0, 0.0) }) { mut v =>
                 line_fill(mut v, "l", "#${parts[0]}", 13.0, SANS, FOREGROUND, 20.0)
-                select(s, mut v, "level", labels, if own.is_empty() { 0 } else { level_index(own) + 1 }, 170.0, s.discord.open == key, .Discord { m: .Open { which: key.clone() } }, |k| .Discord { m: .Level { server: "", channel: id.clone(), level: if k == 0 { "" } else { LEVELS[k - 1].clone() } } })
+                select(s, mut v, "level", labels, if own.is_empty() { 0 } else { level_index(own) + 1 }, 192.0, s.discord.open == key, .Discord { m: .Open { which: key.clone() } }, |k| .Discord { m: .Level { server: "", channel: id.clone(), level: if k == 0 { "" } else { LEVELS[k - 1].clone() } } })
             }
         }
     }
 }
 
-/// How the bot answers, and how each server is watched.
-priv fn option_sections(s: App, mut v: ui.View<Msg>) {
+/// The servers and how each is watched, then how the bot answers.
+priv fn server_sections(s: App, mut v: ui.View<Msg>) {
     let o = s.discord.options
-    reply_section(s, mut v, o.answer, o.reply, s.discord.open, |which| .Discord { m: .Open { which: which.clone() } }, |name, value| .Discord { m: .Option { name: name.clone(), value: value.clone() } })
-    if o.guilds.is_empty() { return }
-    section(mut v, "servers", "Servers", { mut _v => () }) { mut v =>
-        general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
-            for i in 0..o.guilds.len() {
-                if i > 0 { divider(mut v, "line$i") }
-                v.col_ix(i, ui.Box { w: .Fill }) { mut v => server_rows(s, mut v, o.guilds[i]) }
+    let invite = o.invite_url.clone() ?? ""
+    if s.discord.connection == "online" {
+        section(mut v, "servers", "Servers", { mut v => if !invite.is_empty() { button(mut v, "add", "Add to Server", 0, .Primary, true, .OpenUrl { url: invite.clone() }) } }) { mut v =>
+            if o.guilds.is_empty() { return empty(mut v, "none", "The bot is in no server yet.") }
+            general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
+                for i in 0..o.guilds.len() {
+                    if i > 0 { divider(mut v, "line$i") }
+                    v.col_ix(i, ui.Box { w: .Fill }) { mut v => server_rows(s, mut v, o.guilds[i]) }
+                }
             }
         }
     }
-}
-
-priv fn status_line(s: App, mut v: ui.View<Msg>) {
-    let (color, label) = match s.discord.connection {
-        "online" => (OK, "${s.discord.bot_name} · ${s.discord.servers} ${if s.discord.servers == 1 { "server" } else { "servers" }}"),
-        "connecting" => (RING, "Connecting…"),
-        "error" => (DESTRUCTIVE, s.discord.connection_error.clone()),
-        _ => (RING, "Offline"),
-    }
-    let dot = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(color)) })
-    v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
-    line(mut v, "status", label, 12.0, SANS, MUTED_FOREGROUND, 18.0)
-    icon_button(mut v, "refresh", I_REFRESH, 26.0, MUTED_FOREGROUND, .Discord { m: .Refresh })
+    reply_section(s, mut v, o.answer, o.reply, s.discord.open, |which| .Discord { m: .Open { which: which.clone() } }, |name, value| .Discord { m: .Option { name: name.clone(), value: value.clone() } })
 }
 
 pub fn discord_draw(s: App, mut v: ui.View<Msg>) {
     v.stack("discord", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            settings_page(mut v, "Discord", 688.0, { mut v => if s.discord.loaded { status_line(s, mut v) } }) { mut v =>
-                if !s.discord.error.is_empty() { line_fill(mut v, "error", s.discord.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
+            settings_page(mut v, "Discord", 688.0, { mut v => if s.discord.loaded { icon_button(mut v, "refresh", I_REFRESH, 26.0, MUTED_FOREGROUND, .Discord { m: .Refresh }) } }) { mut v =>
+                if !s.discord.error.is_empty() && !s.discord.connecting { line_fill(mut v, "error", s.discord.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
                 if !s.discord.loaded {
                     empty(mut v, "loading", "Loading…")
                 } else {
-                    token_section(s, mut v)
-                    if s.discord.has_token {
-                        account_sections(s, mut v)
-                        if s.discord.options.server_levels.is_some() { option_sections(s, mut v) }
-                    }
+                    bot_section(s, mut v)
+                    if s.discord.has_token && s.discord.options.server_levels.is_some() { server_sections(s, mut v) }
                 }
             }
         }
         close_on_outside(mut v, !s.discord.open.is_empty(), .Discord { m: .CloseMenus })
         if !s.discord.open.is_empty() { v.key(.Escape, ui.Mods {}, .Discord { m: .CloseMenus }) }
+        if s.discord.connecting {
+            v.key(.Escape, ui.Mods {}, .Discord { m: .CloseConnect })
+            modal(mut v, "Connect a Discord bot", 460.0, .Discord { m: .CloseConnect }) { mut v => connect_form(s, mut v) }
+        }
         if s.discord.confirm_remove {
             v.key(.Escape, ui.Mods {}, .Discord { m: .CloseRemoveToken })
-            modal(mut v, "Remove the bot token?", 420.0, .Discord { m: .CloseRemoveToken }) { mut v =>
-                line_fill(mut v, "detail", "Discord disconnects.", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+            modal(mut v, "Remove the bot?", 420.0, .Discord { m: .CloseRemoveToken }) { mut v =>
+                line_fill(mut v, "detail", "Blob-1 leaves Discord. Your settings stay for the next bot.", 13.0, SANS, MUTED_FOREGROUND, 20.0)
                 v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
                     button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Discord { m: .CloseRemoveToken })
                     button(mut v, "confirm", "Remove", 0, .Danger, true, .Discord { m: .RemoveToken })

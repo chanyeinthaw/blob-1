@@ -32,13 +32,16 @@ struct Discord: Decodable {
     let reply: String
     let serverLevels: [WatchLevel]
     let channelLevels: [WatchLevel]
+    /// Servers where the bot does not answer.
+    let silentServers: [String]
+    var inviteUrl: String?
     let guilds: [Guild]
     let channels: [Channel]
     let people: [Person]
 
     var status: String {
         switch connection {
-        case "online": "\(botName ?? "Bot") · \(guilds.count) server\(guilds.count == 1 ? "" : "s")"
+        case "online": "Connected"
         case "connecting": "Connecting…"
         case "error": error ?? "Connection error"
         default: "Offline"
@@ -50,6 +53,13 @@ struct Discord: Decodable {
     /// "" follows the server.
     func level(channel id: String) -> String { channelLevels.first { $0.id == id }?.level ?? "" }
 
+    /// How many channels a server has, and how many differ from it.
+    func count(_ server: String) -> String {
+        let all = channels.filter { $0.guildId == server }
+        let own = all.count { !level(channel: $0.id).isEmpty }
+        return "\(all.count) channel\(all.count == 1 ? "" : "s")" + (own == 0 ? "" : " · \(own) different")
+    }
+
     func name(_ id: String) -> String { people.first { $0.id == id }?.name ?? id }
 }
 
@@ -60,24 +70,19 @@ struct DiscordSettings: View {
 
     var body: some View {
         SettingsForm(title: "Discord", data: data) { discord in
-            Section {
-                LabeledContent("Status", value: discord.status)
+            Section("Bot") {
+                LabeledContent(discord.hasToken ? discord.botName ?? "Bot" : "No bot yet", value: discord.hasToken ? discord.status : "")
                 HStack {
-                    PlainField(discord.hasToken ? "Replace bot token" : "Bot token", text: $token, isSecret: true)
+                    PlainField(discord.hasToken ? "Replace token" : "Bot token", text: $token, isSecret: true)
                     if !token.trimmed.isEmpty {
                         Button("Save") { Task { if await data.run(server, "discord.setToken", ["token": .text(token.trimmed)]) { token = "" } } }
                     }
                 }
                 if discord.hasToken {
-                    ConfirmButton(label: "Remove Token", question: "Remove the bot token? The bot goes offline.") { await data.run(server, "discord.setToken", ["token": nil]) }
-                }
-            }
-            if discord.hasToken {
-                Section {
-                    NavigationLink { PersonList(title: "Owner", people: discord.people.filter { !$0.bot }) { id in await data.run(server, "discord.setOwner", ["userId": .text(id)]) } } label: {
-                        LabeledContent("Owner", value: discord.ownerUserId.map(discord.name) ?? "Not set")
+                    NavigationLink { PersonList(title: "You", people: discord.people.filter { !$0.bot }) { id in await data.run(server, "discord.setOwner", ["userId": .text(id)]) } } label: {
+                        LabeledContent("You", value: discord.ownerUserId.map(discord.name) ?? "Not set")
                     }
-                    Picker("Home", selection: .init { discord.home ?? "" } set: { home in Task { await data.run(server, "discord.setHome", ["home": home.isEmpty ? nil : .text(home)]) } }) {
+                    Picker("Copy notifications to", selection: .init { discord.home ?? "" } set: { home in Task { await data.run(server, "discord.setHome", ["home": home.isEmpty ? nil : .text(home)]) } }) {
                         Text("Off").tag("")
                         if discord.ownerUserId != nil { Text("Direct message to you").tag("dm") }
                         if let home = discord.home, home != "dm", !discord.channels.contains(where: { $0.id == home }) { Text("Unavailable channel · \(home)").tag(home) }
@@ -88,7 +93,10 @@ struct DiscordSettings: View {
                         }
                     }
                     .pickerStyle(.navigationLink)
+                    ConfirmButton(label: "Remove Bot", question: "Remove the bot? Your settings stay for the next one.") { await data.run(server, "discord.setToken", ["token": nil]) }
                 }
+            }
+            if discord.hasToken {
                 Section("Allowed people") {
                     ForEach(discord.allowedUserIds, id: \.self) { id in
                         Text(discord.name(id)).swipeActions { Button("Remove", role: .destructive) { allow(discord.allowedUserIds.filter { $0 != id }) } }
@@ -99,14 +107,22 @@ struct DiscordSettings: View {
                         }
                     }
                 }
-                ReplyChoices(answer: discord.answer, reply: discord.reply) { patch in await data.run(server, "discord.set", patch) }
-                if !discord.guilds.isEmpty {
+                if discord.connection == "online" {
                     Section("Servers") {
                         ForEach(discord.guilds) { guild in
-                            NavigationLink { ServerLevels(guild: guild, data: data) } label: { LabeledContent(guild.name, value: WatchLevel.label(discord.level(server: guild.id))) }
+                            NavigationLink { ServerLevels(guild: guild, data: data) } label: {
+                                LabeledContent {
+                                    Text(WatchLevel.label(discord.level(server: guild.id)))
+                                } label: {
+                                    Text(guild.name)
+                                    Text(discord.count(guild.id))
+                                }
+                            }
                         }
+                        if let invite = discord.inviteUrl.flatMap(URL.init) { Link(destination: invite) { Label("Add to Server", systemImage: "plus") } }
                     }
                 }
+                ReplyChoices(answer: discord.answer, reply: discord.reply) { patch in await data.run(server, "discord.set", patch) }
                 Section { Button("Refresh Servers and People", systemImage: "arrow.clockwise") { Task { await data.run(server, "discord.status", ["refresh": true]) } } }
             }
         }
@@ -126,13 +142,16 @@ private struct ServerLevels: View {
             let level = discord.level(server: guild.id)
             Section {
                 Picker("Server", selection: .init { level } set: { set(["serverId": .text(guild.id), "channelId": nil, "level": .text($0)]) }) { WatchLevel.choices }
+                Toggle("Bot replies", isOn: .init { !discord.silentServers.contains(guild.id) } set: { on in
+                    Task { await data.run(server, "discord.setReplies", ["serverId": .text(guild.id), "replies": .flag(on)]) }
+                })
             }
             Section("Channels") {
                 ForEach(discord.channels.filter { $0.guildId == guild.id }.sorted { $0.name < $1.name }) { channel in
                     Picker("#\(channel.name)", selection: .init { discord.level(channel: channel.id) } set: {
                         set(["serverId": nil, "channelId": .text(channel.id), "level": $0.isEmpty ? nil : .text($0)])
                     }) {
-                        Text("Server (\(WatchLevel.label(level)))").tag("")
+                        Text("Default (\(WatchLevel.label(level)))").tag("")
                         WatchLevel.choices
                     }
                 }

@@ -24,6 +24,8 @@ pub struct Config {
     pub servers: Option<Vec<attention.Level>> = .None
     /// Channels and threads that differ from their server.
     pub channels: Vec<attention.Level> = []
+    /// Servers where the bot only watches.
+    pub silent: Vec<str> = []
 }
 
 @derive(Eq)

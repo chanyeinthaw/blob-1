@@ -257,7 +257,7 @@ priv fn workspace_details(s: App, mut v: ui.View<Msg>, w: SlackWorkspace) {
             divider(mut v, "line")
             v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad(32.0, 0.0, 16.0, 0.0) }) { mut v =>
                 line_fill(mut v, "l", "#${c.name}", 13.0, SANS, FOREGROUND, 20.0)
-                select(s, mut v, "level", labels, if own.is_empty() { 0 } else { level_index(own) + 1 }, 170.0, s.slack.open == key, .Slack { m: .Open { which: key.clone() } }, |k| .Slack { m: .Level { id: id.clone(), channel: c.id.clone(), level: if k == 0 { "" } else { LEVELS[k - 1].clone() } } })
+                select(s, mut v, "level", labels, if own.is_empty() { 0 } else { level_index(own) + 1 }, 192.0, s.slack.open == key, .Slack { m: .Open { which: key.clone() } }, |k| .Slack { m: .Level { id: id.clone(), channel: c.id.clone(), level: if k == 0 { "" } else { LEVELS[k - 1].clone() } } })
             }
         }
     }
@@ -286,7 +286,7 @@ priv fn workspace_row(s: App, mut v: ui.View<Msg>, w: SlackWorkspace) {
             }
         }
         let key = "w${w.id}"
-        select(s, mut v, "level", LEVEL_LABELS, level_index(w.level), 170.0, s.slack.open == key, .Slack { m: .Open { which: key.clone() } }, |i| .Slack { m: .Workspace { id: w.id.clone(), name: "level", value: std.json.encode(LEVELS[i]) } })
+        select(s, mut v, "level", LEVEL_LABELS, level_index(w.level), 192.0, s.slack.open == key, .Slack { m: .Open { which: key.clone() } }, |i| .Slack { m: .Workspace { id: w.id.clone(), name: "level", value: std.json.encode(LEVELS[i]) } })
     }
     if is_shown { workspace_details(s, mut v, w) }
 }
@@ -312,9 +312,11 @@ priv fn slack_add_form(s: App, mut v: ui.View<Msg>) {
         line_fill(mut v, "note", if s.slack.as_owner { "It reads as you, without direct messages. Replies come from the bot." } else { "You invite the bot to each channel." }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
     }
     step(mut v, "create", "2. Create the app in Slack, then install it") { mut v =>
+        paragraph(mut v, "note", "Add the icon under Basic Information → Display Information.", 12.0, SANS, MUTED_FOREGROUND)
         v.row("buttons", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
             let url = match s.slack.app { .Some(a) => a.url.clone(), .None => "" }
             button(mut v, "open", "Open Slack", 0, .Primary, !url.is_empty(), .OpenUrl { url: url.clone() })
+            button(mut v, "icon", "Save Icon", 0, .Outline, true, .SaveIcon)
             button(mut v, "ask", if s.slack.copied { "Copied, send it to an admin" } else { "I Can’t Install Apps Here" }, 0, .Ghost, !url.is_empty(), .Slack { m: .CopyRequest })
         }
     }

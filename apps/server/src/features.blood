@@ -124,6 +124,10 @@ priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
             discord.change(p.encode())?
             OK
         },
+        "discord.setReplies" => {
+            discord.set_replies(text(p, "serverId")?, flag(p, "replies")?)?
+            OK
+        },
         "discord.setLevel" => {
             discord.set_level(opt_text(p, "serverId")?, opt_text(p, "channelId")?, opt_text(p, "level")?)?
             OK

@@ -20,6 +20,27 @@ priv fn author_of(m: storage.inbox.Kept) -> str {
 }
 
 /// A message without the mark of what it answers, which only the agent reads.
+/// A text without the marks after names, such as `@Ann <@U123>`, which are for the agent.
+priv fn without_ids(text: str) -> str { without_marks(without_marks(text, " <@"), " <#") }
+
+priv fn without_marks(text: str, mark: str) -> str {
+    let out = ""
+    let rest = text.clone()
+    loop {
+        let at = rest.find(mark) catch { std.NotFound { .. } => break }
+        let tail = rest[at + 3..].clone()
+        let end = tail.find(">") catch { std.NotFound { .. } => break }
+        // Only an id: nothing a person would write.
+        let is_id = end > 0 && end <= 24
+        for b in std.bytes.of_str(tail[0..end]) { if !(b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b == '!' || b == '&') { is_id = false } }
+        out.push(rest[0..at])
+        if !is_id { out.push(rest[at..at + 3 + end + 1]) }
+        rest = tail[end + 1..].clone()
+    }
+    out.push(rest)
+    out
+}
+
 priv fn plain_text(text: str) -> str {
     let out = text.clone()
     for tag in ["<quote ", "<reply "] {
@@ -166,7 +187,7 @@ pub fn caught_list(before: Option<i64>, channel: str, only_unread: bool, limit: 
     let items: Vec<CaughtItem> = []
     for i in 0..std.num.min(rows.len(), size.to_u64()) {
         let b = rows[i].clone()
-        items.push(CaughtItem { id: b.id, source: b.messenger.clone(), server_id: b.guild_id.clone(), server: b.server.clone(), channel_id: b.channel_id.clone(), channel: b.location.clone(), url: b.url.clone(), count: b.message_count, first_date: b.first_date.clone(), last_date: b.last_date.clone(), summary: b.summary.clone(), woke: b.woke != 0, told_id: b.told_id, read: b.read_at.is_some() })
+        items.push(CaughtItem { id: b.id, source: b.messenger.clone(), server_id: b.guild_id.clone(), server: b.server.clone(), channel_id: b.channel_id.clone(), channel: b.location.clone(), url: b.url.clone(), count: b.message_count, first_date: b.first_date.clone(), last_date: b.last_date.clone(), summary: without_ids(b.summary), woke: b.woke != 0, told_id: b.told_id, read: b.read_at.is_some() })
     }
     CaughtPage { items, has_more: rows.len() > size.to_u64() }
 }
@@ -185,7 +206,7 @@ pub fn caught_overview() -> CaughtOverview needs { sql.Db } fails { sql.Error } 
 }
 
 pub fn caught_messages(id: i64) -> Vec<CaughtMessage> needs { sql.Db } fails { sql.Error } {
-    [CaughtMessage { author: author_of(m), date: m.date.clone(), text: plain_text(m.text), url: m.url.clone() } for m in kept(id)?]
+    [CaughtMessage { author: author_of(m), date: m.date.clone(), text: without_ids(plain_text(m.text)), url: m.url.clone() } for m in kept(id)?]
 }
 
 /// Writes one text about everything unread. Nothing is marked as read.

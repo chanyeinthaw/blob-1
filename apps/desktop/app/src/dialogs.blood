@@ -8,7 +8,7 @@ pub fn dialog_open(s: App) -> bool {
         .General => s.general.confirm_reset,
         .Models => s.gpt.waiting || s.gpt.busy || !s.gpt.error.is_empty() || s.models.adding || !s.models.key_for.is_empty() || !s.models.removing.is_empty(),
         .Skills => !s.skills.open.is_empty() || s.skills.importing || !s.skills.removing.is_empty(),
-        .Discord => s.discord.confirm_remove,
+        .Discord => s.discord.confirm_remove || s.discord.connecting,
         .Slack => s.slack.adding || !s.slack.removing.is_empty(),
         .Webhooks => s.webhooks.adding || !s.webhooks.removing.is_empty(),
         .Sharing => !s.sharing.removing.is_empty(),
@@ -52,6 +52,7 @@ pub fn close_dialogs(mut s: App) {
     s.skills.importing = false
     s.skills.removing = ""
     s.discord.confirm_remove = false
+    s.discord.connecting = false
     s.slack.adding = false
     s.slack.removing = ""
     s.webhooks.adding = false

@@ -24,7 +24,7 @@ pub fn tooltip_for(msg: Msg) -> str {
         .Skills { m: .Adopt { .. } } => "Adopt into managed DB",
         .Sharing { m: .AskRemove { .. } } => "Stop sharing",
         .Webhooks { m: .AskRemove { .. } } => "Remove webhook",
-        .Discord { m: .AskRemoveToken } => "Remove token",
+        .Discord { m: .AskRemoveToken } => "Remove bot",
         .Discord { m: .Refresh } => "Refresh",
         .Slack { m: .Refresh } => "Refresh",
         .Schedules { m: .AskDrop { .. } } => "Delete job",

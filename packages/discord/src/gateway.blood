@@ -175,6 +175,15 @@ priv fn listen(link: u64, token: str, mut s: Session) -> i64 needs { native.Link
 /// Codes after which connecting again cannot help, such as a wrong token.
 priv fn is_fatal(code: i64) -> bool { code == 4004 || (code >= 4010 && code <= 4014) }
 
+/// Why Discord will not have the bot, and what the owner can do about it.
+priv fn refusal(code: i64) -> str {
+    match code {
+        4004 => "Discord refused the token",
+        4013 | 4014 => "Turn on Message Content Intent on the bot's page, then save the token again",
+        _ => "Discord closed the connection ($code)",
+    }
+}
+
 /// Stays connected with a token until cancelled.
 priv fn run_gateway(token: str) needs { native.Links, native.Variables, State, Work, Pulse, shared.Changes, shared.Log, std.sys.Random, std.tasks.Tasks } {
     let s = Session {}
@@ -189,7 +198,7 @@ priv fn run_gateway(token: str) needs { native.Links, native.Variables, State, W
             let code = listen(link, token, mut s)
             if is_fatal(code) {
                 State.set_token(.None)
-                State.set_connection(.Failed { message: if code == 4004 { "Discord refused the token" } else { "Discord gateway closed ($code)" } })
+                State.set_connection(.Failed { message: refusal(code) })
                 shared.Changes.publish("discord")
                 shared.Log.error("Discord refused the bot with code $code")
                 loop { std.tasks.sleep(std.time.seconds(3600)) catch { std.tasks.Cancelled { .. } => return } }

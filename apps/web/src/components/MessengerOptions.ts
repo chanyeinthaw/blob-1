@@ -36,7 +36,7 @@ export const optionListClass =
 export function optionRow<M, R = never>(h: Html.H<M>, label: string, control: View.Content<M, R>) {
   return h.div
     .class('flex min-h-12 items-center justify-between gap-4 px-4 py-2')
-    .children(h.span.class('text-[15px] md:text-[13px]').children(label), control)
+    .children(h.span.class('min-w-0 text-[15px] md:text-[13px]').children(label), control)
 }
 
 export function optionSwitch<M>(
@@ -70,7 +70,7 @@ export function optionSelect<M>(
     readonly pick: (value: string) => M
   },
 ) {
-  return h.div.class('w-[168px] shrink-0').children(
+  return h.div.class('w-[192px] max-w-[52%] shrink-0 md:max-w-none').children(
     Select(h, {
       key: options.key,
       props: {

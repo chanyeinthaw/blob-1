@@ -58,6 +58,10 @@ export const DiscordStatus = Schema.Struct({
   /** A server that is not listed is `store`, and a channel follows its server. */
   serverLevels: WatchLevels,
   channelLevels: WatchLevels,
+  /** Servers where the bot does not answer. */
+  silentServers: Schema.Array(Schema.String),
+  /** Discord's page that adds the bot to a server, once it is connected. */
+  inviteUrl: Schema.NullOr(Schema.String),
   connection: Schema.Literals(['off', 'connecting', 'online', 'error']),
   botId: Schema.NullOr(Schema.String),
   botName: Schema.NullOr(Schema.String),
@@ -159,6 +163,10 @@ export const featureRequests = {
   },
   'discord.set': {
     request: MessengerPatch,
+    reply: OkReply,
+  },
+  'discord.setReplies': {
+    request: Schema.Struct({ serverId: Schema.String, replies: Schema.Boolean }),
     reply: OkReply,
   },
   'discord.setLevel': {
