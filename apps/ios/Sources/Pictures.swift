@@ -1,4 +1,3 @@
-import QuickLook
 import SwiftUI
 
 /// An image stored on the server, which only answers when signed in.
@@ -27,15 +26,14 @@ struct Picture: View {
 
 struct Pictures: View {
     let ids: [String]
-    @Environment(Server.self) private var server
-    @State private var opened: URL?
+    @State private var opened: Navigator.OpenFile?
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack {
                 ForEach(ids, id: \.self) { id in
                     Button {
-                        Task { opened = await saved(id) }
+                        opened = .init(id: id)
                     } label: {
                         Picture(id: id).frame(width: ids.count == 1 ? 240 : 150, height: ids.count == 1 ? 180 : 150).clipShape(.rect(cornerRadius: 16))
                     }
@@ -45,19 +43,8 @@ struct Pictures: View {
         }
         .scrollIndicators(.hidden)
         .fixedSize(horizontal: ids.count == 1, vertical: true)
-        .quickLookPreview($opened)
+        .fullScreenCover(item: $opened) { FileScreen(id: $0.id) }
     }
-
-    private func saved(_ id: String) async -> URL? {
-        guard let data = try? await server.picture(id) else { return nil }
-        return save(data, as: id)
-    }
-}
-
-/// Puts a download where Quick Look can show it.
-func save(_ data: Data, as name: String) -> URL? {
-    guard let file = try? temporaryPlace(name), (try? data.write(to: file)) != nil else { return nil }
-    return file
 }
 
 /// Where a file called `name` can be put, in a folder of its own.

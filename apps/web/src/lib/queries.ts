@@ -1,6 +1,7 @@
 import { Api, ApiError } from '@blob-1/client/api'
 import { requests, type RequestPayload, type RequestType } from '@blob-1/contracts'
 import { Effect, Layer, Option, Schema, Stream } from 'effect'
+import { HttpClient, HttpClientResponse } from 'effect/http'
 import { KeyValueStore } from 'effect/persistence'
 import { AsyncResult, Reactivity } from 'effect/reactivity'
 import { Command, Query, QueryPersistence } from 'effect/ui'
@@ -410,6 +411,27 @@ export class FileQuery extends Query.Service<FileQuery>()('blob1/files.get', {
   static readonly layer = this.toLayer(apiLayerFor('files.get'))
 }
 
+/** What a text file says. */
+export class FileTextQuery extends Query.Service<FileTextQuery>()('blob1/files.text', {
+  args: Schema.Struct({ id: Schema.String }),
+  success: Schema.String,
+  error: ApiError,
+  staleTime: '1 hour',
+  idleTimeToLive: '1 minute',
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const http = yield* HttpClient.HttpClient
+      return ({ id }) =>
+        http.get(`/api/files/${id}`).pipe(
+          Effect.flatMap(HttpClientResponse.filterStatusOk),
+          Effect.flatMap(response => response.text),
+          Effect.mapError(() => new ApiError({ message: 'Could not open this file' })),
+        )
+    }),
+  )
+}
+
 export class FilesReadingQuery extends Query.Service<FilesReadingQuery>()('blob1/files.reading', {
   args: requests['files.reading'].request,
   success: requests['files.reading'].reply,
@@ -419,6 +441,17 @@ export class FilesReadingQuery extends Query.Service<FilesReadingQuery>()('blob1
   reactivityKeys: () => ['files', 'resync'],
 }) {
   static readonly layer = this.toLayer(apiLayerFor('files.reading'))
+}
+
+export class FileCopyingQuery extends Query.Service<FileCopyingQuery>()('blob1/backups.copying', {
+  args: requests['backups.copying'].request,
+  success: requests['backups.copying'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['backups', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('backups.copying'))
 }
 
 export class TasksQuery extends Query.Service<TasksQuery>()('blob1/chat.tasks', {
@@ -509,7 +542,9 @@ export const AllQueryFetchersLayer = Layer.mergeAll(
   WebhooksQuery.layer,
   FilesQuery.layer,
   FileQuery.layer,
+  FileTextQuery.layer,
   FilesReadingQuery.layer,
+  FileCopyingQuery.layer,
 )
 
 const wsReactivityBridgeLayer = Layer.effectDiscard(

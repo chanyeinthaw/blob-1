@@ -222,6 +222,79 @@ export const FileCodeIcon = icon([
   ['path', { d: 'M10 12.5 8 15l2 2.5' }],
   ['path', { d: 'm14 12.5 2 2.5-2 2.5' }],
 ])
+export const FileIcon = icon([
+  [
+    'path',
+    {
+      d: 'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z',
+    },
+  ],
+  ['path', { d: 'M14 2v5a1 1 0 0 0 1 1h5' }],
+])
+export const FileImageIcon = icon([
+  [
+    'path',
+    {
+      d: 'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z',
+    },
+  ],
+  ['path', { d: 'M14 2v5a1 1 0 0 0 1 1h5' }],
+  ['circle', { cx: '10', cy: '12', r: '2' }],
+  ['path', { d: 'm20 17-1.296-1.296a2.41 2.41 0 0 0-3.408 0L9 22' }],
+])
+export const FileSpreadsheetIcon = icon([
+  [
+    'path',
+    {
+      d: 'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z',
+    },
+  ],
+  ['path', { d: 'M14 2v5a1 1 0 0 0 1 1h5' }],
+  ['path', { d: 'M8 13h2' }],
+  ['path', { d: 'M14 13h2' }],
+  ['path', { d: 'M8 17h2' }],
+  ['path', { d: 'M14 17h2' }],
+])
+export const FileJsonIcon = icon([
+  [
+    'path',
+    {
+      d: 'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z',
+    },
+  ],
+  ['path', { d: 'M14 2v5a1 1 0 0 0 1 1h5' }],
+  ['path', { d: 'M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1' }],
+  ['path', { d: 'M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1' }],
+])
+export const FileAudioIcon = icon([
+  ['path', { d: 'M17.5 22h.5a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v3' }],
+  ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }],
+  [
+    'path',
+    { d: 'M2 19a2 2 0 1 1 4 0v1a2 2 0 1 1-4 0v-4a6 6 0 0 1 12 0v4a2 2 0 1 1-4 0v-1a2 2 0 1 1 4 0' },
+  ],
+])
+export const FileVideoIcon = icon([
+  [
+    'path',
+    {
+      d: 'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z',
+    },
+  ],
+  ['path', { d: 'M14 2v5a1 1 0 0 0 1 1h5' }],
+  ['path', { d: 'm10 11 5 3-5 3v-6Z' }],
+])
+export const PresentationIcon = icon([
+  ['path', { d: 'M2 3h20' }],
+  ['path', { d: 'M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3' }],
+  ['path', { d: 'm7 21 5-5 5 5' }],
+])
+export const AppWindowIcon = icon([
+  ['rect', { x: '2', y: '4', width: '20', height: '16', rx: '2' }],
+  ['path', { d: 'M10 4v4' }],
+  ['path', { d: 'M2 8h20' }],
+  ['path', { d: 'M6 4v4' }],
+])
 export const FileTextIcon = icon([
   [
     'path',

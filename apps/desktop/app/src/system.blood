@@ -7,18 +7,6 @@ pub fn open_url(url: str) needs { ui.desktop.DesktopSys, std.sys.Stdio } {
     }
 }
 
-/// Shows a file in the program that goes with it. `ui.desktop.open_url` only takes web links.
-pub fn open_file(path: str) needs { std.sys.Process, std.sys.Stdio } {
-    let program = if std.os.target() is .MacOs { "/usr/bin/open" } else { "xdg-open" }
-    let command = std.sys.command(program)
-    command.args = [path.clone()]
-    command.timeout_ns = 5000000000
-    try { let _ = std.sys.Process.run(command)? } catch {
-        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Cannot open $path: $program did not start"),
-        std.sys.Nonzero { output } => std.sys.Stdio.eprintln("Cannot open $path: ${output.stderr}"),
-    }
-}
-
 /// The files chosen in the system's open panel; none when it was dismissed, or on Linux.
 pub fn pick_files() -> Vec<str> needs { ui.desktop.DesktopSys, std.sys.Stdio } {
     provide { ui.desktop.Host.Live } {

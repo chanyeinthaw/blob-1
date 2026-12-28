@@ -529,9 +529,9 @@ priv fn ib_attachments(s: App, mut v: ui.View<Msg>, e: InboxEntry, width: f32) {
     if e.images.is_empty() && e.files.is_empty() { return }
     v.col("attachments", ui.Box { w: .Fixed { pt: width }, gap: 6.0 }) { mut v =>
         for i in 0..e.images.len() {
-            v.row_at("image", i, ui.Box { w: .Hug }) { mut v => picture(s, mut v, "p", "/api/images/${e.images[i]}", width, 360.0, .Zoom { path: "/api/images/${e.images[i]}" }) }
+            v.row_at("image", i, ui.Box { w: .Hug }) { mut v => picture(s, mut v, "p", "/api/images/${e.images[i]}", width, 360.0, .View { m: .Open { list: viewable(e.images, e.files), id: e.images[i].clone() } }) }
         }
-        file_cards(mut v, e.files, width)
+        file_cards(mut v, e.images, e.files, width)
     }
 }
 
@@ -674,11 +674,11 @@ priv fn ib_sent(s: App, mut v: ui.View<Msg>, m: Message, column: f32, ix: u64) {
         if !m.images.is_empty() {
             v.row("images", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
                 for i in 0..m.images.len() {
-                    v.row_ix(i, ui.Box { w: .Hug }) { mut v => picture(s, mut v, "p", "/api/images/${m.images[i]}", 160.0, 160.0, .Zoom { path: "/api/images/${m.images[i]}" }) }
+                    v.row_ix(i, ui.Box { w: .Hug }) { mut v => picture(s, mut v, "p", "/api/images/${m.images[i]}", 160.0, 160.0, .View { m: .Open { list: viewable(m.images, m.files), id: m.images[i].clone() } }) }
                 }
             }
         }
-        file_cards(mut v, m.files, std.f32.min(column * 0.85, 340.0))
+        file_cards(mut v, m.images, m.files, std.f32.min(column * 0.85, 340.0))
         if !m.text.trim().is_empty() {
             let blocks: Vec<MdBlock> = [MdBlock { kind: .Para, spans: [Span { text: m.text.clone(), style: STYLE_PLAIN, dest: "" }], quote: 0 }]
             let width = markdown_width(mut v, blocks, 14.0, column * 0.85 - 30.0)

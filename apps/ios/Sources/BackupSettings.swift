@@ -24,6 +24,8 @@ struct Backups: Decodable {
     let status: Status
 }
 
+private struct Copying: Decodable { let enabled: Bool }
+
 struct Snapshots: Decodable {
     struct Item: Decodable, Identifiable {
         let key: String
@@ -38,6 +40,8 @@ struct Snapshots: Decodable {
 struct BackupSettings: View {
     @Environment(Server.self) private var server
     @State private var data = Loaded<Backups>("backups.get")
+    /// Whether files are copied to the storage as well.
+    @State private var copying = Loaded<Copying>("backups.copying")
     @State private var snapshots: [Snapshots.Item]?
     @State private var isEditing = false
     @State private var secured: Secured?
@@ -58,6 +62,9 @@ struct BackupSettings: View {
                 if let config = backups.config {
                     LabeledContent("Bucket", value: config.bucket)
                     LabeledContent("Schedule", value: config.enabled ? BackupForm.name(config.every) : "Off")
+                    if let isOn = copying.value?.enabled {
+                        Toggle("Back Up Files", isOn: .init { isOn } set: { on in Task { await copying.run(server, "backups.setCopying", ["enabled": .flag(on)]) } }).disabled(copying.isBusy)
+                    }
                     Button("Back Up Now") {
                         Task {
                             await data.run(server, "backups.run", within: 300)
@@ -89,6 +96,7 @@ struct BackupSettings: View {
             }
         }
         .task { await list() }
+        .task(id: server.revision) { await copying.refresh(server) }
         .sheet(item: $secured) { SecurityForm(isKey: $0 == .key) }
     }
 

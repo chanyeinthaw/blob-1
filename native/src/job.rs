@@ -89,6 +89,15 @@ pub extern "C" fn blob_context_menu(_lines: *const u8, _len: usize) -> u32 {
     0
 }
 
+/// Only the Mac app shows web pages.
+#[cfg(not(target_os = "macos"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_page(_data: *const u8, _len: usize, _is_pdf: u32) {}
+
+#[cfg(not(target_os = "macos"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_page_place(_x: f32, _y: f32, _w: f32, _h: f32, _left: f32, _right: f32) {}
+
 fn ring(id: u64) {
     if let Some(bell) = bell().as_mut() {
         bell.done.push(id);

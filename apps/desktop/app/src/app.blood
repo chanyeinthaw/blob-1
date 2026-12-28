@@ -111,8 +111,6 @@ pub enum Ask {
     FocusBack,
     Copy { text: str },
     OpenUrl { url: str },
-    /// Show a file in the program that goes with it.
-    OpenFile { path: str },
     /// Type the clipboard into the focused box.
     Paste,
     /// Press ⌘ and `letter` in the focused box.
@@ -190,8 +188,8 @@ pub struct App {
     /// Frames left in which to scroll to the caret, which must be laid out first.
     pub show_caret: u64 = 0
     pub pictures: Vec<Picture> = []
-    /// The path of the picture shown enlarged, or "".
-    pub zoom: str = ""
+    pub preview: Preview = Preview {}
+    pub viewer: Viewer = Viewer {}
     pub picker: Picker = Picker {}
     /// Starred models, as `provider/model`.
     pub favorites: Vec<str> = []
@@ -244,7 +242,7 @@ pub enum Msg {
     MenuUp { on: bool },
     Paste,
     Menu { items: Vec<(str, Ask)> },
-    Zoom { path: str },
+    View { m: ViewMsg },
     CloseDialogs,
     /// A press that no control took: whatever was being typed in loses the focus.
     Blur,
@@ -328,7 +326,7 @@ pub fn open_page(mut s: App) needs { Rust } {
 /// Hands a reply to whoever asked.
 fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs, std.sys.Stdio, ui.desktop.DesktopSys } {
     // These say themselves why something failed, or ask again soon.
-    let is_told = reply.to is .Attach | .Badge | .Browser | .CatchUp | .ChatGpt | .Chips | .Library | .Machines | .Search | .Setup | .Tasks | .Updates
+    let is_told = reply.to is .Attach | .Badge | .Browser | .CatchUp | .ChatGpt | .Chips | .Library | .Machines | .Preview | .Search | .Setup | .Tasks | .Updates
     if !reply.ok && !is_told { notify(mut s, reply.body) }
     match reply.to {
         .Attach => attach_reply(mut s, reply),
@@ -351,6 +349,7 @@ fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs, std.sys.Stdio
             chips_scan(mut s)
         },
         .Library => library_reply(mut s, reply),
+        .Preview => viewer_reply(mut s, reply),
         .Machines => machines_reply(mut s, reply),
         .Mcp => mcp_reply(mut s, reply),
         .Models => models_reply(mut s, reply),
@@ -386,6 +385,7 @@ pub fn picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys.Fs }
 /// The answer to an HTTP request a page made, routed by the start of `what`.
 fn route_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
     if what == "picture" { return picture_http(mut s, ctx, result) }
+    if what == "preview" { return preview_http(mut s, ctx, result) }
     if what.starts_with("attach") { attach_http(mut s, what, ctx, result) } else if what.starts_with("backup") { backups_http(mut s, what, ctx, result) }
 }
 
@@ -506,7 +506,8 @@ pub fn forget_pages(mut s: App) {
     s.backups = Backups {}
     s.was_connected = false
     s.pictures.clear()
-    s.zoom = ""
+    s.preview = Preview {}
+    s.viewer = Viewer {}
     s.caret = Caret {}
     s.selection = Selection {}
     s.files = Files {}
@@ -598,6 +599,8 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                     s.auth = .Unreachable
                 } else if job is .Http { what: "attach", ctx } {
                     attach_failed(mut s, ctx, why)
+                } else if job is .Http { what: "preview", ctx } {
+                    if ctx == s.preview.id { s.preview.error = why.clone() }
                 } else {
                     notify(mut s, why)
                 }
@@ -656,7 +659,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .OverCorner { on } => s.over_corner = on || s.corner.is_some(),
         .Paste => s.asks.push(.Paste),
         .Menu { items } => s.asks.push(.Menu { items: items.clone() }),
-        .Zoom { path } => s.zoom = path.clone(),
+        .View { m } => viewer_update(mut s, m, mut cmds),
         .CloseDialogs => close_dialogs(mut s),
         .Blur => {
             if s.updates.pinned { updates_update(mut s, .Close) }
@@ -996,7 +999,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         if shell && s.was_connected && !s.connected { reconnecting(s, mut v) }
         if shell && !s.hand.ask.is_empty() { handoff_draw(s, mut v) }
         if !s.files.what.is_empty() { files_draw(s, mut v) }
-        if !s.zoom.is_empty() { zoomed(s, mut v) }
+        if !s.viewer.list.is_empty() { viewer_draw(s, mut v) }
         drag_hint(s, mut v)
         close_on_outside(mut v, s.updates.pinned, .Updates { m: .Close })
         if on_update || s.updates.pinned {
@@ -1102,7 +1105,6 @@ priv fn do_ask(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, mut typist: T
         .Paste => typist.types(clipboard(mut r)),
         .PagePaste => handoff_paste(mut s, clipboard(mut r)),
         .OpenUrl { url } => open_url(url),
-        .OpenFile { path } => open_file(path),
         .PickFolder => { if pick_folder() is .Some(path) { local_folder(mut s, path) } },
         .SaveText { name, text } => {
             if pick_saved(name) is .Some(path) { std.sys.write_text(path, text) catch { _ => notify(mut s, "Cannot save $path") } }
@@ -1239,6 +1241,12 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
         }
         // Doing one may ask for more, which waits for the next turn.
         for ask in std.mem.replace<Vec<Ask>>(mut s.asks, []) { if !scroller.takes(mut r, ask) { do_ask(mut s, mut r, mut typist, mut driver, ask) } }
+        preview_tidy(mut s)
+        match r.surface_rect(PAGE_SLOT) {
+            // In the viewer both of the page's lower corners are the card's, and beside a list only the right one.
+            .Some(at) => Rust.page_place(at.x, at.y, at.w, at.h, if s.viewer.list.is_empty() { 0.0 } else { 12.0 }, if s.viewer.list.is_empty() { 9.0 } else { 12.0 }),
+            .None => Rust.page_place(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        }
         typist.goes_on(mut r)
         scroller.goes_on(mut s, mut r)
         if r.window(ui.app.MAIN) is .Some(info) && info.focused != s.alerts.focused { focus_changed(mut s, info.focused) }

@@ -23,6 +23,11 @@ pub extern service Rust {
     pub fn context_menu(lines: [u8]) -> u32 = "blob_context_menu";
     /// How much two fingers on the trackpad have magnified since the last call, 1000 for not at all.
     pub fn pinched() -> u32 = "blob_pinched";
+    /// Loads HTML, or a PDF, to show as a web page over the window. No bytes takes it away.
+    pub fn page(data: [u8], is_pdf: u32) = "blob_page";
+    /// Where that page is in the window. No width hides it. `left` and `right` round its lower
+    /// corners.
+    pub fn page_place(x: f32, y: f32, w: f32, h: f32, left: f32, right: f32) = "blob_page_place";
     priv fn bell_take() -> u64 = "blob_bell_take";
     priv fn http_start(head: [u8], body: [u8]) -> u64 = "blob_http_start";
     priv fn program_start(head: [u8]) -> u64 = "blob_program_start";
@@ -62,7 +67,7 @@ pub struct Pending {
 
 /// Who takes the reply to a call.
 @derive(Copy, Eq)
-pub enum Asker { Attach, Attention, Backups, Badge, Browser, CatchUp, Chat, ChatGpt, Chips, Discord, General, Inbox, Library, Machines, Mcp, Models, Schedules, Search, Secrets, Setup, Skills, Slack, Tasks, Updates, Webhooks }
+pub enum Asker { Attach, Attention, Backups, Badge, Browser, CatchUp, Chat, ChatGpt, Chips, Discord, General, Inbox, Library, Machines, Mcp, Models, Preview, Schedules, Search, Secrets, Setup, Skills, Slack, Tasks, Updates, Webhooks }
 
 /// A call over the WebSocket waiting for its reply.
 pub struct Call {

@@ -21,7 +21,7 @@ import { AppRoute } from '~/routes'
 import { Attachments } from '~/features/files/Attachments'
 import { MentionPicker } from '~/features/files/MentionPicker'
 import type { Attached, Mention } from './attached'
-import { ChatImageGallery, PendingFilesStrip } from './ChatImages'
+import { PendingFilesStrip } from './ChatImages'
 import { AttachComposerInput, type ComposerInputEvent } from './chatMounts'
 import { FailedReply, failureKind, type Retry } from './FailedReply'
 import { SecretCards } from './SecretCards'
@@ -289,13 +289,13 @@ export function MessageBubble<M>(
     .class(cn('flex max-w-full flex-col gap-1', message.bot ? 'items-start' : 'items-end'))
     .children(
       message.quote ? QuoteHeader(h, message.quote, !message.bot) : null,
-      images.length > 0
-        ? ChatImageGallery(h, { key: `gallery-${message.id}`, props: { images } })
-        : null,
-      files.length > 0
-        ? h.div
-            .class('w-[300px] max-w-full')
-            .children(Attachments(h, { key: `files-${message.id}`, props: { files } }))
+      images.length + files.length > 0
+        ? h.div.class(cn('max-w-full', files.length > 0 && 'w-[320px]')).children(
+            Attachments(h, {
+              key: `files-${message.id}`,
+              props: { images, files, atEnd: !message.bot },
+            }),
+          )
         : null,
       renderMessageContent(h, message),
       h.div
@@ -342,7 +342,7 @@ export const ThinkingIndicator = Html.component({
 })
 
 export interface ChatComposerViewOptions<M> {
-  readonly composerName: 'chat' | 'thread' | 'inbox'
+  readonly composerName: 'chat' | 'thread' | 'inbox' | 'file'
   readonly placeholder: string
   readonly text: string
   readonly files: ReadonlyArray<Attached>

@@ -1,0 +1,218 @@
+/// What a file shows as. The Files page shows it beside the list, and a message's files open in a viewer over the
+/// window. Web pages, PDFs and plain text are drawn by the system's web view, which `Runner.surface_rect` places.
+namespace app
+
+@derive(Copy, Eq)
+pub enum ShownAs { Nothing, Picture, Markdown, Text, Html, Pdf }
+
+/// The file being shown. There is one at a time.
+pub struct Preview {
+    pub id: str = ""
+    pub name: str = ""
+    pub kind: ShownAs = .Nothing
+    /// Whether its content is here.
+    pub arrived: bool = false
+    pub error: str = ""
+    pub blocks: Vec<MdBlock> = []
+}
+
+/// The files of the message whose file is open, none while the viewer is closed.
+pub struct Viewer {
+    pub list: Vec<files.Carried> = []
+    pub index: u64 = 0
+}
+
+pub enum ViewMsg {
+    Open { list: Vec<files.Carried>, id: str },
+    Step { on: bool },
+    Close,
+    /// The same file on the Files page.
+    InFiles,
+}
+
+/// The web view's slot in the window.
+pub const PAGE_SLOT: u32 = 1
+/// The room a floating composer takes at the foot of what it floats over.
+priv const COMPOSER_ROOM: u64 = 80
+priv const MOST_TEXT: i64 = 2_097_152
+priv const MOST_BYTES: i64 = 67_108_864
+
+pub fn shown_as(id: str, name: str, size: i64) -> ShownAs {
+    if is_image_id(id) { return .Picture }
+    let lower = std.text.lower(name)
+    let most = if ends_in(lower, [".html", ".htm", ".pdf"]) { MOST_BYTES } else { MOST_TEXT }
+    if size > most { return .Nothing }
+    if ends_in(lower, [".pdf"]) { return .Pdf }
+    if ends_in(lower, [".html", ".htm"]) { return .Html }
+    if ends_in(lower, [".md", ".markdown"]) { return .Markdown }
+    let texts: [str] = [".txt", ".log", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".ini", ".conf", ".xml", ".sql", ".sh", ".py", ".rb", ".rs", ".go", ".c", ".h", ".cpp", ".java", ".kt", ".swift", ".blood", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".css", ".scss", ".diff", ".patch", ".srt", ".vtt", ".ics"]
+    if ends_in(lower, texts) { .Text } else { .Nothing }
+}
+
+/// Shows the file, unless it is the one shown already.
+pub fn preview_open(mut s: App, id: str, name: str, size: i64) needs { Rust } {
+    if s.preview.id == id { return }
+    let kind = shown_as(id, name, size)
+    Rust.page(std.bytes.of_str(""), 0)
+    s.preview = Preview { id: id.clone(), name: name.clone(), kind }
+    match kind {
+        .Nothing => (),
+        .Picture => want_picture(mut s, "/api/images/$id"),
+        .Markdown | .Text | .Html | .Pdf => { if net_http(mut s.net, "GET", "/api/files/$id?download=1", "", std.bytes.of_str(""), .Http { what: "preview", ctx: id.clone() }) is .Some(why) { s.preview.error = why } },
+    }
+}
+
+/// Forgets the file once nothing shows it, which also ends what its page was doing.
+pub fn preview_tidy(mut s: App) needs { Rust } {
+    if s.preview.id.is_empty() || !s.viewer.list.is_empty() || s.page is .Library { return }
+    s.preview = Preview {}
+    Rust.page(std.bytes.of_str(""), 0)
+}
+
+pub fn preview_http(mut s: App, id: str, result: HttpResult) needs { Rust } {
+    if id != s.preview.id { return }
+    if result.status != 200 { return s.preview.error = if result.status == 404 { "This file is gone" } else { "The server answered ${result.status}" } }
+    s.preview.arrived = true
+    let room = if s.viewer.list.is_empty() { COMPOSER_ROOM } else { 0 }
+    match s.preview.kind {
+        .Markdown => s.preview.blocks = parse_markdown(std.text.from_utf8_lossy(result.body.view_of())),
+        .Text => Rust.page(std.bytes.of_str(text_page(std.text.from_utf8_lossy(result.body.view_of()), room)), 0),
+        .Html => {
+            // So that the end of the page can be scrolled out from under the composer.
+            let foot = if room > 0 { "<style>html{padding-bottom:${room}px!important}</style>" } else { "" }
+            Rust.page(std.bytes.of_str("${std.text.from_utf8_lossy(result.body.view_of())}$foot"), 0)
+        },
+        .Pdf => Rust.page(result.body.view_of(), 1),
+        .Nothing | .Picture => (),
+    }
+}
+
+/// Plain text with numbered lines, as a page.
+priv fn text_page(text: str, room: u64) -> str {
+    let out = "<!doctype html><meta charset=utf-8><style>body{margin:0;padding:14px 0 ${room + 14}px;background:#f9f9fa;font:12px/20px ui-monospace,Menlo,monospace;color:#1f1f23}div{position:relative;min-height:20px;padding:0 20px 0 60px;white-space:pre-wrap;overflow-wrap:anywhere;counter-increment:n}div::before{content:counter(n);position:absolute;left:0;width:42px;text-align:right;color:#a3a3a8}</style>"
+    for l in text.lines() { out.push("<div>${l.replace("&", "&amp;").replace("<", "&lt;")}</div>") }
+    out
+}
+
+priv fn viewer_show(mut s: App) needs { Rust } {
+    let f = s.viewer.list[s.viewer.index].clone()
+    // Messages name their pictures by id alone.
+    if f.name.is_empty() { net_call(mut s.net, .Preview, "files.get", f.id, "{\"id\":${std.json.encode(f.id)}}") }
+    preview_open(mut s, f.id, f.name, f.size)
+}
+
+pub fn viewer_reply(mut s: App, reply: Reply) {
+    if !reply.ok { return }
+    let .Some(d) = read<files.Detail>(mut s, reply) else { return }
+    for i in 0..s.viewer.list.len() { if s.viewer.list[i].id == reply.ctx { s.viewer.list[i].name = d.file.name.clone() } }
+}
+
+pub fn viewer_update(mut s: App, m: ViewMsg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.DesktopSys, Rust, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let n = s.viewer.list.len()
+    match m {
+        .Open { list, id } => {
+            s.viewer = Viewer { list: list.clone() }
+            for i in 0..list.len() { if list[i].id == id { s.viewer.index = i } }
+            // Its keys are the viewer's now.
+            update(mut s, .Blur, mut cmds)
+            viewer_show(mut s)
+        },
+        .Step { on } => {
+            if n < 2 { return }
+            s.viewer.index = (s.viewer.index + (if on { 1 } else { n - 1 })) % n
+            viewer_show(mut s)
+        },
+        .Close => {
+            s.viewer = Viewer {}
+            preview_tidy(mut s)
+        },
+        .InFiles => {
+            if n == 0 { return }
+            let id = s.viewer.list[s.viewer.index].id.clone()
+            s.viewer = Viewer {}
+            s.preview = Preview {}
+            s.page = .Library
+            open_page(mut s)
+            library_uploaded(mut s, id)
+        },
+    }
+}
+
+/// A message's files in the order the viewer goes through them: its pictures, then the others that are still there.
+pub fn viewable(images: Vec<str>, list: Vec<files.Carried>) -> Vec<files.Carried> {
+    let out = [files.Carried { id: i.clone(), name: "", size: 0, mime: "" } for i in images]
+    for f in list { if !(f.deleted ?? false) { out.push(f.clone()) } }
+    out
+}
+
+// ---- Drawing ----
+
+/// The file, in `width` by `height`, with `room` left at its foot for what floats there.
+pub fn preview_draw(s: App, mut v: ui.View<Msg>, id: str, width: f32, height: f32, room: f32) {
+    let p = s.preview
+    if p.id != id { return }
+    if !p.error.is_empty() { return empty_pane(mut v, I_ALERT, p.error) }
+    match p.kind {
+        .Nothing => {
+            v.col("none", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center, pad: pad(0.0, 0.0, 0.0, room) }) { mut v =>
+                file_icon(mut v, p.name, 28.0)
+                line(mut v, "t", "No preview", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+                button(mut v, "download", "Download", 0, .Outline, true, .Attach { m: .Save { id: p.id.clone(), name: p.name.clone() } })
+            }
+        },
+        .Picture => {
+            let st = v.style(ui.Style { bg: .Some(rgb(MUTED)) })
+            v.col("picture", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: pad(0.0, 0.0, 0.0, room) }) { mut v => picture(s, mut v, "p", "/api/images/$id", width - 32.0, height - room - 32.0, .Ignore) }
+        },
+        .Markdown => {
+            if !p.arrived { return v.col("wait", ui.Box { w: .Fill, pad: pad_xy(24.0, 20.0) }) { mut v => lines_skeleton(s, mut v, width - 48.0) } }
+            scroll_barred(mut v, "text", ui.Box { w: .Fill, h: .Fill }, 3.0) { mut v =>
+                v.row("center", ui.Box { w: .Fill, justify: .Center, pad: pad(0.0, 20.0, 0.0, 20.0 + room) }) { mut v => v.col("column", ui.Box { w: .Hug }) { mut v => selectable(s, mut v, PREVIEW_TEXT, 0, p.blocks, std.f32.min(width - 48.0, 680.0), 14.0, FOREGROUND) } }
+            }
+        },
+        .Text | .Html | .Pdf => {
+            if !p.arrived { return v.col("wait", ui.Box { w: .Fill, pad: pad_xy(24.0, 20.0) }) { mut v => lines_skeleton(s, mut v, width - 48.0) } }
+            // A PDF cannot be given room at its foot.
+            v.col("page", ui.Box { w: .Fill, h: .Fill, pad: pad(0.0, 0.0, 0.0, if p.kind == .Pdf { room } else { 0.0 }) }) { mut v => v.surface("web", PAGE_SLOT, .Fill, .Fill) }
+        },
+    }
+}
+
+/// Names the shown Markdown to the text selection, as no message is.
+priv const PREVIEW_TEXT: i64 = -1
+
+/// A message's file over the whole window.
+pub fn viewer_draw(s: App, mut v: ui.View<Msg>) {
+    let f = s.viewer.list[s.viewer.index]
+    let n = s.viewer.list.len()
+    let name = if f.name.is_empty() { "Image" } else { f.name }
+    let (w, h) = (std.f32.min(s.width - 96.0, 1100.0), s.height - 72.0)
+    // Not an overlay: those are drawn over the web view, and the page has to show here.
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.4)) })
+    v.stack("viewer", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .View { m: .Close })
+        v.key(.Left, ui.Mods {}, .View { m: .Step { on: false } })
+        v.key(.Right, ui.Mods {}, .View { m: .Step { on: true } })
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(.View { m: .Close })
+            let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(BACKGROUND)), shadow_blur: 48.0, shadow_dy: 10.0, shadow_alpha: 0.2, clip_children: true })
+            v.col("card", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+                v.on_click(.Ignore)
+                v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 4.0, align: .Center, pad: pad(16.0, 0.0, 10.0, 0.0) }) { mut v =>
+                    line_fill(mut v, "name", name, 13.5, SEMIBOLD, FOREGROUND, 20.0)
+                    if n > 1 {
+                        icon_button(mut v, "back", I_CHEVRON_LEFT, 28.0, MUTED_FOREGROUND, .View { m: .Step { on: false } })
+                        line(mut v, "at", "${s.viewer.index + 1} of $n", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                        icon_button(mut v, "on", I_CHEVRON_RIGHT, 28.0, MUTED_FOREGROUND, .View { m: .Step { on: true } })
+                        space(mut v, "gap", 6.0, 1.0)
+                    }
+                    icon_button(mut v, "files", I_FOLDER, 28.0, MUTED_FOREGROUND, .View { m: .InFiles })
+                    icon_button(mut v, "download", I_DOWNLOAD, 28.0, MUTED_FOREGROUND, .Attach { m: .Save { id: f.id.clone(), name: if f.name.is_empty() { f.id.clone() } else { f.name.clone() } } })
+                    icon_button(mut v, "close", I_X, 28.0, MUTED_FOREGROUND, .View { m: .Close })
+                }
+                divider(mut v, "line")
+                v.col("file", ui.Box { w: .Fill, h: .Fill }) { mut v => preview_draw(s, mut v, f.id, w, h - 45.0, 0.0) }
+            }
+        }
+    }
+}

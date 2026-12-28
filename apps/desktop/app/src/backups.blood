@@ -33,6 +33,8 @@ pub struct Backups {
     pub path_style: bool = false
     pub every: u64 = 86400
     pub keep: str = "14"
+    /// Whether files are copied to the storage as well. Applies at once, apart from the form.
+    pub copies_files: bool = true
     pub choosing: bool = false
     pub saving: bool = false
     pub running: bool = false
@@ -75,6 +77,7 @@ pub enum BackupsMsg {
     Field { field: BackupField, text: str },
     Enabled,
     PathStyle,
+    CopyFiles { on: bool },
     ChooseInterval,
     Interval { index: u64 },
     Save,
@@ -95,6 +98,7 @@ priv fn backups_get(mut s: App) needs { Rust } { net_call(mut s.net, .Backups, "
 
 pub fn backups_open(mut s: App) needs { Rust } {
     backups_get(mut s)
+    net_call(mut s.net, .Backups, "backups.copying", "", "{}")
     if s.backups.listed { backups_list(mut s) }
 }
 
@@ -170,6 +174,10 @@ pub fn backups_update(mut s: App, m: BackupsMsg, mut cmds: ui.Cmds<Msg>) needs {
             s.backups.edited = true
             s.backups.path_style = !s.backups.path_style
         },
+        .CopyFiles { on } => {
+            s.backups.copies_files = on
+            net_call(mut s.net, .Backups, "backups.setCopying", "", "{\"enabled\":$on}")
+        },
         .ChooseInterval => s.backups.choosing = !s.backups.choosing,
         .Interval { index } => {
             if index < 4 {
@@ -224,6 +232,9 @@ pub fn backups_update(mut s: App, m: BackupsMsg, mut cmds: ui.Cmds<Msg>) needs {
     }
 }
 
+@derive(std.Json)
+priv struct Copying { priv enabled: bool }
+
 /// Puts the saved configuration in the form.
 priv fn reset_form(mut s: App, c: backup.ConfigView) {
     s.backups.enabled = c.enabled
@@ -269,6 +280,11 @@ pub fn backups_reply(mut s: App, reply: Reply) needs { Rust } {
             let .Some(page) = read<backup.View>(mut s, reply) else { return }
             loaded(mut s, page)
         },
+        "backups.copying" => {
+            let .Some(copying) = read<Copying>(mut s, reply) else { return }
+            s.backups.copies_files = copying.enabled
+        },
+        "backups.setCopying" => net_call(mut s.net, .Backups, "backups.copying", "", "{}"),
         "backups.set" => {
             s.backups.saving = false
             if !reply.ok { return }
@@ -404,7 +420,7 @@ priv fn backup_input(mut v: ui.View<Msg>, key: str, label: str, hint: str, value
 }
 
 priv fn switch_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: BackupsMsg) {
-    v.row(key, ui.Box { w: .Fill, gap: 16.0, pad: pad_xy(0.0, 6.0), min_h: 44.0 }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, gap: 16.0, pad: pad_xy(0.0, 6.0), min_h: 44.0, align: .Center }) { mut v =>
         form_label(mut v, label)
         toggle(mut v, "switch", on, .Backups { m: msg.clone() })
     }
@@ -523,7 +539,12 @@ priv fn sections(s: App, mut v: ui.View<Msg>) {
         section_title(mut v, "S3 Scheduled Backups")
         let g = panel(mut v)
         s3_form(s, mut v)
-        if s.backups.configured { snapshots(s, mut v) }
+        if s.backups.configured {
+            space(mut v, "above-files", 1.0, 12.0)
+            divider(mut v, "files-rule")
+            switch_row(mut v, "files", "Back up files", s.backups.copies_files, .CopyFiles { on: !s.backups.copies_files })
+            snapshots(s, mut v)
+        }
         v.end(move g)
     }
     v.col("rekey", ui.Box { w: .Fill }) { mut v =>

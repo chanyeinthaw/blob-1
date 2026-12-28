@@ -1,5 +1,6 @@
 /// A copy of each of the owner's files in the backup storage, encrypted with a key of its own. It only goes that way: a file
-/// that is missing here is fetched again, and only one that was really deleted loses its copy.
+/// that is missing here is fetched again, and only one that was really deleted loses its copy. The owner can turn off copying
+/// new files; the copies there are then stay, and are still fetched and deleted.
 namespace backup
 
 priv fn key_of(b: Bucket, f: db.files.File) -> str { "${b.prefix}files/${f.id}" }
@@ -42,6 +43,7 @@ pub fn tend_copies() -> bool needs { sql.Db, native.Http, native.Archives, nativ
         db.files.set_copied(f.id, .None)?
         return true
     }
+    if !db.settings.copies_files()? { return false }
     for f in db.files.uncopied(20)? {
         // One that is lost and has no copy stays in the list, and holds nothing else up.
         if !is_here(f) { continue }

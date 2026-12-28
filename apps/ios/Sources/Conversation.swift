@@ -22,7 +22,10 @@ final class Conversation {
     private var isLoadingOlder = false
     private var readTo = 0
 
-    init(thread: Int? = nil) { self.thread = thread }
+    /// The id of a file that goes with every message.
+    private let about: String?
+
+    init(thread: Int? = nil, about: String? = nil) { (self.thread, self.about) = (thread, about) }
 
     /// Loads the threads in view that changed since they were last kept, so they can be read offline.
     func keepThreads(_ server: Server) async {
@@ -88,7 +91,7 @@ final class Conversation {
         (draft, attached, quoted, sending, sendingFiles) = ("", [], nil, text, files)
         defer { (sending, sendingFiles) = (nil, []) }
         var unsent: [UUID] = []
-        var ids: [String] = []
+        var ids = about.map { [$0] } ?? []
         for file in files {
             do {
                 let id = try await file.uploaded()
@@ -125,8 +128,9 @@ final class Conversation {
 
     func attach(_ picked: [Attached]) {
         let new = picked.filter { item in item.stored == nil || !attached.contains { $0.stored == item.stored } }
-        if attached.count + new.count > Self.mostFiles { problem = "At most \(Self.mostFiles) files" }
-        let room = Self.mostFiles - attached.count
+        let most = Self.mostFiles - (about == nil ? 0 : 1)
+        if attached.count + new.count > most { problem = "At most \(most) files" }
+        let room = most - attached.count
         new.dropFirst(room).forEach { $0.cancel() }
         attached += new.prefix(room)
     }

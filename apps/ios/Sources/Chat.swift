@@ -220,6 +220,9 @@ struct Failure: View {
 
 struct Composer: View {
     @Bindable var chat: Conversation
+    var prompt = "Message"
+    /// Whether what is behind fades out under the box.
+    var fades = true
     let sent: () -> Void
     @Environment(Server.self) private var server
     /// The files that the `@words` being typed may mean.
@@ -242,7 +245,7 @@ struct Composer: View {
                     ForEach(found) { file in
                         Button { chat.mention(file) } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: fileSymbol(file.name)).foregroundStyle(.secondary).frame(width: 22)
+                                FileSymbol(name: file.name).frame(width: 22)
                                 Text(file.name).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 6)
                                 Text(file.amount).font(.footnote).foregroundStyle(.secondary)
@@ -262,7 +265,7 @@ struct Composer: View {
                 AttachMenu(add: chat.attach) {
                     Label("Attach", systemImage: "plus").labelStyle(.iconOnly).font(.title3).frame(width: side, height: side)
                 }
-                TextField("Message", text: $chat.draft, axis: .vertical).lineLimit(1...8).padding(.vertical, 2).frame(minHeight: side)
+                TextField(prompt, text: $chat.draft, axis: .vertical).lineLimit(1...8).padding(.vertical, 2).frame(minHeight: side)
                 Button("Send", systemImage: "arrow.up") {
                     sent()
                     Task { await chat.send(server) }
@@ -279,9 +282,11 @@ struct Composer: View {
         .padding(.bottom, 8)
         .background {
             // Messages fade out under the box instead of showing below it.
-            LinearGradient(stops: [.init(color: Color(.systemBackground).opacity(0), location: 0), .init(color: Color(.systemBackground), location: 0.55)], startPoint: .top, endPoint: .bottom)
-                .padding(.top, -14)
-                .ignoresSafeArea()
+            if fades {
+                LinearGradient(stops: [.init(color: Color(.systemBackground).opacity(0), location: 0), .init(color: Color(.systemBackground), location: 0.55)], startPoint: .top, endPoint: .bottom)
+                    .padding(.top, -14)
+                    .ignoresSafeArea()
+            }
         }
         .task(id: chat.mentioned) {
             guard let words = chat.mentioned else { return found = [] }

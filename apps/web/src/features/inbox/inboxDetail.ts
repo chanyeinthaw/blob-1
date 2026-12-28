@@ -4,7 +4,6 @@ import { Html } from 'effect/ui/html'
 import { ChevronLeftIcon, InboxIcon } from '~/components/icons'
 import { PageError, focusRingClassName } from '~/components/layout/Page'
 import { MarkdownView } from '~/components/ui/Markdown'
-import { ChatImageGallery } from '~/features/webchat/ChatImages'
 import { ChatComposerView, floatingComposerPaddingClass } from '~/features/webchat/ChatParts'
 import {
   AttachDropZone,
@@ -139,12 +138,16 @@ function renderFollowUps(
     .children(
       messages.map(message => {
         const images = message.images ?? []
+        const files = message.files ?? []
         return h.li
           .key(String(message.id))
           .class('flex max-w-[88%] flex-col items-end gap-1')
           .children(
-            images.length > 0
-              ? ChatImageGallery(h, { key: `follow-img-${message.id}`, props: { images } })
+            images.length + files.length > 0
+              ? Attachments(h, {
+                  key: `follow-files-${message.id}`,
+                  props: { images, files, atEnd: true },
+                })
               : null,
             message.text.trim() !== ''
               ? h.p
@@ -210,9 +213,6 @@ function renderNotificationDetail(
                     )
                     .children(title)
                 : null,
-              images.length > 0
-                ? ChatImageGallery(h, { key: `inbox-img-${item.id}`, props: { images } })
-                : null,
               item.text.trim() !== ''
                 ? MarkdownView(
                     h,
@@ -220,8 +220,8 @@ function renderNotificationDetail(
                     'text-[16px] leading-[1.55] break-words [overflow-wrap:anywhere] md:text-[14px] md:leading-[1.6]',
                   )
                 : null,
-              files.length > 0
-                ? Attachments(h, { key: `inbox-files-${item.id}`, props: { files } })
+              images.length + files.length > 0
+                ? Attachments(h, { key: `inbox-files-${item.id}`, props: { images, files } })
                 : null,
               renderFollowUps(h, model.followUps),
             ),

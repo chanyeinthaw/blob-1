@@ -1,4 +1,4 @@
-/// The owner's files: uploads, what the agent makes, public links, copies in a bucket and files that get lost.
+/// The owner's files: uploads, what the agent makes, public links, copies in a bucket, which can be turned off, and files that get lost.
 namespace simulation.files
 
 priv struct Thing {
@@ -17,6 +17,8 @@ priv struct World {
     priv things: Vec<Thing> = []
     priv count: u64 = 0
     priv bucket: str = "one"
+    /// Whether new files are to be copied.
+    priv copies: bool = true
 }
 
 @derive(Copy)
@@ -33,14 +35,15 @@ priv enum Act {
     Fetch,
     Switch { on: bool },
     Move,
+    Copying { on: bool },
     Look { thing: u64 },
 }
 
 priv const NAMES: [str; 7] = ["lease.pdf", "a b.txt", "../../etc/passwd", ".hidden", "Ä日本.md", "x\"y\n.csv", ""]
 
 priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
-    let kind = simulation.weighted(mut r, [6, 2, 3, 3, 3, 1, 3, 7, 2, 3, 2, 1, 4])
-    if w.things.is_empty() && kind != 2 && kind != 10 && kind != 11 { return .Upload { pieces: 1, name: 0, lost_answer: false, change: 0, statement: 0 } }
+    let kind = simulation.weighted(mut r, [6, 2, 3, 3, 3, 1, 3, 7, 2, 3, 2, 1, 4, 2])
+    if w.things.is_empty() && kind != 2 && kind != 10 && kind != 11 && kind != 13 { return .Upload { pieces: 1, name: 0, lost_answer: false, change: 0, statement: 0 } }
     let one = if w.things.is_empty() { 0 } else { r.below(w.things.len()) }
     let change = if r.below(5) == 0 { 1 + r.below(4) } else { 0 }
     let statement = if r.below(6) == 0 { 1 + r.below(6) } else { 0 }
@@ -57,6 +60,7 @@ priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
         9 => .Fetch,
         10 => .Switch { on: r.below(3) > 0 },
         11 => .Move,
+        13 => .Copying { on: !w.copies },
         _ => .Look { thing: one },
     }
 }
@@ -77,6 +81,7 @@ priv fn describe(a: Act) -> simulation.Move {
         .Fetch => simulation.Move { who: "server", does: "fetches what is missing" },
         .Switch { on } => simulation.Move { who: "storage", does: if on { "answers" } else { "goes away" } },
         .Move => simulation.Move { who: "owner", does: "chooses another bucket" },
+        .Copying { on } => simulation.Move { who: "owner", does: if on { "has files copied" } else { "stops copying files" } },
         .Look { thing } => simulation.Move { who: "owner", does: "looks for file $thing" },
     }
 }
@@ -231,6 +236,7 @@ priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, native.Ar
             "ok: deletes"
         },
         .Copy { times, change } => {
+            let before = Shelf.keys()
             if change > 0 { simulation.Faults.break_disk(change) }
             let did_fail = false
             let is_done = false
@@ -241,6 +247,9 @@ priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, native.Ar
             }
             let did_break = simulation.Faults.settle()
             if did_fail && Shelf.is_on() && !did_break { fail unexpected("Copying failed") }
+            if !w.copies {
+                for key in Shelf.keys() { if !before.contains(key) { fail simulation.broken("no file is copied while copying is off", key) } }
+            }
             if is_done && !did_break { settled(w)? }
             if did_fail { "refused: copies" } else { "ok: copies" }
         },
@@ -270,6 +279,11 @@ priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, native.Ar
             set_bucket(w.bucket)?
             "ok: moves to another bucket"
         },
+        .Copying { on } => {
+            db.settings.set_copies_files(on) catch { _ => fail unexpected("Cannot change a setting") }
+            w.copies = on
+            if on { "ok: files are copied" } else { "ok: files are not copied" }
+        },
         .Look { thing } => {
             let t = w.things[thing].clone()
             let found = files.find(t.id) catch { _ => fail unexpected("Cannot look for a file") }
@@ -284,14 +298,14 @@ priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, native.Ar
     done(w, outcome)?
 }
 
-/// Once nothing is left to do, the bucket holds a copy of every file that is here, and of nothing that was deleted.
+/// Once nothing is left to do, the bucket holds a copy of every file that is here, unless copying is off, and of nothing that was deleted.
 priv fn settled(w: World) needs { Shelf } fails { simulation.Broken } {
     let keys = Shelf.keys()
     for i in 0..w.things.len() {
         let t = w.things[i].clone()
         let has_copy = keys.contains(copy_key(w, t))
         if t.is_gone && has_copy { fail simulation.broken("a deleted file loses its copy", "File $i did not") }
-        if !t.is_gone && !t.is_lost && !has_copy { fail simulation.broken("every file gets a copy", "File $i has none") }
+        if w.copies && !t.is_gone && !t.is_lost && !has_copy { fail simulation.broken("every file gets a copy", "File $i has none") }
     }
 }
 

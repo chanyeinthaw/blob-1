@@ -64,6 +64,9 @@ export const backupRequests = {
   },
   'backups.disable': { request: EmptyPayload, reply: OkReply },
   'backups.run': { request: EmptyPayload, reply: BackupRunReply },
+  /** Whether the owner's files are copied to the storage as well. */
+  'backups.copying': { request: EmptyPayload, reply: Schema.Struct({ enabled: Schema.Boolean }) },
+  'backups.setCopying': { request: Schema.Struct({ enabled: Schema.Boolean }), reply: OkReply },
   'backups.list': {
     request: EmptyPayload,
     reply: Schema.Struct({ objects: Schema.Array(BackupObject) }),

@@ -157,6 +157,8 @@ priv fn call_backups(name: str, p: std.json.Value) -> str needs { sql.Db, native
         "backups.set" => backup.set(read<backup.Change>(p)?)?,
         "backups.disable" => backup.disable()?,
         "backups.run" => return std.json.encode(backup.run_now()?),
+        "backups.copying" => return "{\"enabled\":${db.settings.copies_files()?}}",
+        "backups.setCopying" => db.settings.set_copies_files(flag(p, "enabled")?)?,
         "backups.list" => return std.json.encode(Objects { objects: backup.list()? }),
         _ => fail unknown(name),
     }

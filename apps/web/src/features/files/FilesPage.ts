@@ -1,8 +1,8 @@
 import { Api, type ApiError } from '@blob-1/client/api'
-import type {
-  FileDetail,
-  FilesPage as FilesPagePayload,
-  FileUse,
+import {
+  type FileDetail,
+  type FilesPage as FilesPagePayload,
+  type FileUse,
   StoredFile,
 } from '@blob-1/contracts'
 import { Effect, Queue, Schema, Stream } from 'effect'
@@ -12,8 +12,8 @@ import { Command, Mount, UiSchema, type View } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import {
-  ArrowUpIcon,
   ChevronLeftIcon,
+  DownloadIcon,
   FolderIcon,
   GlobeIcon,
   InboxIcon,
@@ -33,10 +33,9 @@ import {
 import { LinesSkeleton, ListSkeleton } from '~/components/layout/Skeleton'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { TipButton } from '~/components/ui/TipButton'
-import { buttonClass, inputClass } from '~/components/ui/styles'
+import { buttonClass, toggleGroupClass, toggleItemClass } from '~/components/ui/styles'
 import { AttachDropZone, type DropZoneEvent } from '~/features/webchat/chatMounts'
 import {
-  ChatHistoryQuery,
   FileQuery,
   FilesQuery,
   InvalidateQueries,
@@ -47,21 +46,22 @@ import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 import { AppNavigation, AppRoute } from '~/routes'
 
-import {
-  downloadUrl,
-  fileIcon,
-  fileKind,
-  formatBytes,
-  isImageFile,
-  openUrl,
-  previewUrl,
-} from './fileLook'
+import { Attached, Mention, mentionFile, mergeFiles, uploadedTo } from '~/features/webchat/attached'
+import { ChatComposerView, floatingComposerPaddingClass } from '~/features/webchat/ChatParts'
+import { SendEvent, SendMessage } from '~/features/webchat/sendMessage'
+
+import { downloadUrl, fileIcon, fileTint, formatBytes, isImageFile, previewUrl } from './fileLook'
+import { FilePreview } from './FilePreview'
 import { uploadFile } from './upload'
 
 const PAGE_SIZE = 60
 
 const FilesFilter = Schema.Literals(['all', 'you', 'agent', 'public'])
 type FilesFilter = typeof FilesFilter.Type
+
+/** What shows of a file: itself, or what the agent knows about it. */
+const FileTab = Schema.Literals(['preview', 'about'])
+type FileTab = typeof FileTab.Type
 
 const FILTERS: ReadonlyArray<{ readonly id: FilesFilter; readonly label: string }> = [
   { id: 'all', label: 'All' },
@@ -92,9 +92,15 @@ const FilesMessage = UiSchema.TaggedEnum({
   Changed: { action: Schema.Literals(['publish', 'unpublish', 'delete']) },
   ChangeDone: { error: Schema.NullOr(Schema.String), deleted: Schema.Boolean },
   CopiedLink: { url: Schema.String },
+  ChangedTab: { tab: FileTab },
   TypedQuestion: { value: Schema.String },
+  AttachedFiles: { files: Schema.Array(Schema.instanceOf(File)) },
+  RemovedFile: { index: Schema.Int },
+  Mentioning: { mention: Schema.NullOr(Mention) },
+  Mentioned: { file: StoredFile },
+  Ignored: {},
   Asked: {},
-  AskDone: { error: Schema.NullOr(Schema.String) },
+  Asking: { event: SendEvent },
 })
 
 export class UploadFiles extends Command.Service<UploadFiles>()('files/Upload', {
@@ -173,26 +179,6 @@ export class CopyFileLink extends Command.Service<CopyFileLink>()('files/CopyLin
   )
 }
 
-/** Asks the agent in the chat, with the file attached. */
-export class AskAboutFile extends Command.Service<AskAboutFile>()('files/Ask', {
-  args: { id: Schema.String, text: Schema.String },
-  success: FilesMessage,
-  invalidates: () => [ChatHistoryQuery],
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      return ({ id, text }) =>
-        api.request('chat.send', { text, files: [id] }).pipe(
-          Effect.match({
-            onSuccess: () => FilesMessage.AskDone({ error: null }),
-            onFailure: err => FilesMessage.AskDone({ error: formatApiError(err) }),
-          }),
-        )
-    }),
-  )
-}
-
 type H = Html.H<typeof FilesMessage.Type>
 
 /** `Today`, `Yesterday` or the date. */
@@ -211,18 +197,15 @@ function dayLabel(ts: number): string {
 
 const sourceLabel = (file: StoredFile) => (file.source === 'agent' ? 'Agent' : 'You')
 
-function thumbnail(h: H, file: StoredFile, size: 'row' | 'title') {
-  const box = size === 'row' ? 'size-9 md:size-7' : 'size-11 md:size-10'
+function thumbnail(h: H, file: StoredFile) {
+  const box = 'size-9 shrink-0 rounded-[7px] md:size-7'
   return isImageFile(file)
     ? h.img
         .attrs({ src: previewUrl(file.id), alt: '', loading: 'lazy', draggable: 'false' })
-        .class(cn('shrink-0 rounded-[6px] border border-border object-cover', box))
-    : h.span.class(cn('grid shrink-0 place-items-center rounded-[6px] bg-secondary', box)).children(
-        fileIcon(h, file.name, {
-          className: size === 'row' ? 'size-4 text-muted-foreground' : 'size-5 text-foreground/70',
-          strokeWidth: 1.75,
-        }),
-      )
+        .class(cn(box, 'border border-border object-cover'))
+    : h.span
+        .class(cn(box, 'grid place-items-center', fileTint(file.name)))
+        .children(fileIcon(h, file.name, 'size-5 md:size-4'))
 }
 
 function listRow(h: H, file: StoredFile, active: boolean) {
@@ -240,7 +223,7 @@ function listRow(h: H, file: StoredFile, active: boolean) {
       ),
     )
     .children(
-      thumbnail(h, file, 'row'),
+      thumbnail(h, file),
       h.span
         .class('flex min-w-0 flex-1 flex-col')
         .children(
@@ -296,11 +279,15 @@ function filterTabs(h: H, filter: FilesFilter) {
     )
 }
 
+/** Messages name their pictures by the start of the id. */
+const isNamed = (file: StoredFile, id: string | null) =>
+  id !== null && file.id.startsWith(id.slice(0, id.indexOf('.')))
+
 function groupedRows(h: H, files: ReadonlyArray<StoredFile>, shownId: string | null) {
   return files.flatMap((file, i) => {
     const day = dayLabel(file.createdAt)
     const previous = files[i - 1]
-    const row = listRow(h, file, file.id === shownId)
+    const row = listRow(h, file, isNamed(file, shownId))
     return previous !== undefined && dayLabel(previous.createdAt) === day
       ? [row]
       : [
@@ -393,21 +380,39 @@ function section(h: H, title: string, body: View.Content<typeof FilesMessage.Typ
     )
 }
 
-function fileActions(h: H, detail: FileDetail, busy: boolean) {
+const FILE_TABS = [
+  ['preview', 'Preview'],
+  ['about', 'About'],
+] as const
+
+function fileActions(
+  h: H,
+  detail: FileDetail,
+  model: { readonly tab: FileTab; readonly busy: boolean },
+) {
   const { file, url } = detail
-  return h.div.class('flex shrink-0 items-center gap-1').children(
-    h.a
-      .attrs({ href: openUrl(file.id), target: '_blank', rel: 'noreferrer' })
-      .class(buttonClass({ variant: 'outline', size: 'sm' }))
-      .children('Open'),
+  return h.div.class('flex shrink-0 items-center gap-0.5').children(
+    h.div
+      .attrs({ role: 'group', 'aria-label': 'View' })
+      .class(cn(toggleGroupClass, 'mr-1.5'))
+      .children(
+        FILE_TABS.map(([id, label]) =>
+          h.button
+            .key(id)
+            .attrs({ type: 'button', 'aria-pressed': model.tab === id ? 'true' : 'false' })
+            .class(cn(toggleItemClass, focusRingClassName))
+            .on('click', FilesMessage.ChangedTab({ tab: id }))
+            .children(label),
+        ),
+      ),
     h.a
       .attrs({
         href: downloadUrl(file.id),
         download: file.name,
         'aria-label': `Download ${file.name}`,
       })
-      .class(buttonClass({ variant: 'outline', size: 'sm' }))
-      .children('Download'),
+      .class(actionClass)
+      .children(DownloadIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 })),
     url === null
       ? ConfirmDialog(h, {
           key: `publish-${file.id}`,
@@ -416,10 +421,14 @@ function fileActions(h: H, detail: FileDetail, busy: boolean) {
             detail: 'Anyone who has the link can open the file.',
             confirmLabel: 'Make link',
             confirmVariant: 'default',
-            triggerLabel: 'Public link',
-            triggerVariant: 'outline',
-            triggerSize: 'sm',
-            disabled: busy,
+            triggerAriaLabel: 'Public link',
+            triggerVariant: 'ghost',
+            triggerSize: 'icon',
+            triggerClassName: actionClass,
+            icon: 'link-2',
+            iconClassName: 'size-4 md:size-3.5',
+            tooltip: 'Public link',
+            disabled: model.busy,
           },
           onEmit: { Confirmed: () => FilesMessage.Changed({ action: 'publish' }) },
         })
@@ -432,15 +441,23 @@ function fileActions(h: H, detail: FileDetail, busy: boolean) {
         confirmLabel: 'Delete',
         triggerAriaLabel: `Delete ${file.name}`,
         triggerVariant: 'ghost',
-        triggerSize: 'icon-xs',
+        triggerSize: 'icon',
+        triggerClassName: actionClass,
         icon: 'trash-2',
+        iconClassName: 'size-4 md:size-3.5',
         tooltip: 'Delete',
-        disabled: busy,
+        disabled: model.busy,
       },
       onEmit: { Confirmed: () => FilesMessage.Changed({ action: 'delete' }) },
     }),
   )
 }
+
+const actionClass = buttonClass({
+  variant: 'ghost',
+  size: 'icon',
+  className: 'size-10 text-muted-foreground md:size-7',
+})
 
 function publicLink(h: H, url: string, busy: boolean) {
   return section(
@@ -471,61 +488,64 @@ function publicLink(h: H, url: string, busy: boolean) {
   )
 }
 
-function askForm(h: H, model: { readonly question: string; readonly asking: boolean }) {
-  return h.form
-    .class('flex shrink-0 items-center gap-2 border-t border-border/70 px-4 py-3 md:px-5')
-    .on('submit', FilesMessage.Asked())
-    .children(
-      h.input
-        .attrs({
-          type: 'text',
-          'aria-label': 'Ask about this file',
-          placeholder: 'Ask about this file…',
-        })
-        .value(model.question)
-        .class(inputClass())
-        .on('input', ({ value }) => FilesMessage.TypedQuestion({ value })),
-      h.button
-        .attrs({ type: 'submit', 'aria-label': 'Ask' })
-        .disabled(model.asking || model.question.trim() === '')
-        .class(buttonClass({ size: 'icon-lg' }))
-        .children(ArrowUpIcon(h, { className: 'size-4' })),
-    )
+interface DetailModel {
+  readonly tab: FileTab
+  readonly question: string
+  readonly attached: ReadonlyArray<Attached>
+  readonly mention: Mention | null
+  readonly focusSeq: number
+  readonly asking: boolean
+  readonly askError: string | null
+  readonly busy: boolean
+}
+
+function composer(h: H, model: DetailModel) {
+  return ChatComposerView(h, {
+    composerName: 'file',
+    placeholder: 'Ask about this file…',
+    text: model.question,
+    files: model.attached,
+    mention: model.mention,
+    sending: model.asking,
+    typing: false,
+    error: model.askError,
+    replyTo: null,
+    focusSeq: model.focusSeq,
+    onInput: value => FilesMessage.TypedQuestion({ value }),
+    onFilesChosen: files => FilesMessage.AttachedFiles({ files }),
+    onRemoveFile: index => FilesMessage.RemovedFile({ index }),
+    onMention: mention => FilesMessage.Mentioning({ mention }),
+    onMentioned: file => FilesMessage.Mentioned({ file }),
+    onCancelReply: FilesMessage.Ignored(),
+    onSubmit: FilesMessage.Asked(),
+    onComposerEvent: event => {
+      switch (event._tag) {
+        case 'Submitted':
+          return FilesMessage.Asked()
+        case 'CancelledReply':
+          return FilesMessage.Ignored()
+        case 'Mentioning':
+          return FilesMessage.Mentioning({ mention: event.mention })
+        case 'PastedFiles':
+          return FilesMessage.AttachedFiles({ files: event.files })
+      }
+    },
+  })
 }
 
 /** What the agent knows about a file. */
-function knownAbout(
-  h: H,
-  detail: FileDetail,
-  model: { readonly question: string; readonly asking: boolean; readonly busy: boolean },
-) {
+function about(h: H, detail: FileDetail, model: DetailModel) {
   const { file, facts, uses, url } = detail
-  const meta = [
-    fileKind(file.name),
-    formatBytes(file.size),
-    sourceLabel(file),
-    dayLabel(file.createdAt),
-    ...(file.isCopied ? ['Backed up'] : []),
-  ]
   return h.div
-    .class('flex min-h-0 flex-1 flex-col')
+    .class('min-h-0 flex-1 overflow-y-auto overscroll-contain')
     .children(
       h.div
         .class(
-          'flex flex-wrap items-center gap-3 border-b border-border/70 px-4 py-3.5 md:flex-nowrap md:px-5',
+          cn(
+            'flex flex-col gap-6 px-4 pt-5 md:px-5',
+            floatingComposerPaddingClass(false, model.attached.length > 0),
+          ),
         )
-        .children(
-          thumbnail(h, file, 'title'),
-          h.div
-            .class('min-w-0 flex-1')
-            .children(
-              h.h2.class('truncate text-[16px] font-semibold').children(file.name),
-              h.p.class('mt-0.5 truncate text-xs text-muted-foreground').children(meta.join(' · ')),
-            ),
-          fileActions(h, detail, model.busy),
-        ),
-      h.div
-        .class('flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 py-5 md:px-5')
         .children(
           file.about === ''
             ? null
@@ -547,8 +567,42 @@ function knownAbout(
           url === null ? null : publicLink(h, url, model.busy),
           uses.length === 0 ? null : usedIn(h, uses),
         ),
-      askForm(h, model),
     )
+}
+
+/** The file, or what the agent knows about it, under the composer that asks about it. */
+function fileDetail(h: H, detail: FileDetail, model: DetailModel) {
+  const { file } = detail
+  const meta = [
+    formatBytes(file.size),
+    sourceLabel(file),
+    dayLabel(file.createdAt),
+    ...(file.isCopied ? ['Backed up'] : []),
+  ]
+  return h.div.class('relative flex min-h-0 flex-1 flex-col').children(
+    h.div
+      .class(
+        'flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border/70 px-4 py-2 md:h-[54px] md:flex-nowrap md:py-0 md:pr-3 md:pl-5',
+      )
+      .children(
+        h.div
+          .class('min-w-0 flex-1 max-md:basis-full')
+          .children(
+            h.h2.class('truncate text-[16px] font-semibold md:text-[13.5px]').children(file.name),
+            h.p
+              .class('truncate text-xs text-muted-foreground md:text-[11.5px]')
+              .children(meta.join(' · ')),
+          ),
+        fileActions(h, detail, model),
+      ),
+    model.tab === 'about'
+      ? about(h, detail, model)
+      : FilePreview(h, {
+          key: file.id,
+          props: { id: file.id, name: file.name, size: file.size, hasRoom: true },
+        }),
+    composer(h, model),
+  )
 }
 
 /** The files under the search, or why there are none. */
@@ -593,11 +647,11 @@ function fileList(
 function details(
   h: H,
   result: AsyncResult.AsyncResult<FileDetail, ApiError>,
-  model: { readonly question: string; readonly asking: boolean; readonly busy: boolean },
+  model: DetailModel,
   shownId: string | null,
 ) {
   const detail = queryValue(result)
-  if (detail !== undefined && detail.file.id === shownId) return knownAbout(h, detail, model)
+  if (detail !== undefined && isNamed(detail.file, shownId)) return fileDetail(h, detail, model)
   if (AsyncResult.isFailure(result)) {
     return EmptyState(h, {
       icon: FolderIcon,
@@ -614,13 +668,7 @@ function split(
     readonly files: AsyncResult.AsyncResult<FilesPagePayload, ApiError>
     readonly detail: AsyncResult.AsyncResult<FileDetail, ApiError>
   },
-  model: {
-    readonly words: string
-    readonly filter: FilesFilter
-    readonly question: string
-    readonly asking: boolean
-    readonly busy: boolean
-  },
+  model: DetailModel & { readonly words: string; readonly filter: FilesFilter },
   selected: string | null,
 ) {
   const shownId = selected ?? queryValue(queries.files)?.files[0]?.id ?? null
@@ -665,8 +713,13 @@ export const FilesPage = Html.component({
     limit: Schema.Int,
     dragging: Schema.Boolean,
     upload: Schema.NullOr(Upload),
+    tab: FileTab,
     question: Schema.String,
+    attached: Schema.Array(Attached),
+    mention: Schema.NullOr(Mention),
+    focusSeq: Schema.Int,
     asking: Schema.Boolean,
+    askError: Schema.NullOr(Schema.String),
     busy: Schema.Boolean,
     error: Schema.NullOr(Schema.String),
   }),
@@ -697,8 +750,13 @@ export const FilesPage = Html.component({
     limit: PAGE_SIZE,
     dragging: false,
     upload: null,
+    tab: 'preview' as const,
     question: '',
+    attached: [],
+    mention: null,
+    focusSeq: 0,
     asking: false,
+    askError: null,
     busy: false,
     error: null,
   }),
@@ -726,30 +784,62 @@ export const FilesPage = Html.component({
         : next.run(AppNavigation.File.push({ params: { id: event.id } }).pipe(Command.asNoop))
     },
     ClickedBack: $ => $.run(AppNavigation.Files.push().pipe(Command.asNoop)),
-    SelectedChanged: $ => $.evolve({ question: '', error: null }),
+    SelectedChanged: $ =>
+      $.evolve({ question: '', attached: [], mention: null, askError: null, error: null }),
     Changed: ($, { action }) => {
       const id = queryValue($.queries.detail)?.file.id
       if (id === undefined || $.model.busy) return $.model
-      return $.evolve({ busy: true, error: null }).run(ChangeFile.make({ id, action }))
+      return $.evolve({
+        busy: true,
+        error: null,
+        // Where the link shows.
+        tab: tab => (action === 'publish' ? 'about' : tab),
+      }).run(ChangeFile.make({ id, action }))
     },
     ChangeDone: ($, { error, deleted }) => {
       const next = $.evolve({ busy: false, error })
       return deleted ? next.run(AppNavigation.Files.replace().pipe(Command.asNoop)) : next
     },
     CopiedLink: ($, { url }) => $.run(CopyFileLink.make({ url }).pipe(Command.asNoop)),
-    TypedQuestion: ($, { value }) => $.evolve({ question: value }),
-    Asked: $ => {
-      const id = queryValue($.queries.detail)?.file.id
-      const text = $.model.question.trim()
-      if (id === undefined || text === '' || $.model.asking) return $.model
-      return $.evolve({ asking: true, error: null }).run(AskAboutFile.make({ id, text }))
+    ChangedTab: ($, { tab }) => $.evolve({ tab }),
+    TypedQuestion: ($, { value }) => $.evolve({ question: value, askError: null }),
+    AttachedFiles: ($, { files }) => $.evolve({ attached: list => mergeFiles(list, files) }),
+    RemovedFile: ($, { index }) =>
+      $.evolve({ attached: list => list.filter((_, i) => i !== index) }),
+    Mentioning: ($, { mention }) => $.evolve({ mention }),
+    Mentioned: ($, { file }) => {
+      const { question, attached, mention } = $.model
+      const next = mentionFile({ text: question, files: attached, mention }, file)
+      return $.evolve({
+        question: next.text,
+        attached: next.files,
+        mention: null,
+        focusSeq: n => n + 1,
+      })
     },
-    AskDone: ($, { error }) =>
-      error === null
-        ? $.evolve({ asking: false, question: '' }).run(
-            AppNavigation.Chat.push().pipe(Command.asNoop),
-          )
-        : $.evolve({ asking: false, error }),
+    Ignored: $ => $.model,
+    Asked: $ => {
+      const file = queryValue($.queries.detail)?.file
+      const { question, attached, asking } = $.model
+      const text = question.trim()
+      if (file === undefined || asking || (text === '' && attached.length === 0)) return $.model
+      const { id, name, size } = file
+      return $.evolve({ asking: true, askError: null }).run(
+        SendMessage.make({
+          text,
+          files: [{ key: id, id, name, size, file: null, at: size }, ...attached],
+        }).pipe(Command.map(event => FilesMessage.Asking({ event }))),
+      )
+    },
+    Asking: ($, { event }) => {
+      if (event._tag === 'Uploaded') {
+        return $.evolve({ attached: list => uploadedTo(list, event.key, event.at) })
+      }
+      if (event._tag === 'Failed') return $.evolve({ asking: false, askError: event.error })
+      return $.evolve({ asking: false, question: '', attached: [] }).run(
+        AppNavigation.Chat.push().pipe(Command.asNoop),
+      )
+    },
   },
   view: (h, model) => {
     const page = queryValue(h.queries.files)
@@ -782,7 +872,13 @@ export const FilesPage = Html.component({
         ...(isEmpty ? [] : [uploadButton(h, model.upload !== null)]),
       ]),
       h.div
-        .class('relative flex min-h-0 min-w-0 flex-1 flex-col')
+        .class(
+          cn(
+            'relative flex min-h-0 min-w-0 flex-1 flex-col',
+            // Else a page being previewed takes the files dragged over it.
+            model.dragging && '[&_iframe]:pointer-events-none',
+          ),
+        )
         .onMount(AttachDropZone().pipe(Mount.map(mapDrop)))
         .children(
           model.dragging

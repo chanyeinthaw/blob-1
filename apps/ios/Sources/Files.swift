@@ -1,4 +1,3 @@
-import QuickLook
 import SwiftUI
 
 /// One of the owner's files: what they sent, or what the agent made for them.
@@ -58,8 +57,8 @@ private struct FileIcon: View {
     var body: some View {
         Group {
             if isImage(file.id) { Picture(id: file.id) } else {
-                Image(systemName: fileSymbol(file.name)).font(.system(size: side * 0.45)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.secondarySystemFill))
+                FileSymbol(name: file.name).font(.system(size: side * 0.45))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(fileLook(file.name).ink.opacity(0.12))
             }
         }
         .frame(width: side, height: side)
@@ -136,7 +135,7 @@ struct FilesPlace: View {
             if !words.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
             if !Task.isCancelled { await load() }
         }
-        .sheet(item: $navigator.file) { FileSheet(id: $0.id) }
+        .fullScreenCover(item: $navigator.file) { FileScreen(id: $0.id) }
         .alert("Something went wrong", isPresented: .init { isLoaded && !problem.isEmpty } set: { if !$0 { problem = "" } }) {
             Button("OK") {}
         } message: {
@@ -199,42 +198,79 @@ struct FilesPlace: View {
     }
 }
 
-/// What the agent knows about a file, and what can be done with it.
-private struct FileSheet: View {
-    private struct Sharing: Identifiable {
-        let url: URL
-        var id: URL { url }
-    }
-
+/// A file on the whole screen, with a box to ask the agent about it.
+struct FileScreen: View {
     @Environment(Server.self) private var server
     @Environment(Navigator.self) private var navigator
     @Environment(\.dismiss) private var close
     @State private var data: Loaded<FileDetail>
-    @State private var question = ""
-    @State private var opened: URL?
-    @State private var sharing: Sharing?
-    @State private var isFetching = false
-    @State private var isPublishing = false
-    @State private var isBusy = false
+    @State private var chat: Conversation
+    @State private var saving = Saving()
+    @State private var showsAbout = false
     private let id: String
 
     init(id: String) {
         self.id = id
         _data = State(initialValue: Loaded("files.get", ["id": .text(id)]))
+        _chat = State(initialValue: Conversation(about: id))
     }
 
     var body: some View {
+        @Bindable var saving = saving
         NavigationStack {
-            List { if let detail = data.value { content(detail) } else if data.loadProblem.isEmpty { SkeletonSections() } }
-                .overlay { if data.value == nil, !data.loadProblem.isEmpty { Waiting(problem: data.loadProblem) } }
+            Group {
+                if let file = data.value?.file { FilePreview(file: file) } else { Waiting(problem: data.loadProblem) }
+            }
+            .navigationTitle(data.value?.file.name ?? "")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } }
+                if let file = data.value?.file {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Button("About", systemImage: "info.circle") { showsAbout = true }
+                        Button("Download", systemImage: "arrow.down.circle") { saving.start(file.id, file.name, server) }.disabled(saving.isLoading)
+                    }
+                }
+            }
+            .safeAreaBar(edge: .bottom) { if data.value != nil { Composer(chat: chat, prompt: "Ask about this file", fades: false) {} } }
+        }
+        .task(id: server.revision) { await data.refresh(server) }
+        .onChange(of: chat.sending) { _, now in
+            guard now == nil, chat.problem.isEmpty else { return }
+            close()
+            navigator.go(to: .chat)
+        }
+        .sheet(isPresented: $showsAbout) { AboutFile(data: data, id: id) { close() } }
+        .sheet(item: $saving.ready) { SaveSheet(url: $0.url).presentationDetents([.medium, .large]) }
+        .alert("Something went wrong", isPresented: .init { !trouble.isEmpty } set: { if !$0 { (chat.problem, saving.problem) = ("", "") } }) {
+            Button("OK") {}
+        } message: {
+            Text(trouble)
+        }
+    }
+
+    private var trouble: String { chat.problem.isEmpty ? saving.problem : chat.problem }
+}
+
+/// What the agent knows about a file, its public link and where it came up.
+private struct AboutFile: View {
+    let data: Loaded<FileDetail>
+    let id: String
+    /// Closes the file as well.
+    let leave: () -> Void
+    @Environment(Server.self) private var server
+    @Environment(Navigator.self) private var navigator
+    @Environment(\.dismiss) private var close
+    @State private var isPublishing = false
+
+    var body: some View {
+        NavigationStack {
+            List { if let detail = data.value { content(detail) } }
+                .navigationTitle("About")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
-                .safeAreaBar(edge: .bottom) { if data.value != nil { ask } }
         }
         .presentationDetents([.medium, .large])
-        .task(id: server.revision) { await data.refresh(server) }
-        .quickLookPreview($opened)
-        .sheet(item: $sharing) { ShareSheet(url: $0.url).presentationDetents([.medium, .large]) }
         .alert("Something went wrong", isPresented: .init { !data.problem.isEmpty } set: { if !$0 { data.problem = "" } }) {
             Button("OK") {}
         } message: {
@@ -254,12 +290,6 @@ private struct FileSheet: View {
                 }
             }
             .listRowSeparator(.hidden)
-            HStack {
-                Button("Open") { fetch(file) { opened = $0 } }
-                Button("Share") { fetch(file) { sharing = Sharing(url: $0) } }
-                if isFetching { ProgressView().padding(.leading, 6) }
-            }
-            .buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(isFetching)
         }
         if !file.about.isEmpty || !detail.facts.isEmpty {
             Section {
@@ -298,56 +328,16 @@ private struct FileSheet: View {
         .disabled(use.kind == "task")
     }
 
-    private var ask: some View {
-        HStack(spacing: 8) {
-            TextField("Ask about this file", text: $question, axis: .vertical).lineLimit(1...4).padding(.leading, 9)
-            Button("Ask", systemImage: "arrow.up") { send() }
-                .labelStyle(.iconOnly).font(.headline).foregroundStyle(.white).frame(width: 34, height: 34)
-                .background(question.trimmed.isEmpty ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.brand), in: .circle)
-                .disabled(question.trimmed.isEmpty || isBusy)
-        }
-        .padding(7)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 25))
-        .padding(.horizontal, 12).padding(.bottom, 8)
-    }
-
     private func show(_ use: FileDetail.Use) {
         guard let ref = Int(use.ref) else { return }
-        close()
+        leave()
         if use.kind == "inbox" { navigator.go(to: .inbox, inbox: [ref]) } else { navigator.go(to: .chat, chat: [use.threadId.map { .thread($0) } ?? .found(ref)]) }
-    }
-
-    private func fetch(_ file: StoredFile, then: @escaping (URL) -> Void) {
-        isFetching = true
-        Task {
-            do { then(try await server.download(file.id, as: file.name)) } catch { data.problem = error.localizedDescription }
-            isFetching = false
-        }
-    }
-
-    private func send() {
-        isBusy = true
-        Task {
-            do {
-                try await server.run("chat.send", SendRequest(text: question.trimmed, files: [id], quoteId: nil, threadId: nil))
-                close()
-                navigator.go(to: .chat)
-            } catch { data.problem = error.localizedDescription }
-            isBusy = false
-        }
     }
 
     private func delete() async {
         do {
             try await server.run("files.delete", NameRequest(id: id))
-            close()
+            leave()
         } catch { data.problem = error.localizedDescription }
     }
-}
-
-private struct ShareSheet: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
-    func updateUIViewController(_: UIActivityViewController, context: Context) {}
 }

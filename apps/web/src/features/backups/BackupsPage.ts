@@ -20,6 +20,7 @@ import {
   queryValue,
 } from '~/lib/queries'
 import type { DisplayableError } from '~/lib/runtime'
+import { CopyFilesRow } from './CopyFilesRow'
 
 const INTERVAL_OPTIONS = [
   { value: '21600', label: 'Every 6 hours' },
@@ -665,6 +666,11 @@ function renderS3ScheduledSection(
           renderS3StatusSummary(h, status),
           renderS3FormActions(h, cfg !== null, model.s3Action),
         ),
+      cfg
+        ? h.div
+            .class('mt-4 border-t border-border pt-2')
+            .children(CopyFilesRow(h, { key: 'copy-files' }))
+        : null,
       cfg ? renderRemoteSnapshots(h, model) : null,
     )
 }
@@ -762,7 +768,7 @@ function renderRemoteSnapshots(
     : model.remoteLoaded
       ? 'Refresh list'
       : 'List snapshots'
-  return h.div.class('mt-4 space-y-2 border-t border-border pt-4').children(
+  return h.div.class('mt-2 space-y-2 border-t border-border pt-4').children(
     h.div.class('flex items-center justify-between gap-2').children(
       h.span.class('text-xs font-medium text-muted-foreground').children('Remote snapshots'),
       h.button

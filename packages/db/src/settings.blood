@@ -77,6 +77,15 @@ pub fn code_mode() -> bool needs { sql.Db } fails { sql.Error } { (sql"select co
 /// Whether the agent reads files when they come in, to say what is in them.
 pub fn reads_files() -> bool needs { sql.Db } fails { sql.Error } { (sql"select read_files from settings".scalar_opt<i64>()? ?? 1) != 0 }
 
+/// Whether files are copied to the backup storage, next to the backups.
+pub fn copies_files() -> bool needs { sql.Db } fails { sql.Error } { (sql"select copy_files from settings".scalar_opt<i64>()? ?? 1) != 0 }
+
+pub fn set_copies_files(enabled: bool) needs { sql.Db } fails { sql.Error } {
+    let value = if enabled { 1i64 } else { 0i64 }
+    let _ = sql"insert or ignore into settings default values".exec()?
+    let _ = sql"update settings set copy_files=$value".exec()?
+}
+
 pub fn set_reads_files(enabled: bool) needs { sql.Db } fails { sql.Error } {
     let value = if enabled { 1i64 } else { 0i64 }
     let _ = sql"insert or ignore into settings default values".exec()?

@@ -36,6 +36,6 @@ Package {
     ffi: Ffi {
         symbols: ["blob_*"]
         linux: Link { libs: ["blob_native", "m", "gcc_s"], lib_dirs: ["lib"] }
-        macos: Link { libs: ["blob_native"], lib_dirs: ["lib"], frameworks: ["CoreFoundation", "Security", "SystemConfiguration"] }
+        macos: Link { libs: ["blob_native"], lib_dirs: ["lib"], frameworks: ["CoreFoundation", "Security", "SystemConfiguration", "WebKit"] }
     }
 }

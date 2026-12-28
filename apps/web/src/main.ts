@@ -76,7 +76,8 @@ import { AnswerBrowser } from '~/features/browser/BrowserCards'
 import { ChangeBrowser } from '~/features/browser/BrowserPage'
 import { AnswerSecrets, DismissSecret, ShowSecret } from '~/features/webchat/SecretCards'
 import { SendMessage } from '~/features/webchat/sendMessage'
-import { AskAboutFile, ChangeFile, CopyFileLink, UploadFiles } from '~/features/files/FilesPage'
+import { ChangeFile, CopyFileLink, UploadFiles } from '~/features/files/FilesPage'
+import { SetFileCopying } from '~/features/backups/CopyFilesRow'
 import { SetFilesReading } from '~/features/files/ReadFilesRow'
 import { StopTask } from '~/features/webchat/TasksPanel'
 import { FetchOlderThread, MarkChatRead } from '~/features/webchat/ThreadPane'
@@ -115,8 +116,8 @@ const AllCommandsLayer = Layer.mergeAll(
   SendMessage.layer,
   UploadFiles.layer,
   ChangeFile.layer,
-  AskAboutFile.layer,
   CopyFileLink.layer,
+  SetFileCopying.layer,
   SetFilesReading.layer,
   FetchOlderThread.layer,
   MarkChatRead.layer,

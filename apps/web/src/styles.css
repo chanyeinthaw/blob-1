@@ -233,6 +233,46 @@
     border: 1px solid var(--color-border);
     padding: 0.25rem 0.5rem;
   }
+
+  /* A document has more air than a bubble. */
+  .file-markdown > * + * {
+    margin-top: 0.75rem;
+  }
+  .file-markdown :where(h1) {
+    font-size: 1.45em;
+    letter-spacing: -0.015em;
+  }
+  .file-markdown :where(h2) {
+    font-size: 1.2em;
+  }
+  .file-markdown > :where(h2, h3) {
+    margin-top: 1.4rem;
+  }
+
+  /* A text file with numbered lines. */
+  .file-lines {
+    counter-reset: line;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 20px;
+  }
+  .file-lines > div {
+    position: relative;
+    min-height: 20px;
+    padding: 0 20px 0 60px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    counter-increment: line;
+  }
+  .file-lines > div::before {
+    content: counter(line);
+    position: absolute;
+    left: 0;
+    width: 42px;
+    text-align: right;
+    color: var(--color-muted-foreground);
+    opacity: 0.6;
+  }
 }
 
 @media (max-width: 1023px) {

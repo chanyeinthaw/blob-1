@@ -142,7 +142,7 @@ struct AttachedChip: View {
             Picture(id: id).frame(width: 64, height: 64)
         } else {
             HStack(spacing: 8) {
-                Image(systemName: fileSymbol(item.name)).foregroundStyle(.secondary)
+                FileSymbol(name: item.name)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.name).font(.footnote.weight(.medium)).lineLimit(1).truncationMode(.middle)
                     Text(item.size.formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(.secondary)
@@ -161,7 +161,7 @@ struct SendingFile: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: fileSymbol(item.name)).foregroundStyle(.secondary).frame(width: 22)
+            FileSymbol(name: item.name).frame(width: 22)
             Text(item.name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 8)
             if item.stored == nil { Text(Double(item.sent) / Double(max(item.size, 1)), format: .percent.precision(.fractionLength(0))).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
@@ -172,56 +172,46 @@ struct SendingFile: View {
     }
 }
 
-/// A file in a message. A tap shows it.
+/// A file in a message. A tap shows it, and the arrow downloads it.
 struct FileCard: View {
     let file: Attachment
     @Environment(Server.self) private var server
-    @State private var opened: URL?
-    @State private var isLoading = false
-    @State private var problem = ""
+    @State private var opened: Navigator.OpenFile?
+    @State private var saving = Saving()
 
     private var isDeleted: Bool { file.deleted == true }
 
     var body: some View {
-        Button { open() } label: {
-            HStack(spacing: 10) {
-                Image(systemName: fileSymbol(file.name)).foregroundStyle(.secondary).frame(width: 22)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(file.name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle).foregroundStyle(isDeleted ? .secondary : .primary)
-                    Text(isDeleted ? "Deleted" : problem.isEmpty ? file.size.formatted(.byteCount(style: .file)) : problem).font(.caption).foregroundStyle(.secondary)
+        HStack(spacing: 0) {
+            Button { opened = .init(id: file.id) } label: {
+                HStack(spacing: 10) {
+                    FileSymbol(name: file.name).frame(width: 22).saturation(isDeleted ? 0 : 1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file.name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle).foregroundStyle(isDeleted ? .secondary : .primary)
+                        Text(isDeleted ? "Deleted" : saving.problem.isEmpty ? file.size.formatted(.byteCount(style: .file)) : saving.problem).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
                 }
-                Spacer(minLength: 8)
-                if isLoading { ProgressView() } else if !isDeleted { Image(systemName: "arrow.down.circle").foregroundStyle(.secondary) }
+                .padding(.leading, 13).padding(.vertical, 10)
+                .contentShape(.rect)
             }
-            .padding(.horizontal, 13).padding(.vertical, 10)
-            .frame(maxWidth: 290)
-            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
+            if !isDeleted {
+                Button { saving.start(file.id, file.name, server) } label: {
+                    Group { if saving.isLoading { ProgressView() } else { Image(systemName: "arrow.down.circle").foregroundStyle(.secondary) } }
+                        .frame(width: 46).frame(maxHeight: .infinity).contentShape(.rect)
+                }
+                .accessibilityLabel("Download \(file.name)").disabled(saving.isLoading)
+            }
         }
         .buttonStyle(.plain)
-        .disabled(isDeleted || isLoading)
-        .quickLookPreview($opened)
-    }
-
-    private func open() {
-        isLoading = true
-        problem = ""
-        Task {
-            do { opened = try await server.download(file.id, as: file.name) } catch { problem = error.localizedDescription }
-            isLoading = false
-        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 290)
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
+        .disabled(isDeleted)
+        .fullScreenCover(item: $opened) { FileScreen(id: $0.id) }
+        .sheet(item: Bindable(saving).ready) { SaveSheet(url: $0.url).presentationDetents([.medium, .large]) }
     }
 }
 
 /// Whether a file's id says that it is a picture the app can show.
 func isImage(_ id: String) -> Bool { !id.hasSuffix(".bin") }
-
-func fileSymbol(_ name: String) -> String {
-    guard let type = UTType(filenameExtension: (name as NSString).pathExtension) else { return "doc" }
-    if type.conforms(to: .image) { return "photo" }
-    if type.conforms(to: .audio) { return "waveform" }
-    if type.conforms(to: .movie) { return "film" }
-    if type.conforms(to: .archive) { return "archivebox" }
-    if type.conforms(to: .spreadsheet) || type.conforms(to: .commaSeparatedText) { return "tablecells" }
-    if type.conforms(to: .sourceCode) || type.conforms(to: .json) { return "curlybraces" }
-    return type.conforms(to: .text) || type.conforms(to: .pdf) || type.conforms(to: .compositeContent) ? "doc.text" : "doc"
-}

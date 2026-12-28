@@ -519,11 +519,11 @@ priv fn message_row(s: App, mut v: ui.View<Msg>, m: Message, column: f32, thread
         if !m.images.is_empty() {
             v.row("images", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
                 for i in 0..m.images.len() {
-                    v.row_ix(i, ui.Box { w: .Hug }) { mut v => picture(s, mut v, "p", "/api/images/${m.images[i]}", if m.images.len() > 1 { 160.0 } else { 280.0 }, 240.0, .Zoom { path: "/api/images/${m.images[i]}" }) }
+                    v.row_ix(i, ui.Box { w: .Hug }) { mut v => picture(s, mut v, "p", "/api/images/${m.images[i]}", if m.images.len() > 1 { 160.0 } else { 280.0 }, 240.0, .View { m: .Open { list: viewable(m.images, m.files), id: m.images[i].clone() } }) }
                 }
             }
         }
-        file_cards(mut v, m.files, std.f32.min(limit, 340.0))
+        file_cards(mut v, m.images, m.files, std.f32.min(limit, 340.0))
         if !m.text.trim().is_empty() { bubble(s, mut v, m, limit, thread) }
         v.row("meta", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 2.0, align: .Center, pad: pad_xy(4.0, 0.0) }) { mut v =>
             if m.bot { line(mut v, "time", message_time(s, m.at), 11.0, SANS, SUBTLE, 16.0) }

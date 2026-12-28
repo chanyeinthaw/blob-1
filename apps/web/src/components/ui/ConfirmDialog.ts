@@ -4,6 +4,7 @@ import { Html } from 'effect/ui/html'
 import { AlertDialog, Tooltip, TooltipSide } from 'effect/ui/kit'
 
 import {
+  Link2Icon,
   LogOutIcon,
   RefreshCwIcon,
   Trash2Icon,
@@ -22,11 +23,21 @@ import {
   topLayerResetClass,
 } from './styles'
 
-const ConfirmIconName = Schema.Literals(['trash', 'trash-2', 'undo', 'logout', 'refresh', 'none'])
+const ConfirmIconName = Schema.Literals([
+  'link-2',
+  'trash',
+  'trash-2',
+  'undo',
+  'logout',
+  'refresh',
+  'none',
+])
 export type ConfirmIconName = typeof ConfirmIconName.Type
 
 function renderConfirmIcon(name: ConfirmIconName): IconRenderer | null {
   switch (name) {
+    case 'link-2':
+      return Link2Icon
     case 'trash':
     case 'trash-2':
       return Trash2Icon

@@ -109,12 +109,9 @@ export const MentionPicker = Html.component({
                 ? h.img
                     .attrs({ src: previewUrl(file.id), alt: '', loading: 'lazy' })
                     .class('size-5 shrink-0 rounded-[4px] object-cover')
-                : h.span.class('grid size-5 shrink-0 place-items-center').children(
-                    fileIcon(h, file.name, {
-                      className: 'size-4 text-muted-foreground',
-                      strokeWidth: 1.75,
-                    }),
-                  ),
+                : h.span
+                    .class('grid size-5 shrink-0 place-items-center')
+                    .children(fileIcon(h, file.name, 'size-4')),
               h.span
                 .class('min-w-0 flex-1 truncate text-[15px] font-medium md:text-[13px]')
                 .children(file.name),

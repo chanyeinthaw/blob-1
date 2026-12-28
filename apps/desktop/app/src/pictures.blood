@@ -66,14 +66,3 @@ pub fn picture(s: App, mut v: ui.View<Msg>, key: str, path: str, max_w: f32, max
         icon(mut v, "i", I_IMAGE_PLUS, 18.0, SUBTLE)
     }
 }
-
-/// The enlarged picture over the whole window.
-pub fn zoomed(s: App, mut v: ui.View<Msg>) {
-    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.8)), overlay: true })
-    v.stack("zoom", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
-        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.on_click(.Zoom { path: "" })
-            picture(s, mut v, "full", s.zoom, s.width - 80.0, s.height - 80.0, .Zoom { path: "" })
-        }
-    }
-}

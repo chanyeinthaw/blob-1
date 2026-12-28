@@ -96,6 +96,7 @@ priv fn upgrade(tables: Set<str>) needs { sql.Db } fails { sql.Error } {
     if !columns.contains("builtin_hash") { run_all(["alter table extensions add column builtin_hash TEXT"])? }
     if !names(sql"pragma table_info(settings)")?.contains("code_mode") { run_all(["alter table settings add column code_mode INTEGER NOT NULL DEFAULT 0 CHECK (code_mode IN (0, 1))"])? }
     if !names(sql"pragma table_info(settings)")?.contains("read_files") { run_all(["alter table settings add column read_files INTEGER NOT NULL DEFAULT 1 CHECK (read_files IN (0, 1))"])? }
+    if !names(sql"pragma table_info(settings)")?.contains("copy_files") { run_all(["alter table settings add column copy_files INTEGER NOT NULL DEFAULT 1 CHECK (copy_files IN (0, 1))"])? }
     if !names(sql"pragma table_info(settings)")?.contains("attention") { run_all(["alter table settings add column attention TEXT NOT NULL DEFAULT ''"])? }
     if names(sql"pragma table_info(chatgpt)")?.contains("client_id") {
         // There was one account once.
