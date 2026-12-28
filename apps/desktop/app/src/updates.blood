@@ -26,6 +26,8 @@ pub enum UpdateStep {
 pub struct Updates {
     /// Whether to follow stable releases, or every build.
     pub is_stable: bool = false
+    /// Looking for a release now.
+    priv looking: bool = false
     /// The newest release, or "" when none is known.
     priv latest: str = ""
     priv check_at: i64 = 0
@@ -33,6 +35,8 @@ pub struct Updates {
     /// What the connected server runs, or "" for one too old to say.
     priv server: str = ""
     priv can_install: bool = false
+    /// Whether the connected server has said whether it can update itself.
+    priv has_told: bool = false
     pub step: UpdateStep = .Nothing
     priv until: i64 = 0
     priv ask_at: i64 = 0
@@ -112,6 +116,7 @@ pub fn updates_tick(mut s: App) needs { Rust } {
     if s.local.program.is_empty() || s.now < s.updates.check_at || !(s.updates.step is .Nothing) { return }
     s.updates.checked_at = s.now
     s.updates.check_at = s.now + EVERY
+    s.updates.looking = true
     local_run(mut s, "latest", channel_name(s))
 }
 
@@ -135,6 +140,7 @@ pub fn updates_connected(mut s: App) needs { Rust } {
     if !(s.updates.step is .Restarting | .Server) {
         s.updates.server = ""
         s.updates.can_install = false
+        s.updates.has_told = false
     }
     net_call(mut s.net, .Updates, "updates.get", "", "{}")
 }
@@ -216,6 +222,7 @@ pub fn updates_reply(mut s: App, reply: Reply) needs { Rust } {
         s.updates.ask_at = s.now + 5
         return
     }
+    s.updates.has_told = true
     // A server too old for this stays as it is.
     if !reply.ok { return }
     let .Some(found) = read<server.Updates>(mut s, reply) else { return }
@@ -231,6 +238,7 @@ pub fn updates_reply(mut s: App, reply: Reply) needs { Rust } {
 /// The app's own program looked for a release, or put one in place.
 pub fn updates_arrived(mut s: App, what: str, ok: bool, body: str) needs { Rust, std.sys.Fs } {
     if what == "latest" {
+        s.updates.looking = false
         if !ok { return s.updates.check_at = s.now + AGAIN }
         let found = std.json.decode<str>(body) ?? ""
         // The channel changed while it was looking.
@@ -257,6 +265,27 @@ pub fn updates_resume(mut s: App) needs { std.sys.Fs } {
 }
 
 // ---- Drawing ----
+
+/// What to do when the app and the server do not work together: which of them is older, and the way on from there.
+pub fn outdated_draw(s: App, mut v: ui.View<Msg>) {
+    let name = server_name(s, s.net.server)
+    let is_app = s.protocol > server.PROTOCOL
+    let is_ready = if is_app { app_behind(s) } else { server_behind(s) }
+    let is_busy = s.updates.looking || !s.connected || !s.updates.has_told
+    // Only the other channel can have what this server works with.
+    let is_ahead = is_app && !is_ready && !is_busy && s.updates.is_stable
+    let is_alone = !is_app && !is_ready && !is_busy && !s.updates.can_install
+    let why = if is_ahead { "$name is on a newer build than Stable has." } else if is_app { "This app is older than $name." } else if is_alone { "$name is older than this app. Update it there." } else { "$name is older than this app." }
+    line(mut v, "why", why, 12.5, SANS, MUTED_FOREGROUND, 18.0)
+    if !(s.updates.step is .Nothing) || !s.updates.error.is_empty() { return updates_popover(s, mut v) }
+    if is_ready {
+        button(mut v, "update", "Update", 0, .Primary, true, .Updates { m: .Begin })
+    } else if is_ahead {
+        button(mut v, "switch", "Switch to Latest", 0, .Primary, true, .Updates { m: .Channel { is_stable: false } })
+    } else {
+        button(mut v, "look", if is_busy { "Looking…" } else { "Try Again" }, 0, .Outline, !is_busy, .Updates { m: .Look })
+    }
+}
 
 /// How far the update is, by what is done of it.
 priv fn update_share(u: Updates) -> f32 {

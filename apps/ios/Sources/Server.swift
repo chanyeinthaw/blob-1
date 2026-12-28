@@ -46,6 +46,9 @@ private nonisolated final class Opened: NSObject, URLSessionWebSocketDelegate {
 final class Server {
     /// What this app speaks. Keep it equal to `PROTOCOL` in `apps/server/src/replies.blood`.
     private static let speaks = 2
+    /// What the server spoke when it was last asked, or 0 for one from before there was a number.
+    private var serverSpeaks = 0
+    var isOlderThanServer: Bool { Self.speaks < serverSpeaks }
 
     enum Phase { case connecting, noServer, signedOut, elsewhere, outdated, signedIn }
 
@@ -93,7 +96,8 @@ final class Server {
             let session = try JSONDecoder().decode(Session.self, from: try await http("GET", "/api/session"))
             switch session.state {
             case "authenticated":
-                guard session.protocol == Self.speaks else {
+                serverSpeaks = session.protocol ?? 0
+                guard serverSpeaks == Self.speaks else {
                     drop()
                     return phase = .outdated
                 }
@@ -107,6 +111,8 @@ final class Server {
                 phase = .elsewhere
             }
         } catch {
+            // It may be starting again after its update.
+            if phase == .outdated { return }
             if token != nil {
                 phase = .signedIn
                 isOffline = true
@@ -255,6 +261,36 @@ final class Server {
         if isConnected { return }
         connect()
         try await withCheckedThrowingContinuation { opening.append($0) }
+    }
+
+    struct Updates: Decodable { let canInstall: Bool }
+    private struct Install: Encodable { let version: String }
+
+    /// Whether the server can update itself, which it says to apps of any version.
+    func canUpdate() async throws -> Bool { try JSONDecoder().decode(Body<Updates>.self, from: try await askOnce("updates.get", Empty())).payload.canInstall }
+
+    /// Has the server install the version of this app, and waits until it is back with it.
+    func update() async throws {
+        let version = Bundle.main.object(forInfoDictionaryKey: "BlobVersion") as? String ?? ""
+        _ = try await askOnce("updates.install", Install(version: version))
+        for _ in 0..<40 where phase == .outdated {
+            try await Task.sleep(for: .seconds(3))
+            await check()
+        }
+        if phase == .outdated { throw ServerError(message: "\(host) did not come back with the new version") }
+    }
+
+    /// Asks on a connection of its own, because an outdated app keeps none.
+    private func askOnce(_ method: String, _ payload: some Encodable) async throws -> Data {
+        guard let link = webSocket("/ws") else { throw ServerError(message: "Not connected") }
+        defer { link.cancel(with: .normalClosure, reason: nil) }
+        link.resume()
+        try await link.send(.string(String(decoding: try JSONEncoder().encode(Frame(id: "1", type: method, payload: payload)), as: UTF8.self)))
+        while true {
+            guard case .string(let text) = try await link.receive(), let head = try? JSONDecoder().decode(Head.self, from: Data(text.utf8)), head.id == "1" else { continue }
+            guard head.ok == true else { throw ServerError(message: head.error ?? "Something went wrong") }
+            return Data(text.utf8)
+        }
     }
 
     /// A signed-in WebSocket to `path`, which the caller starts.

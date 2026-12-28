@@ -835,9 +835,7 @@ fn outdated_screen(s: App, mut v: ui.View<Msg>) {
     v.col("outdated", ui.Box { w: .Fill, h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
         logo(s, mut v, 24.0)
         line(mut v, "title", "Update to go on", 13.5, SEMIBOLD, FOREGROUND, 22.0)
-        line(mut v, "why", "This app and ${server_name(s, s.net.server)} are on versions that don't work together.", 12.5, SANS, MUTED_FOREGROUND, 18.0)
-        if updates_shown(s) { updates_popover(s, mut v) }
-        if updates_wait(s) { button(mut v, "update", "Update", 0, .Primary, true, .Updates { m: .Begin }) } else if !updates_shown(s) { button(mut v, "look", "Look for an update", 0, .Outline, true, .Updates { m: .Look }) }
+        outdated_draw(s, mut v)
         server_line(s, mut v)
     }
 }

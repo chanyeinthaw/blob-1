@@ -92,18 +92,44 @@ struct LockedNotice: View {
     }
 }
 
-/// The app and the server cannot work together until one is updated.
+/// The app and the server cannot work together until the older one is updated.
 struct OutdatedNotice: View {
     @Environment(Server.self) private var server
+    @State private var canUpdate: Bool?
+    @State private var isUpdating = false
+    @State private var problem = ""
 
     var body: some View {
         ContentUnavailableView {
             Label("Update to Go On", systemImage: "arrow.up.circle")
         } description: {
-            Text("This app and \(server.host) are on versions that don't work together.")
+            Text(problem.isEmpty ? why : problem)
         } actions: {
-            Button("Try Again") { Task { await server.check() } }.buttonStyle(.glassProminent)
-            Button("Change Server") { server.changeServer() }
+            if isUpdating {
+                ProgressView()
+            } else {
+                if !server.isOlderThanServer, canUpdate == true {
+                    Button("Update Server") { update() }.buttonStyle(.glassProminent)
+                } else {
+                    Button("Try Again") { Task { await server.check() } }.buttonStyle(.glassProminent)
+                }
+                Button("Change Server") { server.changeServer() }
+            }
+        }
+        // A server too old to say cannot be updated from here.
+        .task { if !server.isOlderThanServer { canUpdate = (try? await server.canUpdate()) ?? false } }
+    }
+
+    private var why: String {
+        if server.isOlderThanServer { return "This app is older than \(server.host). Install the newest one." }
+        return "\(server.host) is older than this app.\(canUpdate == false ? " Update it there." : "")"
+    }
+
+    private func update() {
+        (isUpdating, problem) = (true, "")
+        Task {
+            do { try await server.update() } catch { problem = error.localizedDescription }
+            isUpdating = false
         }
     }
 }
