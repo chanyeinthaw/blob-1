@@ -9,13 +9,20 @@ import { Html, HtmlHead } from 'effect/ui/html'
 import { Tooltip } from 'effect/ui/kit'
 
 import { BlobTile } from '~/components/BlobMark'
-import { CalendarClockIcon, InboxIcon, MessageSquareIcon, SettingsIcon } from '~/components/icons'
+import {
+  CalendarClockIcon,
+  InboxIcon,
+  LaptopIcon,
+  MessageSquareIcon,
+  SettingsIcon,
+} from '~/components/icons'
 import { PageError, ReconnectingBanner, focusRingClassName } from '~/components/layout/Page'
 import { AttachPhoneMenu, PhoneMenu } from '~/components/layout/Phone'
 import { AttachViewportShell, SignOutButton } from '~/components/layout/Shell'
 import { tooltipPopupClass, topLayerResetClass } from '~/components/ui/styles'
 import { CatchUpPage } from '~/features/inbox/CatchUpPage'
 import { InboxPage } from '~/features/inbox/InboxPage'
+import { MachinesPage } from '~/features/machines/MachinesPage'
 import { SchedulesPage } from '~/features/schedules/SchedulesPage'
 import { SetupPage } from '~/features/setup/SetupPage'
 import { SignInScreen } from '~/features/session/SignInScreen'
@@ -59,7 +66,7 @@ const RailLink = Html.component({
   props: Schema.Struct({
     href: Schema.String,
     label: Schema.String,
-    kind: Schema.Literals(['logo', 'chat', 'inbox', 'schedules', 'settings']),
+    kind: Schema.Literals(['logo', 'chat', 'inbox', 'schedules', 'machines', 'settings']),
     active: Schema.Boolean,
     unread: Schema.Int,
   }),
@@ -83,7 +90,9 @@ const RailLink = Html.component({
             ? InboxIcon(h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
             : kind === 'schedules'
               ? CalendarClockIcon(h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
-              : SettingsIcon(h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
+              : kind === 'machines'
+                ? LaptopIcon(h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
+                : SettingsIcon(h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
 
     return Tooltip(h, {
       props: { open: model.open, delay: 300, side: 'right', sideOffset: 8 },
@@ -535,7 +544,15 @@ function renderAppShell(
   reconnecting: boolean,
 ) {
   // Other pages are opened from one of these, and go back to it.
-  const atRoot = ['Chat', 'Tasks', 'Inbox', 'CatchUp', 'Schedules', 'Settings'].includes(route._tag)
+  const atRoot = [
+    'Chat',
+    'Tasks',
+    'Inbox',
+    'CatchUp',
+    'Schedules',
+    'Machines',
+    'Settings',
+  ].includes(route._tag)
   const badge = inboxUnread + (isChatRoute(route) ? 0 : chatUnread)
   return h.div
     .attrs({
@@ -615,6 +632,9 @@ function renderRouteView(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRout
   if (route._tag === 'Schedules') {
     return SchedulesPage(h, { key: 'schedules' })
   }
+  if (route._tag === 'Machines') {
+    return MachinesPage(h, { key: 'machines' })
+  }
   const settings = settingsPropsFor(route)
   if (settings !== null) {
     return SettingsLayout(h, { key: 'settings', props: settings })
@@ -675,6 +695,16 @@ function renderIconRail(
             label: 'Schedules',
             kind: 'schedules',
             active: schedulesActive,
+            unread: 0,
+          },
+        }),
+        RailLink(h, {
+          key: 'rail-machines',
+          props: {
+            href: AppRoute.Machines.href(),
+            label: 'Machines',
+            kind: 'machines',
+            active: route._tag === 'Machines',
             unread: 0,
           },
         }),

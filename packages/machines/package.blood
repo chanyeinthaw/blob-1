@@ -1,0 +1,16 @@
+/// Other computers the agent works on: how they join, and how files and commands reach them.
+Package {
+    name: "machines"
+    src: "src"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    ffi: Ffi { symbols: ["blob_*"] }
+    deps: [
+        Dep { name: "environment", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "messenger", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "native", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "shared", caps: [.Clock, .Fs, .Random] }
+        Dep { name: "skills", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "db", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+    ]
+}

@@ -172,6 +172,96 @@
         ],
         "additionalProperties": true
       }
+    },
+    {
+      "name": "machine",
+      "description": "Other computers the owner connected. list says which there are and which are online. request offers the owner to connect one, in the Blob-1 app, and does not wait: an event follows. pair returns a command that connects the computer it is run on, for when you have SSH access to it. remove ends a machine's access. copy copies one file between the server and a machine, or between two machines. pair and remove work only on a request from the Blob-1 app.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "request",
+              "pair",
+              "remove",
+              "copy"
+            ],
+            "description": "Operation to perform"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Machine name (remove), or what to call the new one: small letters, digits, - and _ (pair; default its hostname)"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it is for, in one short sentence (request)"
+          },
+          "for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "m token of the message that waits for it (request, pair)"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "File to copy: name:path on a machine, where relative paths start in its home folder, or a path in the server's workspace (copy)"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where it goes, with its file name, written like from (copy)"
+          },
+          "overwrite": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Replace a file that is there (copy)"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
     }
   ],
   "task": [
@@ -463,6 +553,96 @@
               }
             ],
             "description": "For handoff: what the owner should do, up to 60 characters, such as Sign in to Acme"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "machine",
+      "description": "Other computers the owner connected. list says which there are and which are online. request offers the owner to connect one, in the Blob-1 app, and does not wait: an event follows. pair returns a command that connects the computer it is run on, for when you have SSH access to it. remove ends a machine's access. copy copies one file between the server and a machine, or between two machines. pair and remove work only on a request from the Blob-1 app.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "request",
+              "pair",
+              "remove",
+              "copy"
+            ],
+            "description": "Operation to perform"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Machine name (remove), or what to call the new one: small letters, digits, - and _ (pair; default its hostname)"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it is for, in one short sentence (request)"
+          },
+          "for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "m token of the message that waits for it (request, pair)"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "File to copy: name:path on a machine, where relative paths start in its home folder, or a path in the server's workspace (copy)"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where it goes, with its file name, written like from (copy)"
+          },
+          "overwrite": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Replace a file that is there (copy)"
           }
         },
         "required": [

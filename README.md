@@ -42,6 +42,8 @@ Open the address in a browser, set the encryption key and password, then add a m
 | `blob-1 serve` | Run the agent and dashboard |
 | `blob-1 service install` | Run as a background service |
 | `blob-1 update [version]` | Update, or switch to a version. `--channel latest` or `stable` changes the channel |
+| `blob-1 connect <url> --code <code>` | Let the agent of a Blob-1 elsewhere work on this computer. The app gives the whole command under Machines |
+| `blob-1 disconnect` | End that |
 | `blob-1 backup [file]` | Write an encrypted backup |
 | `blob-1 restore <file>` | Restore a backup |
 | `blob-1 rekey` | Change the encryption key |

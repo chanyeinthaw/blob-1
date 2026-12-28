@@ -1,5 +1,5 @@
 /// What waits for the owner over the main chat's composer: values the agent needs, secrets it
-/// handed over and what its browser asks (`browser.blood`), as `apps/web/src/features/webchat/SecretCards.ts` draws them.
+/// handed over, what its browser asks (`browser.blood`) and its offers to connect a machine (`machines.blood`), as `apps/web/src/features/webchat/SecretCards.ts` draws them.
 namespace app
 
 pub struct Cards {
@@ -32,6 +32,7 @@ pub enum CardsMsg {
 pub fn cards_load(mut s: App) needs { Rust } {
     net_call(mut s.net, .Secrets, "secrets.cards", "", "{}")
     browser_asks(mut s)
+    machines_open(mut s)
 }
 
 priv fn typed_key(id: str, name: str) -> str { "$id/$name" }
@@ -120,7 +121,7 @@ pub fn cards_reply(mut s: App, reply: Reply) needs { Rust } {
 
 // ---- Drawing ----
 
-pub fn has_cards(s: App) -> bool { !s.cards.asks.is_empty() || !s.cards.shares.is_empty() || !s.cards.shown.is_empty() || browser_pills(s) > 0 }
+pub fn has_cards(s: App) -> bool { !s.cards.asks.is_empty() || !s.cards.shares.is_empty() || !s.cards.shown.is_empty() || browser_pills(s) > 0 || has_machine_cards(s) }
 
 /// "4 minutes left", for something that ends at `until`.
 pub fn minutes_left(s: App, until: i64) -> str {
@@ -138,6 +139,7 @@ pub fn cards_draw(s: App, mut v: ui.View<Msg>, width: f32) {
         for a in s.cards.asks { if a.id == s.cards.open { ask_card(s, mut v, a, std.f32.min(width, 380.0)) } }
         for c in s.cards.shares { if c.id == s.cards.open { share_card(s, mut v, c, std.f32.min(width, 264.0)) } }
     }
+    offer_draw(s, mut v, width)
     let per_row = std.num.max((width / 190.0).to_u64(), 1)
     let cards = s.cards.asks.len() + s.cards.shares.len()
     let shown: Vec<u64> = []
@@ -145,14 +147,17 @@ pub fn cards_draw(s: App, mut v: ui.View<Msg>, width: f32) {
         let id = if i < s.cards.asks.len() { s.cards.asks[i].id.clone() } else { s.cards.shares[i - s.cards.asks.len()].id.clone() }
         if id != s.cards.open { shown.push(i) }
     }
-    for i in 0..browser_pills(s) { shown.push(cards + i) }
+    let others = cards + browser_pills(s)
+    for i in cards..others { shown.push(i) }
+    let offers = machine_pills(s)
+    for i in 0..offers.len() { shown.push(others + i) }
     let at: u64 = 0
     while at < shown.len() {
         let end = std.num.min(at + per_row, shown.len())
         v.row("pills$at", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
             for n in at..end {
                 let i = shown[n]
-                if i >= cards { browser_pill(s, mut v, i - cards) } else if i < s.cards.asks.len() { ask_pill(mut v, s.cards.asks[i]) } else { share_pill(mut v, s.cards.shares[i - s.cards.asks.len()]) }
+                if i >= others { machine_pill(mut v, offers[i - others]) } else if i >= cards { browser_pill(s, mut v, i - cards) } else if i < s.cards.asks.len() { ask_pill(mut v, s.cards.asks[i]) } else { share_pill(mut v, s.cards.shares[i - s.cards.asks.len()]) }
             }
         }
         at = end

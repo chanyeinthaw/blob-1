@@ -1,0 +1,63 @@
+/// What the server and a machine say to each other. The machine opens the socket and says `Hello`. After that the
+/// server sends orders, and the machine answers each by its id.
+namespace machines
+
+/// Raise it when an order or a reply changes. Both sides have to have the same.
+pub const PROTOCOL: i64 = 1
+
+/// The server closes the socket of a machine with another protocol with this code.
+pub const OUTDATED: u32 = 4001
+
+/// The server takes no larger message.
+priv const MOST_BYTES: u64 = 32_000_000
+
+/// `updates` says whether the machine can install the server's version, and `skips` names one where that failed.
+@derive(std.Json)
+pub struct Hello { pub protocol: i64, pub version: str, pub system: str, pub home: str, pub updates: bool, pub skips: str }
+
+/// Whether a machine installs the server's version now, instead of working. Both sides ask this.
+priv fn will_update(h: Hello, server: str) -> bool {
+    h.updates && h.version != server && h.skips != server && h.version != "0.0.0" && server != "0.0.0"
+}
+
+/// `op` is a function of `environment.Environment`, something with skills, or `cancel` with the id of an order nobody waits
+/// for anymore. The first is `welcome` with the server's version, whatever the protocol, and has no reply.
+@derive(std.Json)
+priv struct Order {
+    priv id: i64
+    priv op: str
+    /// Arguments as the model wrote them, a command, or a file operation's input.
+    priv input: str = ""
+    /// A file operation's or a skill's name.
+    priv name: str = ""
+    /// A file to keep.
+    priv base64: str = ""
+    priv is_secret: bool = false
+    /// A command that `start` began.
+    priv process: u64 = 0
+    priv timeout_ms: u64 = 0
+}
+
+@derive(std.Json)
+priv struct Picture { priv mime: str, priv base64: str }
+
+@derive(std.Json)
+priv struct Reply {
+    priv id: i64
+    /// Why it failed, or empty.
+    priv error: str = ""
+    priv text: str = ""
+    /// Output of a command, which may end inside a letter.
+    priv base64: str = ""
+    priv pictures: Vec<Picture> = []
+    priv process: u64 = 0
+    priv code: i64 = 0
+    priv signal: i64 = 0
+}
+
+@derive(std.Json)
+priv struct SkillFile { priv path: str, priv mode: i64, priv base64: str }
+
+/// The skills on a machine: copies of the server's, and those its owner keeps there.
+@derive(std.Json)
+priv struct SkillsThere { priv folder: str, priv copies: Vec<skills.Copy>, priv own: Vec<skills.Skill> }

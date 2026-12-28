@@ -309,6 +309,17 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "machine": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Connected machine whose files and shell the task uses. Omit for the server"
                     }
                   },
                   "required": [
@@ -433,6 +444,17 @@
               }
             ],
             "description": "Job id (for stop)"
+          },
+          "machine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Connected machine to run it on, in its home folder. Omit for the server (for start)"
           }
         },
         "required": [

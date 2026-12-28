@@ -23,6 +23,7 @@ import { AttachComposerInput, type ComposerInputEvent } from './chatMounts'
 import { FailedReply, failureKind, type Retry } from './FailedReply'
 import { SecretCards } from './SecretCards'
 import { BrowserCards } from '~/features/browser/BrowserCards'
+import { MachineCards } from '~/features/machines/MachineCards'
 import { pickThinkingVerb } from './thinkingVerbs'
 
 export const PendingChatMessage = Schema.Struct({
@@ -456,6 +457,7 @@ export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptio
         renderComposerStatus(h, options.error, options.typing, workingTasks),
         options.secrets ? SecretCards(h, { key: 'secrets' }) : null,
         options.secrets ? BrowserCards(h, { key: 'browser' }) : null,
+        options.secrets ? MachineCards(h, { key: 'machines' }) : null,
         options.files.length > 0
           ? h.div
               .class(

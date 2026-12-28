@@ -3,7 +3,7 @@ import SwiftUI
 /// Where the person is in the app. `blob1://` links from the web app's alerts move it.
 @MainActor @Observable
 final class Navigator {
-    enum Place { case chat, inbox, tasks, schedules }
+    enum Place { case chat, inbox, tasks, schedules, machines }
     /// A page over the main chat.
     enum Page: Hashable { case thread(Int), found(Int), inbox(Int), search }
 
@@ -18,7 +18,7 @@ final class Navigator {
         switch place {
         case .chat: chat.isEmpty
         case .inbox: inbox.isEmpty
-        case .tasks, .schedules: true
+        case .tasks, .schedules, .machines: true
         }
     }
 
@@ -45,6 +45,7 @@ final class Navigator {
         case "t": go(to: .chat, chat: id.map { [.thread($0)] } ?? [])
         case "inbox": go(to: .inbox, inbox: id.map { [$0] } ?? [])
         case "schedules": go(to: .schedules)
+        case "machines": go(to: .machines)
         default: go(to: .chat)
         }
     }

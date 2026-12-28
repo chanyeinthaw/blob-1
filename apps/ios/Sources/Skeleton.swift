@@ -87,7 +87,7 @@ struct SkeletonLines: View {
     }
 }
 
-private struct Bar: View {
+struct Bar: View {
     let width: CGFloat
     var height: CGFloat = 13
 

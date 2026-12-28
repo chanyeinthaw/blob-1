@@ -1,0 +1,41 @@
+/// Getting a machine ready for a task.
+namespace machines
+
+/// Where a task on a machine works, and the skills it finds there.
+pub struct Place { pub name: str, pub home: str, pub skills: Vec<skills.Skill> }
+
+priv fn order(name: str, o: Order) -> str needs { State, native.Server, std.tasks.Tasks } fails { shared.Problem } { (ask(name, o) catch { e => fail shared.problem(e.message) }).text }
+
+/// Brings the skills for tasks on a machine up to date. Only what changed is sent.
+pub fn prepare(name: str) -> Place needs { sql.Db, State, native.Server, shared.Log, shared.Settings, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    while !State.claim(name) { std.tasks.sleep(std.time.millis(20)) catch { std.tasks.Cancelled { .. } => fail shared.problem("Cancelled") } }
+    defer State.release(name)
+    let said = order(name, Order { id: 0, op: "skills" })?
+    let there = std.json.decode<SkillsThere>(said) catch { e => fail shared.bad_arguments(e) }
+    let held: Map<str, str> = Map.new()
+    for c in there.copies { held.insert(c.name.clone(), c.stamp.clone()) }
+    let out = Place { name: name.clone(), home: "", skills: [] }
+    let sent: Set<str> = Set.new()
+    for s in skills.list()? {
+        if s.mode != "both" && s.mode != "task" { continue }
+        let b = skills.bundle(std.path.parent(s.location) ?? "/") catch { shared.Problem { message, .. } => { shared.Log.warn("$name goes without the skill ${s.name}: $message"); continue } }
+        if held.get_cloned(s.name) != .Some(b.stamp.clone()) {
+            let files = [SkillFile { path: f.path.clone(), mode: f.mode, base64: std.enc.base64_str(f.content, .Standard) } for f in b.files]
+            let _ = order(name, Order { id: 0, op: "save_skill", name: s.name.clone(), input: std.json.encode(files) })?
+        }
+        let _ = sent.insert(s.name.clone())
+        out.skills.push(skills.Skill { location: "${there.folder}/${s.name}/SKILL.md", ..s.clone() })
+    }
+    for c in there.copies { if !sent.contains(c.name) { let _ = order(name, Order { id: 0, op: "remove_skill", name: c.name.clone() })? } }
+    for s in there.own { if sent.insert(s.name.clone()) { out.skills.push(s.clone()) } }
+    for m in db.machines.list()? { if m.name == name { out.home = m.home.clone() } }
+    out
+}
+
+/// Deletes a file that `keep` wrote on a machine. One that is offline did so when the connection ended.
+pub fn drop_file(name: str, path: str) needs { State, native.Server } {
+    let .Some(begun) = State.begin(name) else { return }
+    let (socket, id) = begun
+    State.forget(id)
+    native.Server.send(socket, std.json.encode(Order { id, op: "files", name: "unlink", input: "{\"path\":${std.json.encode(path)}}" }))
+}

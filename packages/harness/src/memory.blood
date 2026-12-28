@@ -106,7 +106,7 @@ priv fn notify_tool(p: std.json.Value, woken_by: Vec<i64>) -> str needs { sql.Db
     out
 }
 
-priv fn memory_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn memory_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "task" => shown(task_actions(p, origin.in_app)?),
         "job" => shown(job_actions(p)?),
@@ -122,7 +122,7 @@ priv fn memory_tool(c: Context, name: str, p: std.json.Value, origin: Origin) ->
     }
 }
 
-priv fn run_memory_call(c: Context, call: llm.ToolCall, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn run_memory_call(c: Context, call: llm.ToolCall, origin: Origin) -> environment.Shown needs { sql.Db, native.Assets, native.Crypto, native.Images, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try {
         let p = check_call(c.tools, call)?
         memory_tool(c, call.name, p, origin)?
@@ -233,7 +233,7 @@ priv fn next_pending(mut held: Held, room: Room, zone: str) -> Option<messenger.
 }
 
 /// Answers one input, and whatever else arrives meanwhile.
-priv fn take_turn(i: messenger.Input, move origin: Origin, mut held: Held) needs { sql.Db, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn take_turn(i: messenger.Input, move origin: Origin, mut held: Held) needs { sql.Db, native.Assets, native.Crypto, native.Images, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     origin.woken_by = woken_by(i)
     // The input is stored even when the agent cannot answer now.
     let room = Room {}
@@ -241,7 +241,7 @@ priv fn take_turn(i: messenger.Input, move origin: Origin, mut held: Held) needs
     let prompt: Vec<llm.Message> = [admit(i, mut room, .None)?]
     // Include summaries of the pages that did not fit before freezing this turn.
     if room.summarized { view = memory.settle()? }
-    let c = open_context("chat", .None)?
+    let c = open_context("chat", .None, .None)?
     loop {
         let pins = pinned_context()?
         let all: Vec<llm.Message> = [.System { text: c.system.clone() }, .User { text: if pins.is_empty() { view.clone() } else { "$view\n$pins" }, images: [] }]
@@ -316,7 +316,7 @@ priv fn origin_of(i: messenger.Input) -> Origin needs { sql.Db } fails { sql.Err
     }
 }
 
-priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, MemoryState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, MemoryState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let origin = origin_of(i) ?? Origin {}
     MemoryState.set(TurnState { is_busy: true, thread: origin.thread })
     shared.Changes.publish("chat")
@@ -346,7 +346,7 @@ priv fn process(path: str, i: messenger.Input, mut held: Held) needs { sql.Db, n
 }
 
 /// Answers inputs one after another until `Inbox` closes. `path` is the database.
-pub fn run_memory(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, native.Process, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, MemoryState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+pub fn run_memory(path: str) needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, MemoryState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let held = Held { input: .None }
     loop {
         let next = if held.input is .Some(i) { Option.Some(i.clone()) } else { messenger.Inbox.take() }

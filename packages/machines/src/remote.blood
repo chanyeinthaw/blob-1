@@ -1,0 +1,63 @@
+/// The server's side: an `Environment` whose files and commands are on a machine.
+namespace machines
+
+/// The longest pause between two looks for a reply, in milliseconds.
+priv const LONGEST_PAUSE: i64 = 25
+
+/// Sends an order and waits for its reply without a thread. Being cancelled cancels the order.
+priv fn ask(name: str, o: Order) -> Reply needs { State, native.Server, std.tasks.Tasks } fails { native.Failure } {
+    let .Some(begun) = State.begin(name) else { fail native.Failure { code: 0, message: "$name is offline" } }
+    let (socket, id) = begun
+    native.Server.send(socket, std.json.encode(Order { id, ..o.clone() }))
+    let pause: i64 = 1
+    loop {
+        match State.progress(id) {
+            .Done { reply } => {
+                if !reply.error.is_empty() { fail native.Failure { code: 0, message: reply.error.clone() } }
+                return reply
+            },
+            .Lost => fail native.Failure { code: 0, message: "The connection to $name broke, and nobody knows whether this was done. Check before you do it again" },
+            .Waiting => (),
+        }
+        if std.tasks.scope_cancelled() {
+            State.forget(id)
+            native.Server.send(socket, std.json.encode(Order { id, op: "cancel" }))
+            fail native.Failure { code: 0, message: "Cancelled" }
+        }
+        std.tasks.sleep(std.time.millis(pause)) ?? ()
+        pause = std.num.min(pause * 2, LONGEST_PAUSE)
+    }
+}
+
+/// Runs one of the four tools there.
+priv fn use_tool(name: str, op: str, args: str) -> Reply needs { State, native.Server, std.tasks.Tasks } fails { shared.Problem } {
+    ask(name, Order { id: 0, op: op.clone(), input: args.clone() }) catch { e => fail shared.problem(e.message) }
+}
+
+pub layer On(name: str): environment.Environment needs { State, native.Server, std.tasks.Tasks } {
+    fn read(args: str) -> environment.Shown fails { shared.Problem } {
+        let r = use_tool(name, "read", args)?
+        environment.Shown { text: r.text.clone(), images: [db.sessions.Image { mime: p.mime.clone(), data: std.enc.base64_decode_vec(p.base64, .Standard) ?? [] } for p in r.pictures] }
+    }
+    fn write(args: str) -> str fails { shared.Problem } { use_tool(name, "write", args)?.text }
+    fn edit(args: str) -> str fails { shared.Problem } { use_tool(name, "edit", args)?.text }
+    fn bash(args: str) -> str fails { shared.Problem } { use_tool(name, "bash", args)?.text }
+    fn files(op: str, input: str) -> str {
+        let r = ask(name, Order { id: 0, op: "files", name: op.clone(), input: input.clone() }) catch { e => return "{\"code\":\"EIO\",\"message\":${std.json.encode(e.message)}}" }
+        r.text.clone()
+    }
+    fn keep(data: Vec<u8>, is_secret: bool) -> str fails { shared.Problem } { (ask(name, Order { id: 0, op: "keep", base64: std.enc.base64_str(data, .Standard), is_secret }) catch { e => fail shared.problem(e.message) }).text }
+    fn start(line: str, timeout_ms: u64) -> u64 fails { native.Failure } { ask(name, Order { id: 0, op: "start", input: line.clone(), timeout_ms })?.process }
+    fn output(id: u64) -> Vec<u8> fails { native.Failure } { std.enc.base64_decode_vec(ask(name, Order { id: 0, op: "output", process: id })?.base64, .Standard) ?? [] }
+    fn wait(id: u64) -> native.Exit fails { native.Failure } {
+        let r = ask(name, Order { id: 0, op: "wait", process: id })?
+        native.Exit { code: r.code, signal: r.signal }
+    }
+    /// Nobody waits for this one, so it also works for a task that was cancelled.
+    fn kill(id: u64) {
+        let .Some(begun) = State.begin(name) else { return }
+        let (socket, order) = begun
+        State.forget(order)
+        native.Server.send(socket, std.json.encode(Order { id: order, op: "kill", process: id }))
+    }
+}

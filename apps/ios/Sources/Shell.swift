@@ -80,6 +80,7 @@ struct Shell: View {
             case .inbox: InboxPlace()
             case .tasks: TasksPlace()
             case .schedules: SchedulesPlace()
+            case .machines: MachinesPlace()
             }
         }
         // Pages fade out under their header, without a line.
@@ -159,6 +160,7 @@ struct SideMenu: View {
             row(.inbox, "Inbox", "tray", count: badges.inbox, .red)
             row(.tasks, "Tasks", "checklist", count: main.tasks, .orange)
             row(.schedules, "Schedules", "calendar", count: 0, .red)
+            row(.machines, "Machines", "laptopcomputer", count: 0, .red)
             if main.threads.isEmpty {
                 Spacer()
             } else {

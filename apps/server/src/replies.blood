@@ -22,6 +22,13 @@ pub struct Conversation {
     pub typing_thread_id: Option<i64>
 }
 
+/// The connected machines, and the agent's offers to connect one.
+@derive(std.Json)
+pub struct MachinePage { pub machines: Vec<machines.Machine>, pub asks: Vec<machines.Ask> }
+/// A command that connects the computer it is run on.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MachineCommand { pub command: str, pub expires_at: i64 }
 @derive(std.Json)
 pub struct RunningTasks { pub tasks: Vec<harness.ShownTask> }
 @derive(std.Json)

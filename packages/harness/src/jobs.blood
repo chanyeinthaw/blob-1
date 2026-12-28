@@ -4,12 +4,12 @@ namespace harness
 /// How much of a command's output its last report holds, in UTF-16 units.
 priv const TAIL: u64 = 8192
 
-priv fn job_actions(p: std.json.Value) -> str needs { native.Process, Jobs, std.sys.Random } fails { shared.Problem } {
+priv fn job_actions(p: std.json.Value) -> str needs { Jobs, std.sys.Random } fails { shared.Problem } {
     match shared.text_field(p, "action") {
         "start" => {
             let command = shared.text_field(p, "command")
             let id = shared.token()?[0..10].clone()
-            Jobs.add(Job { id: id.clone(), description: if shared.has_field(p, "description") { shared.text_field(p, "description") } else { command.clone() }, command, streams: shared.field(p, "stream").as_bool() == .Some(true) })
+            Jobs.add(Job { id: id.clone(), description: if shared.has_field(p, "description") { shared.text_field(p, "description") } else { command.clone() }, command, streams: shared.field(p, "stream").as_bool() == .Some(true), machine: shared.text_field(p, "machine") })
             id
         },
         "list" => {
@@ -19,8 +19,7 @@ priv fn job_actions(p: std.json.Value) -> str needs { native.Process, Jobs, std.
         },
         "stop" => {
             let id = shared.text_field(p, "id")
-            let process = Jobs.stop(id)
-            if process != 0 { native.Process.kill(process) }
+            Jobs.stop(id)
             "Stopped $id"
         },
         _ => fail shared.problem("Unsupported job action"),
@@ -43,11 +42,11 @@ priv fn keep_tail(text: str, limit: u64) -> str {
 }
 
 /// Reads a command's output to the end, line by line, and returns the final report.
-priv fn follow(j: Job, process: u64) -> str needs { sql.Db, native.Process, shared.Changes, std.sys.Clock } fails { sql.Error, native.Failure } {
+priv fn follow(j: Job, process: u64) -> str needs { sql.Db, environment.Environment, shared.Changes, std.sys.Clock } fails { sql.Error, native.Failure } {
     let pending: Vec<u8> = []
     let tail = ""
     loop {
-        let piece = native.Process.read(process)?
+        let piece = environment.Environment.output(process)?
         let is_over = piece.is_empty()
         pending.push_bytes(piece)
         if is_over && !pending.is_empty() { pending.push('\n') }
@@ -62,7 +61,7 @@ priv fn follow(j: Job, process: u64) -> str needs { sql.Db, native.Process, shar
         }
         if is_over { break }
     }
-    let end = native.Process.wait(process)?
+    let end = environment.Environment.wait(process)?
     if end.signal != 0 { return "Process interrupted due to receipt of signal: ${end.signal}" }
     "exit ${end.code}\n$tail"
 }
@@ -77,27 +76,35 @@ priv fn tell_end(id: str, text: str) needs { sql.Db, shared.Changes, shared.Log,
     shared.Log.error("Cannot report background command $id")
 }
 
-priv fn run_job(j: Job) needs { sql.Db, native.Process, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock, std.tasks.Tasks } {
-    let process = native.Process.start(environment.Environment.command(j.command)) catch {
+priv fn kill_when_stopped(id: str, process: u64) needs { environment.Environment, Jobs, std.tasks.Tasks } {
+    while !Jobs.is_stopped(id) { std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => return } }
+    environment.Environment.kill(process)
+}
+
+priv fn run_job(j: Job) needs { sql.Db, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock, std.tasks.Tasks } {
+    let process = environment.Environment.start(j.command, 0) catch {
         e => {
             if !Jobs.remove(j.id) { tell_end(j.id, e.message) }
             return
         },
     }
-    let result: Option<str> = .None
-    if Jobs.started(j.id, process) {
-        result = .Some(follow(j, process) catch {
+    let result = ""
+    scope {
+        let watcher: std.tasks.Task<(), std.tasks.NoError> = fork {
+            kill_when_stopped(j.id, process)
+        }
+        result = follow(j, process) catch {
             native.Failure { message, .. } => message,
             e => "Database error: $e",
-        })
+        }
+        std.tasks.Task.cancel(move watcher)
     }
-    native.Process.kill(process)
-    let was_stopped = Jobs.remove(j.id)
-    if result is .Some(text) && !was_stopped { tell_end(j.id, text) }
+    environment.Environment.kill(process)
+    if !Jobs.remove(j.id) { tell_end(j.id, result) }
 }
 
 /// Runs queued commands until `Jobs` closes, up to `workers` at once.
-pub fn run_jobs(path: str, workers: u64) needs { native.Ffi, native.Process, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock, std.tasks.Tasks } {
+pub fn run_jobs(path: str, workers: u64) needs { machines.State, native.Server, native.Ffi, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock, std.tasks.Tasks } {
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..workers {
@@ -108,8 +115,8 @@ pub fn run_jobs(path: str, workers: u64) needs { native.Ffi, native.Process, env
     }
 }
 
-priv fn do_jobs(path: str) needs { native.Ffi, native.Process, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock, std.tasks.Tasks } {
+priv fn do_jobs(path: str) needs { machines.State, native.Server, native.Ffi, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock, std.tasks.Tasks } {
     try {
-        provide { native.Sqlite(path, false) } { while Jobs.next() is .Some(j) { run_job(j) } }
+        provide { native.Sqlite(path, false) } { while Jobs.next() is .Some(j) { if j.machine.is_empty() { run_job(j) } else { provide { machines.On(j.machine) } { run_job(j) } } } }
     } catch { e => shared.Log.error("Background commands cannot open the database: $e") }
 }

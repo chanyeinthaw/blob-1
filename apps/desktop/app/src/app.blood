@@ -16,6 +16,7 @@ pub enum Page {
     Chat,
     Inbox,
     Schedules,
+    Machines,
     ThisMac,
     General,
     Models,
@@ -36,6 +37,7 @@ pub fn page_name(p: Page) -> str {
         .Chat => "chat",
         .Inbox => "inbox",
         .Schedules => "schedules",
+        .Machines => "machines",
         .ThisMac => "this-mac",
         .General => "general",
         .Models => "models",
@@ -56,6 +58,7 @@ fn page_named(name: str) -> Page {
     match name {
         "inbox" => .Inbox,
         "schedules" => .Schedules,
+        "machines" => .Machines,
         "this-mac" => .ThisMac,
         "general" => .General,
         "models" => .Models,
@@ -73,7 +76,7 @@ fn page_named(name: str) -> Page {
     }
 }
 
-fn is_settings(p: Page) -> bool { !(p is .Chat | .Inbox | .Schedules) }
+fn is_settings(p: Page) -> bool { !(p is .Chat | .Inbox | .Schedules | .Machines) }
 
 pub enum Auth {
     Checking,
@@ -153,6 +156,7 @@ pub struct App {
     /// The Discord addresses seen, and what each names.
     pub chips: Vec<Chip> = []
     pub tasks: Tasks = Tasks {}
+    pub machines: Machines = Machines {}
     pub search: Search = Search {}
     pub full_screen: bool = false
     /// A short message at the bottom of the window, usually an error.
@@ -259,6 +263,7 @@ pub enum Msg {
     Inbox { m: InboxMsg },
     CatchUp { m: CatchUpMsg },
     Schedules { m: SchedulesMsg },
+    Machines { m: MachinesMsg },
     Local { m: LocalMsg },
     General { m: GeneralMsg },
     Models { m: ModelsMsg },
@@ -293,6 +298,7 @@ pub fn open_page(mut s: App) needs { Rust } {
             catchup_open(mut s)
         }
         .Schedules => schedules_open(mut s),
+        .Machines => machines_open(mut s),
         .ThisMac => local_open(mut s),
         .General => general_open(mut s),
         .Models => models_open(mut s),
@@ -312,7 +318,7 @@ pub fn open_page(mut s: App) needs { Rust } {
 /// Hands a reply to whoever asked.
 fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs, std.sys.Stdio, ui.desktop.DesktopSys } {
     // These say themselves why something failed, or ask again soon.
-    let is_told = reply.to is .Badge | .Browser | .CatchUp | .ChatGpt | .Chips | .Search | .Setup | .Tasks | .Updates
+    let is_told = reply.to is .Badge | .Browser | .CatchUp | .ChatGpt | .Chips | .Machines | .Search | .Setup | .Tasks | .Updates
     if !reply.ok && !is_told { notify(mut s, reply.body) }
     match reply.to {
         .Attention => attention_reply(mut s, reply),
@@ -333,6 +339,7 @@ fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs, std.sys.Stdio
             inbox_pictures(mut s)
             chips_scan(mut s)
         },
+        .Machines => machines_reply(mut s, reply),
         .Mcp => mcp_reply(mut s, reply),
         .Models => models_reply(mut s, reply),
         .Schedules => schedules_reply(mut s, reply),
@@ -468,6 +475,7 @@ pub fn forget_pages(mut s: App) {
     s.inbox = Inbox {}
     s.catchup = CatchUp {}
     s.schedules = Schedules {}
+    s.machines = Machines {}
     s.general = General {}
     s.models = Models {}
     s.skills = Skills {}
@@ -645,6 +653,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Select { m } => selection_update(mut s, m),
         .Picker { m } => picker_update(mut s, m),
         .Tasks { m } => tasks_update(mut s, m),
+        .Machines { m } => machines_update(mut s, m),
         .Search { m } => search_update(mut s, m),
         .Server { text } => s.server_draft = text.clone(),
         .Password { text } => s.password = text.clone(),
@@ -707,7 +716,7 @@ fn logo(s: App, mut v: ui.View<Msg>, side: f32) {
 }
 
 priv fn rail_label(page: Page) -> str {
-    match page { .Chat => "Chat", .Inbox => "Inbox", .Schedules => "Schedules", _ => "Settings" }
+    match page { .Chat => "Chat", .Inbox => "Inbox", .Schedules => "Schedules", .Machines => "Machines", _ => "Settings" }
 }
 
 /// The rail's last button, which opens the server menu. Its label sits beside it like the other
@@ -758,6 +767,7 @@ fn rail(s: App, mut v: ui.View<Msg>) -> bool {
         rail_item(mut v, "chat", I_CHAT, s.page is .Chat, s.alerts.chat_unread, .Chat)
         rail_item(mut v, "inbox", I_INBOX, s.page is .Inbox, s.inbox.unread, .Inbox)
         rail_item(mut v, "schedules", I_SCHEDULES, s.page is .Schedules, 0, .Schedules)
+        rail_item(mut v, "machines", I_LAPTOP, s.page is .Machines, 0, .Machines)
         v.rect("grow", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill })
         on_update = updates_button(s, mut v)
         rail_item(mut v, "settings", I_SETTINGS, is_settings(s.page), 0, .General)
@@ -920,6 +930,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                                 .Chat => chat_draw(s, mut v),
                                 .Inbox => inbox_draw(s, mut v),
                                 .Schedules => schedules_draw(s, mut v),
+                                .Machines => machines_draw(s, mut v),
                                 .ThisMac => local_draw(s, mut v),
                                 .General => general_draw(s, mut v),
                                 .Models => models_draw(s, mut v),
@@ -1014,9 +1025,9 @@ fn bundle() -> str needs { std.sys.Process } {
     if exe.ends_with("/Contents$inside") { exe[0..exe.len() - inside.len()].clone() } else { "" }
 }
 
-/// A toast or a copied mark running out, a connection being retried, or the bot typing.
+/// A toast, a copied mark or a machine's command running out, a connection being retried, or the bot typing.
 fn counting(s: App) -> bool {
-    s.notice_left > 0 || !(s.updates.step is .Nothing) || s.tasks.open || s.chat.copied_left > 0 || (s.auth is .SignedIn | .Outdated && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
+    s.notice_left > 0 || !(s.updates.step is .Nothing) || s.tasks.open || s.machines.connecting.open || s.chat.copied_left > 0 || (s.auth is .SignedIn | .Outdated && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
 }
 
 /// Gives a new window its typefaces and pictures.

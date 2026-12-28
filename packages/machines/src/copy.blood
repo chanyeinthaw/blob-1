@@ -1,0 +1,70 @@
+/// Copies a file between the server and a machine, or between two machines.
+namespace machines
+
+/// How much is sent at once. It grows by a third on the way, and a socket takes 32 MB.
+priv const PIECE: u64 = 4_194_304
+
+/// `machine` is empty for the server.
+priv struct Spot { priv machine: str, priv path: str }
+
+@derive(std.Json)
+priv struct Stat { priv r#type: str, priv size: u64 }
+
+/// Reads `machine:path` or a path on the server.
+priv fn read_end(given: str) -> Spot needs { sql.Db } fails { sql.Error, shared.Problem } {
+    if given.trim().is_empty() { fail shared.problem("Give both from and to") }
+    let at = given.find(":") catch { std.NotFound { .. } => return Spot { machine: "", path: given.clone() } }
+    let machine = given[0..at].clone()
+    if !is_name(machine) { return Spot { machine: "", path: given.clone() } }
+    if !db.machines.exists(machine)? { fail shared.problem("There is no machine named $machine") }
+    let path = given[at + 1..].clone()
+    // A machine's paths start in its home folder.
+    Spot { machine, path: if path.starts_with("~/") { path[2..].clone() } else { path } }
+}
+
+/// Carries out a file operation at one end, and returns the JSON of its value.
+priv fn act(e: Spot, op: str, input: str) -> std.json.Value needs { environment.Environment, State, native.Server, std.tasks.Tasks } fails { shared.Problem } {
+    let said = if e.machine.is_empty() { environment.Environment.files(op, input) } else { provide { On(e.machine) } { environment.Environment.files(op, input) } }
+    let v = std.json.Value.parse(said) catch { _ => fail shared.problem("Invalid answer") }
+    if shared.has_field(v, "message") { fail shared.problem("${if e.machine.is_empty() { "" } else { "${e.machine}:" }}${e.path}: ${shared.text_field(v, "message")}") }
+    shared.field(v, "value")
+}
+
+priv fn quoted(path: str) -> str { std.json.encode(path) }
+
+/// Copies one file. It appears under its name once all of it has arrived.
+pub fn copy(from: str, to: str, overwrite: bool) -> str needs { sql.Db, environment.Environment, State, native.Server, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let source = read_end(from)?
+    let target = read_end(to)?
+    let found = act(source, "stat", "{\"path\":${quoted(source.path)}}")?
+    if found.is_null() { fail shared.problem("There is no file $from") }
+    let stat = std.json.decode<Stat>(found.encode()) catch { e => fail shared.bad_arguments(e) }
+    if stat.r#type != "file" { fail shared.problem("$from is not a file. Pack a folder into an archive first") }
+    let there = act(target, "stat", "{\"path\":${quoted(target.path)}}")?
+    if !there.is_null() {
+        if shared.text_field(there, "type") != "file" { fail shared.problem("$to is not a file. Give the new file's whole path") }
+        if !overwrite { fail shared.problem("$to exists already. Pass overwrite to replace it") }
+    }
+    let part = Spot { machine: target.machine.clone(), path: "${target.path}.${std.enc.hex_str(shared.random(4)?)}.part" }
+    transfer(source, part, stat.size) catch {
+        e => {
+            let _ = act(part, "unlink", "{\"path\":${quoted(part.path)}}") catch { shared.Problem { .. } => std.json.Value.Null }
+            fail e
+        },
+    }
+    let _ = act(target, "move", "{\"path\":${quoted(target.path)},\"from\":${quoted(part.path)}}")?
+    "Copied ${stat.size} bytes from $from to $to"
+}
+
+priv fn transfer(source: Spot, part: Spot, size: u64) needs { environment.Environment, State, native.Server, std.tasks.Tasks } fails { shared.Problem } {
+    let done: u64 = 0
+    loop {
+        let piece = act(source, "read", "{\"path\":${quoted(source.path)},\"offset\":$done,\"length\":$PIECE}")?
+        let content = piece.encode()
+        // `{"text":..}` or `{"base64":..}`, which is what a write takes.
+        let _ = act(part, "write", "{\"path\":${quoted(part.path)},\"parents\":true,\"append\":${done > 0},${content[1..]}")?
+        done += PIECE
+        if done >= size { return }
+        if std.tasks.scope_cancelled() { fail shared.problem("Cancelled") }
+    }
+}

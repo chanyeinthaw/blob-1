@@ -11,6 +11,8 @@ pub enum Heard {
 /// WebSocket connections to other servers.
 pub shareable service Links {
     fn open(url: str) -> u64 fails { Failure }
+    /// Signed in with a bearer token. The link ends by itself when the other side stays silent.
+    fn open_as(url: str, token: str) -> u64 fails { Failure }
     fn read(link: u64) -> Heard fails { Failure }
     fn send(link: u64, text: str) fails { Failure }
     /// Closes with a code. A waiting `read` ends.
@@ -20,6 +22,10 @@ pub shareable service Links {
 pub layer Links.Live: Links needs { Ffi, std.sys.Poll } {
     fn open(url: str) -> u64 fails { Failure } {
         let r = std.bytes.Reader.new(wait_job(take_reply(Ffi.websocket_open(std.bytes.of_str(url)))?)?)
+        r.u64_le() ?? 0
+    }
+    fn open_as(url: str, token: str) -> u64 fails { Failure } {
+        let r = std.bytes.Reader.new(wait_job(take_reply(Ffi.websocket_open_as(std.bytes.of_str(url), std.bytes.of_str(token)))?)?)
         r.u64_le() ?? 0
     }
     fn read(link: u64) -> Heard fails { Failure } {

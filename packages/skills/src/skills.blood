@@ -189,6 +189,13 @@ pub fn list() -> Vec<Skill> needs { sql.Db, shared.Settings, std.sys.Fs } fails 
         let _ = names.insert(s.name.clone())
         out.push(Skill { name: s.name.clone(), folder: s.name.clone(), description: s.description.clone(), source: "managed", mode: modes.get_cloned(s.name) ?? "both", location: "$home/${s.name}/SKILL.md" })
     }
+    for s in detected()? { if names.insert(s.name.clone()) { out.push(Skill { mode: modes.get_cloned(s.name) ?? "both", ..s.clone() }) } }
+    out
+}
+
+/// The skills in the owner's own folder.
+pub fn detected() -> Vec<Skill> needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    let out: Vec<Skill> = []
     let dir = shared.Settings.skills_dir()
     if !(std.sys.Fs.exists(dir) ?? false) { return out }
     let entries = std.sys.Fs.list(dir) catch { e => fail failed("Cannot read $dir", e) }
@@ -199,8 +206,7 @@ pub fn list() -> Vec<Skill> needs { sql.Db, shared.Settings, std.sys.Fs } fails 
         if !(std.sys.Fs.exists(location) ?? false) { continue }
         let content = std.sys.Fs.read(location) catch { e => fail failed("Cannot read $location", e) }
         let .Some(m) = read_meta(content) else { continue }
-        if !names.insert(m.name.clone()) { continue }
-        out.push(Skill { name: m.name.clone(), folder: folder.clone(), description: m.description.clone(), source: "detected", mode: modes.get_cloned(m.name) ?? "both", location })
+        out.push(Skill { name: m.name.clone(), folder: folder.clone(), description: m.description.clone(), source: "detected", mode: "both", location })
     }
     out
 }

@@ -1,0 +1,68 @@
+/// Other computers the agent may work on, and what it takes to add one.
+namespace db.machines
+
+@derive(sql.Row)
+pub struct Machine { pub name: str, pub system: str, pub home: str, pub version: str, pub created_at: i64, pub seen_at: i64 }
+
+/// The agent's question to connect a machine, which waits in the app.
+@derive(sql.Row)
+pub struct Ask { pub id: str, pub reason: str, pub for_token: Option<str>, pub created_at: i64 }
+
+/// What a one-time code was made for. `name` is empty when the machine names itself.
+@derive(sql.Row)
+pub struct Code { pub ask: Option<str>, pub name: str, pub for_token: Option<str> }
+
+pub fn list() -> Vec<Machine> needs { sql.Db } fails { sql.Error } {
+    sql"select name,system,home,version,created_at,seen_at from machines order by name".query_as<Machine>()?
+}
+
+pub fn exists(name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select 1 from machines where name=$name".scalar_opt<i64>()?.is_some()
+}
+
+/// The machine a token belongs to.
+pub fn owner(token_hash: Vec<u8>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select name from machines where token_hash=$token_hash".scalar_opt<str>()?
+}
+
+pub fn add(name: str, token_hash: Vec<u8>, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into machines values($name,$token_hash,'','','',$now,$now)".exec()?
+}
+
+pub struct About { pub system: str, pub home: str, pub version: str }
+
+/// Notes what a machine says of itself when it connects.
+pub fn describe(name: str, a: About, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update machines set system=${a.system},home=${a.home},version=${a.version},seen_at=$now where name=$name".exec()?
+}
+
+pub fn seen(name: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update machines set seen_at=$now where name=$name".exec()?
+}
+
+/// Returns whether there was one.
+pub fn remove(name: str) -> bool needs { sql.Db } fails { sql.Error } { sql"delete from machines where name=$name".exec()? > 0 }
+
+pub fn put_ask(a: Ask) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into machine_asks values(${a.id},${a.reason},${a.for_token},${a.created_at})".exec()?
+}
+
+pub fn asks() -> Vec<Ask> needs { sql.Db } fails { sql.Error } {
+    sql"select id,reason,for_token,created_at from machine_asks order by created_at,id".query_as<Ask>()?
+}
+
+/// Removes a question and its codes.
+pub fn take_ask(id: str) -> Option<Ask> needs { sql.Db } fails { sql.Error } {
+    sql"delete from machine_asks where id=$id returning id,reason,for_token,created_at".returning_opt<Ask>()?
+}
+
+/// Saves a code. A new one for the same question replaces the old one.
+pub fn put_code(hash: Vec<u8>, c: Code, expires: i64, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from machine_codes where expires_at<=$now or ask=${c.ask}".exec()?
+    let _ = sql"insert into machine_codes values($hash,${c.ask},${c.name},${c.for_token},$expires)".exec()?
+}
+
+/// Uses up a code.
+pub fn take_code(hash: Vec<u8>, now: i64) -> Option<Code> needs { sql.Db } fails { sql.Error } {
+    sql"delete from machine_codes where code_hash=$hash and expires_at>$now returning ask,name,for_token".returning_opt<Code>()?
+}

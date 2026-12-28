@@ -1,0 +1,111 @@
+/// Which machines are connected, and the orders that wait for their reply. Every task shares it.
+namespace machines
+
+/// `is_ready` once it said `Hello`.
+priv struct Line { priv socket: u64, priv name: str, priv is_ready: bool = false }
+priv struct Waiting { priv id: i64, priv socket: u64, priv reply: Option<Reply> = .None, priv is_lost: bool = false }
+
+/// What became of an order.
+priv enum Progress { Waiting, Done { reply: Reply }, Lost }
+
+pub shareable service State {
+    /// Notes a machine's socket. Returns the one it had before, which is of no use anymore.
+    fn connect(socket: u64, name: str) -> Option<u64>
+    fn name_of(socket: u64) -> Option<str>
+    /// Takes orders for a machine from now on.
+    fn ready(socket: u64)
+    fn is_ready(socket: u64) -> bool
+    /// The machines that take orders.
+    fn online() -> Vec<str>
+    fn socket_of(name: str) -> Option<u64>
+    /// Forgets a socket and gives up on its orders. Returns the machine's name.
+    fn disconnect(socket: u64) -> Option<str>
+    /// Numbers an order, or answers nothing when the machine is offline.
+    fn begin(name: str) -> Option<(u64, i64)>
+    fn answer(socket: u64, reply: Reply)
+    /// Hands over a reply once.
+    fn progress(id: i64) -> Progress
+    fn forget(id: i64)
+    /// Claims the right to change the skills on a machine. False when another task has it.
+    fn claim(name: str) -> bool
+    fn release(name: str)
+}
+
+priv struct Held { priv lines: Vec<Line>, priv orders: Vec<Waiting>, priv next: i64, priv claimed: Set<str> }
+
+priv fn lose(mut h: Held, socket: u64) {
+    h.lines.retain { l => l.socket != socket }
+    for w in mut h.orders { if w.socket == socket && w.reply.is_none() { w.is_lost = true } }
+}
+
+pub layer State.Live: State {
+    let held: std.sync.Mutex<Held> = std.sync.Mutex.new(Held { lines: [], orders: [], next: 1, claimed: Set.new() })
+
+    fn connect(socket: u64, name: str) -> Option<u64> {
+        held.with { h =>
+            let old: Option<u64> = .None
+            for l in h.lines { if l.name == name { old = .Some(l.socket) } }
+            if old is .Some(gone) { lose(mut h, gone) }
+            h.lines.push(Line { socket, name: name.clone() })
+            old
+        }
+    }
+    fn name_of(socket: u64) -> Option<str> {
+        held.with { h =>
+            for l in h.lines { if l.socket == socket { return Option.Some(l.name.clone()) } }
+            Option<str>.None
+        }
+    }
+    fn ready(socket: u64) { held.with { h => for l in mut h.lines { if l.socket == socket { l.is_ready = true } } } }
+    fn is_ready(socket: u64) -> bool {
+        held.with { h =>
+            for l in h.lines { if l.socket == socket { return l.is_ready } }
+            false
+        }
+    }
+    fn online() -> Vec<str> { held.with { h => [l.name.clone() for l in h.lines if l.is_ready] } }
+    fn socket_of(name: str) -> Option<u64> {
+        held.with { h =>
+            for l in h.lines { if l.name == name { return Option.Some(l.socket) } }
+            Option<u64>.None
+        }
+    }
+    fn disconnect(socket: u64) -> Option<str> {
+        held.with { h =>
+            let name: Option<str> = .None
+            for l in h.lines { if l.socket == socket { name = .Some(l.name.clone()) } }
+            lose(mut h, socket)
+            name
+        }
+    }
+    fn begin(name: str) -> Option<(u64, i64)> {
+        held.with { h =>
+            for l in h.lines {
+                if l.name != name || !l.is_ready { continue }
+                let id = h.next
+                let socket = l.socket
+                h.next += 1
+                h.orders.push(Waiting { id, socket })
+                return Option.Some((socket, id))
+            }
+            Option<(u64, i64)>.None
+        }
+    }
+    fn answer(socket: u64, reply: Reply) {
+        held.with { h => for w in mut h.orders { if w.id == reply.id && w.socket == socket { w.reply = .Some(reply.clone()) } } }
+    }
+    fn progress(id: i64) -> Progress {
+        held.with { h =>
+            let found: Progress = .Lost
+            for w in h.orders {
+                if w.id != id { continue }
+                if w.reply is .Some(r) { found = .Done { reply: r.clone() } } else if !w.is_lost { return Progress.Waiting }
+            }
+            h.orders.retain { w => w.id != id }
+            found
+        }
+    }
+    fn forget(id: i64) { held.with { h => h.orders.retain { w => w.id != id } } }
+    fn claim(name: str) -> bool { held.with { h => h.claimed.insert(name.clone()) } }
+    fn release(name: str) { held.with { h => { let _ = h.claimed.remove(name) } } }
+}

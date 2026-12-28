@@ -6,6 +6,7 @@ import type { Html } from 'effect/ui/html'
 import { BlobMark } from '~/components/BlobMark'
 import {
   CalendarClockIcon,
+  LaptopIcon,
   ListChecksIcon,
   InboxIcon,
   MessageSquareIcon,
@@ -338,6 +339,7 @@ export function PhoneMenu<M>(
         isSchedulesRoute(route),
         0,
       ),
+      row(AppRoute.Machines.href(), 'Machines', LaptopIcon(h, icon), route._tag === 'Machines', 0),
       threads.length > 0
         ? h.p
             .class('px-3 pt-5 pb-1 text-[13px] font-semibold text-muted-foreground')

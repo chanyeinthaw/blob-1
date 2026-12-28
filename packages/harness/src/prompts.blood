@@ -36,7 +36,8 @@ priv fn fill_template(template: str, fields: Map<str, str>) -> str fails { share
 /// Who an agent is this turn: its instructions and its tools.
 priv struct Context { priv task: Option<str>, priv system: str, priv tools: Vec<ToolSpec>, priv model_tools: Vec<llm.Tool> }
 
-priv fn open_context(kind: str, task: Option<str>) -> Context needs { sql.Db, native.Assets, shared.Settings, mcp.Links, Features, std.sys.Fs } fails { sql.Error, shared.Problem } {
+/// `place` is where a task works when that is not the server.
+priv fn open_context(kind: str, task: Option<str>, place: Option<machines.Place>) -> Context needs { sql.Db, native.Assets, shared.Settings, mcp.Links, Features, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let all = skills.list()?
     let is_chat = kind == "chat"
     let chat_skills = if is_chat { skill_list(all, ["both", "chat"], false) } else { "" }
@@ -44,9 +45,8 @@ priv fn open_context(kind: str, task: Option<str>) -> Context needs { sql.Db, na
     let owner = db.settings.instructions() catch { native.Failure { message, .. } => fail shared.problem(message), _ => ? }
     let fields: Map<str, str> = Map.new()
     fields.insert("instructions", owner.text.clone())
-    fields.insert("workspace", shared.Settings.workspace())
     fields.insert("chatSkills", chat_skills.clone())
-    fields.insert("taskSkills", skill_list(all, ["both", "task"], !is_chat))
+    describe_place(mut fields, place, all, !is_chat)
     fields.insert("servers", std.text.join(servers, ", "))
     let template = native.Assets.text(if is_chat { "memory.txt" } else { "task.txt" }) catch { e => fail shared.problem(e.message) }
     let parts: Vec<str> = [fill_template(template, fields)?]
@@ -54,4 +54,12 @@ priv fn open_context(kind: str, task: Option<str>) -> Context needs { sql.Db, na
     let tools = tools_for(kind, !chat_skills.is_empty())?
     let model_tools = [llm.Tool { name: t.name.clone(), description: t.description.clone(), parameters: t.parameters.encode() } for t in tools]
     Context { task: task.clone(), system: std.text.join(parts, "\n\n"), tools, model_tools }
+}
+
+/// Fills in where a task works and the skills it has there.
+priv fn describe_place(mut fields: Map<str, str>, place: Option<machines.Place>, own: Vec<skills.Skill>, with_location: bool) needs { shared.Settings } {
+    let (name, folder, all) = match place { .Some(p) => (p.name.clone(), p.home.clone(), p.skills.clone()), .None => ("", shared.Settings.workspace(), own.clone()) }
+    fields.insert("machine", name)
+    fields.insert("workspace", folder)
+    fields.insert("taskSkills", skill_list(all, ["both", "task"], with_location))
 }

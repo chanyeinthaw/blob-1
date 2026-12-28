@@ -1,0 +1,178 @@
+/// The machine's side: it does what the server orders, for as long as the connection holds.
+namespace machines
+
+/// Why a connection ended. `code` is 0 when it just broke, and `Outdated` asks for the server's version.
+pub enum End { Closed { code: i64 }, Outdated { version: str } }
+
+/// How many orders run at once. Each command that is followed takes one.
+priv const WORKERS: u64 = 64
+
+/// Orders under way, and the commands and secret files that have to end with the connection.
+priv shareable service Desk {
+    fn take_in(order: i64)
+    /// Whether the server still waits for an order.
+    fn is_wanted(order: i64) -> bool
+    /// Forgets an order, because it is done or was cancelled. Returns whether it was still wanted.
+    fn put_away(order: i64) -> bool
+    /// Notes a command that `start` began. False when the connection is over, so that nobody will end it.
+    fn started(process: u64) -> bool
+    fn ended(process: u64)
+    /// Notes a secret file.
+    fn kept(path: str)
+    /// The connection is over. Returns the commands and files that are left.
+    fn close() -> (Vec<u64>, Vec<str>)
+}
+
+priv struct Work { priv orders: Vec<i64>, priv processes: Vec<u64>, priv files: Vec<str>, priv is_over: bool }
+
+priv layer Desk.Live: Desk {
+    let work: std.sync.Mutex<Work> = std.sync.Mutex.new(Work { orders: [], processes: [], files: [], is_over: false })
+
+    fn take_in(order: i64) { work.with { w => w.orders.push(order) } }
+    fn is_wanted(order: i64) -> bool { work.with { w => w.orders.contains(order) && !w.is_over } }
+    fn put_away(order: i64) -> bool {
+        work.with { w =>
+            let was_wanted = w.orders.contains(order) && !w.is_over
+            w.orders.retain { id => id != order }
+            was_wanted
+        }
+    }
+    fn started(process: u64) -> bool {
+        work.with { w =>
+            if w.is_over { return false }
+            w.processes.push(process)
+            true
+        }
+    }
+    fn ended(process: u64) { work.with { w => w.processes.retain { p => p != process } } }
+    fn kept(path: str) { work.with { w => w.files.push(path.clone()) } }
+    fn close() -> (Vec<u64>, Vec<str>) {
+        work.with { w =>
+            w.is_over = true
+            (w.processes.clone(), w.files.clone())
+        }
+    }
+}
+
+priv fn do_order(o: Order) -> Reply needs { environment.Environment, Desk, shared.Settings, std.sys.Fs, std.sys.Random } fails { shared.Problem, native.Failure } {
+    match o.op {
+        "read" => {
+            let r = environment.Environment.read(o.input)?
+            Reply { id: o.id, text: r.text.clone(), pictures: [Picture { mime: i.mime.clone(), base64: std.enc.base64_str(i.data, .Standard) } for i in r.images] }
+        },
+        "write" => Reply { id: o.id, text: environment.Environment.write(o.input)? },
+        "edit" => Reply { id: o.id, text: environment.Environment.edit(o.input)? },
+        "bash" => Reply { id: o.id, text: environment.Environment.bash(o.input)? },
+        "files" => Reply { id: o.id, text: environment.Environment.files(o.name, o.input) },
+        "keep" => {
+            let path = environment.Environment.keep(std.enc.base64_decode_vec(o.base64, .Standard) ?? [], o.is_secret)?
+            if o.is_secret { Desk.kept(path) }
+            Reply { id: o.id, text: path }
+        },
+        "skills" => Reply { id: o.id, text: std.json.encode(SkillsThere { folder: skills.copies_folder(), copies: skills.copies(), own: skills.detected()? }) },
+        "save_skill" => {
+            let files = std.json.decode<Vec<SkillFile>>(o.input) catch { e => fail shared.bad_arguments(e) }
+            skills.save_copy(o.name, [db.skills.Asset { path: f.path.clone(), mode: f.mode, content: std.enc.base64_decode_vec(f.base64, .Standard) ?? [] } for f in files])?
+            Reply { id: o.id }
+        },
+        "remove_skill" => {
+            skills.remove_copy(o.name)?
+            Reply { id: o.id }
+        },
+        "start" => Reply { id: o.id, process: environment.Environment.start(o.input, o.timeout_ms)? },
+        "output" => Reply { id: o.id, base64: std.enc.base64_str(environment.Environment.output(o.process)?, .Standard) },
+        "wait" => {
+            let end = environment.Environment.wait(o.process)?
+            Reply { id: o.id, code: end.code, signal: end.signal }
+        },
+        "kill" => {
+            environment.Environment.kill(o.process)
+            Reply { id: o.id }
+        },
+        _ => fail shared.problem("This machine does not know \"${o.op}\""),
+    }
+}
+
+/// Carries out an order beside a watcher that cancels it once nobody waits for it.
+priv fn carry_out(o: Order) -> Reply needs { environment.Environment, Desk, shared.Settings, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let reply = Reply { id: o.id, error: "Cancelled" }
+    scope {
+        let token = std.tasks.scope_token()
+        let is_done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+        let task: std.tasks.Task<Reply, std.tasks.NoError> = fork {
+            let made = do_order(o) catch {
+                shared.Problem { message, .. } => Reply { id: o.id, error: message },
+                native.Failure { message, .. } => Reply { id: o.id, error: message },
+            }
+            is_done.store(true, .Release)
+            made
+        }
+        let pause: i64 = 1
+        while !is_done.load(.Acquire) {
+            if !Desk.is_wanted(o.id) { token.cancel(); break }
+            std.tasks.sleep(std.time.millis(pause)) ?? ()
+            pause = std.num.min(pause * 2, LONGEST_PAUSE)
+        }
+        reply = std.tasks.Task.join_ok<Reply>(move task)
+    }
+    reply
+}
+
+priv fn work_off(link: u64, orders: std.sync.Channel<Order>) needs { environment.Environment, native.Links, Desk, shared.Settings, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    loop {
+        let o = orders.recv() catch { std.sync.ChannelClosed { .. } => return }
+        let reply = carry_out(o)
+        let is_wanted = Desk.put_away(o.id)
+        if o.op == "kill" { Desk.ended(o.process) }
+        // What nobody knows of, nobody would ever end.
+        if reply.process > 0 && !(is_wanted && Desk.started(reply.process)) { environment.Environment.kill(reply.process) }
+        if !is_wanted { continue }
+        let line = std.json.encode(reply)
+        if line.len() > MOST_BYTES { line = std.json.encode(Reply { id: o.id, error: "This is too large to send at once. Work on a part of it" }) }
+        // A broken link is noticed by its reader.
+        native.Links.send(link, line) ?? ()
+    }
+}
+
+/// Works for the server behind `link` until the connection ends, and then ends every command it ran for it. Returns why.
+pub fn work_for(link: u64, hello: Hello) -> End needs { environment.Environment, native.Links, shared.Settings, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    native.Links.send(link, std.json.encode(hello)) catch { native.Failure { .. } => return .Closed { code: 0 } }
+    provide { Desk.Live } { serve(link, hello) }
+}
+
+priv fn serve(link: u64, hello: Hello) -> End needs { environment.Environment, native.Links, Desk, shared.Settings, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let orders: std.sync.Channel<Order> = std.sync.Channel.unbounded<Order>()
+    defer std.sync.Channel.release<Order>(move orders)
+    let end: End = .Closed { code: 0 }
+    // Commands first, because orders that follow them end with them.
+    defer { let (_, files) = Desk.close(); for f in files { std.sys.Fs.remove(f) ?? () } }
+    scope {
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..WORKERS {
+            let task: std.tasks.Task<(), std.tasks.NoError> = fork { work_off(link, orders) }
+            workers.push_linear(move task)
+        }
+        loop {
+            let text = match native.Links.read(link) catch { native.Failure { .. } => break } {
+                .Text { text: said } => said,
+                .Closed { code: why } => { end = .Closed { code: why }; break },
+            }
+            let o = std.json.decode<Order>(text) catch { std.json.Bad { .. } => break }
+            if o.op == "welcome" {
+                if will_update(hello, o.name) { end = .Outdated { version: o.name.clone() }; break }
+                continue
+            }
+            if o.op == "cancel" {
+                let _ = Desk.put_away(o.id)
+                continue
+            }
+            Desk.take_in(o.id)
+            let _ = orders.try_send(o)
+        }
+        let (left_over, _) = Desk.close()
+        for p in left_over { environment.Environment.kill(p) }
+        std.sync.Channel.close(orders)
+        for t in move workers { std.tasks.Task.join_ok<()>(move t) }
+    }
+    end
+}

@@ -279,7 +279,12 @@ pub layer QuietEnvironment: environment.Environment {
     fn write(_args: str) -> str fails { shared.Problem } { "written" }
     fn edit(_args: str) -> str fails { shared.Problem } { fail shared.problem("The text is not there") }
     fn bash(_args: str) -> str fails { shared.Problem } { "done" }
-    fn command(line: str) -> native.Spawn { native.Spawn { program: line.clone(), cwd: "/" } }
+    fn files(_op: str, _input: str) -> str { "{\"value\":null}" }
+    fn keep(_data: Vec<u8>, _is_secret: bool) -> str fails { shared.Problem } { "/tmp/kept" }
+    fn start(_line: str, _timeout_ms: u64) -> u64 fails { native.Failure } { 1 }
+    fn output(_id: u64) -> Vec<u8> fails { native.Failure } { [] }
+    fn wait(_id: u64) -> native.Exit fails { native.Failure } { native.Exit { code: 0, signal: 0 } }
+    fn kill(_id: u64) {}
 }
 
 pub layer NoFeatures: harness.Features {

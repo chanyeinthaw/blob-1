@@ -1,0 +1,41 @@
+/// The `machine` tool, which the agent and its tasks have.
+namespace machines
+
+/// What the agent is told.
+pub fn prompt() -> str needs { sql.Db } fails { sql.Error } {
+    let names = [m.name.clone() for m in db.machines.list()?]
+    let connected = if names.is_empty() { "None are connected." } else { "Connected: ${std.text.join(names, ", ")}." }
+    "# Machines\nThe owner can connect other machines. Spawn a task with machine to have it work there, or pass machine to job. $connected\n\nTo add one, use machine(action=\"request\"): the owner gets a command to run there, and an event follows. If they say you have SSH access, have a task without machine run the command from machine(action=\"pair\") there over SSH. Connect or remove machines only at the owner's request."
+}
+
+/// What someone runs on a computer to connect it.
+pub fn command(url: str, code: str) -> str {
+    let install = "curl -fsSL https://raw.githubusercontent.com/chanyeinthaw/blob-1/main/scripts/install.sh | sh -s -- ${shared.VERSION} && ~/.local/bin/"
+    // A development build is no release that could be installed.
+    "${if shared.VERSION == "0.0.0" { "" } else { install }}blob-1 connect $url --code $code"
+}
+
+/// `reply` is the token of the message that waits for it.
+pub fn run_tool(args: str) -> str needs { sql.Db, environment.Environment, State, native.Server, messenger.Chores, messenger.Presence, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    let p = std.json.Value.parse(args) catch { _ => fail shared.problem("Invalid arguments") }
+    let reply: Option<str> = if shared.has_field(p, "for") { .Some(shared.text_field(p, "for")) } else { .None }
+    let name = shared.text_field(p, "name")
+    match shared.text_field(p, "action") {
+        "list" => std.json.encode(list()?),
+        "request" => {
+            request(shared.text_field(p, "reason"), reply)?
+            "The owner sees it in the Blob-1 app. An event follows when a machine is connected or they dismiss it. Do not wait for it."
+        },
+        "pair" => {
+            let .Some(url) = shared.Settings.public_url() else { fail shared.problem("This server has no public address, so a machine cannot find it. It is set with --public-url") }
+            let c = make_code(db.machines.Code { ask: .None, name, for_token: reply })?
+            "Run this on the machine within 10 minutes. It works once:\n${command(url, c.code)}"
+        },
+        "remove" => {
+            remove(name)?
+            "Removed $name"
+        },
+        "copy" => copy(shared.text_field(p, "from"), shared.text_field(p, "to"), shared.field(p, "overwrite").as_bool() ?? false)?,
+        _ => fail shared.problem("Unsupported machine action"),
+    }
+}

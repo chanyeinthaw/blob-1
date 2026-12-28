@@ -1,0 +1,145 @@
+/// How machines join and leave: one-time codes, tokens and their sockets.
+namespace machines
+
+/// Letters and digits that are not mistaken for each other. There are 32, so that every byte gives one fairly.
+priv const LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+priv const CODE_SECONDS: i64 = 600
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Machine { pub name: str, pub system: str, pub version: str, pub online: bool, pub seen_at: i64, pub created_at: i64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Ask { pub id: str, pub reason: str, pub created_at: i64 }
+
+/// What a machine gets for a code.
+@derive(std.Json)
+pub struct Joined { pub name: str, pub token: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Code { pub code: str, pub expires_at: i64 }
+
+pub fn list() -> Vec<Machine> needs { sql.Db, State } fails { sql.Error } {
+    let online = State.online()
+    [Machine { name: m.name.clone(), system: m.system.clone(), version: m.version.clone(), online: online.contains(m.name), seen_at: m.seen_at, created_at: m.created_at } for m in db.machines.list()?]
+}
+
+pub fn asks() -> Vec<Ask> needs { sql.Db } fails { sql.Error } { [Ask { id: a.id.clone(), reason: a.reason.clone(), created_at: a.created_at } for a in db.machines.asks()?] }
+
+/// Offers the owner to connect a machine, in the app. An event follows.
+pub fn request(reason: str, reply: Option<str>) needs { sql.Db, messenger.Chores, messenger.Presence, shared.Changes, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let id = shared.token()?[0..16].clone()
+    db.machines.put_ask(db.machines.Ask { id: id.clone(), reason: shared.clip_bytes(reason.trim(), 400), for_token: reply.clone(), created_at: shared.now() })?
+    shared.Changes.publish("machines")
+    messenger.nudge("Connect a machine", if reason.trim().is_empty() { "Blob-1 asks to work on another computer" } else { reason }, "machine-$id")?
+}
+
+pub fn dismiss(id: str) needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
+    let .Some(a) = db.machines.take_ask(id)? else { return }
+    let _ = db.events.add("machine", "Connect a machine", "The owner dismissed this request", a.for_token, shared.now())?
+    shared.Changes.publish("events")
+}
+
+priv fn is_name(name: str) -> bool {
+    let raw: [u8] = name
+    for b in raw { if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-' || b == '_') { return false } }
+    raw.len() > 0 && raw.len() <= 40
+}
+
+/// A code that lets one machine join. It answers the question `ask`, if there is one.
+pub fn make_code(c: db.machines.Code) -> Code needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    if !c.name.is_empty() {
+        if !is_name(c.name) { fail shared.problem("A machine's name has small letters, digits, - and _") }
+        if db.machines.exists(c.name)? { fail shared.problem("There is a machine named ${c.name} already") }
+    }
+    let raw = shared.random(8)?
+    let code = ""
+    for i in 0..raw.len() {
+        let at = raw[i].to_u64() % LETTERS.len()
+        if i == 4 { code.push("-") }
+        code.push(LETTERS[at..at + 1])
+    }
+    let now = shared.now()
+    db.machines.put_code(shared.sha(shared.bytes(code)), c, now + CODE_SECONDS, now)?
+    Code { code, expires_at: now + CODE_SECONDS }
+}
+
+/// A free name made from a computer's own.
+priv fn free_name(host: str) -> str needs { sql.Db } fails { sql.Error } {
+    let base = ""
+    for c in std.text.lower(host.split(".")[0]).chars() { if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' { base.push_char(c) } else { base.push("-") } }
+    base = shared.clip_bytes(base, 32)
+    if base.is_empty() { base = "machine" }
+    let name = base.clone()
+    let n: i64 = 2
+    while db.machines.exists(name)? {
+        name = "$base-$n"
+        n += 1
+    }
+    name
+}
+
+/// Lets a machine in for a code, and gives it the token it connects with from then on.
+pub fn join(code: str, host: str) -> Joined needs { sql.Db, shared.Changes, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let token = shared.token()?
+    let now = shared.now()
+    let name = sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            let .Some(c) = db.machines.take_code(shared.sha(shared.bytes(std.text.upper(code.trim()))), now)? else { fail shared.Problem { message: "This code was used already or is too old", status: 403 } }
+            let name = if c.name.is_empty() || db.machines.exists(c.name)? { free_name(host)? } else { c.name.clone() }
+            db.machines.add(name, shared.sha(shared.bytes(token)), now)?
+            let reply = c.for_token.clone()
+            if c.ask is .Some(id) { if db.machines.take_ask(id)? is .Some(a) { reply = a.for_token.clone() } }
+            let _ = db.events.add("machine", name, "$name is connected. Tasks can work on it", reply, now)?
+            name
+        }
+    }?
+    shared.Changes.publish("machines")
+    shared.Changes.publish("events")
+    Joined { name, token }
+}
+
+/// Lets a socket in that has a machine's token.
+pub fn open_line(socket: u64, token: str) needs { sql.Db, State, native.Server } fails { sql.Error, shared.Problem } {
+    let .Some(name) = db.machines.owner(shared.sha(shared.bytes(token)))? else { fail shared.Problem { message: "This machine is not connected anymore", status: 401 } }
+    if State.connect(socket, name) is .Some(old) { native.Server.close(old, 1000) }
+}
+
+pub fn is_line(socket: u64) -> bool needs { State } { State.name_of(socket).is_some() }
+
+/// Takes in what a machine says.
+pub fn hear(socket: u64, text: str) needs { sql.Db, State, native.Server, shared.Changes, shared.Log, std.sys.Clock } {
+    let .Some(name) = State.name_of(socket) else { return }
+    if State.is_ready(socket) {
+        State.answer(socket, std.json.decode<Reply>(text) catch { std.json.Bad { .. } => return native.Server.close(socket, 1002) })
+        return
+    }
+    let h = std.json.decode<Hello>(text) catch { std.json.Bad { .. } => return native.Server.close(socket, 1002) }
+    db.machines.describe(name, db.machines.About { system: h.system.clone(), home: h.home.clone(), version: h.version.clone() }, shared.now()) catch { e => shared.Log.error("Cannot note machine $name: $e") }
+    native.Server.send(socket, std.json.encode(Order { id: 0, op: "welcome", name: shared.VERSION.clone() }))
+    // It closes the connection and comes back.
+    if will_update(h, shared.VERSION) { return }
+    if h.protocol != PROTOCOL { return native.Server.close(socket, OUTDATED) }
+    State.ready(socket)
+    shared.Changes.publish("machines")
+}
+
+pub fn close_line(socket: u64) needs { sql.Db, State, shared.Changes, shared.Log, std.sys.Clock } {
+    let .Some(name) = State.disconnect(socket) else { return }
+    db.machines.seen(name, shared.now()) catch { e => shared.Log.error("Cannot note machine $name: $e") }
+    shared.Changes.publish("machines")
+}
+
+/// Ends a machine's access.
+pub fn remove(name: str) needs { sql.Db, State, native.Server, shared.Changes } fails { sql.Error, shared.Problem } {
+    if !db.machines.remove(name)? { fail shared.problem("There is no machine named $name") }
+    if State.socket_of(name) is .Some(socket) { native.Server.close(socket, 1008) }
+    shared.Changes.publish("machines")
+}
+
+/// A machine that leaves by itself.
+pub fn leave(token: str) needs { sql.Db, State, native.Server, shared.Changes } fails { sql.Error, shared.Problem } {
+    if db.machines.owner(shared.sha(shared.bytes(token)))? is .Some(name) { remove(name)? }
+}

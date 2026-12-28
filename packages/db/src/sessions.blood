@@ -49,6 +49,14 @@ pub fn create(name: str, choice: Slot, content: str) needs { sql.Db } fails { sq
     let _ = sql"insert into messages(session_id,position,role,content) values($session,0,'user',$content)".exec()?
 }
 
+/// Notes the machine a task works on.
+pub fn set_machine(name: str, machine: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or replace into task_machines values($name,$machine)".exec()?
+}
+
+/// The machine a task works on, or "" for the server.
+pub fn machine(name: str) -> str needs { sql.Db } fails { sql.Error } { sql"select machine from task_machines where id=$name".scalar_opt<str>()? ?? "" }
+
 /// A task whose end nobody was told yet, and the message whose sender waits for it.
 @derive(sql.Row)
 pub struct Run { pub id: str, pub reply: Option<str> }

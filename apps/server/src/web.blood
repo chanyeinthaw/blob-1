@@ -29,7 +29,7 @@ layer Browsers.Live: Browsers {
 }
 
 /// Handles what arrives until the server stops. Each worker opens the database at `path` for itself.
-priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, browser.State, discord.State, slack.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn serve_web(path: str) needs { machines.State, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, browser.State, discord.State, slack.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try {
         provide { native.Sqlite(path, false) } {
             while serve_one() {}
@@ -38,13 +38,14 @@ priv fn serve_web(path: str) needs { native.Ffi, native.Archives, native.Assets,
 }
 
 /// Finish this call and release the request body before waiting for another arrival.
-priv fn serve_one() -> bool needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, browser.State, discord.State, slack.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn serve_one() -> bool needs { machines.State, sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.Images, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, browser.State, discord.State, slack.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     match native.Server.next() {
         .Request { request } => native.Server.answer(request.id, answer_request(request)),
-        .Message { id, text } => if browser.is_view(id) { browser.hear(id, text) } else { handle_frame(id, text) },
+        .Message { id, text } => if browser.is_view(id) { browser.hear(id, text) } else if machines.is_line(id) { machines.hear(id, text) } else { handle_frame(id, text) },
         .Closed { id } => {
             Browsers.remove(id)
             browser.close_view(id)
+            machines.close_line(id)
             messenger.Presence.disconnect("$id")
         },
         .Stopped => return false,
@@ -88,7 +89,7 @@ priv fn empty(status: i64) -> native.Answer { native.Answer { status } }
 
 priv fn redirect(to: str) -> native.Answer { native.Answer { status: 302, headers: [("location", to.clone())] } }
 
-priv fn answer_request(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, slack.State, browser.State, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, shared.Log } {
+priv fn answer_request(q: native.WebRequest) -> native.Answer needs { native.Server, machines.State, sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, slack.State, browser.State, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random, shared.Log } {
     route(q) catch {
         shared.Problem { message, status } => json_answer(status.to_i64(), "{\"error\":${std.json.encode(message)}}"),
         e => {
@@ -98,7 +99,7 @@ priv fn answer_request(q: native.WebRequest) -> native.Answer needs { sql.Db, na
     }
 }
 
-priv fn route(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, slack.State, browser.State, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+priv fn route(q: native.WebRequest) -> native.Answer needs { native.Server, machines.State, sql.Db, native.Ffi, native.Archives, native.Crypto, native.Http, native.Images, native.Rpc, native.Variables, slack.State, browser.State, mcp.Links, messenger.Presence, secrets.Keyring, shared.Changes, shared.Settings, webhooks.Arrivals, Browsers, Instance, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     let at = place_of(q.url)
     let session = session_of(q)
     match "${q.method} ${at.path}" {
@@ -118,6 +119,18 @@ priv fn route(q: native.WebRequest) -> native.Answer needs { sql.Db, native.Ffi,
             return json_answer(200, "{\"ok\":true,\"state\":\"${secrets.state(session)?.name()}\"}")
         },
         "POST /api/login" => return sign_in(text(body_of(q)?, "password")?)?,
+        "POST /api/machines/join" => {
+            let p = body_of(q)?
+            return json_answer(200, std.json.encode(machines.join(text(p, "code")?, text(p, "host")?)?))
+        },
+        "POST /api/machines/leave" => {
+            machines.leave(session)?
+            return json_answer(200, OK)
+        },
+        "GET /api/machines/link" => {
+            machines.open_line(q.id, session)?
+            return native.Answer { status: 101, upgrade: true }
+        },
         "POST /api/logout" => {
             secrets.logout(session)?
             return with_session(json_answer(200, OK), "")
@@ -247,7 +260,7 @@ priv fn attachment(id: str, query: str) -> native.Answer needs { shared.Settings
 priv fn reply_error(id: str, message: str) -> str { "{\"id\":${std.json.encode(id)},\"ok\":false,\"error\":${std.json.encode(message)}}" }
 
 /// Handles one message from a browser: a sign of life, or a call.
-priv fn handle_frame(socket: u64, message: str) needs { sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, browser.State, discord.State, slack.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn handle_frame(socket: u64, message: str) needs { machines.State, sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, browser.State, discord.State, slack.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, Browsers, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let f = std.json.Value.parse(message) catch { std.json.Bad { .. } => return }
     let kind = shared.text_field(f, "type")
     if kind == "presence" {

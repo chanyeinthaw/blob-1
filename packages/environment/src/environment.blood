@@ -12,8 +12,16 @@ pub shareable service Environment {
     fn write(args: str) -> str fails { shared.Problem }
     fn edit(args: str) -> str fails { shared.Problem }
     fn bash(args: str) -> str fails { shared.Problem }
-    /// How a command runs here. The caller starts it.
-    fn command(line: str) -> native.Spawn
+    /// Carries out one file operation for a program in code mode. Input and answer are JSON.
+    fn files(op: str, input: str) -> str
+    /// Writes a file only this user can read, and returns its path. A secret goes when its task ends.
+    fn keep(data: Vec<u8>, is_secret: bool) -> str fails { shared.Problem }
+    /// Starts a command, with no time limit when `timeout_ms` is 0. Every one needs a `kill`, also after it ended.
+    fn start(line: str, timeout_ms: u64) -> u64 fails { native.Failure }
+    /// The next output, stdout and stderr together. Empty at the end, or once time is up.
+    fn output(id: u64) -> Vec<u8> fails { native.Failure }
+    fn wait(id: u64) -> native.Exit fails { native.Failure }
+    fn kill(id: u64)
 }
 
 /// This machine. `temp` is a folder for long outputs.
@@ -22,7 +30,12 @@ pub layer Environment.Local(temp: str): Environment needs { native.Process, shar
     fn write(args: str) -> str fails { shared.Problem } { write_file(args)? }
     fn edit(args: str) -> str fails { shared.Problem } { edit_file(args)? }
     fn bash(args: str) -> str fails { shared.Problem } { run_bash(args, temp)? }
-    fn command(line: str) -> native.Spawn { shell(line, 0) }
+    fn files(op: str, input: str) -> str { file_work(shared.Settings.workspace(), op, input) }
+    fn keep(data: Vec<u8>, is_secret: bool) -> str fails { shared.Problem } { keep_file(temp, data, is_secret)? }
+    fn start(line: str, timeout_ms: u64) -> u64 fails { native.Failure } { native.Process.start(shell(line, timeout_ms))? }
+    fn output(id: u64) -> Vec<u8> fails { native.Failure } { native.Process.read(id)? }
+    fn wait(id: u64) -> native.Exit fails { native.Failure } { native.Process.wait(id)? }
+    fn kill(id: u64) { native.Process.kill(id) }
 }
 
 @derive(std.Json)
@@ -115,6 +128,15 @@ priv fn edit_file(args: str) -> str needs { shared.Settings, std.sys.Fs } fails 
     let saved = if original.contains("\r\n") { result.replace("\n", "\r\n") } else { result }
     std.sys.Fs.write(locate(a.path), shared.bytes(saved)) catch { e => fail shared.problem("Cannot write ${a.path}: ${shared.io_reason(e)}") }
     "Edited ${a.path}"
+}
+
+priv fn keep_file(temp: str, data: Vec<u8>, is_secret: bool) -> str needs { std.sys.Fs, std.sys.Random } fails { shared.Problem } {
+    let path = "$temp/blob-${if is_secret { "secret" } else { "output" }}-${std.enc.hex_str(shared.random(12)?)}"
+    let bad = shared.problem("Cannot write $path")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) catch { _ => fail bad }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data) catch { _ => fail bad }
+    path
 }
 
 /// Commands never see the app key.

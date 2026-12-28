@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS task_runs (id TEXT PRIMARY KEY, reply TEXT) STRICT;
 
 CREATE TABLE IF NOT EXISTS task_texts (id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT NOT NULL, text TEXT NOT NULL) STRICT;
 
+CREATE TABLE IF NOT EXISTS task_machines (id TEXT PRIMARY KEY, machine TEXT NOT NULL) STRICT;
+
 CREATE TABLE IF NOT EXISTS task_choices (id TEXT PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL, reasoning TEXT NOT NULL) STRICT;
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -171,6 +173,31 @@ CREATE TABLE IF NOT EXISTS secret_asks (
     fields TEXT NOT NULL,
     for_token TEXT,
     created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS machines (
+    name TEXT PRIMARY KEY,
+    token_hash BLOB NOT NULL UNIQUE,
+    system TEXT NOT NULL,
+    home TEXT NOT NULL,
+    version TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    seen_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS machine_asks (
+    id TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    for_token TEXT,
+    created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS machine_codes (
+    code_hash BLOB PRIMARY KEY,
+    ask TEXT REFERENCES machine_asks (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    for_token TEXT,
+    expires_at INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS pending_events (

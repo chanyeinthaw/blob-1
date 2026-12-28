@@ -28,16 +28,12 @@ priv fn zoom_tool(p: std.json.Value) -> environment.Shown needs { sql.Db, shared
     shown(task_transcript(id, at)?)
 }
 
-/// Writes a secret to a file only this user can read, for a task to use. It goes when the time is up or the task ends.
-priv fn private_file(p: std.json.Value, task: str) -> str needs { sql.Db, native.Crypto, secrets.Keyring, Board, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
-    let value = secrets.value(shared.text_field(p, "name"))?
-    let path = "/tmp/blob-secret-${std.enc.hex_str(shared.random(12)?)}"
+/// Writes a secret to a file only this user can read, for a task to use, where it works. It goes when the time is up or the
+/// task ends.
+priv fn private_file(p: std.json.Value, task: str) -> str needs { sql.Db, native.Crypto, environment.Environment, secrets.Keyring, Board, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    let path = environment.Environment.keep(shared.bytes(secrets.value(shared.text_field(p, "name"))?), true)?
     let minutes = std.num.clamp(shared.int_field(p, "ttl_minutes", 15), 1i64, 60i64)
     Board.keep_file(task, path, shared.now() + minutes * 60)
-    let bad = shared.problem("Cannot write the secret file")
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) catch { _ => fail bad }
-    defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.write_all(fd, std.bytes.of_str(value)) catch { _ => fail bad }
     path
 }
 
@@ -51,13 +47,14 @@ priv struct Origin {
     priv woken_by: Vec<i64> = []
 }
 
-/// Refuses to change schedules, watches, check-ins, settings or skills for anyone but the owner in the app.
+/// Refuses to change schedules, watches, check-ins, settings, skills or machines for anyone but the owner in the app.
 priv fn guard_change(name: str, action: str, origin: Origin) fails { shared.Problem } {
     let changes = match name {
         "schedule" => action == "add" || action == "remove",
         // A check-in clears what has come true.
         "watch" => action == "add" || (action == "remove" && !origin.is_checkin),
         "settings" => action == "set_timezone" || action == "checkin_set" || action == "checkin_off",
+        "machine" => action == "pair" || action == "remove",
         "manage_skills" => action != "list" && action != "read" && action != "github_preview",
         _ => false,
     }
@@ -83,10 +80,6 @@ priv fn secret_tool(p: std.json.Value, task: Option<str>, origin: Origin) -> str
         "list" => std.json.encode(secrets.list()?),
         "request" => request_secrets(p, task, origin)?,
         "share" => secrets.share(name, if task.is_some() { shared.text_field(p, "path") } else { "" }, label, shared.int_field(p, "ttl_minutes", 5))?,
-        "read" => {
-            let .Some(id) = task else { fail shared.problem("Reading secrets is only allowed in tasks") }
-            private_file(p, id)?
-        },
         _ => fail shared.problem("Unsupported secret action"),
     }
 }
@@ -114,6 +107,11 @@ priv fn shared_tool(c: Context, name: str, p: std.json.Value, origin: Origin) ->
         "zoom" => zoom_tool(p)?,
         "date" => shown(memory.read(shared.int_field(p, "id", 0))?.row.date),
         "secret" => shown(secret_tool(p, c.task, origin)?),
+        "machine" => {
+            let in_app = match Board.get(c.task.clone() ?? "") { .Some(t) => t.in_app, .None => origin.in_app }
+            guard_change(name, shared.text_field(p, "action"), Origin { in_app })?
+            Features.run(name, p.encode(), c.task.clone() ?? "")?
+        },
         _ => Features.run(name, p.encode(), c.task.clone() ?? "")?,
     }
 }
@@ -125,6 +123,7 @@ priv fn task_tool(c: Context, name: str, p: std.json.Value) -> environment.Shown
         "write" => shown(environment.Environment.write(p.encode())?),
         "edit" => shown(environment.Environment.edit(p.encode())?),
         "bash" => shown(environment.Environment.bash(p.encode())?),
+        "secret" if shared.text_field(p, "action") == "read" => shown(private_file(p, c.task.clone() ?? "")?),
         "mcp_search" | "mcp_execute" => shown(mcp.run_tool(name, p.encode())?),
         "manage_skills" => {
             let in_app = match Board.get(c.task.clone() ?? "") { .Some(t) => t.in_app, .None => false }

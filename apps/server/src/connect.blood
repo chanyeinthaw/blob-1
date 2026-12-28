@@ -1,0 +1,186 @@
+/// `blob-1 connect`: makes this computer one the agent of a Blob-1 elsewhere may work on.
+namespace server
+
+/// What `connect` keeps in `machine.json`.
+@derive(std.Json)
+priv struct Connection { priv url: str, priv name: str, priv token: str }
+
+@derive(std.Json)
+priv struct JoinRequest { priv code: str, priv host: str }
+
+@derive(std.Json)
+priv struct Refusal { priv error: str }
+
+priv const LONGEST_WAIT: i64 = 30
+
+priv fn post(url: str, token: str, body: str) -> str needs { native.Http } fails { shared.Problem } {
+    let headers: Vec<(str, str)> = [("content-type", "application/json")]
+    if !token.is_empty() { headers.push(("authorization", "Bearer $token")) }
+    let r = native.Http.send(native.HttpRequest { method: "POST", url: url.clone(), headers, body: shared.bytes(body) }) catch { e => fail shared.problem("Cannot reach $url: ${e.message}") }
+    let said = std.text.from_utf8_lossy(r.body)
+    if r.status == 200 { return said }
+    fail shared.problem((std.json.decode<Refusal>(said) catch { std.json.Bad { .. } => fail shared.problem("$url answered with ${r.status}") }).error)
+}
+
+priv fn connection_file(f: Folders) -> str { "${f.data}/machine.json" }
+
+/// What the background service starts. It is a link to the version in use.
+priv fn program_link(f: Folders) -> str { "${f.data}/machine-program" }
+
+/// Joins a server with a one-time code, and works for it in the background.
+priv fn run_connect(w: Words, f: Folders) needs { native.Assets, native.Http, native.Links, native.Process, native.Variables, std.sys.Fs, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { shared.Problem } {
+    if w.rest.len() < 2 || !is_web_url(w.rest[1]) { fail shared.problem("Give the address of your Blob-1, such as https://blob.example.com") }
+    if option(w, "--code").is_empty() { fail shared.problem("Give the code from the app with --code") }
+    let file = connection_file(f)
+    if there(file) { fail shared.problem("This computer is connected already. Run blob-1 disconnect first") }
+    let url = w.rest[1].clone()
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    let said = post("$url/api/machines/join", "", std.json.encode(JoinRequest { code: option(w, "--code"), host: run_program("uname", ["-n"])? }))?
+    let joined = std.json.decode<machines.Joined>(said) catch { _ => fail shared.problem("$url is not a Blob-1 that takes machines") }
+    write_file(file, std.json.encode(Connection { url: url.clone(), name: joined.name.clone(), token: joined.token.clone() }))?
+    say("Connected to $url as ${joined.name}")
+    if w.options.contains("--foreground") { return run_machine(f, false)? }
+    link_program(f, native.Variables.executable())?
+    machine_service("install", f) catch { e => fail shared.problem("It cannot run in the background: ${e.message}\nKeep it connected with: blob-1 machine") }
+    say("It runs in the background from now on. End it with blob-1 disconnect")
+}
+
+priv fn link_program(f: Folders, program: str) needs { std.sys.Fs } fails { shared.Problem } {
+    let link = program_link(f)
+    let bad = shared.problem("Cannot write $link")
+    delete("$link.next")
+    std.sys.Fs.symlink(program, "$link.next") catch { _ => fail bad }
+    std.sys.Fs.rename("$link.next", link) catch { _ => fail bad }
+}
+
+/// Installs or removes the background service, which starts again after a failure or an update but not once the server no
+/// longer knows this computer.
+priv fn machine_service(action: str, f: Folders) needs { native.Process, native.Variables, std.sys.Fs, std.sys.Stdio } fails { shared.Problem } {
+    let is_mac = run_program("uname", [])? == "Darwin"
+    let home = native.Variables.get("HOME") ?? ""
+    let file = "$home/${if is_mac { "Library/LaunchAgents/ai.blob1.machine.plist" } else { ".config/systemd/user/blob-1-machine.service" }}"
+    let line: Vec<str> = [program_link(f), "--data-dir", f.data.clone(), "--skills-dir", f.skills.clone(), "machine"]
+    let path = native.Variables.get("PATH") ?? ""
+    if is_mac {
+        let domain = "gui/${run_program("id", ["-u"])?}"
+        let _ = output_of("launchctl", ["bootout", "$domain/ai.blob1.machine"], 30)?
+        if action != "install" { return delete(file) }
+        write_file(file, plist_file(line, path).replace("ai.blob1.blob-1", "ai.blob1.machine").replace("<key>KeepAlive</key><true/>", "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>"))?
+        let _ = run_program("launchctl", ["bootstrap", domain, file])?
+        return
+    }
+    if action != "install" {
+        if there(file) { systemctl(["disable", "--now", "blob-1-machine.service"])? }
+        return delete(file)
+    }
+    write_file(file, unit_file(line, path).replace("Description=Blob-1", "Description=Blob-1 machine").replace("Restart=on-failure", "Restart=on-failure\nRestartSec=2"))?
+    systemctl(["daemon-reload"])?
+    systemctl(["enable", "blob-1-machine.service"])?
+    systemctl(["restart", "blob-1-machine.service"])?
+    // Without this a user's services end when they sign out.
+    let is_kept = output_of("loginctl", ["enable-linger"], 10) catch { shared.Problem { message, .. } => Output { code: 1, text: message } }
+    if is_kept.code != 0 { say("It stops when you sign out of this computer. To change that: sudo loginctl enable-linger $(whoami)") }
+}
+
+/// `blob-1 machine`, which the background service runs. `updates` lets it take the server's version and end, to be started
+/// again. It also ends when the server no longer knows this computer, or when it is asked to.
+priv fn run_machine(f: Folders, updates: bool) needs { native.Assets, native.Links, native.Process, native.Variables, std.sys.Fs, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { shared.Problem } {
+    let file = connection_file(f)
+    if !there(file) { return say("This computer is not connected") }
+    let c = read_json<Connection>(file)?
+    let guard = hold_lock("${f.data}/machine.lock") catch { _ => fail shared.problem("This computer is online already") }
+    defer std.sys.Fs.close_quiet(move guard)
+    let home = native.Variables.get("HOME") ?? "/"
+    let hello = machines.Hello { protocol: machines.PROTOCOL, version: shared.VERSION.clone(), system: run_program("uname", ["-sm"])?, home: home.clone(), updates, skips: "" }
+    let wanted = ""
+    let is_over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let open: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    scope {
+        // Closing the connection ends the commands that run for the server.
+        let watcher: std.tasks.Task<(), std.tasks.NoError> = fork {
+            wait_for_end(is_over)
+            is_over.store(true, .Release)
+            native.Links.close(open.load(.Acquire), 1000)
+        }
+        provide { shared.Settings.Fixed(f.data, home, f.skills, .None), environment.Environment.Local("/tmp") } {
+            let wait: i64 = 1
+            while !is_over.load(.Acquire) {
+                let link = dial(c, f)
+                if link == 0 && !there(file) { break }
+                if link > 0 {
+                    open.store(link, .Release)
+                    say("Online as ${c.name}")
+                    wait = 1
+                    let end = if is_over.load(.Acquire) { machines.End.Closed { code: 0 } } else { machines.work_for(link, hello) }
+                    native.Links.close(link, 1000)
+                    match end {
+                        .Closed { code } => if code == machines.OUTDATED.to_i64() { say("${c.url} runs another version of Blob-1, which this computer needs too") },
+                        .Outdated { version } => {
+                            wanted = take_version(f, version)
+                            if !wanted.is_empty() { break }
+                            hello.skips = version
+                            continue
+                        },
+                    }
+                }
+                rest(wait, is_over)
+                wait = std.num.min(wait * 2, LONGEST_WAIT)
+            }
+        }
+        is_over.store(true, .Release)
+        std.tasks.Task.join_ok<()>(move watcher)
+    }
+    // A failure is what makes the service start again.
+    if !wanted.is_empty() { fail shared.problem("Starting again with $wanted") }
+}
+
+/// Connects, or answers 0. A server that no longer knows this computer makes it forget the connection.
+priv fn dial(c: Connection, f: Folders) -> u64 needs { native.Links, std.sys.Fs, std.sys.Stdio } {
+    let socket = "${if c.url.starts_with("https://") { "wss" } else { "ws" }}${c.url[c.url.find("://") ?? 0..]}/api/machines/link"
+    native.Links.open_as(socket, c.token) catch { e => {
+        if e.message.contains("401") {
+            say("${c.url} does not know this computer anymore")
+            delete(connection_file(f))
+        } else { say("Cannot reach ${c.url}: ${e.message}") }
+        0
+    } }
+}
+
+/// Waits until this process is asked to end, or `is_over`.
+priv fn wait_for_end(is_over: std.sync.Atomic<bool>) needs { std.sys.Signals, std.sys.Stdio } {
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => return std.sys.Stdio.eprintln("Cannot wait for signals: ${e.kind}") }
+    defer std.sys.Signals.close(move signals) ?? ()
+    while !is_over.load(.Acquire) { if is_asked(signals, 200) { return } }
+}
+
+priv fn rest(seconds: i64, is_over: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+    for _ in 0..seconds * 5 {
+        if is_over.load(.Acquire) { return }
+        std.tasks.sleep(std.time.millis(200)) ?? ()
+    }
+}
+
+/// Installs the server's version for the next start. Returns it, or "" when that failed.
+priv fn take_version(f: Folders, version: str) -> str needs { native.Assets, native.Process, native.Variables, std.sys.Fs, std.sys.Random, std.sys.Signals, std.sys.Stdio } {
+    try {
+        let dir = runtime_folder()?
+        if !there(version_file(dir, version)) { let _ = stage(dir, version, if version.contains("-") { "latest" } else { "stable" })? }
+        link_program(f, version_file(dir, version))?
+        version.clone()
+    } catch { e => {
+        say("Cannot install $version: ${e.message}")
+        ""
+    } }
+}
+
+/// Leaves the server, also when that cannot be reached.
+priv fn run_disconnect(f: Folders) needs { native.Http, native.Process, native.Variables, std.sys.Fs, std.sys.Stdio } fails { shared.Problem } {
+    let file = connection_file(f)
+    if !there(file) { fail shared.problem("This computer is not connected") }
+    let c = read_json<Connection>(file)?
+    let _ = post("${c.url}/api/machines/leave", c.token, "{}") catch { e => { say("${e.message}. Remove ${c.name} in the app too"); "" } }
+    delete(file)
+    machine_service("uninstall", f)?
+    delete(program_link(f))
+    say("Disconnected from ${c.url}")
+}

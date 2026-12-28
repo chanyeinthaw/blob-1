@@ -249,6 +249,15 @@ export const GlobeIcon = icon([
   ['path', { d: 'M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20' }],
   ['path', { d: 'M2 12h20' }],
 ])
+export const LaptopIcon = icon([
+  [
+    'path',
+    {
+      d: 'M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z',
+    },
+  ],
+  ['path', { d: 'M20.054 15.987H3.946' }],
+])
 export const HardDriveIcon = icon([
   ['line', { x1: '22', x2: '2', y1: '12', y2: '12' }],
   [

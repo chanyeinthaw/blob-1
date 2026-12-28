@@ -11,7 +11,7 @@ RUN pnpm install --frozen-lockfile --ignore-scripts && pnpm build
 FROM node:26-trixie-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-      bash ca-certificates curl file git jq python3 ripgrep sqlite3 tzdata \
+      bash ca-certificates curl file git jq openssh-client python3 ripgrep sqlite3 tzdata \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 COPY --from=build /src/apps/server/bin/blob-1 /usr/local/bin/blob-1

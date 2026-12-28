@@ -1,4 +1,4 @@
-/// The built-in features: Discord, Slack, webhooks, sharing and the browser.
+/// The built-in features: Discord, Slack, webhooks, sharing, the browser and other machines.
 namespace server
 
 @derive(std.Json)
@@ -34,10 +34,14 @@ priv fn own_words(path: str) -> str needs { native.Ffi } fails { shared.Problem 
     }
 }
 
-layer BuiltIn(path: str): harness.Features needs { shared.Log, native.Ffi, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.Variables, browser.State, discord.State, slack.State, messenger.Chores, messenger.Presence, secrets.Keyring, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+/// What the agent is told about other machines.
+priv fn machines_prompt(path: str) -> str needs { native.Ffi } fails { sql.Error } { provide { native.Sqlite(path, false) } { machines.prompt()? } }
+
+layer BuiltIn(path: str): harness.Features needs { environment.Environment, machines.State, native.Server, shared.Log, native.Ffi, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.Variables, browser.State, discord.State, slack.State, messenger.Chores, messenger.Presence, secrets.Keyring, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     fn prompts(kind: str) -> Vec<str> {
         let out: Vec<str> = []
         if kind == "chat" { out.push(browser.prompt()) }
+        if kind == "chat" { out.push(machines_prompt(path) catch { e => { shared.Log.warn("The agent goes without the list of machines: $e"); "" } }) }
         if kind == "chat" && discord.is_on() { out.push(discord.PROMPT.clone()) }
         if kind == "chat" && slack.is_on() { out.push(slack.PROMPT.clone()) }
         if kind == "chat" {
@@ -48,7 +52,7 @@ layer BuiltIn(path: str): harness.Features needs { shared.Log, native.Ffi, nativ
     }
     fn tools(kind: str) -> Vec<harness.ToolSpec> fails { shared.Problem } { tools_of(kind)? }
     fn run(name: str, args: str, task: str) -> environment.Shown fails { shared.Problem } {
-        try { provide { native.Sqlite(path, false) } { if name == "browse" { browser.run_tool(args, task)? } else { environment.Shown { text: run_feature_tool(name, args)? } } } } catch {
+        try { provide { native.Sqlite(path, false) } { if name == "browse" { browser.run_tool(args, task)? } else if name == "machine" { environment.Shown { text: machines.run_tool(args)? } } else { environment.Shown { text: run_feature_tool(name, args)? } } } } catch {
             shared.Problem { message, status } => fail shared.Problem { message, status },
             _ => fail shared.problem("Database error"),
         }
@@ -190,6 +194,21 @@ priv fn call_browser(name: str, p: std.json.Value) -> str needs { sql.Db, native
         "browser.clearProfile" => browser.clear_profile(text(p, "name")?)?,
         "browser.removeProfile" => browser.remove_profile(text(p, "name")?)?,
         "browser.importCookies" => return std.json.encode(Count { count: browser.import_cookies(text(p, "profile")?, shared.field(p, "cookies"))? }),
+        _ => fail unknown(name),
+    }
+    OK
+}
+
+priv fn call_machines(name: str, p: std.json.Value) -> str needs { sql.Db, machines.State, native.Server, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    match name {
+        "machines.list" => return std.json.encode(MachinePage { machines: machines.list()?, asks: machines.asks()? }),
+        "machines.startCode" => {
+            // Without a public address, the one the owner's app uses is the best there is.
+            let c = machines.make_code(db.machines.Code { ask: opt_text(p, "ask")?, name: "", for_token: .None })?
+            return std.json.encode(MachineCommand { command: machines.command(shared.Settings.public_url() ?? text(p, "url")?, c.code), expires_at: c.expires_at })
+        },
+        "machines.dismiss" => machines.dismiss(text(p, "id")?)?,
+        "machines.remove" => machines.remove(text(p, "name")?)?,
         _ => fail unknown(name),
     }
     OK

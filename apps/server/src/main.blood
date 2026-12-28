@@ -12,6 +12,8 @@ Commands:
                                              Run the server, restart it and try updates
   update [VERSION] [--channel latest|stable] [--allow-downgrade] [--no-restart]
                                              Install a release
+  connect URL --code CODE                    Let the agent of a Blob-1 elsewhere work on this computer
+  disconnect                                 End that
   service install|restart|uninstall          Run at login through systemd or launchd
   local ACTION [--profile dev]               What the Mac app runs its own server with
 
@@ -22,7 +24,7 @@ priv struct Words { priv options: Map<str, str>, priv rest: Vec<str> }
 
 /// Options that take no value.
 priv fn is_flag(word: str) -> bool {
-    match word { "--stdin" | "--allow-downgrade" | "--no-restart" | "--hand-over" | "--version" | "--help" | "-h" | "-v" => true, _ => false }
+    match word { "--stdin" | "--allow-downgrade" | "--no-restart" | "--foreground" | "--hand-over" | "--version" | "--help" | "-h" | "-v" => true, _ => false }
 }
 
 priv fn read_words(args: Vec<str>) -> Words fails { shared.Problem } {
@@ -127,7 +129,7 @@ priv fn run_server(w: Words, f: Folders) needs { native.Ffi, native.Variables, s
     let guard = hold_lock("${f.data}/agent.db.lock")?
     defer std.sys.Fs.close_quiet(move guard)
     let path = "${f.data}/agent.db"
-    provide { FileLog("${f.data}/logs/server.ndjson"), shared.Settings.Fixed(f.data, f.workspace, f.skills, if url.is_empty() { .None } else { .Some(url) }), shared.Topics.Live, shared.Changes.Live, native.Archives.Live, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, native.Images.Live, native.Links.Live, native.Process.Live, native.PushCrypto.Live, native.Rpc.Live, native.Server.Live, secrets.Keyring.Memory, backup.Turnstile.Live, environment.Environment.Local("/tmp"), harness.Board.Live, harness.MemoryState.Live, harness.Jobs.Live, attention.Bursts.Live, discord.Pulse.Live, browser.State.Live, discord.State.Live, slack.State.Live, discord.Work.Live, attention.Batches.Live, Rooms, webhooks.Arrivals.Live, BuiltIn(path), Messengers, llm.Language.Live, mcp.Links.Live, memory.Memory.Live, messenger.Chores.Live, messenger.Inbox.Live, messenger.Presence.Live, messenger.Turn.Live, Browsers.Live, Instance.Of(std.enc.hex_str(shared.random(12)?)), AgentActions(path) } {
+    provide { FileLog("${f.data}/logs/server.ndjson"), shared.Settings.Fixed(f.data, f.workspace, f.skills, if url.is_empty() { .None } else { .Some(url) }), shared.Topics.Live, shared.Changes.Live, native.Archives.Live, native.Assets.Embedded, native.Crypto.Live, native.Http.Live, native.Images.Live, native.Links.Live, native.Process.Live, native.PushCrypto.Live, native.Rpc.Live, native.Server.Live, secrets.Keyring.Memory, backup.Turnstile.Live, environment.Environment.Local("/tmp"), harness.Board.Live, harness.MemoryState.Live, harness.Jobs.Live, attention.Bursts.Live, discord.Pulse.Live, browser.State.Live, discord.State.Live, slack.State.Live, discord.Work.Live, attention.Batches.Live, Rooms, webhooks.Arrivals.Live, BuiltIn(path), Messengers, llm.Language.Live, mcp.Links.Live, machines.State.Live, memory.Memory.Live, messenger.Chores.Live, messenger.Inbox.Live, messenger.Presence.Live, messenger.Turn.Live, Browsers.Live, Instance.Of(std.enc.hex_str(shared.random(12)?)), AgentActions(path) } {
         provide { native.Sqlite(path, false) } { serve(path, address, option(w, "--keychain"))? }
     }
 }
@@ -182,6 +184,9 @@ priv fn run(args: Vec<str>) needs { native.Ffi, std.os.Libc, std.sys.Host, std.s
             "restore" => run_restore(w, f)?,
             "rekey" => run_rekey(w, f)?,
             "launcher" => provide { native.Process.Live } { run_launcher(launch_of(w, f))? },
+            "connect" => provide { native.Assets.Embedded, native.Http.Live, native.Links.Live, native.Process.Live } { run_connect(w, f)? },
+            "machine" => provide { native.Assets.Embedded, native.Links.Live, native.Process.Live } { run_machine(f, true)? },
+            "disconnect" => provide { native.Http.Live, native.Process.Live } { run_disconnect(f)? },
             "update" => provide { native.Assets.Embedded, native.Process.Live } { run_update(w, f)? },
             "local" => provide { native.Assets.Embedded, native.Http.Live, native.Process.Live, native.Server.Live } { run_local(w)? },
             "service" => {
@@ -201,7 +206,7 @@ pub fn version() -> str { shared.VERSION.clone() }
 /// server, so that one program is both.
 pub fn command(args: Vec<str>) -> u8 needs { native.Ffi, std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.Tasks } {
     // These end their children, or finish what they do, before they end.
-    if args.contains("serve") || args.contains("launcher") || args.contains("update") { native.hold_signals() }
+    if args.contains("serve") || args.contains("launcher") || args.contains("update") || args.contains("connect") || args.contains("machine") { native.hold_signals() }
     run(args) catch {
         shared.Problem { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }
         native.Failure { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }

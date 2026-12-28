@@ -171,6 +171,7 @@ pub layer ChromeLinks: native.Links needs { Chrome, std.sys.Fs } {
         let .Some(link) = Chrome.connect(process, if parts[4] == "page" { parts[5].clone() } else { "" }) else { fail gone() }
         link
     }
+    fn open_as(_url: str, _token: str) -> u64 fails { native.Failure } { fail gone() }
     fn read(link: u64) -> native.Heard fails { native.Failure } {
         let .Some(text) = Chrome.hear(link) else { fail gone() }
         native.Heard.Text { text }

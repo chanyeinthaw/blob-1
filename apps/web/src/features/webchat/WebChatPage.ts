@@ -19,6 +19,7 @@ import {
   queryErrorMessage,
   queryValue,
   BrowserAsksQuery,
+  MachinesQuery,
   SecretCardsQuery,
 } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
@@ -26,6 +27,7 @@ import { cn } from '~/lib/utils'
 import { AppNavigation, AppRoute } from '~/routes'
 
 import { hasBrowserCards } from '~/features/browser/BrowserCards'
+import { hasMachineCards } from '~/features/machines/MachineCards'
 import { mergeFiles } from './ChatImages'
 import {
   AttachChatScroller,
@@ -309,6 +311,7 @@ export const WebChatPage = Html.component({
     },
     cards: { query: SecretCardsQuery, args: () => ({}) },
     browser: { query: BrowserAsksQuery, args: () => ({}) },
+    machines: { query: MachinesQuery, args: () => ({}) },
   },
 }).make({
   init: () => ({
@@ -556,7 +559,8 @@ export const WebChatPage = Html.component({
                 ...shownPart(model, page),
                 hasPills:
                   hasSecretCards(queryValue(h.queries.cards)) ||
-                  hasBrowserCards(queryValue(h.queries.browser)),
+                  hasBrowserCards(queryValue(h.queries.browser)) ||
+                  hasMachineCards(queryValue(h.queries.machines)),
                 lastReadId,
                 initialBoundary: model.initialBoundary ?? lastReadId,
                 scrollToEndSeq: model.scrollToEndSeq,

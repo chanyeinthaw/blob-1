@@ -72,6 +72,8 @@ import {
 import { LookUpDiscordLink } from '~/components/ui/DiscordLink'
 import { RetryReply } from '~/features/webchat/FailedReply'
 import { LoadFavorites, SaveFavorites, SetMainModel } from '~/features/webchat/ModelPicker'
+import { DismissMachine, StartMachineCode } from '~/features/machines/ConnectMachine'
+import { RemoveMachine } from '~/features/machines/MachinesPage'
 import { AnswerBrowser } from '~/features/browser/BrowserCards'
 import { ChangeBrowser } from '~/features/browser/BrowserPage'
 import { AnswerSecrets, DismissSecret, ShowSecret } from '~/features/webchat/SecretCards'
@@ -110,6 +112,9 @@ const AllCommandsLayer = Layer.mergeAll(
   DismissSecret.layer,
   ShowSecret.layer,
   AnswerBrowser.layer,
+  DismissMachine.layer,
+  RemoveMachine.layer,
+  StartMachineCode.layer,
   ChangeBrowser.layer,
   SendWebChat.layer,
   FetchOlderThread.layer,

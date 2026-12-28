@@ -17,6 +17,8 @@ pub struct Running {
     pub tokens: i64 = 0
     pub started: i64
     pub activity: i64
+    /// The machine its files and commands are on, or "" for the server.
+    pub machine: str = ""
     /// Secret files to delete, and when.
     pub files: Vec<(str, i64)> = []
     pub is_stopped: bool = false
@@ -119,16 +121,15 @@ pub layer Board.Live: Board {
     fn close() { std.sync.Channel.close(names) }
 }
 
-/// A background command. `process` is 0 until it starts.
-pub struct Job { pub id: str, pub description: str, pub command: str, pub streams: bool, pub process: u64 = 0, pub is_stopped: bool = false }
+/// A background command. `machine` is "" for the server.
+pub struct Job { pub id: str, pub description: str, pub command: str, pub streams: bool, pub machine: str = "", pub is_stopped: bool = false }
 
 pub shareable service Jobs {
     fn add(job: Job)
     fn all() -> Vec<Job>
-    /// Notes a job's process. False when the job was stopped meanwhile.
-    fn started(id: str, process: u64) -> bool
-    /// Marks a job as stopped and returns its process.
-    fn stop(id: str) -> u64
+    /// Marks a job as stopped. Whoever runs it ends its command.
+    fn stop(id: str)
+    fn is_stopped(id: str) -> bool
     /// Forgets a job, and returns whether it was stopped.
     fn remove(id: str) -> bool
     fn next() -> Option<Job>
@@ -153,20 +154,8 @@ pub layer Jobs.Live: Jobs {
         let _ = waiting.try_send(job.clone())
     }
     fn all() -> Vec<Job> { jobs.with { all => all.clone() } }
-    fn started(id: str, process: u64) -> bool {
-        jobs.with { all =>
-            let .Some(i) = at_job(all, id) else { return false }
-            all[i].process = process
-            !all[i].is_stopped
-        }
-    }
-    fn stop(id: str) -> u64 {
-        jobs.with { all =>
-            let .Some(i) = at_job(all, id) else { return 0u64 }
-            all[i].is_stopped = true
-            all[i].process
-        }
-    }
+    fn stop(id: str) { jobs.with { all => if at_job(all, id) is .Some(i) { all[i].is_stopped = true } } }
+    fn is_stopped(id: str) -> bool { jobs.with { all => if at_job(all, id) is .Some(i) { all[i].is_stopped } else { true } } }
     fn remove(id: str) -> bool {
         jobs.with { all =>
             let .Some(i) = at_job(all, id) else { return true }

@@ -22,6 +22,7 @@ pub shareable extern service Ffi {
     priv fn push_sign(key: [u8], text: [u8]) -> u64 = "blob_push_sign";
     priv fn push_encrypt(browser: [u8], auth: [u8], text: [u8]) -> u64 = "blob_push_encrypt";
     priv fn websocket_open(url: [u8]) -> u64 = "blob_websocket_open";
+    priv fn websocket_open_as(url: [u8], token: [u8]) -> u64 = "blob_websocket_open_as";
     priv fn websocket_read(id: u64) -> u64 = "blob_websocket_read";
     priv fn websocket_send(id: u64, text: [u8]) -> u64 = "blob_websocket_send";
     priv fn websocket_close(id: u64, code: u32) = "blob_websocket_close";

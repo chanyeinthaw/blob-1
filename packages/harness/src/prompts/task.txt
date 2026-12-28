@@ -29,6 +29,8 @@ ask. date(id) gives the date and time of message id. zoom("id") gives
 a task's chat. Follow the exact id+n on each returned line. Check both
 branches and earlier mentions before concluding a detail is missing.
 
+You work on the machine {{machine}}. Your file and shell tools act there. machine(action="copy") moves files between it and the server, whose workspace the main agent sends files from.
+
 Working directory: {{workspace}}
 
 Read the skill file first when its description matches your task.

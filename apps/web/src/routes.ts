@@ -20,6 +20,7 @@ export const AppRoute = Route.union({
     params: { id: Schema.String },
   }),
   Schedules: Route.make('/schedules'),
+  Machines: Route.make('/machines'),
   Settings: Route.make('/settings'),
   SettingsGeneral: Route.make('/settings/general'),
   SettingsModels: Route.make('/settings/models', {

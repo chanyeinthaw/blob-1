@@ -1,0 +1,40 @@
+/// Copies of this server's skills on another machine, which tasks there read.
+namespace skills
+
+/// A skill's files, and what tells one version of them from another.
+pub struct Bundle { pub files: Vec<db.skills.Asset>, pub stamp: str }
+
+/// Which version of a skill is somewhere.
+@derive(std.Json)
+pub struct Copy { pub name: str, pub stamp: str }
+
+/// Reads a skill's folder. Of its files' modes only whether they can be run counts, as the rest differs between users.
+pub fn bundle(folder: str) -> Bundle needs { std.sys.Fs } fails { shared.Problem } {
+    let found: Vec<db.skills.Asset> = []
+    read_folder(folder, "", mut found)?
+    let files = [db.skills.Asset { path: f.path.clone(), mode: if f.mode & 64 != 0 { 493 } else { 420 }, content: f.content.clone() } for f in found]
+    files.sort_by { a, b => std.Ord.cmp(a.path, b.path) }
+    Bundle { stamp: hash_of(files), files }
+}
+
+/// Where copies are.
+pub fn copies_folder() -> str needs { shared.Settings } { managed_folder() }
+
+/// The copies on this machine. One that cannot be read has no stamp, so that it is sent again.
+pub fn copies() -> Vec<Copy> needs { shared.Settings, std.sys.Fs } {
+    let home = managed_folder()
+    let out: Vec<Copy> = []
+    for e in std.sys.Fs.list(home) ?? [] {
+        if e.name.starts_with(".") { continue }
+        let stamp = (bundle("$home/${e.name}") catch { shared.Problem { .. } => Bundle { files: [], stamp: "" } }).stamp
+        out.push(Copy { name: e.name.clone(), stamp })
+    }
+    out
+}
+
+pub fn save_copy(name: str, files: Vec<db.skills.Asset>) needs { shared.Settings, std.sys.Fs, std.sys.Random } fails { shared.Problem } { install(name, files)? }
+
+pub fn remove_copy(name: str) needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    if !is_safe_path(name) || name.contains("/") { fail shared.problem("Invalid skill name") }
+    remove_folder("${managed_folder()}/$name") catch { e => fail failed("Cannot remove $name", e) }
+}
