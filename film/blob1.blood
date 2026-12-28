@@ -1,0 +1,729 @@
+/// Blob-1. The blob swallows a pile of messages, does the work, and becomes the logo.
+/// Stage coordinates: 960 x 540 points. `film/render.sh` puts this file and the fonts into Bloodshot.
+namespace bloodshot.blob1
+
+priv const PURPLE: ui.Color = ui.Color.srgb(94u8, 106u8, 210u8, 1.0)
+priv const CARD: ui.Color = ui.Color.srgb(74u8, 84u8, 178u8, 1.0)
+priv const CARD_EDGE: ui.Color = ui.Color.srgb(126u8, 137u8, 226u8, 1.0)
+priv const LILAC: ui.Color = ui.Color.srgb(216u8, 220u8, 250u8, 1.0)
+priv const WHITE: ui.Color = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+priv const PAPER: ui.Color = ui.Color.srgb(244u8, 244u8, 246u8, 1.0)
+priv const INK: ui.Color = ui.Color.srgb(23u8, 23u8, 28u8, 1.0)
+priv const SOFT: ui.Color = ui.Color.srgb(93u8, 94u8, 105u8, 1.0)
+priv const DIM: ui.Color = ui.Color.srgb(150u8, 151u8, 163u8, 1.0)
+
+/// The logo's outline, centred on 0,0: a start point, then nine cubic curves of three points.
+priv const OUTLINE: [f32; 56] = [
+    43.6, -58.9,
+    55.7, -49.6, 64.0, -35.5, 68.6, -20.1,
+    73.3, -4.7, 74.2, 12.0, 67.9, 25.3,
+    61.6, 38.6, 48.0, 48.6, 33.2, 56.4,
+    18.4, 64.2, 2.3, 69.8, -14.4, 69.4,
+    -31.1, 68.9, -48.3, 62.3, -58.6, 49.8,
+    -68.9, 37.3, -72.2, 18.6, -70.8, 1.4,
+    -69.4, -15.8, -63.3, -31.6, -52.6, -41.4,
+    -41.9, -51.2, -26.6, -55.0, -11.9, -61.8,
+    2.8, -68.6, 31.5, -68.2, 43.6, -58.9,
+]
+/// Points around the blob.
+priv const AROUND: u64 = 180
+priv const STEPS: u64 = 24
+/// Slices of the shape that parts.
+priv const COLUMNS: u64 = 300
+/// A pixel, in points.
+priv const RIM: f32 = 0.5
+/// Between the middles of two blobs that parted.
+priv const APART: f32 = 296.0
+priv const SHARP: u32 = 56u32
+
+priv const REGULAR: u8 = 16u8
+priv const MEDIUM: u8 = 17u8
+priv const SEMIBOLD: u8 = 18u8
+
+/// A notification, and where it comes to rest in the pile.
+priv struct Card { priv from: str, priv text: str, priv x: f32, priv y: f32, priv turn: f32 }
+
+priv const CARD_W: f32 = 268.0
+priv const CARD_H: f32 = 62.0
+priv const CARDS: [Card; 14] = [
+    Card { from: "#random", text: "96 new messages", x: 148.0, y: 498.0, turn: -3.0 }
+    Card { from: "Reminder", text: "Renew the domain", x: 402.0, y: 503.0, turn: 2.0 }
+    Card { from: "Build", text: "Failed on main", x: 672.0, y: 497.0, turn: -2.0 }
+    Card { from: "#help", text: "Anyone around?", x: 862.0, y: 486.0, turn: 5.0 }
+    Card { from: "Calendar", text: "Standup in 5 minutes", x: 262.0, y: 434.0, turn: 5.0 }
+    Card { from: "Jon", text: "Did you see my message?", x: 536.0, y: 436.0, turn: -4.0 }
+    Card { from: "#releases", text: "12 new messages", x: 786.0, y: 420.0, turn: 3.0 }
+    Card { from: "Invoice", text: "Due tomorrow", x: 150.0, y: 410.0, turn: -8.0 }
+    Card { from: "#platform", text: "Staging failed again", x: 398.0, y: 366.0, turn: -5.0 }
+    Card { from: "Reminder", text: "Call the dentist", x: 664.0, y: 356.0, turn: 6.0 }
+    Card { from: "Backup", text: "Last run 9 days ago", x: 226.0, y: 332.0, turn: 7.0 }
+    Card { from: "Mira", text: "Can I get a yes by 3 pm?", x: 508.0, y: 292.0, turn: 3.0 }
+    Card { from: "#launch", text: "11 new messages", x: 796.0, y: 326.0, turn: -9.0 }
+    Card { from: "Jon", text: "Hello??", x: 372.0, y: 238.0, turn: -10.0 }
+]
+
+/// A pose of the blob. `square` goes from the logo's shape, 0, to a soft panel, 1.
+@derive(Copy)
+priv struct Pose {
+    priv x: f32
+    priv y: f32
+    priv rx: f32
+    priv ry: f32
+    priv square: f32 = 0.0
+    priv turn: f32 = 0.0
+    /// How much its edge moves, and when.
+    priv wobble: f32 = 0.0
+    priv time: f32 = 0.0
+}
+
+pub struct Blob {
+    /// The logo's radius at each angle, about 1.
+    pub radii: Vec<f32>
+    pub regular: bloodshot.FaceTable
+    pub medium: bloodshot.FaceTable
+    pub semibold: bloodshot.FaceTable
+}
+
+priv fn sin(a: f32) -> f32 { std.f32.sin(a) }
+priv fn cos(a: f32) -> f32 { std.f32.cos(a) }
+priv fn root(a: f32) -> f32 { std.f32.sqrt(a) }
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+priv fn s(at: f32) -> u64 { bloodshot.ms((at * 1000.0).to_u64()) }
+
+/// From 0 to 1 from `at` on, a little past it and back.
+priv fn spring(t: u64, at: f32) -> f32 {
+    let x = bloodshot.secs(t) - at
+    if x <= 0.0 { return 0.0 }
+    1.0 - std.f32.exp(-9.0 * x) * (cos(13.0 * x) + 0.6923 * sin(13.0 * x))
+}
+
+/// From 0 to 1 from `at` on, without going past it.
+priv fn glide(t: u64, at: f32) -> f32 {
+    let x = std.num.max<f32>(0.0, bloodshot.secs(t) - at) * 13.0
+    1.0 - std.f32.exp(0.0 - x) * (1.0 + x)
+}
+
+/// A jolt at `at` that swings out and dies away.
+priv fn jolt(t: u64, at: f32) -> f32 {
+    let x = bloodshot.secs(t) - at
+    if x <= 0.0 { return 0.0 }
+    std.f32.exp(-6.0 * x) * sin(15.0 * x)
+}
+
+/// How visible something is that comes at `at` and goes at `until`.
+priv fn shown(t: u64, at: f32, until: f32) -> f32 {
+    bloodshot.ease_window(t, s(at), s(0.3)) * (1.0 - bloodshot.ease_window(t, s(until), s(0.25)))
+}
+
+/// When card `i` lands on the pile, and when the blob swallows it. Sounds use these too.
+priv const LANDS: [f32; 14] = [0.5, 1.0, 1.5, 1.75, 2.0, 2.25, 2.5, 2.625, 2.75, 2.875, 3.0, 3.125, 3.25, 3.625]
+priv const HIT: f32 = 4.5
+priv fn gulp(i: u64) -> f32 { 5.0 + ((i * 5) % 14).to_f32() * 0.125 }
+
+priv fn bezier(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    let u = 1.0 - t
+    u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+}
+
+/// How far the outline is from the middle at each angle.
+priv fn measure_radii() -> Vec<f32> {
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    for curve in 0..9u64 {
+        let at = curve * 6
+        for step in 0..STEPS {
+            let t = step.to_f32() / STEPS.to_f32()
+            xs.push(bezier(OUTLINE[at], OUTLINE[at + 2], OUTLINE[at + 4], OUTLINE[at + 6], t))
+            ys.push(bezier(OUTLINE[at + 1], OUTLINE[at + 3], OUTLINE[at + 5], OUTLINE[at + 7], t))
+        }
+    }
+    let out: Vec<f32> = []
+    for i in 0..AROUND {
+        let a = i.to_f32() / AROUND.to_f32() * 6.2831853
+        let dx = cos(a)
+        let dy = sin(a)
+        let far: f32 = 0.0
+        for k in 0..xs.len() {
+            let n = (k + 1) % xs.len()
+            let ex = xs[n] - xs[k]
+            let ey = ys[n] - ys[k]
+            let det = dx * ey - dy * ex
+            if det.abs() > 0.00001 {
+                let along = (xs[k] * ey - ys[k] * ex) / det
+                let side = (xs[k] * dy - ys[k] * dx) / det
+                if side >= -0.0001 && side <= 1.0001 && along > far { far = along }
+            }
+        }
+        out.push(far / 70.0)
+    }
+    out
+}
+
+/// The logo's radius at point `k`, as its edge moves.
+priv fn radius(b: Blob, p: Pose, k: u64) -> f32 {
+    let a = k.to_f32() / AROUND.to_f32() * 6.2831853
+    b.radii[k] + p.wobble * 0.5 * (sin(2.0 * a + 1.9 * p.time) + sin(3.0 * a - 2.6 * p.time))
+}
+
+/// The blob's outline in a pose.
+priv fn outline(b: Blob, p: Pose) -> Vec<ui.canvas.Pt> {
+    let c = cos(p.turn)
+    let d = sin(p.turn)
+    let out: Vec<ui.canvas.Pt> = []
+    for k in 0..AROUND {
+        let a = k.to_f32() / AROUND.to_f32() * 6.2831853
+        let ux = cos(a)
+        let uy = sin(a)
+        let panel = 1.0 / root(root(ux * ux * ux * ux + uy * uy * uy * uy))
+        let r = mix(radius(b, p, k), panel, p.square)
+        let lx = r * ux
+        let ly = r * uy
+        out.push(ui.canvas.Pt.new(p.x + (lx * c - ly * d) * p.rx, p.y + (lx * d + ly * c) * p.ry))
+    }
+    out
+}
+
+/// Fades one side of a shape out over a pixel. Linux draws triangles with hard edges. The outside is on
+/// the left of the way from `a` to `z`.
+priv fn soften(mut stage: bloodshot.Stage, a: ui.canvas.Pt, z: ui.canvas.Pt, na: ui.canvas.Pt, nz: ui.canvas.Pt, ink: ui.Color) {
+    let none = ink.with_alpha(0.0)
+    stage.fill_quad_gradient(a, z, ui.canvas.Pt.new(z.x + nz.x, z.y + nz.y), ui.canvas.Pt.new(a.x + na.x, a.y + na.y), ink, ink, none, none, 1.0)
+}
+
+/// A pixel to the left of the way from `a` to `z`.
+priv fn outward(a: ui.canvas.Pt, z: ui.canvas.Pt) -> ui.canvas.Pt {
+    let dx = z.x - a.x
+    let dy = z.y - a.y
+    let far = root(dx * dx + dy * dy) + 0.0001
+    ui.canvas.Pt.new(dy / far * RIM, 0.0 - dx / far * RIM)
+}
+
+/// Fills the blob from its middle, so that it may have hollows.
+priv fn draw_blob(b: Blob, mut stage: bloodshot.Stage, p: Pose, ink: ui.Color) {
+    let pts = outline(b, p)
+    let n = pts.len()
+    for i in 0..n {
+        let a = pts[i]
+        let z = pts[(i + 1) % n]
+        stage.tri(ui.engine.tri_solid(p.x, p.y, a.x, a.y, z.x, z.y, ink, 1.0, ui.engine.NO_CLIP, SHARP))
+        soften(mut stage, a, z, outward(pts[(i + n - 1) % n], z), outward(a, pts[(i + 2) % n]), ink)
+    }
+}
+
+/// About how far a point is outside the blob in the logo's shape; less than 0 inside.
+priv fn distance(b: Blob, p: Pose, x: f32, y: f32) -> f32 {
+    let dx = x - p.x
+    let dy = y - p.y
+    let turned = std.f32.atan2(dy, dx) - p.turn
+    let share = turned / 6.2831853
+    let at = (share - std.f32.floor(share)) * AROUND.to_f32()
+    let k = at.to_u64() % AROUND
+    let r = mix(radius(b, p, k), radius(b, p, (k + 1) % AROUND), at - std.f32.floor(at))
+    root(dx * dx + dy * dy) - r * p.rx
+}
+
+/// The smaller of two distances, rounded where they meet, which melts the shapes together.
+priv fn melted(p: f32, q: f32, melt: f32) -> f32 {
+    if melt < 0.5 { return std.num.min<f32>(p, q) }
+    let near = std.num.max<f32>(0.0, melt - (p - q).abs())
+    std.num.min<f32>(p, q) - near * near / (4.0 * melt)
+}
+
+/// How strongly two blobs hold together. The further apart, the more it takes, up to `most`.
+priv fn hold(one: Pose, two: Pose, most: f32) -> f32 {
+    let gap = std.num.max<f32>(0.0, two.x - one.x)
+    // Far apart, they let go.
+    std.num.min<f32>(most, gap * 0.42 + std.num.max<f32>(0.0, gap - APART) * 1.2) * ui.clamp01((410.0 - gap) / 70.0)
+}
+
+/// How far blobs, melted together, reach from the middle line at `x`. `way` is -1 for up, 1 for down.
+priv fn reach(b: Blob, parts: [Pose], x: f32, way: f32, most: f32) -> f32 {
+    let low: f32 = 0.0
+    let high: f32 = 200.0
+    for _ in 0..14u64 {
+        let h = (low + high) * 0.5
+        let y = parts[0].y + h * way
+        let far = distance(b, parts[0], x, y)
+        for i in 1..parts.len { far = melted(far, distance(b, parts[i], x, y), hold(parts[i - 1], parts[i], most)) }
+        if far < 0.0 { low = h } else { high = h }
+    }
+    low
+}
+
+/// Blobs in a row, from left to right, that part and meet like liquid.
+priv fn draw_parting(b: Blob, mut stage: bloodshot.Stage, parts: [Pose], most: f32, ink: ui.Color) {
+    for i in 0..parts.len { draw_blob(b, mut stage, parts[i], ink) }
+    let tops: Vec<ui.canvas.Pt> = []
+    let lows: Vec<ui.canvas.Pt> = []
+    let n = COLUMNS
+    let last = parts[parts.len - 1]
+    for i in 0..n + 1 {
+        let x = mix(parts[0].x - 0.714 * parts[0].rx, last.x + 0.714 * last.rx, i.to_f32() / n.to_f32())
+        tops.push(ui.canvas.Pt.new(x, parts[0].y - reach(b, parts, x, -1.0, most)))
+        lows.push(ui.canvas.Pt.new(x, parts[0].y + reach(b, parts, x, 1.0, most)))
+    }
+    for i in 0..n {
+        let a = tops[i]
+        let z = tops[i + 1]
+        let c = lows[i + 1]
+        let d = lows[i]
+        // Nothing is between blobs that let go.
+        if d.y - a.y < 1.0 || c.y - z.y < 1.0 { continue }
+        stage.tri(ui.engine.tri_solid(a.x, a.y, z.x, z.y, c.x, c.y, ink, 1.0, ui.engine.NO_CLIP, SHARP))
+        stage.tri(ui.engine.tri_solid(a.x, a.y, c.x, c.y, d.x, d.y, ink, 1.0, ui.engine.NO_CLIP, SHARP))
+        let before = if i > 0 { i - 1 } else { 0 }
+        let after = if i + 2 <= n { i + 2 } else { n }
+        soften(mut stage, a, z, outward(tops[before], z), outward(a, tops[after]), ink)
+        soften(mut stage, c, d, outward(lows[after], d), outward(c, lows[before]), ink)
+    }
+}
+
+/// A line of type. `align` is the share of its width left of `x`.
+priv fn say(b: Blob, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, x: f32, y: f32, size: f32, face: u8, ink: ui.Color, align: f32) {
+    // Tracked type is drawn letter by letter, so only headlines are.
+    let style = bloodshot.TypeStyle.new(size, face, ink).tracking(if size >= 26.0 { -0.02 } else { 0.0 })
+    if face == SEMIBOLD { set_line(b.semibold, mut v, mut stage, key, text, x, y, style, align) }
+    else if face == MEDIUM { set_line(b.medium, mut v, mut stage, key, text, x, y, style, align) }
+    else { set_line(b.regular, mut v, mut stage, key, text, x, y, style, align) }
+}
+
+priv fn set_line(t: bloodshot.FaceTable, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, x: f32, y: f32, style: bloodshot.TypeStyle, align: f32) {
+    let w = t.advance(text, style.size_pt) + style.tracking_pt() * text.len().to_f32()
+    t.type_line(mut v, mut stage, key, text, x - w * align, y, style, 0.0, 0)
+}
+
+/// A notification around `x`, `y`.
+priv fn draw_card(b: Blob, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, i: u64, x: f32, y: f32, turn: f32, size: f32, opacity: f32) {
+    let c = CARDS[i]
+    stage.bleed_begin(v)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { tx: x - 480.0, ty: y - 270.0, sx: size, sy: size, rotate_deg: turn, anchor_x: 480.0, anchor_y: 270.0, opacity })
+    let left = 480.0 - CARD_W * 0.5
+    let top = 270.0 - CARD_H * 0.5
+    let _ = bloodshot.draw_panel_spec(mut v, "card$i", ui.Rect.new(left, top, CARD_W, CARD_H), bloodshot.PanelSpec { radius: 16.0, fill: CARD, border: CARD_EDGE, border_w: 1.0 })
+    say(b, mut v, mut stage, "from$i", c.from, left + 18.0, top + 9.0, 13.0, MEDIUM, LILAC, 0.0)
+    say(b, mut v, mut stage, "text$i", c.text, left + 18.0, top + 28.0, 18.0, MEDIUM, WHITE, 0.0)
+    stage.layer_end(v)
+    stage.bleed_end(v)
+}
+
+/// One blob in a layer of its own, above what came before.
+priv fn lay_blob(b: Blob, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, p: Pose, ink: ui.Color) {
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    draw_blob(b, mut stage, p, ink)
+    stage.layer_end(v)
+}
+
+/// A layer that rises into place as `u` goes to 1.
+priv fn rise(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, u: f32) {
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: u, ty: 14.0 * (1.0 - u) })
+}
+
+/// 0 to 8 s: messages pile up, ever faster. The blob drops in and swallows them.
+priv fn pile(b: Blob, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let now = bloodshot.secs(t)
+    let fall = bloodshot.ramp(t, s(HIT - 0.4), s(0.4))
+    let y = mix(-170.0, 264.0, fall * fall)
+    let eaten: f32 = 0.0
+    // Falling stretches it, and landing and every mouthful squash it.
+    let squash = 0.17 * jolt(t, HIT) - (if now < HIT { 0.12 * fall } else { 0.12 * std.f32.exp(-18.0 * (now - HIT)) })
+    for i in 0..CARDS.len {
+        let c = CARDS[i]
+        let drop = bloodshot.ramp(t, s(LANDS[i] - 0.4), s(0.4))
+        eaten += spring(t, gulp(i)) / 14.0
+        squash += 0.035 * jolt(t, gulp(i))
+        let pull = bloodshot.ramp(t, s(gulp(i) - 0.4), s(0.4))
+        if drop <= 0.0 || pull >= 1.0 { continue }
+        // Each landing, and the blob's, shakes what lies there.
+        let shake = 1.6 * jolt(t, LANDS[i])
+        let push = 14.0 * jolt(t, HIT)
+        let side = if c.x < 480.0 { -1.0 } else { 1.0 }
+        let into = pull * pull * pull
+        let lift = 10.0 * sin(3.1415927 * std.num.min<f32>(1.0, pull * 2.0))
+        let from_y = c.y - (c.y + 60.0) * (1.0 - 0.45 * drop - 0.55 * drop * drop)
+        draw_card(b, mut v, mut stage, i, mix(c.x + side * (push + lift), 480.0, into), mix(from_y + push * 0.4, 264.0, into), c.turn + shake + side * push * 0.25 + side * 30.0 * into, mix(1.0, 0.3, into), 1.0)
+    }
+    if fall > 0.0 {
+        let r = mix(100.0, 126.0, eaten)
+        lay_blob(b, mut v, mut stage, Pose { x: 480.0, y: y + 14.0 * squash, rx: r * (1.0 + squash), ry: r * (1.0 - squash), wobble: 0.035, time: now }, WHITE)
+    }
+}
+
+/// 8 to 14 s: it becomes a chat, does what it is asked, and closes again.
+priv fn chat(b: Blob, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let open = spring(t, 8.0) - spring(t, 13.25)
+    lay_blob(b, mut v, mut stage, Pose { x: 480.0, y: mix(264.0, 270.0, spring(t, 8.0)), rx: mix(126.0, 352.0, open), ry: mix(126.0, 196.0, open), square: ui.clamp01(open), wobble: 0.035, time: bloodshot.secs(t) }, WHITE)
+    let asked = shown(t, 8.5, 13.0)
+    if asked > 0.0 {
+        rise(mut v, mut stage, asked)
+        let _ = bloodshot.draw_panel_spec(mut v, "asked", ui.Rect.new(376.0, 136.0, 400.0, 54.0), bloodshot.PanelSpec { radius: 26.0, fill: PURPLE })
+        say(b, mut v, mut stage, "ask", "Move standup to 10 and tell the team", 576.0, 151.0, 20.0, MEDIUM, WHITE, 0.5)
+        stage.layer_end(v)
+    }
+    let steps = ["Moved the standup", "Posted in #team"]
+    for i in 0..2u64 {
+        let u = shown(t, 9.5 + i.to_f32() * 0.5, 13.0)
+        if u > 0.0 {
+            let y = 238.0 + i.to_f32() * 34.0
+            rise(mut v, mut stage, u)
+            let _ = bloodshot.draw_panel_spec(mut v, "dot$i", ui.Rect.new(186.0, y + 8.0, 10.0, 10.0), bloodshot.PanelSpec { radius: 5.0, fill: PURPLE })
+            say(b, mut v, mut stage, "step$i", steps[i], 210.0, y, 18.0, REGULAR, SOFT, 0.0)
+            stage.layer_end(v)
+        }
+    }
+    let done = shown(t, 11.0, 13.0)
+    if done > 0.0 {
+        rise(mut v, mut stage, done)
+        say(b, mut v, mut stage, "done", "Done. Standup is at 10.", 184.0, 338.0, 38.0, SEMIBOLD, INK, 0.0)
+        stage.layer_end(v)
+    }
+}
+
+priv const TURNS: [f32; 3] = [0.3, 2.2, 4.3]
+
+/// One of the three it parts into.
+priv fn part(i: u64, apart: f32, now: f32) -> Pose {
+    Pose { x: 480.0 + (i.to_f32() - 1.0) * APART * apart, y: 270.0, rx: 126.0, ry: 126.0, turn: turned(TURNS[i]) * ui.clamp01(apart), wobble: 0.035, time: now + i.to_f32() * 2.0 * ui.clamp01(apart) }
+}
+
+/// The same turn by the shorter way.
+priv fn turned(a: f32) -> f32 { if a > 3.1415927 { a - 6.2831853 } else { a } }
+
+/// 14 to 20 s: it parts to work in three places, and comes together.
+priv fn split(b: Blob, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let now = bloodshot.secs(t)
+    let apart = std.num.max<f32>(0.0, spring(t, 14.0) - spring(t, 19.25))
+    let names = ["Slack", "Discord", "Schedules"]
+    let work = ["4 questions answered", "1 message for you", "Backup finished"]
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    if apart < 0.01 { draw_blob(b, mut stage, part(1, apart, now), WHITE) } else { draw_parting(b, mut stage, [part(0, apart, now), part(1, apart, now), part(2, apart, now)], 1000.0, WHITE) }
+    stage.layer_end(v)
+    for i in 0..3u64 {
+        let x = 480.0 + (i.to_f32() - 1.0) * APART
+        let u = shown(t, 14.75 + i.to_f32() * 0.5, 19.0)
+        if u > 0.0 {
+            rise(mut v, mut stage, u)
+            say(b, mut v, mut stage, "name$i", names[i], x, 236.0, 30.0, SEMIBOLD, INK, 0.5)
+            say(b, mut v, mut stage, "work$i", work[i], x, 277.0, 17.0, REGULAR, SOFT, 0.5)
+            stage.layer_end(v)
+        }
+    }
+}
+
+/// How the four blobs of the memory scene are turned, alone and in pairs.
+priv const FOUR: [f32; 4] = [0.4, -1.2, 2.0, -2.4]
+priv const PAIR: [f32; 2] = [0.9, -0.7]
+
+/// Memory `i` of four: they part at 20 s, fold in pairs at 24 s and into one at 27 s.
+priv fn memory(i: u64, t: u64) -> Pose {
+    let apart = glide(t, 20.0)
+    let pairs = spring(t, 24.0)
+    let whole = spring(t, 27.0)
+    let one = ui.clamp01(whole)
+    let side: f32 = if i < 2 { -1.0 } else { 1.0 }
+    let alone = (i.to_f32() - 1.5) * 228.0 * apart
+    let r = mix(mix(mix(126.0, 107.0, apart), 146.0, pairs), 126.0, whole)
+    let turn = mix(FOUR[i] * ui.clamp01(apart), PAIR[i / 2], ui.clamp01(pairs)) * (1.0 - one)
+    Pose { x: 480.0 + mix(alone, side * 228.0, ui.clamp01(pairs)) * (1.0 - one), y: 270.0 + 28.0 * ui.clamp01(apart) * (1.0 - one), rx: r, ry: r, turn, wobble: 0.03, time: bloodshot.secs(t) + turn }
+}
+
+/// Two lines of type around the middle of a blob.
+priv fn say_twice(b: Blob, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, upper: str, lower: str, x: f32, y: f32, size: f32) {
+    say(b, mut v, mut stage, "$key.upper", upper, x, y - size * 1.3, size, MEDIUM, INK, 0.5)
+    say(b, mut v, mut stage, "$key.lower", lower, x, y, size, MEDIUM, INK, 0.5)
+}
+
+/// 20 to 32 s: what you tell it folds together, two into one, and answers a question later.
+priv fn remember(b: Blob, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    if t < s(27.3) {
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+        if t <= s(20.0) || t >= s(27.2) { draw_blob(b, mut stage, memory(0, t), WHITE) } else { draw_parting(b, mut stage, [memory(0, t), memory(1, t), memory(2, t), memory(3, t)], 80.0, WHITE) }
+        stage.layer_end(v)
+    } else {
+        let open = spring(t, 27.3) - spring(t, 31.5)
+        let r = memory(0, t).rx
+        // The night's clock, so that its first picture follows from this one.
+        let clock = bloodshot.secs(t) - (if t < s(29.0) { 0.0 } else { LATER })
+        lay_blob(b, mut v, mut stage, Pose { x: 480.0, y: 270.0, rx: mix(r, 352.0, open), ry: mix(r, 196.0, open), square: ui.clamp01(open), wobble: 0.035, time: clock }, WHITE)
+    }
+    let title = shown(t, 20.5, 26.75)
+    if title > 0.0 {
+        rise(mut v, mut stage, title)
+        say(b, mut v, mut stage, "title", "It remembers all of it", 480.0, 50.0, 44.0, SEMIBOLD, WHITE, 0.5)
+        stage.layer_end(v)
+    }
+    let first = ["Never deploy", "Deploy Thursday", "Mira signs off", "Ask Mira about"]
+    let second = ["on a Friday", "at 10", "on pricing", "big refunds"]
+    for i in 0..4u64 {
+        let u = shown(t, 20.5 + i.to_f32() * 0.25, 23.75)
+        if u > 0.0 {
+            rise(mut v, mut stage, u)
+            say_twice(b, mut v, mut stage, "told$i", first[i], second[i], 480.0 + (i.to_f32() - 1.5) * 228.0, 298.0, 19.0)
+            stage.layer_end(v)
+        }
+    }
+    let above = ["Deploys go out", "Mira decides on"]
+    let below = ["Thursdays at 10", "pricing and refunds"]
+    for i in 0..2u64 {
+        let u = shown(t, 24.25 + i.to_f32() * 0.25, 26.75)
+        if u > 0.0 {
+            rise(mut v, mut stage, u)
+            say_twice(b, mut v, mut stage, "fold$i", above[i], below[i], 480.0 + (i.to_f32() - 0.5) * 456.0, 298.0, 24.0)
+            stage.layer_end(v)
+        }
+    }
+    let asked = shown(t, 27.75, 31.2)
+    if asked > 0.0 {
+        rise(mut v, mut stage, asked)
+        let _ = bloodshot.draw_panel_spec(mut v, "asked", ui.Rect.new(464.0, 136.0, 312.0, 54.0), bloodshot.PanelSpec { radius: 26.0, fill: PURPLE })
+        say(b, mut v, mut stage, "ask", "Can we ship this on Friday?", 620.0, 151.0, 20.0, MEDIUM, WHITE, 0.5)
+        stage.layer_end(v)
+    }
+    let found = shown(t, 28.5, 31.2)
+    if found > 0.0 {
+        rise(mut v, mut stage, found)
+        let _ = bloodshot.draw_panel_spec(mut v, "dot", ui.Rect.new(186.0, 263.0, 10.0, 10.0), bloodshot.PanelSpec { radius: 5.0, fill: PURPLE })
+        say(b, mut v, mut stage, "found", "You, in March: \"Never deploy on a Friday\"", 210.0, 255.0, 18.0, REGULAR, SOFT, 0.0)
+        stage.layer_end(v)
+    }
+    let answer = shown(t, 29.25, 31.2)
+    if answer > 0.0 {
+        rise(mut v, mut stage, answer)
+        say(b, mut v, mut stage, "answer", "Not on a Friday. Thursday at 10?", 184.0, 322.0, 36.0, SEMIBOLD, INK, 0.0)
+        stage.layer_end(v)
+    }
+}
+
+/// How much later the night and the morning come than their own clock says, and the logo.
+priv const LATER: f32 = 12.0
+priv const LAST: f32 = 13.0
+
+/// 20 to 23 s on its own clock: it works through the night, then grows into daylight.
+priv fn night(b: Blob, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let times = ["01:00", "02:30", "03:12"]
+    let jobs = ["Backup finished", "Packages updated", "Staging fixed"]
+    for i in 0..3u64 {
+        let u = shown(t, 20.5 + i.to_f32() * 0.5, 22.4)
+        if u > 0.0 {
+            let y = 178.0 + i.to_f32() * 64.0
+            rise(mut v, mut stage, u)
+            say(b, mut v, mut stage, "time$i", times[i], 500.0, y + 9.0, 18.0, REGULAR, DIM, 0.0)
+            say(b, mut v, mut stage, "job$i", jobs[i], 572.0, y, 30.0, MEDIUM, WHITE, 0.0)
+            stage.layer_end(v)
+        }
+    }
+    let grow = bloodshot.ramp(t, s(22.5), s(0.5))
+    let r = mix(126.0, 1150.0, grow * grow * grow)
+    lay_blob(b, mut v, mut stage, Pose { x: mix(480.0, 262.0, spring(t, 20.0)), y: 270.0, rx: r, ry: r, wobble: 0.035, time: bloodshot.secs(t) }, bloodshot.mix_color(WHITE, PAPER, grow))
+}
+
+/// 23 to 28 s on its own clock: Catch Up is ready. The blob grows into the last scene's ground.
+priv fn morning(b: Blob, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let size = spring(t, 23.0)
+    let open = spring(t, 23.25)
+    let grow = bloodshot.ramp(t, s(27.5), s(0.5))
+    let over = 1.0 + 5.0 * grow * grow * grow
+    lay_blob(b, mut v, mut stage, Pose { x: 480.0, y: 270.0, rx: mix(126.0, 340.0, open) * size * over, ry: mix(126.0, 194.0, open) * size * over, square: ui.clamp01(open), wobble: 0.035, time: bloodshot.secs(t) }, PURPLE)
+    let rooms = ["#launch", "#platform", "#random"]
+    let news = ["Mira needs a yes by 3 pm", "Staging is green again", "Nothing for you"]
+    let hello = shown(t, 23.75, 27.4)
+    if hello > 0.0 {
+        rise(mut v, mut stage, hello)
+        say(b, mut v, mut stage, "morning", "Good morning", 200.0, 146.0, 44.0, SEMIBOLD, WHITE, 0.0)
+        stage.layer_end(v)
+    }
+    for i in 0..3u64 {
+        let u = shown(t, 24.0 + i.to_f32() * 0.25, 27.4)
+        if u > 0.0 {
+            let y = 240.0 + i.to_f32() * 52.0
+            rise(mut v, mut stage, u)
+            say(b, mut v, mut stage, "room$i", rooms[i], 202.0, y + 3.0, 18.0, REGULAR, WHITE, 0.0)
+            say(b, mut v, mut stage, "news$i", news[i], 318.0, y, 22.0, MEDIUM, WHITE, 0.0)
+            stage.layer_end(v)
+        }
+    }
+}
+
+/// 27 to 31 s on its own clock: the logo.
+priv fn logo(b: Blob, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let r = 96.0 * spring(t, 27.0)
+    // The edge comes to rest, so that the last picture is the logo itself.
+    let still = bloodshot.ease_window(t, s(28.0), s(1.0))
+    lay_blob(b, mut v, mut stage, Pose { x: 480.0, y: 184.0, rx: r * (1.0 + 0.1 * jolt(t, 27.1)), ry: r * (1.0 - 0.1 * jolt(t, 27.1)), wobble: 0.05 * (1.0 - still), time: bloodshot.secs(t) }, WHITE)
+    let name = shown(t, 27.5, 40.0)
+    if name > 0.0 {
+        rise(mut v, mut stage, name)
+        say(b, mut v, mut stage, "name", "Blob-1", 480.0, 302.0, 72.0, SEMIBOLD, WHITE, 0.5)
+        stage.layer_end(v)
+    }
+    let line = shown(t, 28.0, 40.0)
+    if line > 0.0 {
+        rise(mut v, mut stage, line)
+        say(b, mut v, mut stage, "line", "Your own agent, on your own server.", 480.0, 402.0, 26.0, MEDIUM, WHITE, 0.5)
+        stage.layer_end(v)
+    }
+}
+
+impl bloodshot.Painter for Blob {
+    fn draw(b: Blob, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let ground = if t >= s(40.0) { PURPLE } else if t >= s(35.0) { PAPER } else { bloodshot.mix_color(PURPLE, INK, bloodshot.ease_window(t, s(31.4), s(0.8))) }
+        let whole = v.style(ui.Style { bg: .Some(ground) })
+        v.stack("root", ui.Box { style: whole, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            if t < s(8.0) { pile(b, mut v, mut stage, t) }
+            else if t < s(14.0) { chat(b, mut v, mut stage, t) }
+            else if t < s(20.0) { split(b, mut v, mut stage, t) }
+            else if t < s(32.0) { remember(b, mut v, mut stage, t) }
+            else if t < s(35.0) { night(b, mut v, mut stage, t - s(LATER)) }
+            else if t < s(40.0) { morning(b, mut v, mut stage, t - s(LATER)) }
+            else { logo(b, mut v, mut stage, t - s(LAST)) }
+        }
+    }
+}
+
+/// A soft bubble that bends from `low` to `high` Hz.
+priv fn pop(mut tr: audio.sfx.Track, at: f32, low: f32, high: f32, long: f32, pan: f32, gain: f32) {
+    let rate: f32 = 48000.0
+    let first = (at * rate).to_u64()
+    let n = (long * rate).to_u64()
+    let phase: f32 = 0.0
+    for i in 0..n {
+        let u = i.to_f32() / n.to_f32()
+        phase += 6.2831853 * mix(low, high, u * u) / rate
+        if phase > 6.2831853 { phase -= 6.2831853 }
+        let attack = std.num.min<f32>(1.0, i.to_f32() / 140.0)
+        let level = gain * attack * (1.0 - u) * std.f32.exp(-3.0 * u)
+        let x = level * (sin(phase) + 0.18 * sin(2.0 * phase))
+        let k = (first + i) * 2
+        if k + 1 < tr.samples.len() {
+            tr.samples[k] = tr.samples[k] + x * (1.0 - 0.6 * std.num.max<f32>(0.0, pan))
+            tr.samples[k + 1] = tr.samples[k + 1] + x * (1.0 + 0.6 * std.num.min<f32>(0.0, pan))
+        }
+    }
+}
+
+/// D major pentatonic, from D4 up.
+priv const NOTES: [f32; 10] = [293.66, 329.63, 369.99, 440.0, 493.88, 587.33, 659.26, 739.99, 880.0, 987.77]
+
+/// What the picture does, heard: every cue is one the picture uses.
+priv fn effects(mut tr: audio.sfx.Track) {
+    for i in 0..CARDS.len {
+        let pan = (CARDS[i].x - 480.0) / 480.0
+        // The pile sounds busier as it grows, and never in tune for long.
+        tr.add_harmonic_tick(LANDS[i].to_f64(), NOTES[(i * 7) % 10].to_f64() * 1.5, pan * 0.7, -19.0 + i.to_f32() * 0.4)
+        let turn = (i * 5) % 14
+        let note = NOTES[std.num.min<u64>(9, turn * 10 / 14)]
+        pop(mut tr, gulp(i) - 0.02, note * 0.6, note * 1.25, 0.16, pan * 0.5, 0.17)
+    }
+    tr.add_cinema_impact(HIT.to_f64(), 1.1, -9.0)
+    // It opens, closes, parts and comes together.
+    pop(mut tr, 7.98, 150.0, 420.0, 0.34, 0.0, 0.26)
+    pop(mut tr, 13.25, 380.0, 150.0, 0.3, 0.0, 0.2)
+    for i in 0..3u64 { pop(mut tr, 14.0 + i.to_f32() * 0.07, 180.0 + 60.0 * i.to_f32(), 420.0 + 120.0 * i.to_f32(), 0.24, i.to_f32() * 0.6 - 0.6, 0.2) }
+    pop(mut tr, 19.25, 420.0, 130.0, 0.45, 0.0, 0.2)
+    pop(mut tr, 34.5, 90.0, 520.0, 0.62, 0.0, 0.2)
+    pop(mut tr, 35.0, 200.0, 560.0, 0.28, 0.0, 0.24)
+    pop(mut tr, 39.5, 90.0, 520.0, 0.62, 0.0, 0.2)
+    pop(mut tr, 39.98, 160.0, 600.0, 0.4, 0.0, 0.3)
+    // Memories part, fold in pairs and into one, which opens and closes.
+    for i in 0..4u64 { pop(mut tr, 20.0 + i.to_f32() * 0.06, 200.0 + 50.0 * i.to_f32(), 440.0 + 110.0 * i.to_f32(), 0.2, i.to_f32() * 0.4 - 0.6, 0.17) }
+    pop(mut tr, 24.0, 480.0, 240.0, 0.24, -0.5, 0.17)
+    pop(mut tr, 24.09, 560.0, 280.0, 0.24, 0.5, 0.17)
+    pop(mut tr, 27.0, 420.0, 180.0, 0.24, 0.0, 0.2)
+    pop(mut tr, 27.28, 150.0, 420.0, 0.34, 0.0, 0.24)
+    pop(mut tr, 31.5, 380.0, 150.0, 0.3, 0.0, 0.2)
+    // Lines of type.
+    tr.add_harmonic_tick(27.8, 880.0, 0.3, -20.0)
+    tr.add_harmonic_tick(29.3, 880.0, 0.0, -16.0)
+    tr.add_harmonic_tick(29.42, 1174.66, 0.1, -16.0)
+    tr.add_harmonic_tick(8.55, 880.0, 0.3, -20.0)
+    let ticks: [f32; 18] = [9.5, 10.0, 14.75, 15.25, 15.75, 20.5, 20.75, 21.0, 21.25, 24.25, 24.5, 28.5, 32.5, 33.0, 33.5, 36.0, 36.25, 36.5]
+    let tones: [f32; 18] = [587.33, 659.26, 587.33, 739.99, 880.0, 587.33, 659.26, 739.99, 880.0, 739.99, 880.0, 659.26, 440.0, 493.88, 587.33, 587.33, 739.99, 880.0]
+    for i in 0..ticks.len { tr.add_harmonic_tick(ticks[i].to_f64() + 0.05, tones[i].to_f64(), 0.0, -21.0) }
+    tr.add_harmonic_tick(11.05, 880.0, 0.0, -16.0)
+    tr.add_harmonic_tick(11.17, 1174.66, 0.1, -16.0)
+}
+
+/// The beat starts when the blob gets to work, and thins out at night. A bar is two seconds.
+priv fn music() -> audio.Buffer {
+    let song = audio.Score.new(audio.Groove.straight(120.0), audio.Key.major(2u8), s(44.0))
+    let kit = audio.Rack.braun_kit()
+    let glass = audio.Rack.glass_fm_pluck().room(0.45)
+    let sub = audio.Rack.warm_analog_sub()
+    song.drums(kit, .Kick, 5u32, 16u32, "x...x...x...x...", "6...5...6...5...")
+    song.drums(kit, .ClosedHat, 6u32, 16u32, "..x...x...x...x.", "..3...3...3...4.")
+    // From bar 5, where it opens into a chat: work, memory from 11, night from 17, morning from 19.
+    let tunes = ["1..3..5...8.5...", "6..8..5...3.5...", "4..6..8...6.4...", "1..3..5...8.5...", "5..7..9...7.5...", "4..6..8.6...4...",
+        "6..8..5...8.6...", "4..6..8...6.4...", "1..3..5...8.5...", "6..8..5...3.5...", "5..7..9...7.5...", "4..6..8.6...4...",
+        "6.......3.......", "4.......5.......", "1..3..5...8.5...", "4..6..8.5.7.9..."]
+    let roots = ["1~~~~~~~1~~~~~~~", "6~~~~~~~6~~~~~~~", "4~~~~~~~4~~~~~~~", "1~~~~~~~1~~~~~~~", "5~~~~~~~5~~~~~~~", "4~~~~~~~4~~~~~~~",
+        "6~~~~~~~6~~~~~~~", "4~~~~~~~4~~~~~~~", "1~~~~~~~1~~~~~~~", "6~~~~~~~6~~~~~~~", "5~~~~~~~5~~~~~~~", "4~~~~~~~4~~~~~~~",
+        "6~~~~~~~~~~~~~~~", "4~~~~~~~5~~~~~~~", "1~~~~~~~1~~~~~~~", "4~~~~~~~5~~~~~~~"]
+    for i in 0..tunes.len {
+        let bar = 5u32 + i.to_u32()
+        song.pluck(glass, bar, bar, tunes[i], "5555555555555555", 4)
+        song.bass(sub, bar, bar, roots[i], "5555555555555555", 1, 0.0)
+    }
+    song.drums(kit, .Kick, 19u32, 20u32, "x...x...x...x...", "5...4...5...4...")
+    // The logo, and a chord that rings to the end.
+    song.pluck(glass, 21u32, 21u32, "1.3.5.8.........", "6.5.5.6.........", 4)
+    song.bass(sub, 21u32, 21u32, "1~~~~~~~~~~~~~~~", "5555555555555555", 1, 0.0)
+    let chord: [f32; 3] = [62.0, 69.0, 78.0]
+    for i in 0..chord.len { song.glass(audio.GlassSpec { rack: glass, at_ns: s(41.0 + i.to_f32() * 0.06), midi: chord[i], vel: 0.42, pan: i.to_f32() * 0.4 - 0.4, attack_ms: 8.0, decay_mul: 5.0 }) }
+    song.bounce_raw(audio.KitBank.empty())
+}
+
+priv fn soundtrack() -> audio.Buffer {
+    let mix = bloodshot.MixGraph.new(s(44.0), 48000u32)
+    mix.add_music(music(), 0, 0, s(44.0), -8.0)
+    effects(mut mix.foley)
+    let out = mix.bounce_report().buffer
+    // The last chord fades to nothing over a second and a half.
+    let n = out.frames()
+    let long: u64 = 72000
+    for i in 0..long {
+        let left = i.to_f32() / long.to_f32()
+        let k = (n - 1 - i) * 2
+        out.samples[k] = out.samples[k] * left * left
+        out.samples[k + 1] = out.samples[k + 1] * left * left
+    }
+    out
+}
+
+priv fn face(name: str, slot: u8) -> bloodshot.FaceTable needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let path = "assets/fonts/geist/geist-$name.ttf"
+    let _ = bloodshot.register_font_file(path, slot)
+    let .Some(t) = bloodshot.FaceTable.measure(slot) else { fail bloodshot.err(bloodshot.ErrorKind.Host, "Cannot read $path") }
+    t
+}
+
+pub fn blob1_scene() -> bloodshot.Scene<Blob> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let seq = bloodshot.Seq.new()
+    let names = ["Pile", "Swallow", "Chat", "Split", "Memory", "Night", "Morning", "Logo"]
+    let starts: [f32; 8] = [0.0, 4.0, 8.0, 14.0, 20.0, 32.0, 35.0, 40.0]
+    for i in 0..names.len {
+        seq.seek(s(starts[i]))
+        let _ = seq.beat(names[i])
+    }
+    seq.seek(s(44.0))
+    let sound = "target/blob1.wav"
+    bloodshot.write_wav_i16(sound, soundtrack())?
+    bloodshot.Scene<Blob> {
+        title: "Blob-1", duration_ns: s(44.0), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(10u8), ..bloodshot.CanvasSpec.hd1080p60() }
+        rig: Blob { radii: measure_radii(), regular: face("regular", REGULAR)?, medium: face("medium", MEDIUM)?, semibold: face("semibold", SEMIBOLD)? }
+        audio: [bloodshot.AudioClip.single(sound)]
+        fonts: [
+            bloodshot.FontSpec { slot: REGULAR, spec: "assets/fonts/geist/geist-regular.ttf" }
+            bloodshot.FontSpec { slot: MEDIUM, spec: "assets/fonts/geist/geist-medium.ttf" }
+            bloodshot.FontSpec { slot: SEMIBOLD, spec: "assets/fonts/geist/geist-semibold.ttf" }
+        ]
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(blob1_scene()?) } catch {
+            e => { std.sys.Stdio.eprintln("Blob-1: ${e.detail}"); 1u8 }
+        }
+    }
+}

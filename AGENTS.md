@@ -12,6 +12,7 @@
 - `scripts/native.sh` rebuilds the Rust library. Run it after changing `native`, a prompt, `codemode.js`, `schema.sql`, `tools.json`, `features.json`, `page.js` or the dashboard, because the library embeds them. Lint with `cargo clippy --release` in `native`.
 - `scripts/blood.sh pkg lock` updates `package.lock` after a `package.blood` changes.
 - `.github/workflows/release.yml` publishes the Linux build first and adds the Mac files when a Mac machine is free. The Mac files are the server and the app.
+- `film/render.sh` renders `film/blob-1.mp4`, the film about Blob-1, from `film/blob1.blood` with a pinned Bloodshot. It is outside `marketing`, because a push there deploys the website. Its messages are made up, too.
 - `pnpm check` formats, lints and typechecks the TypeScript. `pnpm dev` runs the dashboard with hot reload.
 - Run the server with an isolated `--data-dir` and `--skills-dir` for development checks.
 - The tag `typescript-final` holds the last TypeScript server and the scripts that compared both versions.
