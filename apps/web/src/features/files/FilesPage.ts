@@ -19,6 +19,7 @@ import {
   InboxIcon,
   ListChecksIcon,
   MessageSquareIcon,
+  RefreshCwIcon,
   SearchIcon,
   UploadIcon,
 } from '~/components/icons'
@@ -92,6 +93,8 @@ const FilesMessage = UiSchema.TaggedEnum({
   Changed: { action: Schema.Literals(['publish', 'unpublish', 'delete']) },
   ChangeDone: { error: Schema.NullOr(Schema.String), deleted: Schema.Boolean },
   CopiedLink: { url: Schema.String },
+  ClickedDescribe: {},
+  Described: { error: Schema.NullOr(Schema.String) },
   ChangedTab: { tab: FileTab },
   TypedQuestion: { value: Schema.String },
   AttachedFiles: { files: Schema.Array(Schema.instanceOf(File)) },
@@ -163,6 +166,25 @@ export class ChangeFile extends Command.Service<ChangeFile>()('files/Change', {
             onSuccess: () => FilesMessage.ChangeDone({ error: null, deleted: action === 'delete' }),
             onFailure: err =>
               FilesMessage.ChangeDone({ error: formatApiError(err), deleted: false }),
+          }),
+        )
+    }),
+  )
+}
+
+export class DescribeFile extends Command.Service<DescribeFile>()('files/Describe', {
+  args: { id: Schema.String },
+  success: FilesMessage,
+  invalidates: () => [FilesQuery, FileQuery],
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      return ({ id }) =>
+        api.request('files.describe', { id }).pipe(
+          Effect.match({
+            onSuccess: () => FilesMessage.Described({ error: null }),
+            onFailure: err => FilesMessage.Described({ error: formatApiError(err) }),
           }),
         )
     }),
@@ -497,6 +519,8 @@ interface DetailModel {
   readonly asking: boolean
   readonly askError: string | null
   readonly busy: boolean
+  /** The id of the file being described once more. */
+  readonly describing: string | null
 }
 
 function composer(h: H, model: DetailModel) {
@@ -533,6 +557,19 @@ function composer(h: H, model: DetailModel) {
   })
 }
 
+function describeButton(h: H, file: StoredFile, describing: string | null) {
+  const label = file.about === '' ? 'Describe' : 'Regenerate'
+  return h.button
+    .attrs({ type: 'button' })
+    .disabled(describing !== null)
+    .class(buttonClass({ variant: 'outline', size: 'sm', className: 'self-start' }))
+    .on('click', FilesMessage.ClickedDescribe())
+    .children(
+      RefreshCwIcon(h, { className: 'size-3.5' }),
+      describing === file.id ? 'Reading…' : label,
+    )
+}
+
 /** What the agent knows about a file. */
 function about(h: H, detail: FileDetail, model: DetailModel) {
   const { file, facts, uses, url } = detail
@@ -564,6 +601,7 @@ function about(h: H, detail: FileDetail, model: DetailModel) {
                     h.dd.key(`value-${i}`).class('break-words').children(value),
                   ]),
                 ),
+          describeButton(h, file, model.describing),
           url === null ? null : publicLink(h, url, model.busy),
           uses.length === 0 ? null : usedIn(h, uses),
         ),
@@ -721,6 +759,7 @@ export const FilesPage = Html.component({
     asking: Schema.Boolean,
     askError: Schema.NullOr(Schema.String),
     busy: Schema.Boolean,
+    describing: Schema.NullOr(Schema.String),
     error: Schema.NullOr(Schema.String),
   }),
   message: FilesMessage,
@@ -758,6 +797,7 @@ export const FilesPage = Html.component({
     asking: false,
     askError: null,
     busy: false,
+    describing: null,
     error: null,
   }),
   onPropsChange: (next, prev) =>
@@ -800,6 +840,12 @@ export const FilesPage = Html.component({
       const next = $.evolve({ busy: false, error })
       return deleted ? next.run(AppNavigation.Files.replace().pipe(Command.asNoop)) : next
     },
+    ClickedDescribe: $ => {
+      const id = queryValue($.queries.detail)?.file.id
+      if (id === undefined || $.model.describing !== null) return $.model
+      return $.evolve({ describing: id, error: null }).run(DescribeFile.make({ id }))
+    },
+    Described: ($, { error }) => $.evolve({ describing: null, error }),
     CopiedLink: ($, { url }) => $.run(CopyFileLink.make({ url }).pipe(Command.asNoop)),
     ChangedTab: ($, { tab }) => $.evolve({ tab }),
     TypedQuestion: ($, { value }) => $.evolve({ question: value, askError: null }),

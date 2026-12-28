@@ -262,6 +262,7 @@ private struct AboutFile: View {
     @Environment(Navigator.self) private var navigator
     @Environment(\.dismiss) private var close
     @State private var isPublishing = false
+    @State private var isDescribing = false
 
     var body: some View {
         NavigationStack {
@@ -291,11 +292,17 @@ private struct AboutFile: View {
             }
             .listRowSeparator(.hidden)
         }
-        if !file.about.isEmpty || !detail.facts.isEmpty {
-            Section {
-                if !file.about.isEmpty { Text(file.about).textSelection(.enabled) }
-                ForEach(Array(detail.facts.enumerated()), id: \.offset) { _, fact in LabeledContent(fact.first ?? "", value: fact.dropFirst().first ?? "") }
+        Section {
+            if !file.about.isEmpty { Text(file.about).textSelection(.enabled) }
+            ForEach(Array(detail.facts.enumerated()), id: \.offset) { _, fact in LabeledContent(fact.first ?? "", value: fact.dropFirst().first ?? "") }
+            Button(isDescribing ? "Reading…" : file.about.isEmpty ? "Describe" : "Regenerate", systemImage: "arrow.clockwise") {
+                isDescribing = true
+                Task {
+                    await data.run(server, "files.describe", ["id": .text(id)], within: 180)
+                    isDescribing = false
+                }
             }
+            .disabled(data.isBusy)
         }
         Section {
             if let url = detail.url {

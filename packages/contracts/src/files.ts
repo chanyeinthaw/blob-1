@@ -69,6 +69,8 @@ export const fileRequests = {
   'files.publish': { request: One, reply: Schema.Struct({ url: Schema.String }) },
   'files.unpublish': { request: One, reply: OkReply },
   'files.delete': { request: One, reply: OkReply },
+  /** Has the utility model describe the file once more. */
+  'files.describe': { request: One, reply: OkReply },
   /** Whether the agent reads new files with the utility model. */
   'files.reading': { request: EmptyPayload, reply: Schema.Struct({ enabled: Schema.Boolean }) },
   'files.setReading': { request: Schema.Struct({ enabled: Schema.Boolean }), reply: OkReply },

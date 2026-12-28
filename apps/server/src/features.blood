@@ -221,7 +221,7 @@ priv fn call_machines(name: str, p: std.json.Value) -> str needs { sql.Db, harne
 @std.Json(rename_all: "camelCase")
 priv struct FileSearch { priv words: Option<str>, priv source: Option<str>, priv is_public: Option<bool>, priv limit: Option<i64> }
 
-priv fn call_files(name: str, p: std.json.Value) -> str needs { sql.Db, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+priv fn call_files(name: str, p: std.json.Value) -> str needs { sql.Db, llm.Language, native.Images, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     match name {
         "files.list" => {
             let q = read<FileSearch>(p)?
@@ -230,6 +230,7 @@ priv fn call_files(name: str, p: std.json.Value) -> str needs { sql.Db, shared.C
         "files.get" => return std.json.encode(files.detail(text(p, "id")?)?),
         "files.reading" => return "{\"enabled\":${db.settings.reads_files()?}}",
         "files.setReading" => db.settings.set_reads_files(flag(p, "enabled")?)?,
+        "files.describe" => files.describe_again(text(p, "id")?)?,
         "files.publish" => {
             let .Some(f) = files.find(text(p, "id")?)? else { fail files.gone() }
             return "{\"url\":${std.json.encode(share.publish(f)?.url)}}"

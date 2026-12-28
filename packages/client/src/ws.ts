@@ -15,6 +15,7 @@ const PRESENCE_THROTTLE_MS = 15_000
 
 const timeoutFor = ({ type }: RequestFrame): number => {
   if (type === 'backups.run') return 300_000
+  if (type === 'files.describe') return 180_000
   return type === 'skills.githubPreview' || type === 'skills.githubImport' ? 130_000 : 20_000
 }
 

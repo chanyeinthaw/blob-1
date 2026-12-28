@@ -25,6 +25,8 @@ pub struct Library {
     pub is_sending: bool = false
     /// Whether what the agent knows shows instead of the file.
     pub is_about: bool = false
+    /// The id of the file being described once more.
+    pub describing: str = ""
 }
 
 pub enum LibraryMsg {
@@ -35,6 +37,7 @@ pub enum LibraryMsg {
     Ask { what: LibraryAsk },
     Confirm,
     Unpublish,
+    Describe,
     Question { text: str },
     Send,
     Tab { index: u64 },
@@ -102,6 +105,12 @@ pub fn library_update(mut s: App, m: LibraryMsg, mut cmds: ui.Cmds<Msg>) needs {
         .Ask { what } => { if !s.library.busy { s.library.asking = what } },
         .Confirm => library_change(mut s, if s.library.asking == .Delete { "files.delete" } else { "files.publish" }),
         .Unpublish => { if !s.library.busy { library_change(mut s, "files.unpublish") } },
+        .Describe => {
+            if !s.library.describing.is_empty() { return }
+            let id = library_shown(s)
+            s.library.describing = id.clone()
+            net_call(mut s.net, .Library, "files.describe", id, "{\"id\":${std.json.encode(id)}}")
+        },
         .Question { text } => s.library.question = text.clone(),
         .Send => library_send(mut s),
         .Tab { index } => s.library.is_about = index == 1,
@@ -162,6 +171,11 @@ pub fn library_reply(mut s: App, reply: Reply) needs { Rust } {
             if s.viewer.list.is_empty() { preview_open(mut s, d.file.id, d.file.name, d.file.size) }
             s.library.detail = .Some(d)
             s.library.detail_error = ""
+        },
+        "files.describe" => {
+            s.library.describing = ""
+            if !reply.ok { return notify(mut s, reply.body) }
+            library_detail(mut s)
         },
         "chat.send" => {
             s.library.is_sending = false
@@ -330,6 +344,8 @@ priv fn library_about(s: App, mut v: ui.View<Msg>, d: files.Detail, width: f32, 
         v.col("known", ui.Box { w: .Fill, max_w: 680.0, gap: 22.0, pad: pad(20.0, 20.0, 20.0, 20.0 + room) }) { mut v =>
             if !d.file.about.is_empty() { paragraph(mut v, "about", d.file.about, 14.0, SANS, FOREGROUND) }
             if !d.facts.is_empty() { library_facts(mut v, d.facts, std.f32.min(width, 680.0) - 40.0) }
+            let label = if s.library.describing == d.file.id { "Reading…" } else if d.file.about.is_empty() { "Describe" } else { "Regenerate" }
+            small_button(mut v, "describe", label, I_REFRESH, false, s.library.describing.is_empty(), .Library { m: .Describe })
             if d.url is .Some(url) {
                 v.col("public", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
                     line(mut v, "title", "Public link", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0)

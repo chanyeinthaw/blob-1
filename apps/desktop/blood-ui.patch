@@ -1,6 +1,6 @@
 diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
---- a/pkg/ui/app/runner.blood	2026-12-29 00:31:40.991612711 +0900
-+++ b/pkg/ui/app/runner.blood	2026-12-29 00:31:41.046783641 +0900
+--- a/pkg/ui/app/runner.blood	2026-12-29 01:10:44.349087039 +0900
++++ b/pkg/ui/app/runner.blood	2026-12-29 01:10:44.375214081 +0900
 @@ -2828,3 +2828,75 @@
      }
      0u8
@@ -78,8 +78,8 @@ diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 +    if at.visible { .Some(at.rect) } else { .None }
 +}
 diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
---- a/pkg/ui/app.blood	2026-12-29 00:31:40.991532507 +0900
-+++ b/pkg/ui/app.blood	2026-12-29 00:31:41.019502962 +0900
+--- a/pkg/ui/app.blood	2026-12-29 01:10:44.349018211 +0900
++++ b/pkg/ui/app.blood	2026-12-29 01:10:44.375334259 +0900
 @@ -180,3 +180,177 @@
  pub fn Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id) {
      c.items.push(ui.Effect<Msg>.Authority { change: ui.engine.AuthorityChange.Retire { id } })
@@ -259,8 +259,8 @@ diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
 +    true
 +}
 diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
---- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-29 00:31:40.995209614 +0900
-+++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-29 00:31:41.019562671 +0900
+--- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-29 01:10:44.352622163 +0900
++++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-29 01:10:44.375393850 +0900
 @@ -77,6 +77,7 @@
  @group(0) @binding(5) var<storage, read> images: array<ImageInst>;
  @group(0) @binding(6) var atlas: texture_2d<f32>;
@@ -284,8 +284,8 @@ diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
      if (in.frac.x > 0.0 || in.frac.y > 0.0) {
          // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
 diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
---- a/pkg/ui/linux/text_linux.c	2026-12-29 00:31:40.995375307 +0900
-+++ b/pkg/ui/linux/text_linux.c	2026-12-29 00:31:41.019646236 +0900
+--- a/pkg/ui/linux/text_linux.c	2026-12-29 01:10:44.352784085 +0900
++++ b/pkg/ui/linux/text_linux.c	2026-12-29 01:10:44.375477003 +0900
 @@ -22,19 +22,13 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
@@ -942,7 +942,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      errno = ENOSYS;
 diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 --- a/pkg/ui/linux/ui_fallback.h	1970-01-01 09:00:00.000000000 +0900
-+++ b/pkg/ui/linux/ui_fallback.h	2026-12-29 00:31:41.019752924 +0900
++++ b/pkg/ui/linux/ui_fallback.h	2026-12-29 01:10:44.375585992 +0900
 @@ -0,0 +1,125 @@
 +// Splits a UTF-8 string into stretches that one font can draw, so each is shaped whole: the
 +// requested face where it covers the text, else the font Fontconfig names for it. Shared by drawing
@@ -1070,8 +1070,8 @@ diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 +
 +#endif
 diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
---- a/pkg/ui/linux/ui_linux.h	2026-12-29 00:31:40.995539066 +0900
-+++ b/pkg/ui/linux/ui_linux.h	2026-12-29 00:31:41.019807681 +0900
+--- a/pkg/ui/linux/ui_linux.h	2026-12-29 01:10:44.352959290 +0900
++++ b/pkg/ui/linux/ui_linux.h	2026-12-29 01:10:44.375635999 +0900
 @@ -182,6 +182,8 @@
  // The atlas rows written since the last call, [*y0, *y1); false when there are none.
  bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
@@ -1082,8 +1082,8 @@ diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
  // out[0..4] = ascent, descent (positive), leading, cap height in points.
  bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
 diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
---- a/pkg/ui/linux/wgpu_linux.c	2026-12-29 00:31:40.995668641 +0900
-+++ b/pkg/ui/linux/wgpu_linux.c	2026-12-29 00:31:41.019941096 +0900
+--- a/pkg/ui/linux/wgpu_linux.c	2026-12-29 01:10:44.353081422 +0900
++++ b/pkg/ui/linux/wgpu_linux.c	2026-12-29 01:10:44.375755939 +0900
 @@ -115,6 +115,8 @@
      WGPUBuffer          stroke_buf;
      WGPUBuffer          image_buf;
@@ -1263,8 +1263,8 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
      if (cacheable) {
 diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
---- a/pkg/ui/mac/metal_mac.m	2026-12-29 00:31:40.996149422 +0900
-+++ b/pkg/ui/mac/metal_mac.m	2026-12-29 00:31:41.020339630 +0900
+--- a/pkg/ui/mac/metal_mac.m	2026-12-29 01:10:44.353568381 +0900
++++ b/pkg/ui/mac/metal_mac.m	2026-12-29 01:10:44.408496540 +0900
 @@ -3784,7 +3784,10 @@
              rclip[0] >= tr->rect[0] - 0.5f &&
              (rclip[0] + rclip[2]) <= (tr->rect[0] + tr->rect[2] + 0.5f);
@@ -1277,7 +1277,39 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
          if (has_clip) {
              float x0 = fmaxf(cx, rclip[0]);
              float y0 = fmaxf(cy, rclip[1]);
-@@ -5518,7 +5521,8 @@
+@@ -3902,7 +3905,9 @@
+                 if (fs) m->txb_frame_builds++;
+ #endif
+                 CGMutablePathRef path = fs ? CGPathCreateMutable() : NULL;
+-                if (path) CGPathAddRect(path, NULL, CGRectMake(0, 0, tr->rect[2], tr->rect[3]));
++                // Lines of a fallback face (Chinese) are taller than ours, whatever the paragraph style
++                // says, and CoreText drops those that do not fit. It gets room, and places nothing.
++                if (path) CGPathAddRect(path, NULL, CGRectMake(0, 0, tr->rect[2], tr->rect[3] * 4.0f));
+                 frame = (fs && path) ? CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL) : NULL;
+                 if (frame && __builtin_expect(m->trace.enabled, 0)) {
+                     m->trace.cur.line_builds++;
+@@ -3919,6 +3924,8 @@
+                 // Every line the frame holds draws: origins come in 64-line chunks of stack
+                 // scratch, so a long paragraph is never cut at an arbitrary line count.
+                 CGPoint origins[64];
++                float pitch = cur_asc + cur_desc + (float)CTFontGetLeading(font);
++                if (!(pitch > 0.0f)) pitch = size_pt;
+                 uint8_t al = tr->align & 0x03u;
+                 for (CFIndex first = 0; ok && first < nlines; first += 64) {
+                     CFIndex chunk = nlines - first < 64 ? nlines - first : 64;
+@@ -3929,7 +3936,10 @@
+                         if (al == 1u || al == 2u) {
+                             bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
+                         }
+-                        float by = tr->rect[1] + tr->rect[3] - (float)origins[li].y;
++                        // Layout counts lines of our own face, so they are placed by its height.
++                        float top = (float)(first + li) * pitch;
++                        if (top + pitch * 0.5f > tr->rect[3]) break;
++                        float by = tr->rect[1] + top + cur_asc;
+                         ok = emit_ct_line_glyphs(m, ln, tr->size_milli, tr->face, bx, by, shift_px, loose, col, clip_ix, out_glyphs, out_glyph_count);
+                         if (!ok) break;
+                     }
+@@ -5518,7 +5528,8 @@
          m->layer.contentsScale = m->scale;
          m->layer.drawableSize = CGSizeMake(width_pt * m->scale, height_pt * m->scale);
          // Keep 3 on the main layer to match RING_COUNT for stall-free 120 Hz ProMotion triple buffering.
@@ -1288,8 +1320,8 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
          // A windowed renderer without a drawable layer can never present a frame.
          fprintf(stderr, "ui metal: windowed renderer without a CAMetalLayer\n");
 diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
---- a/pkg/ui/mac/shell_mac.m	2026-12-29 00:31:40.996448044 +0900
-+++ b/pkg/ui/mac/shell_mac.m	2026-12-29 00:39:33.327899849 +0900
+--- a/pkg/ui/mac/shell_mac.m	2026-12-29 01:10:44.353888799 +0900
++++ b/pkg/ui/mac/shell_mac.m	2026-12-29 01:10:44.376581554 +0900
 @@ -22,6 +22,7 @@
  #error "pkg/ui/mac requires -fobjc-arc"
  #endif
@@ -1709,8 +1741,8 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      if (!offscreen_only) set_display_link_active(s, any_active);
  
 diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
---- a/pkg/ui/slab/field.blood	2026-12-29 00:31:40.998339923 +0900
-+++ b/pkg/ui/slab/field.blood	2026-12-29 00:31:41.021027291 +0900
+--- a/pkg/ui/slab/field.blood	2026-12-29 01:10:44.355794504 +0900
++++ b/pkg/ui/slab/field.blood	2026-12-29 01:10:44.376837760 +0900
 @@ -219,6 +219,15 @@
      shown.field_text.clear()
      shown.field_preedit_node = ui.NO_NODE
@@ -1728,8 +1760,8 @@ diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
 diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
---- a/pkg/ui/step.blood	2026-12-29 00:31:40.998900075 +0900
-+++ b/pkg/ui/step.blood	2026-12-29 00:31:41.021197397 +0900
+--- a/pkg/ui/step.blood	2026-12-29 01:10:44.356364521 +0900
++++ b/pkg/ui/step.blood	2026-12-29 01:10:44.377001733 +0900
 @@ -204,6 +204,17 @@
      priv last_projects_paint: bool = false
      /// `auto_confirm` recorded at the latest full commit.

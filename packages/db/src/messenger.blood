@@ -174,6 +174,15 @@ pub fn chat_message(id: i64) -> Option<WebMessage> needs { sql.Db } fails { sql.
     sql"select m.id,m.bot,m.text,m.created_at created_at,m.thread_id thread_id,m.title thread_title,(select count(*) from web_messages r where r.thread_id=m.id) reply_count,(select count(*) from web_messages r where r.thread_id=m.id and r.bot=1 and r.id>coalesce((select last_read_id from web_reads where thread_id=m.id),0)) unread_count,(select max(r.created_at) from web_messages r where r.thread_id=m.id) last_reply_at,s.descriptor,i.names,f.files,q.id quote_id,q.bot quote_bot,q.home quote_home,q.title quote_title,q.text quote_text,q.created_at quote_created_at from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id left join web_messages q on q.id=m.quote_id where m.home=0 and m.id=$id".query_opt<WebMessage>()?
 }
 
+/// The last things the owner wrote in the chat and its threads, newest first.
+pub fn said(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select text from web_messages where bot=0 and home=0 and trim(text)<>'' order by id desc limit $limit".query_as<Said>()?
+    [r.text.clone() for r in rows]
+}
+
+@derive(sql.Row)
+priv struct Said { priv text: str }
+
 /// Main chat messages before an id, newest first.
 pub fn history(before: i64, limit: i64) -> Vec<WebMessage> needs { sql.Db } fails { sql.Error } {
     sql"select m.id,m.bot,m.text,m.created_at created_at,m.thread_id thread_id,m.title thread_title,(select count(*) from web_messages r where r.thread_id=m.id) reply_count,(select count(*) from web_messages r where r.thread_id=m.id and r.bot=1 and r.id>coalesce((select last_read_id from web_reads where thread_id=m.id),0)) unread_count,(select max(r.created_at) from web_messages r where r.thread_id=m.id) last_reply_at,s.descriptor,i.names,f.files,q.id quote_id,q.bot quote_bot,q.home quote_home,q.title quote_title,q.text quote_text,q.created_at quote_created_at from web_messages m left join web_surfaces s on s.message_id=m.id left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id left join web_messages q on q.id=m.quote_id where m.home=0 and m.thread_id is null and m.id<$before order by m.id desc limit $limit".query_as<WebMessage>()?
