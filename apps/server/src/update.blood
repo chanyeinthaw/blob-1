@@ -38,7 +38,9 @@ priv fn stage(dir: str, version: str, channel: str) -> str needs { native.Assets
 }
 
 priv fn run_update(w: Words, f: Folders) needs { native.Assets, native.Process, native.Variables, std.sys.Fs, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { shared.Problem } {
-    let channel = if option(w, "--channel").is_empty() { "latest" } else { option(w, "--channel") }
+    // It stays on the channel it is from.
+    let own = if shared.VERSION.contains("-") || shared.VERSION == "0.0.0" { "latest" } else { "stable" }
+    let channel = if option(w, "--channel").is_empty() { own } else { option(w, "--channel") }
     if channel != "latest" && channel != "stable" { fail shared.problem("The channel is latest or stable") }
     let dir = runtime_folder()?
     let guard = hold_lock("$dir/update.lock") catch { _ => fail shared.problem("Another update is running") }

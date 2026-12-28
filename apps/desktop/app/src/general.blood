@@ -299,6 +299,17 @@ priv fn preferences(s: App, mut v: ui.View<Msg>) {
             let labels = timeout_labels()
             select(s, mut v, "select", labels, current, 160.0, s.general.timeout_open, .General { m: .TimeoutToggle }, |i| .General { m: .TimeoutPick { index: i } })
         }
+        // Only an app that can replace itself has a channel.
+        if !s.local.program.is_empty() {
+            divider(mut v, "above-channel")
+            v.row("channel", ui.Box { w: .Fill, gap: 12.0, align: .Center, pad: pad_xy(16.0, 12.0) }) { mut v =>
+                tile(mut v, I_ARROW_UP, MUTED_FOREGROUND)
+                line(mut v, "title", "Update channel", 13.0, MEDIUM, FOREGROUND, 20.0)
+                grow(mut v, "grow")
+                let names: [str; 2] = ["Stable", "Latest"]
+                tabs(mut v, "channels", names, if s.updates.is_stable { 0u64 } else { 1u64 }, |i| .Updates { m: .Channel { is_stable: i == 0 } })
+            }
+        }
     }
 }
 

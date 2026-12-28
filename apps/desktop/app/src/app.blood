@@ -1121,6 +1121,7 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
     // A session saved before servers were listed is one of them.
     keep_session(mut s)
     load_favorites(mut s)
+    load_channel(mut s)
     let server = env_var("BLOB_1_SERVER")
     if !server.is_empty() { s.net.server = server }
     s.password = env_var("BLOB_1_PASSWORD")

@@ -382,25 +382,28 @@ priv fn check_address(l: Local, url: str) -> Checked needs { native.Http, native
     Checked { ok: false, why: if there.is_empty() { "Nothing answers at that address." } else { "The address answers, but not from this Mac." } }
 }
 
-/// Where releases are listed. `BLOB_1_RELEASE_API` names a stand-in for checks.
-priv const RELEASES: str = "https://api.github.com/repos/chanyeinthaw/blob-1/releases?per_page=30"
+/// Where releases are. `BLOB_1_RELEASE_API` names a stand-in for checks.
+priv const RELEASES: str = "https://api.github.com/repos/chanyeinthaw/blob-1/releases"
 
 @derive(std.Json)
 priv struct ReleaseFile { priv name: str = "" }
 @derive(std.Json)
 priv struct Release { priv tag_name: str = "", priv draft: bool = false, priv assets: Vec<ReleaseFile> = [] }
 
-/// The newest release for this program's channel that has the Mac app, or "" for a build of one's own.
-priv fn latest_release() -> str needs { native.Http, native.Variables } fails { shared.Problem } {
+/// The newest release of a channel that has the Mac app, or "" when there is none and for a build of one's own.
+priv fn latest_release(is_stable: bool) -> str needs { native.Http, native.Variables } fails { shared.Problem } {
     let given = native.Variables.get("BLOB_1_RELEASE_API") ?? ""
     if shared.VERSION == "0.0.0" && given.is_empty() { return "" }
     let bad = shared.problem("Cannot look for updates")
-    let r = native.Http.send(native.HttpRequest { url: if given.is_empty() { RELEASES } else { given }, timeout_ms: 20000 }) catch { native.Failure { .. } => fail bad }
+    // Stable releases are few among the others, so GitHub is asked for the last of them.
+    let url = "${if given.is_empty() { RELEASES } else { given }}${if is_stable { "/latest" } else { "?per_page=30" }}"
+    let r = native.Http.send(native.HttpRequest { url, timeout_ms: 20000 }) catch { native.Failure { .. } => fail bad }
+    if is_stable && r.status == 404 { return "" }
     if r.status != 200 { fail bad }
     let newest = ""
-    for release in std.json.decode<Vec<Release>>(r.text()) catch { _ => fail bad } {
+    for release in std.json.decode<Vec<Release>>(if is_stable { "[${r.text()}]" } else { r.text() }) catch { _ => fail bad } {
         let v = release.tag_name.replace("v", "")
-        if release.draft || !is_release(v) || (v.contains("-") != shared.VERSION.contains("-")) { continue }
+        if release.draft || !is_release(v) || v.contains("-") == is_stable { continue }
         // The Mac files can come some time after the others.
         let names = [f.name.clone() for f in release.assets]
         if !names.contains("Blob-1-$v-arm64.zip") || !names.contains("SHA256SUMS") { continue }
@@ -435,7 +438,7 @@ priv fn run_local(w: Words) needs { native.Assets, native.Ffi, native.Http, nati
             return say("true")
         },
         "check" => return say(std.json.encode(check_address(l, read_line())?)),
-        "latest" => return say(std.json.encode(latest_release()?)),
+        "latest" => return say(std.json.encode(latest_release(read_line() == "stable")?)),
         "update" => {
             update_app(l, read_line())?
             return say("true")

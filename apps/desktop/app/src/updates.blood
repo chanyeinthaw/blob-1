@@ -24,6 +24,8 @@ pub enum UpdateStep {
 }
 
 pub struct Updates {
+    /// Whether to follow stable releases, or every build.
+    pub is_stable: bool = false
     /// The newest release, or "" when none is known.
     priv latest: str = ""
     priv check_at: i64 = 0
@@ -52,7 +54,38 @@ pub enum UpdatesMsg {
     AppOnly,
     Pin,
     Close,
+    Channel { is_stable: bool },
 }
+
+/// The channel that updates come from, kept on this computer.
+@derive(std.Json)
+priv struct Channel { priv channel: str = "" }
+
+priv fn channel_path(s: App) -> str { "${s.home}/updates.json" }
+
+/// Reads the channel at start. Until one is chosen it is the one this app is from.
+pub fn load_channel(mut s: App) needs { std.sys.Fs, std.sys.Stdio } {
+    s.updates.is_stable = server.version() != "0.0.0" && !server.version().contains("-")
+    let text = try { std.sys.Fs.read_text(channel_path(s))? } catch { std.sys.IoError { .. } => return, std.Malformed { .. } => return }
+    let saved = std.json.decode<Channel>(text) catch { std.json.Bad { .. } => return std.sys.Stdio.eprintln("Cannot read the update channel") }
+    s.updates.is_stable = saved.channel == "stable"
+}
+
+/// Follows another channel. What is newer than its newest release stays until that is passed.
+priv fn updates_channel(mut s: App, is_stable: bool) needs { Rust, std.sys.Fs, std.sys.Stdio } {
+    if is_stable == s.updates.is_stable || !(s.updates.step is .Nothing) { return }
+    s.updates.is_stable = is_stable
+    s.updates.latest = ""
+    s.updates.error = ""
+    let text = std.json.encode(Channel { channel: channel_name(s) })
+    try {
+        std.sys.Fs.make_dir_all(s.home)?
+        std.sys.Fs.write(channel_path(s), std.bytes.of_str(text))?
+    } catch { e => std.sys.Stdio.eprintln("Cannot save the update channel: $e") }
+    updates_look(mut s)
+}
+
+priv fn channel_name(s: App) -> str { if s.updates.is_stable { "stable" } else { "latest" } }
 
 /// What is put back when the app opens again after its update.
 @derive(std.Json)
@@ -79,7 +112,7 @@ pub fn updates_tick(mut s: App) needs { Rust } {
     if s.local.program.is_empty() || s.now < s.updates.check_at || !(s.updates.step is .Nothing) { return }
     s.updates.checked_at = s.now
     s.updates.check_at = s.now + EVERY
-    local_run(mut s, "latest", "")
+    local_run(mut s, "latest", channel_name(s))
 }
 
 /// Looks for a release at once.
@@ -128,8 +161,9 @@ priv fn updates_go(mut s: App) needs { Rust } {
     }
 }
 
-pub fn updates_update(mut s: App, m: UpdatesMsg) needs { Rust } {
+pub fn updates_update(mut s: App, m: UpdatesMsg) needs { Rust, std.sys.Fs, std.sys.Stdio } {
     match m {
+        .Channel { is_stable } => updates_channel(mut s, is_stable),
         .Look => updates_look(mut s),
         .Begin => {
             s.updates.error = ""
@@ -197,7 +231,11 @@ pub fn updates_reply(mut s: App, reply: Reply) needs { Rust } {
 /// The app's own program looked for a release, or put one in place.
 pub fn updates_arrived(mut s: App, what: str, ok: bool, body: str) needs { Rust, std.sys.Fs } {
     if what == "latest" {
-        if ok { s.updates.latest = std.json.decode<str>(body) ?? "" } else { s.updates.check_at = s.now + AGAIN }
+        if !ok { return s.updates.check_at = s.now + AGAIN }
+        let found = std.json.decode<str>(body) ?? ""
+        // The channel changed while it was looking.
+        if !found.is_empty() && found.contains("-") == s.updates.is_stable { return updates_look(mut s) }
+        s.updates.latest = found
         return
     }
     if !ok { return updates_fail(mut s, body, false) }
