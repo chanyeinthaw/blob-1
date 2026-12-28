@@ -10,7 +10,14 @@ The server is written in [Blood](https://blood-lang.org), with one Rust library 
 curl -fsSL https://raw.githubusercontent.com/chanyeinthaw/blob-1/main/scripts/install.sh | sh
 ```
 
-The installer puts the release in `~/.blob-1` and links `blob-1` into `~/.local/bin`. Set `BLOB_1_CHANNEL=stable` for the stable channel. See [scripts/install.sh](scripts/install.sh) for all options.
+The installer puts the newest stable release in `~/.blob-1` and links `blob-1` into `~/.local/bin`. For every build instead, or for one version:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chanyeinthaw/blob-1/main/scripts/install.sh | sh -s -- --channel latest
+curl -fsSL https://raw.githubusercontent.com/chanyeinthaw/blob-1/main/scripts/install.sh | sh -s -- 0.1.0
+```
+
+See [scripts/install.sh](scripts/install.sh) for all options.
 
 ## Mac app
 
@@ -34,7 +41,7 @@ Open the address in a browser, set the encryption key and password, then add a m
 | --- | --- |
 | `blob-1 serve` | Run the agent and dashboard |
 | `blob-1 service install` | Run as a background service |
-| `blob-1 update [version]` | Switch to another release |
+| `blob-1 update [version]` | Update, or switch to a version. `--channel latest` or `stable` changes the channel |
 | `blob-1 backup [file]` | Write an encrypted backup |
 | `blob-1 restore <file>` | Restore a backup |
 | `blob-1 rekey` | Change the encryption key |

@@ -3,10 +3,12 @@
 # sha256sum or shasum, and curl or wget (plus gh if the repository is private).
 #
 #   curl -fsSL https://raw.githubusercontent.com/chanyeinthaw/blob-1/main/scripts/install.sh | sh
+#   ... | sh -s -- --channel latest     every build, not only stable releases
+#   ... | sh -s -- 0.1.0                exactly this version
 #
-# Environment:
-#   BLOB_1_VERSION           exact version to install (e.g. 0.0.0 or v0.0.0; default: newest on the channel)
-#   BLOB_1_CHANNEL           release channel: latest (default) or stable
+# Environment, for what is not given as an option:
+#   BLOB_1_VERSION           exact version to install (default: newest on the channel)
+#   BLOB_1_CHANNEL           release channel: stable (default) or latest
 #   BLOB_1_HOME              Blob-1 home directory (default: ~/.blob-1)
 #   BLOB_1_INSTALL_BIN_DIR   where the `blob-1` symlink goes (default: ~/.local/bin)
 #   BLOB_1_RELEASE_BASE_URL  mirror for releases/download (default: GitHub)
@@ -23,6 +25,22 @@ fail() {
   printf '\nblob-1 install: %s\n' "$1" >&2
   exit 1
 }
+
+channel="${BLOB_1_CHANNEL:-stable}"
+version="${BLOB_1_VERSION:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --channel) [ $# -ge 2 ] || fail "--channel needs latest or stable"; channel="$2"; version=; shift ;;
+    --channel=*) channel="${1#*=}"; version= ;;
+    -*) fail "unknown option $1 (use --channel latest, or a version)" ;;
+    *) version="$1" ;;
+  esac
+  shift
+done
+case "$channel" in
+  latest | stable) ;;
+  *) fail "the channel is latest or stable, not '${channel}'" ;;
+esac
 
 # ANSI stays on stderr, so `curl ... | sh` still gets progress.
 interactive=false
@@ -139,12 +157,6 @@ else
   fail "sha256sum or shasum is required"
 fi
 
-channel="${BLOB_1_CHANNEL:-latest}"
-case "$channel" in
-  latest | stable) ;;
-  *) fail "BLOB_1_CHANNEL must be latest or stable" ;;
-esac
-
 # Print the tag names of every non-draft release (up to 10 pages of 100).
 release_tags() {
   if command -v gh >/dev/null 2>&1; then
@@ -185,7 +197,6 @@ EOF
   done
 }
 
-version="${BLOB_1_VERSION:-}"
 version="${version#v}"
 if [ -z "$version" ]; then
   if [ "$channel" = stable ]; then
