@@ -246,7 +246,13 @@ pub fn general_update(mut s: App, m: GeneralMsg, mut cmds: ui.Cmds<Msg>) needs {
 /// body that reads the app's state needs.
 @inline
 pub fn settings_page(mut v: ui.View<Msg>, title: str, width: f32, actions: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
-    let card = header(mut v, title) { mut v => actions(mut v) }
+    page_at(mut v, title, 12.0, width, { mut v => actions(mut v) }) { mut v => body(mut v) }
+}
+
+/// The same with its header's `lead`, which for a page beside the rail is `title_lead`.
+@inline
+pub fn page_at(mut v: ui.View<Msg>, title: str, lead: f32, width: f32, actions: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+    let card = header_at(mut v, title, lead) { mut v => actions(mut v) }
     v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("center", ui.Box { w: .Fill, justify: .Center }) { mut v =>
             v.col("column", ui.Box { w: .Fill, max_w: width, gap: 12.0, pad: pad_xy(24.0, 18.0) }) { mut v => body(mut v) }

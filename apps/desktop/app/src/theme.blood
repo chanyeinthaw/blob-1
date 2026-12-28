@@ -229,6 +229,9 @@ pub fn title_bar() -> f32 { if std.os.target() is .MacOs { 38.0 } else { 0.0 } }
 /// screen, which has none.
 pub fn head_lead(s: App) -> f32 { if s.full_screen { 0.0 } else { 74.0 } }
 
+/// The same for a header that begins with its title, as far from the mark as the chat's.
+pub fn title_lead(s: App) -> f32 { head_lead(s) + 9.0 }
+
 /// Opens a page's header row: in the title strip on macOS, `lead` points in so as to clear the
 /// traffic lights, and at the head of the page's card elsewhere, `inner` points in.
 pub fn head_begin(mut v: ui.View<Msg>, gap: f32, inner: f32, lead: f32) -> ui.Group {
@@ -252,9 +255,12 @@ pub fn card_begin(mut v: ui.View<Msg>) -> ui.Group {
     v.open_col("card", ui.Box { style: st, w: .Fill, h: .Fill, pad: pad_xy(inset, inset) })
 }
 
-/// A page's header with `actions` at its right; returns as `head_end` does.
-pub fn header(mut v: ui.View<Msg>, title: str, actions: |mut ui.View<Msg>| -> ()) -> ui.Group {
-    let row = head_begin(mut v, 8.0, 24.0, 12.0)
+/// The header of a page beside the settings list, with `actions` at its right; returns as `head_end` does.
+pub fn header(mut v: ui.View<Msg>, title: str, actions: |mut ui.View<Msg>| -> ()) -> ui.Group { header_at(mut v, title, 12.0, actions) }
+
+/// The same with its own `lead`, which for a page beside the rail is `title_lead`.
+pub fn header_at(mut v: ui.View<Msg>, title: str, lead: f32, actions: |mut ui.View<Msg>| -> ()) -> ui.Group {
+    let row = head_begin(mut v, 8.0, 24.0, lead)
     line(mut v, "title", title, 13.0, SEMIBOLD, FOREGROUND, 20.0)
     grow(mut v, "grow")
     actions(mut v)

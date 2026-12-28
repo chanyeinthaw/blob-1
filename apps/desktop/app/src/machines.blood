@@ -163,7 +163,7 @@ pub fn machines_draw(s: App, mut v: ui.View<Msg>) {
     let width = std.f32.min(content_width(s) - 48.0, 1040.0)
     v.stack("machines", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            settings_page(mut v, "Machines", 1040.0, { mut v => if !s.machines.list.is_empty() { button(mut v, "add", "Connect a machine", I_PLUS, .Primary, !on_page, connect.clone()) } }) { mut v =>
+            page_at(mut v, "Machines", title_lead(s), 1040.0, { mut v => if !s.machines.list.is_empty() { button(mut v, "add", "Connect a machine", I_PLUS, .Primary, !on_page, connect.clone()) } }) { mut v =>
                 if !s.machines.error.is_empty() { line_fill(mut v, "error", s.machines.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
                 if on_page { connect_card(s, mut v, std.f32.min(width, 460.0)) }
                 if !s.machines.loaded {
