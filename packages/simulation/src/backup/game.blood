@@ -26,7 +26,7 @@ priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
     match simulation.weighted(mut r, [4, 6, 2 * some(w.now.files.len()), 1, 4, some(copies), 5 * some(copies)]) {
         0 => .Note,
         1 => {
-            let folder = if r.below(5) == 0 { LEFT_OUT[r.below(3)].clone() } else { FOLDERS[r.below(5)].clone() }
+            let folder = if r.below(5) == 0 { LEFT_OUT[r.below(3)].clone() } else { FOLDERS[r.below(FOLDERS.len())].clone() }
             let modes: [u32; 3] = [0o600, 0o755, 0o400]
             .File { folder, mode: if folder.starts_with("docs") { 0o600 } else { modes[r.below(3)] } }
         },
@@ -91,7 +91,7 @@ priv fn check(w: World, rule: str) needs { native.Ffi, native.Crypto, native.Var
     let found = Contents { key: w.now.key.clone() }
     try {
         found.notes = read_notes(w.database())?
-        for folder in ["extensions", "docs/images", "docs/files"] { read_files(w.data(), folder, mut found.files)? }
+        for folder in ["extensions"] { read_files(w.data(), folder, mut found.files)? }
         for e in std.sys.Fs.list(w.data())? { if e.name.starts_with(".blob-backup") { fail simulation.broken("nothing temporary is left", e.name) } }
         for e in std.sys.Fs.list("${w.root}/copies")? { if e.name.starts_with(".blob-backup") { fail simulation.broken("nothing temporary is left", e.name) } }
     } catch {

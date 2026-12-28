@@ -16,6 +16,7 @@ pub enum Page {
     Chat,
     Inbox,
     Schedules,
+    Library,
     Machines,
     ThisMac,
     General,
@@ -26,7 +27,6 @@ pub enum Page {
     Discord,
     Slack,
     Webhooks,
-    Sharing,
     Mcp,
     Secrets,
     Backups,
@@ -37,6 +37,7 @@ pub fn page_name(p: Page) -> str {
         .Chat => "chat",
         .Inbox => "inbox",
         .Schedules => "schedules",
+        .Library => "files",
         .Machines => "machines",
         .ThisMac => "this-mac",
         .General => "general",
@@ -47,7 +48,6 @@ pub fn page_name(p: Page) -> str {
         .Discord => "discord",
         .Slack => "slack",
         .Webhooks => "webhooks",
-        .Sharing => "sharing",
         .Mcp => "mcp",
         .Secrets => "secrets",
         .Backups => "backups",
@@ -58,6 +58,7 @@ fn page_named(name: str) -> Page {
     match name {
         "inbox" => .Inbox,
         "schedules" => .Schedules,
+        "files" => .Library,
         "machines" => .Machines,
         "this-mac" => .ThisMac,
         "general" => .General,
@@ -68,7 +69,6 @@ fn page_named(name: str) -> Page {
         "discord" => .Discord,
         "slack" => .Slack,
         "webhooks" => .Webhooks,
-        "sharing" => .Sharing,
         "mcp" => .Mcp,
         "secrets" => .Secrets,
         "backups" => .Backups,
@@ -76,7 +76,7 @@ fn page_named(name: str) -> Page {
     }
 }
 
-fn is_settings(p: Page) -> bool { !(p is .Chat | .Inbox | .Schedules | .Machines) }
+fn is_settings(p: Page) -> bool { !(p is .Chat | .Inbox | .Schedules | .Library | .Machines) }
 
 pub enum Auth {
     Checking,
@@ -107,8 +107,12 @@ pub enum Ask {
     RestoreTop,
     /// Type into the text field declared last.
     FocusLast,
+    /// Type into the composer again.
+    FocusBack,
     Copy { text: str },
     OpenUrl { url: str },
+    /// Show a file in the program that goes with it.
+    OpenFile { path: str },
     /// Type the clipboard into the focused box.
     Paste,
     /// Press ⌘ and `letter` in the focused box.
@@ -156,6 +160,8 @@ pub struct App {
     /// The Discord addresses seen, and what each names.
     pub chips: Vec<Chip> = []
     pub tasks: Tasks = Tasks {}
+    pub library: Library = Library {}
+    pub attaching: Attaching = Attaching {}
     pub machines: Machines = Machines {}
     pub search: Search = Search {}
     pub full_screen: bool = false
@@ -179,6 +185,8 @@ pub struct App {
     /// While a corner is dragged, the box's height less the pointer's place.
     pub corner: Option<f32> = .None
     pub over_corner: bool = false
+    /// The box of many lines last typed in, as `Runner.focused_control` names it.
+    pub typing_in: u64 = 0
     /// Frames left in which to scroll to the caret, which must be laid out first.
     pub show_caret: u64 = 0
     pub pictures: Vec<Picture> = []
@@ -212,7 +220,6 @@ pub struct App {
     pub discord: Discord = Discord {}
     pub slack: Slack = Slack {}
     pub webhooks: Webhooks = Webhooks {}
-    pub sharing: Sharing = Sharing {}
     pub mcp: Mcp = Mcp {}
     pub secrets: Secrets = Secrets {}
     pub cards: Cards = Cards {}
@@ -263,6 +270,10 @@ pub enum Msg {
     Inbox { m: InboxMsg },
     CatchUp { m: CatchUpMsg },
     Schedules { m: SchedulesMsg },
+    Library { m: LibraryMsg },
+    Attach { m: AttachMsg },
+    /// Choose files for `what`, as `picked` takes it.
+    PickFiles { what: str },
     Machines { m: MachinesMsg },
     Local { m: LocalMsg },
     General { m: GeneralMsg },
@@ -276,7 +287,6 @@ pub enum Msg {
     Discord { m: DiscordMsg },
     Slack { m: SlackMsg },
     Webhooks { m: WebhooksMsg },
-    Sharing { m: SharingMsg },
     Mcp { m: McpMsg },
     Secrets { m: SecretsMsg },
     Backups { m: BackupsMsg },
@@ -298,6 +308,7 @@ pub fn open_page(mut s: App) needs { Rust } {
             catchup_open(mut s)
         }
         .Schedules => schedules_open(mut s),
+        .Library => library_open(mut s),
         .Machines => machines_open(mut s),
         .ThisMac => local_open(mut s),
         .General => general_open(mut s),
@@ -308,7 +319,6 @@ pub fn open_page(mut s: App) needs { Rust } {
         .Discord => discord_open(mut s),
         .Slack => slack_open(mut s),
         .Webhooks => webhooks_open(mut s),
-        .Sharing => sharing_open(mut s),
         .Mcp => mcp_open(mut s),
         .Secrets => secrets_open(mut s),
         .Backups => backups_open(mut s),
@@ -318,9 +328,10 @@ pub fn open_page(mut s: App) needs { Rust } {
 /// Hands a reply to whoever asked.
 fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs, std.sys.Stdio, ui.desktop.DesktopSys } {
     // These say themselves why something failed, or ask again soon.
-    let is_told = reply.to is .Badge | .Browser | .CatchUp | .ChatGpt | .Chips | .Machines | .Search | .Setup | .Tasks | .Updates
+    let is_told = reply.to is .Attach | .Badge | .Browser | .CatchUp | .ChatGpt | .Chips | .Library | .Machines | .Search | .Setup | .Tasks | .Updates
     if !reply.ok && !is_told { notify(mut s, reply.body) }
     match reply.to {
+        .Attach => attach_reply(mut s, reply),
         .Attention => attention_reply(mut s, reply),
         .Backups => backups_reply(mut s, reply),
         .Badge => unread_arrived(mut s, reply),
@@ -339,6 +350,7 @@ fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs, std.sys.Stdio
             inbox_pictures(mut s)
             chips_scan(mut s)
         },
+        .Library => library_reply(mut s, reply),
         .Machines => machines_reply(mut s, reply),
         .Mcp => mcp_reply(mut s, reply),
         .Models => models_reply(mut s, reply),
@@ -346,7 +358,6 @@ fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs, std.sys.Stdio
         .Search => search_reply(mut s, reply),
         .Secrets => secrets_reply(mut s, reply),
         .Setup => setup_reply(mut s, reply),
-        .Sharing => sharing_reply(mut s, reply),
         .Skills => skills_reply(mut s, reply),
         .Slack => slack_reply(mut s, reply),
         .Tasks => tasks_reply(mut s, reply),
@@ -369,13 +380,13 @@ pub fn read<T: std.Json>(mut s: App, reply: Reply) -> Option<T> {
 
 /// Files the user chose for `what`.
 pub fn picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys.Fs } {
-    if what.starts_with("chat") { chat_picked(mut s, what, paths) } else if what.starts_with("inbox") { inbox_picked(mut s, what, paths) }
+    attach(mut s, what, paths)
 }
 
 /// The answer to an HTTP request a page made, routed by the start of `what`.
 fn route_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
     if what == "picture" { return picture_http(mut s, ctx, result) }
-    if what.starts_with("chat") { chat_http(mut s, what, ctx, result) } else if what.starts_with("inbox") { inbox_http(mut s, what, ctx, result) } else if what.starts_with("backup") { backups_http(mut s, what, ctx, result) }
+    if what.starts_with("attach") { attach_http(mut s, what, ctx, result) } else if what.starts_with("backup") { backups_http(mut s, what, ctx, result) }
 }
 
 fn session_path(s: App) -> str { "${s.home}/session.json" }
@@ -487,7 +498,8 @@ pub fn forget_pages(mut s: App) {
     s.discord = Discord {}
     s.slack = Slack {}
     s.webhooks = Webhooks {}
-    s.sharing = Sharing {}
+    s.library = Library {}
+    s.attaching = Attaching { next: s.attaching.next }
     s.mcp = Mcp {}
     s.secrets = Secrets {}
     s.cards = Cards {}
@@ -584,6 +596,8 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
                     s.busy = false
                     s.auth_error = CANNOT_REACH
                     s.auth = .Unreachable
+                } else if job is .Http { what: "attach", ctx } {
+                    attach_failed(mut s, ctx, why)
                 } else {
                     notify(mut s, why)
                 }
@@ -635,6 +649,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
             if (!caret.dragging || s.caret.dragging) && !caret.blurred { s.show_caret = 2 }
             s.caret = caret.clone()
             for m in then { update(mut s, m.clone(), mut cmds) }
+            mention_follow(mut s)
         },
         .Corner { key, y, height, step } => corner_moved(mut s, key, y, height, step),
         .MenuUp { on } => s.menu_up = on,
@@ -647,6 +662,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
             if s.updates.pinned { updates_update(mut s, .Close) }
             focus_moved(mut s, false)
             s.caret = Caret {}
+            s.attaching.mention = Mention {}
             s.selection = Selection {}
         },
         .Files { m } => files_update(mut s, m),
@@ -688,7 +704,9 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Discord { m } => discord_update(mut s, m, mut cmds),
         .Slack { m } => slack_update(mut s, m),
         .Webhooks { m } => webhooks_update(mut s, m, mut cmds),
-        .Sharing { m } => sharing_update(mut s, m, mut cmds),
+        .Library { m } => library_update(mut s, m, mut cmds),
+        .Attach { m } => attach_update(mut s, m),
+        .PickFiles { what } => s.asks.push(.PickFiles { what: what.clone() }),
         .Mcp { m } => mcp_update(mut s, m, mut cmds),
         .Secrets { m } => secrets_update(mut s, m, mut cmds),
         .Cards { m } => cards_update(mut s, m),
@@ -717,7 +735,7 @@ fn logo(s: App, mut v: ui.View<Msg>, side: f32) {
 }
 
 priv fn rail_label(page: Page) -> str {
-    match page { .Chat => "Chat", .Inbox => "Inbox", .Schedules => "Schedules", .Machines => "Machines", _ => "Settings" }
+    match page { .Chat => "Chat", .Inbox => "Inbox", .Schedules => "Schedules", .Library => "Files", .Machines => "Machines", _ => "Settings" }
 }
 
 /// The rail's last button, which opens the server menu. Its label sits beside it like the other
@@ -768,6 +786,7 @@ fn rail(s: App, mut v: ui.View<Msg>) -> bool {
         rail_item(mut v, "chat", I_CHAT, s.page is .Chat, s.alerts.chat_unread, .Chat)
         rail_item(mut v, "inbox", I_INBOX, s.page is .Inbox, s.inbox.unread, .Inbox)
         rail_item(mut v, "schedules", I_SCHEDULES, s.page is .Schedules, 0, .Schedules)
+        rail_item(mut v, "files", I_FOLDER, s.page is .Library, 0, .Library)
         rail_item(mut v, "machines", I_LAPTOP, s.page is .Machines, 0, .Machines)
         v.rect("grow", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill })
         on_update = updates_button(s, mut v)
@@ -829,7 +848,6 @@ fn settings_nav(s: App, mut v: ui.View<Msg>) {
         settings_item(mut v, s.page, .Discord, I_CHAT, "Discord")
         settings_item(mut v, s.page, .Slack, I_HASH, "Slack")
         settings_item(mut v, s.page, .Webhooks, I_SEND, "Webhooks")
-        settings_item(mut v, s.page, .Sharing, I_LINK, "Sharing")
         settings_item(mut v, s.page, .Mcp, I_PLUG, "MCP")
         settings_item(mut v, s.page, .Secrets, I_KEY_ROUND, "Secrets")
         settings_item(mut v, s.page, .Backups, I_DRIVE, "Backups & Security")
@@ -931,6 +949,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                                 .Chat => chat_draw(s, mut v),
                                 .Inbox => inbox_draw(s, mut v),
                                 .Schedules => schedules_draw(s, mut v),
+                                .Library => library_draw(s, mut v),
                                 .Machines => machines_draw(s, mut v),
                                 .ThisMac => local_draw(s, mut v),
                                 .General => general_draw(s, mut v),
@@ -941,7 +960,6 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                                 .Discord => discord_draw(s, mut v),
                                 .Slack => slack_draw(s, mut v),
                                 .Webhooks => webhooks_draw(s, mut v),
-                                .Sharing => sharing_draw(s, mut v),
                                 .Mcp => mcp_draw(s, mut v),
                                 .Secrets => secrets_draw(s, mut v),
                                 .Backups => backups_draw(s, mut v),
@@ -1079,10 +1097,12 @@ priv fn do_ask(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, mut typist: T
             }
             r.invalidate_all()
         },
+        .FocusBack => r.focus_on(s.typing_in),
         .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.clipboard_write(text) } },
         .Paste => typist.types(clipboard(mut r)),
         .PagePaste => handoff_paste(mut s, clipboard(mut r)),
         .OpenUrl { url } => open_url(url),
+        .OpenFile { path } => open_file(path),
         .PickFolder => { if pick_folder() is .Some(path) { local_folder(mut s, path) } },
         .SaveText { name, text } => {
             if pick_saved(name) is .Some(path) { std.sys.write_text(path, text) catch { _ => notify(mut s, "Cannot save $path") } }
@@ -1235,6 +1255,7 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
                 r.invalidate_all()
             }
         }
+        if focused != 0 && !s.caret.field.is_empty() && !s.caret.blurred { s.typing_in = focused }
         // Conversations show a way back to the newest message once scrolled well away from it.
         let gaps = r.tail_gaps()
         let inbox = s.page is .Inbox

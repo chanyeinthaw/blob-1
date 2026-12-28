@@ -24,7 +24,7 @@ pub struct World {
 pub fn World.data(w: World) -> str { "${w.root}/data" }
 pub fn World.database(w: World) -> str { "${w.root}/data/agent.db" }
 
-pub const FOLDERS: [str; 5] = ["extensions/mail", "extensions/mail/deep/er", "extensions/news", "docs/images", "docs/files"]
+pub const FOLDERS: [str; 3] = ["extensions/mail", "extensions/mail/deep/er", "extensions/news"]
 /// Folders that a backup leaves out, because they can be made again.
 pub const LEFT_OUT: [str; 3] = ["extensions/mail/node_modules", "extensions/news/.git", "extensions/.sdk"]
 

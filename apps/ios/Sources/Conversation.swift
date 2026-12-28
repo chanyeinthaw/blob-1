@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 /// One conversation: the main chat, or a thread.
@@ -13,9 +12,10 @@ final class Conversation {
     private(set) var tasks = 0
     private(set) var typingUntil = Date.distantPast
     private(set) var sending: String?
-    private(set) var uploading = 0
+    /// The files of the message being sent.
+    private(set) var sendingFiles: [Attached] = []
     var draft = ""
-    var images: [String] = []
+    private(set) var attached: [Attached] = []
     var quoted: Message?
     var problem = ""
 
@@ -79,30 +79,42 @@ final class Conversation {
     }
 
     var canSend: Bool {
-        sending == nil && uploading == 0 && (!images.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        sending == nil && (!attached.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     func send(_ server: Server) async {
         guard canSend else { return }
-        let (text, pictures, quote) = (draft.trimmingCharacters(in: .whitespacesAndNewlines), images, quoted)
-        (draft, images, quoted) = ("", [], nil)
-        if await !post(server, text: text, images: pictures, quote: quote?.id) {
-            // The words go back in the box.
-            if draft.isEmpty { (draft, images, quoted) = (text, pictures, quote) }
+        let (text, files, quote) = (draft.trimmingCharacters(in: .whitespacesAndNewlines), attached, quoted)
+        (draft, attached, quoted, sending, sendingFiles) = ("", [], nil, text, files)
+        defer { (sending, sendingFiles) = (nil, []) }
+        var unsent: [UUID] = []
+        var ids: [String] = []
+        for file in files {
+            do {
+                let id = try await file.uploaded()
+                if !ids.contains(id) { ids.append(id) }
+            } catch {
+                problem = error.localizedDescription
+                unsent.append(file.id)
+            }
         }
+        if unsent.isEmpty, await post(server, text: text, files: ids, quote: quote?.id) { return }
+        // The words go back in the box, with the files that can still be sent.
+        if draft.isEmpty { (draft, quoted) = (text, quote) }
+        attached = files.filter { !unsent.contains($0.id) } + attached
     }
 
     /// Says the last thing again, after a failed reply.
     func retry(_ server: Server) async {
         guard sending == nil, let last = messages.last(where: { !$0.bot }) else { return }
-        _ = await post(server, text: last.text, images: last.images, quote: nil)
+        sending = last.text
+        defer { sending = nil }
+        _ = await post(server, text: last.text, files: last.images + (last.files ?? []).filter { $0.deleted != true }.map(\.id), quote: nil)
     }
 
-    private func post(_ server: Server, text: String, images: [String], quote: Int?) async -> Bool {
-        sending = text
-        defer { sending = nil }
+    private func post(_ server: Server, text: String, files: [String], quote: Int?) async -> Bool {
         do {
-            try await server.run("chat.send", SendRequest(text: text, images: images.isEmpty ? nil : images, quoteId: quote, threadId: thread))
+            try await server.run("chat.send", SendRequest(text: text, files: files, quoteId: quote, threadId: thread))
             await refresh(server)
             return true
         } catch {
@@ -111,31 +123,31 @@ final class Conversation {
         }
     }
 
-    func attach(_ picked: [PhotosPickerItem], _ server: Server) async {
-        for item in picked.prefix(20 - images.count) {
-            uploading += 1
-            defer { uploading -= 1 }
-            do {
-                guard let data = try await item.loadTransferable(type: Data.self), let jpeg = await shrunk(data) else {
-                    throw ServerError(message: "That photo could not be read")
-                }
-                images.append(try await server.upload(jpeg, type: "image/jpeg"))
-            } catch {
-                problem = error.localizedDescription
-            }
-        }
+    func attach(_ picked: [Attached]) {
+        let new = picked.filter { item in item.stored == nil || !attached.contains { $0.stored == item.stored } }
+        if attached.count + new.count > Self.mostFiles { problem = "At most \(Self.mostFiles) files" }
+        let room = Self.mostFiles - attached.count
+        new.dropFirst(room).forEach { $0.cancel() }
+        attached += new.prefix(room)
     }
-}
 
-/// `data` as a JPEG of at most 2048 pixels a side.
-private nonisolated func shrunk(_ data: Data) async -> Data? {
-    guard let image = UIImage(data: data) else { return nil }
-    let scale = min(1, 2048 / max(image.size.width * image.scale, image.size.height * image.scale))
-    let size = CGSize(width: image.size.width * image.scale * scale, height: image.size.height * image.scale * scale)
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = 1
-    format.opaque = true
-    return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.85) { _ in
-        image.draw(in: CGRect(origin: .zero, size: size))
+    func detach(_ item: Attached) {
+        item.cancel()
+        attached.removeAll { $0.id == item.id }
+    }
+
+    private static let mostFiles = 20
+
+    /// What is typed after an `@` at the end of the draft, which names a file.
+    var mentioned: String? {
+        let start = draft.lastIndex(where: \.isWhitespace).map(draft.index(after:)) ?? draft.startIndex
+        return draft[start...].hasPrefix("@") ? String(draft[start...].dropFirst()) : nil
+    }
+
+    /// Puts the file's name in the text and the file in the message.
+    func mention(_ file: StoredFile) {
+        guard let mentioned else { return }
+        draft = draft.dropLast(mentioned.count) + file.name + " "
+        attach([Attached(stored: file)])
     }
 }

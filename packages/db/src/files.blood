@@ -1,0 +1,144 @@
+/// The owner's files. What is in them is on disk, and copied to the backup storage.
+namespace db.files
+
+/// `source` is `you` or `agent`. `copy_key` is sealed, and encrypts the copy. A deleted one stays, so that its id is not
+/// used again and its copy can be deleted too.
+@derive(sql.Row)
+pub struct File {
+    pub id: str
+    pub name: str
+    pub mime: str
+    pub size: i64
+    pub hash: str
+    pub source: str
+    pub created_at: i64
+    pub copy_key: str
+    pub copied_at: Option<i64>
+    pub deleted_at: Option<i64>
+    pub read_at: Option<i64>
+    pub about: str
+    /// A JSON list of `[name, value]`.
+    pub facts: str
+}
+
+/// Where a file came up. `kind` is `message`, `inbox` or `task`.
+@derive(sql.Row)
+pub struct Use { pub kind: str, pub r#ref: str, pub at: i64, pub title: str, pub thread_id: Option<i64> }
+
+@derive(sql.Row)
+pub struct Link { pub id: str, pub file: str, pub created_at: i64 }
+
+/// What to look for. Empty and `None` fields do not narrow it.
+pub struct Search { pub words: str = "", pub source: str = "", pub is_public: bool = false, pub limit: i64 = 60 }
+
+priv fn all() -> sql.Query { sql"select id,name,mime,size,hash,source,created_at,copy_key,copied_at,deleted_at,read_at,about,facts from files" }
+
+pub fn add(f: File) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into files values(${f.id},${f.name},${f.mime},${f.size},${f.hash},${f.source},${f.created_at},${f.copy_key},${f.copied_at},${f.deleted_at},${f.read_at},${f.about},${f.facts})".exec()?
+}
+
+/// Also a deleted one.
+pub fn get(id: str) -> Option<File> needs { sql.Db } fails { sql.Error } { sql"${all()} where id=$id".query_opt<File>()? }
+
+/// The file whose id starts with these 16 letters, which is how messages name images.
+pub fn by_start(start: str) -> Option<File> needs { sql.Db } fails { sql.Error } { sql"${all()} where substr(id,1,16)=$start limit 1".query_opt<File>()? }
+
+/// One that is there already with the same name and content.
+pub fn same(name: str, hash: str) -> Option<File> needs { sql.Db } fails { sql.Error } {
+    sql"${all()} where hash=$hash and name=$name and deleted_at is null limit 1".query_opt<File>()?
+}
+
+/// Newest first. Every word has to be in the name, the description, the facts or a message it came with.
+pub fn search(q: Search) -> Vec<File> needs { sql.Db } fails { sql.Error } {
+    let query = sql"${all()} f where deleted_at is null and (${q.source}='' or source=${q.source}) and (${if q.is_public { 0i64 } else { 1i64 }}=1 or exists(select 1 from file_links l where l.file=f.id))"
+    for word in q.words.trim().split(" ") {
+        if word.is_empty() { continue }
+        let like = "%${word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%"
+        query = sql"$query and (name like $like escape '\\' or about like $like escape '\\' or facts like $like escape '\\' or exists(select 1 from file_uses u join web_messages m on u.kind='message' and m.id=cast(u.ref as integer) where u.file=f.id and m.text like $like escape '\\'))"
+    }
+    sql"$query order by created_at desc,rowid desc limit ${q.limit}".query_as<File>()?
+}
+
+pub fn delete(id: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update files set deleted_at=$now,about='',facts='[]' where id=$id".exec()?
+    let _ = sql"delete from file_links where file=$id".exec()?
+}
+
+pub fn describe(id: str, about: str, facts: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update files set about=$about,facts=$facts,read_at=$now where id=$id and deleted_at is null".exec()?
+}
+
+/// Files the agent has not read yet, newest first.
+pub fn unread(limit: i64) -> Vec<File> needs { sql.Db } fails { sql.Error } {
+    sql"${all()} where read_at is null and deleted_at is null order by created_at desc limit $limit".query_as<File>()?
+}
+
+pub fn use_in(id: str, kind: str, r#ref: str, at: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or ignore into file_uses values($id,$kind,${r#ref},$at)".exec()?
+}
+
+/// Newest first.
+pub fn uses(id: str) -> Vec<Use> needs { sql.Db } fails { sql.Error } {
+    sql"select case when u.kind='message' and (select home from web_messages where id=cast(u.ref as integer))=1 then 'inbox' else u.kind end kind,u.ref,u.at,case u.kind when 'task' then coalesce((select title from task_titles where id=u.ref),'') else coalesce((select case when m.home=1 then coalesce(m.title,m.text) else m.text end from web_messages m where m.id=cast(u.ref as integer)),'') end title,case u.kind when 'message' then (select thread_id from web_messages where id=cast(u.ref as integer)) end thread_id from file_uses u where u.file=$id order by u.at desc limit 50".query_as<Use>()?
+}
+
+/// The messages that carry a file.
+pub fn messages(id: str) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select ref id from file_uses where file=$id and kind='message'".query_as<db.Name>()?
+    [std.text.parse_i64(r.id) ?? 0 for r in rows]
+}
+
+pub fn add_link(id: str, file: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or replace into file_links values($id,$file,$now)".exec()?
+}
+
+pub fn link(id: str) -> Option<Link> needs { sql.Db } fails { sql.Error } { sql"select id,file,created_at from file_links where id=$id".query_opt<Link>()? }
+
+pub fn links(file: str) -> Vec<Link> needs { sql.Db } fails { sql.Error } { sql"select id,file,created_at from file_links where file=$file order by created_at".query_as<Link>()? }
+
+pub fn all_links() -> Vec<Link> needs { sql.Db } fails { sql.Error } { sql"select id,file,created_at from file_links order by created_at desc".query_as<Link>()? }
+
+pub fn remove_link(id: str) -> bool needs { sql.Db } fails { sql.Error } { sql"delete from file_links where id=$id".exec()? > 0 }
+
+// ---- Copies in the backup storage ----
+
+/// Files without a copy yet, oldest first.
+pub fn uncopied(limit: i64) -> Vec<File> needs { sql.Db } fails { sql.Error } {
+    sql"${all()} where copied_at is null and deleted_at is null order by created_at limit $limit".query_as<File>()?
+}
+
+/// Deleted files that still have a copy.
+pub fn leftover_copies(limit: i64) -> Vec<File> needs { sql.Db } fails { sql.Error } {
+    sql"${all()} where copied_at is not null and deleted_at is not null limit $limit".query_as<File>()?
+}
+
+pub fn copied() -> Vec<File> needs { sql.Db } fails { sql.Error } { sql"${all()} where copied_at is not null and deleted_at is null".query_as<File>()? }
+
+pub fn set_copied(id: str, at: Option<i64>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update files set copied_at=$at where id=$id".exec()?
+}
+
+/// The storage changed, so nothing has a copy there.
+pub fn forget_copies() needs { sql.Db } fails { sql.Error } { let _ = sql"update files set copied_at=null".exec()? }
+
+// ---- What was there before files had a table ----
+
+@derive(sql.Row)
+pub struct Carrier { pub id: i64, pub bot: i64, pub created_at: i64, pub names: Option<str>, pub files: Option<str> }
+
+/// Messages with images or attachments.
+pub fn carriers() -> Vec<Carrier> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.bot,m.created_at,i.names,f.files from web_messages m left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where i.names is not null or f.files is not null order by m.id".query_as<Carrier>()?
+}
+
+/// Replaces what a message carries. An empty list takes it away.
+pub fn set_carried(message: i64, names: Vec<str>, files: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from web_images where message_id=$message".exec()?
+    let _ = sql"delete from web_attachments where message_id=$message".exec()?
+    if !names.is_empty() { let _ = sql"insert into web_images values($message,${std.json.encode(names)})".exec()? }
+    if files != "[]" { let _ = sql"insert into web_attachments values($message,$files)".exec()? }
+}
+
+pub fn carrier(message: i64) -> Option<Carrier> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id,m.bot,m.created_at,i.names,f.files from web_messages m left join web_images i on i.message_id=m.id left join web_attachments f on f.message_id=m.id where m.id=$message".query_opt<Carrier>()?
+}

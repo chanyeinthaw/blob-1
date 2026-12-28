@@ -1,11 +1,10 @@
 import { Api } from '@blob-1/client/api'
-import { InboxPage as InboxPagePayload } from '@blob-1/contracts'
+import { InboxPage as InboxPagePayload, StoredFile } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
-import { HttpClient } from 'effect/http'
 import { Command, UiSchema } from 'effect/ui'
-import { uploadChatImage } from '~/features/webchat/ThreadPane'
-import { ChatUnreadQuery, InboxFollowUpsQuery, InboxItemQuery, InboxListQuery } from '~/lib/queries'
-import { formatApiError } from '~/lib/runtime'
+import { Mention } from '~/features/webchat/attached'
+import { SendEvent } from '~/features/webchat/sendMessage'
+import { ChatUnreadQuery, InboxItemQuery, InboxListQuery } from '~/lib/queries'
 import { InboxFilter } from '~/routes'
 
 export const InboxMessage = UiSchema.TaggedEnum({
@@ -25,10 +24,11 @@ export const InboxMessage = UiSchema.TaggedEnum({
   SubmittedFollowUp: {},
   AddedFollowUpFiles: { files: Schema.Array(Schema.instanceOf(File)) },
   RemovedFollowUpFile: { index: Schema.Int },
+  MentioningInFollowUp: { mention: Schema.NullOr(Mention) },
+  MentionedInFollowUp: { file: StoredFile },
   DraggingOverFollowUp: { active: Schema.Boolean },
   IgnoredComposer: {},
-  FollowUpSent: { quoteId: Schema.Int },
-  FollowUpFailed: { error: Schema.String },
+  SendingFollowUp: { event: SendEvent },
   ClosedDetail: {},
   OpenedThreadInChat: { id: Schema.Int },
   RetryRemote: { id: Schema.Int },
@@ -109,35 +109,6 @@ export class ReopenInboxItem extends Command.Service<ReopenInboxItem>()('inbox/R
     Effect.gen(function* () {
       const api = yield* Api
       return ({ id }) => api.request('inbox.reopen', { id }).pipe(Effect.ignore)
-    }),
-  )
-}
-
-export class SendInboxFollowUp extends Command.Service<SendInboxFollowUp>()('inbox/SendFollowUp', {
-  args: {
-    quoteId: Schema.Int,
-    text: Schema.String,
-    files: Schema.Array(Schema.instanceOf(File)),
-  },
-  success: InboxMessage,
-  invalidates: () => [InboxListQuery, InboxItemQuery, InboxFollowUpsQuery, ChatUnreadQuery],
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      const http = yield* HttpClient.HttpClient
-      return ({ quoteId, text, files }) =>
-        Effect.gen(function* () {
-          const images = yield* Effect.forEach(files, uploadChatImage, { concurrency: 2 }).pipe(
-            Effect.provideService(HttpClient.HttpClient, http),
-          )
-          yield* api.request('chat.send', { text, images: [...new Set(images)], quoteId })
-          return InboxMessage.FollowUpSent({ quoteId })
-        }).pipe(
-          Effect.catch(err =>
-            Effect.succeed(InboxMessage.FollowUpFailed({ error: formatApiError(err) })),
-          ),
-        )
     }),
   )
 }

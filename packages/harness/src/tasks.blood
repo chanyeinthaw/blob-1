@@ -42,7 +42,7 @@ priv fn new_task(name: str, title: str, choice: db.sessions.Slot, reply: Option<
     Running { name: name.clone(), title: title.clone(), choice: choice.clone(), reply: reply.clone(), in_app, started: now, activity: now }
 }
 
-priv fn spawn_tasks(p: std.json.Value, in_app: bool) -> str needs { sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn spawn_tasks(p: std.json.Value, in_app: bool) -> str needs { shared.Settings, sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let specs = std.json.decode<Vec<TaskSpec>>(shared.field(p, "tasks").encode()) catch { _ => fail shared.problem("Supply the tasks to spawn") }
     if specs.is_empty() { fail shared.problem("Expected a value with a length of at least 1") }
     let all = llm.models()?
@@ -71,6 +71,7 @@ priv fn spawn_tasks(p: std.json.Value, in_app: bool) -> str needs { sql.Db, memo
                 db.sessions.set_title(ready[i].name, ready[i].title)?
                 if !ready[i].machine.is_empty() { db.sessions.set_machine(ready[i].name, ready[i].machine)? }
                 db.sessions.log_start(ready[i].name, ready[i].started)?
+                files.note_task(specs[i].task, ready[i].name, ready[i].started)?
             }
         }
     }?
@@ -138,7 +139,7 @@ priv fn list_models(search: str) -> str needs { sql.Db } fails { sql.Error } {
 }
 
 /// The `task` tool of the memory harness. `in_app` says that the owner asked for it in the app.
-pub fn task_actions(p: std.json.Value, in_app: bool) -> str needs { sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+pub fn task_actions(p: std.json.Value, in_app: bool) -> str needs { shared.Settings, sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match shared.text_field(p, "action") {
         "spawn" => spawn_tasks(p, in_app)?,
         "list" => list_tasks()?,
@@ -156,7 +157,7 @@ priv fn remind() needs { sql.Db, shared.Changes, Board, std.sys.Clock } fails { 
 }
 
 /// Runs queued tasks until `Board` closes, up to `workers` at once.
-pub fn run_tasks(path: str, workers: u64) needs { machines.State, native.Server, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+pub fn run_tasks(path: str, workers: u64) needs { native.Images, machines.State, native.Server, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..workers {
@@ -173,7 +174,7 @@ priv struct Outcome { priv status: str, priv text: str }
 priv fn delete_file(machine: str, path: str) needs { machines.State, native.Server, std.sys.Fs } { if machine.is_empty() { std.sys.Fs.remove(path) ?? () } else { machines.drop_file(machine, path) } }
 
 /// Runs one task beside a watcher that cancels it once it is stopped.
-priv fn supervise(path: str, name: str) needs { machines.State, native.Server, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn supervise(path: str, name: str) needs { native.Images, machines.State, native.Server, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let outcome = Outcome { status: "failed", text: "" }
     scope {
         let token = std.tasks.scope_token()
@@ -202,12 +203,12 @@ priv fn conclude(name: str, o: Outcome) needs { sql.Db, shared.Changes, shared.L
 }
 
 /// Runs one task from the board to its end, without a watcher. Something it calls may stop it.
-pub fn work(name: str) needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+pub fn work(name: str) needs { native.Images, sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let outcome = attempt(name, .None)
     conclude(name, outcome)
 }
 
-priv fn attempt_task(path: str, name: str) -> Outcome needs { machines.State, native.Server, shared.Log, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn attempt_task(path: str, name: str) -> Outcome needs { native.Images, machines.State, native.Server, shared.Log, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try { provide { native.Sqlite(path, false) } { attempt_there(path, name)? } } catch {
         shared.Problem { message, .. } => {
             Board.end(name)
@@ -221,7 +222,7 @@ priv fn attempt_task(path: str, name: str) -> Outcome needs { machines.State, na
 }
 
 /// Runs a task with its files and commands on its machine, or here.
-priv fn attempt_there(path: str, name: str) -> Outcome needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, native.Server, machines.State, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn attempt_there(path: str, name: str) -> Outcome needs { native.Images, sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, native.Server, machines.State, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let machine = match Board.get(name) { .Some(t) => t.machine.clone(), .None => "" }
     let in_code = db.settings.code_mode()?
     if machine.is_empty() { return if in_code { attempt_code(path, name, .None) } else { attempt(name, .None) } }
@@ -229,7 +230,7 @@ priv fn attempt_there(path: str, name: str) -> Outcome needs { sql.Db, native.Ff
     provide { machines.On(machine) } { if in_code { attempt_code(path, name, .Some(place)) } else { attempt(name, .Some(place)) } }
 }
 
-priv fn attempt(name: str, place: Option<machines.Place>) -> Outcome needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn attempt(name: str, place: Option<machines.Place>) -> Outcome needs { native.Images, sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let choice = match Board.get(name) { .Some(t) => t.choice.clone(), .None => return Outcome { status: "failed", text: "Unknown task" } }
     let result = try { Outcome { status: "done", text: run_task(name, choice, place)? } } catch {
         shared.Problem { message, .. } => Outcome { status: "failed", text: message },

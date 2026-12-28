@@ -121,15 +121,6 @@ export const Webhook = Schema.Struct({
 })
 export type Webhook = typeof Webhook.Type
 
-export const SharedItem = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  url: Schema.String,
-  size: Schema.Finite,
-  updatedAt: Schema.Finite,
-})
-export type SharedItem = typeof SharedItem.Type
-
 export const featureRequests = {
   'discord.link': {
     request: Schema.Struct({ guildId: Schema.String, channelId: Schema.String }),
@@ -239,9 +230,4 @@ export const featureRequests = {
     reply: Webhook,
   },
   'webhooks.remove': { request: Schema.Struct({ id: Schema.String }), reply: OkReply },
-  'share.list': {
-    request: EmptyPayload,
-    reply: Schema.Struct({ items: Schema.Array(SharedItem) }),
-  },
-  'share.remove': { request: Schema.Struct({ id: Schema.String }), reply: OkReply },
 } as const

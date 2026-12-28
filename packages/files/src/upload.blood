@@ -1,0 +1,50 @@
+/// Files that arrive in pieces, because one request holds 32 MB at most.
+namespace files
+
+/// What an app is told after each piece. `file` is there once all have arrived.
+@derive(std.Json)
+pub struct Uploading { pub upload: str, pub at: i64, @std.Json(omit_empty: true) pub file: Option<Carried> = .None }
+
+/// A piece of a file. `upload` is empty for the first one, whose answer names it. `at` is where the piece belongs.
+pub struct Piece { pub upload: str, pub name: str, pub size: i64, pub at: i64 }
+
+/// How long an upload may lie still, in seconds.
+priv const STALE: i64 = 86_400
+
+pub fn receive(p: Piece, data: [u8]) -> Uploading needs { sql.Db, native.Archives, native.Crypto, native.Images, secrets.Keyring, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    if p.size < 0 || p.size > LARGEST { fail shared.problem("Files can have at most 1 GB") }
+    let bad = shared.problem("Cannot save ${p.name}")
+    let room = waiting_room()?
+    let id = p.upload.clone()
+    if id.is_empty() {
+        if p.at != 0 { fail shared.problem("An upload starts at its beginning") }
+        sweep(room)
+        id = std.enc.hex_str(shared.random(16)?)
+        write_private("$room/$id", [])?
+    }
+    if id.len() != 32 || !is_hex(id) { fail shared.problem("Unknown upload") }
+    let path = "$room/$id"
+    let have = (std.sys.Fs.stat(path) catch { _ => fail shared.Problem { message: "Unknown upload", status: 404 } }).len.to_i64()
+    // The answer to an earlier try may have been lost, so the app is told how far this got.
+    if p.at != have { return Uploading { upload: id, at: have } }
+    if have + data.len().to_i64() > p.size { fail shared.problem("${p.name} is larger than it was said to be") }
+    append(path, data) catch { _ => fail bad }
+    let now = have + data.len().to_i64()
+    if now < p.size { return Uploading { upload: id, at: now } }
+    let f = take(path, New { name: p.name.clone(), source: YOU, at: shared.now() })?
+    Uploading { upload: id, at: now, file: .Some(carried(f)) }
+}
+
+priv fn append(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data)?
+}
+
+/// Deletes what was never finished.
+priv fn sweep(room: str) needs { std.sys.Clock, std.sys.Fs } {
+    for e in std.sys.Fs.list(room) ?? [] {
+        let stat = std.sys.Fs.stat("$room/${e.name}") catch { std.sys.IoError { .. } => continue }
+        if stat.modified.ns / 1_000_000_000 + STALE < shared.now() { std.sys.Fs.remove("$room/${e.name}") ?? () }
+    }
+}

@@ -3,13 +3,17 @@ import SwiftUI
 /// Where the person is in the app. `blob1://` links from the web app's alerts move it.
 @MainActor @Observable
 final class Navigator {
-    enum Place { case chat, inbox, tasks, schedules, machines }
+    enum Place { case chat, inbox, tasks, schedules, files, machines }
     /// A page over the main chat.
     enum Page: Hashable { case thread(Int), found(Int), inbox(Int), search }
+
+    struct OpenFile: Identifiable { let id: String }
 
     private(set) var place = Place.chat
     var chat: [Page] = []
     var inbox: [Int] = []
+    /// The file whose sheet is up over the files.
+    var file: OpenFile?
     var showsMenu = false
     var showsSettings = false
 
@@ -18,17 +22,18 @@ final class Navigator {
         switch place {
         case .chat: chat.isEmpty
         case .inbox: inbox.isEmpty
-        case .tasks, .schedules, .machines: true
+        case .tasks, .schedules, .files, .machines: true
         }
     }
 
     func setMenu(_ shows: Bool) { withAnimation(.snappy(duration: 0.32)) { showsMenu = shows } }
 
     /// Shows a place, with pages open over its first one, and slides it back over the menu.
-    func go(to place: Place, chat: [Page] = [], inbox: [Int] = []) {
+    func go(to place: Place, chat: [Page] = [], inbox: [Int] = [], file: OpenFile? = nil) {
         self.place = place
         self.chat = chat
         self.inbox = inbox
+        self.file = file
         setMenu(false)
     }
 
@@ -45,6 +50,7 @@ final class Navigator {
         case "t": go(to: .chat, chat: id.map { [.thread($0)] } ?? [])
         case "inbox": go(to: .inbox, inbox: id.map { [$0] } ?? [])
         case "schedules": go(to: .schedules)
+        case "files": go(to: .files, file: url.lastPathComponent.contains(".") ? OpenFile(id: url.lastPathComponent) : nil)
         case "machines": go(to: .machines)
         default: go(to: .chat)
         }

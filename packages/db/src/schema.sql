@@ -175,6 +175,38 @@ CREATE TABLE IF NOT EXISTS secret_asks (
     created_at INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS files (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    hash TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('you', 'agent')),
+    created_at INTEGER NOT NULL,
+    copy_key TEXT NOT NULL,
+    copied_at INTEGER,
+    deleted_at INTEGER,
+    read_at INTEGER,
+    about TEXT NOT NULL DEFAULT '',
+    facts TEXT NOT NULL DEFAULT '[]'
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS files_created_idx ON files (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS file_uses (
+    file TEXT NOT NULL REFERENCES files (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('message', 'task')),
+    ref TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (file, kind, ref)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS file_links (
+    id TEXT PRIMARY KEY,
+    file TEXT NOT NULL REFERENCES files (id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS machines (
     name TEXT PRIMARY KEY,
     token_hash BLOB NOT NULL UNIQUE,

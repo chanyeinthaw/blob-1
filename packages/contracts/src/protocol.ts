@@ -8,6 +8,7 @@ import { skillRequests } from './skills.ts'
 import { secretRequests } from './secrets.ts'
 import { browserRequests } from './browser.ts'
 import { machineRequests } from './machines.ts'
+import { fileRequests } from './files.ts'
 import { featureRequests } from './features.ts'
 import { catchUpRequests } from './catchup.ts'
 import { mcpRequests } from './mcp.ts'
@@ -83,6 +84,7 @@ export {
 } from './secrets.ts'
 export { BrowserAsk, BrowserAsks, BrowserInstall, BrowserStatus } from './browser.ts'
 export { Machine, MachineAsk, MachinesPayload } from './machines.ts'
+export { StoredFile, FileDetail, FileUse, FilesPage, UploadStep } from './files.ts'
 export { CatchUpItem, CatchUpOverview, CatchUpMessage } from './catchup.ts'
 export {
   DiscordPerson,
@@ -93,7 +95,6 @@ export {
   AttentionSettings,
   WatchLevel,
   Webhook,
-  SharedItem,
 } from './features.ts'
 export { McpServerStatus, McpListPayload } from './mcp.ts'
 export {
@@ -130,6 +131,7 @@ export const requests = {
   ...securityRequests,
   ...browserRequests,
   ...machineRequests,
+  ...fileRequests,
   ...updateRequests,
 } as const
 

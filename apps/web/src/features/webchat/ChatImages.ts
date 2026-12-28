@@ -5,21 +5,9 @@ import { Dialog } from 'effect/ui/kit'
 
 import { ChevronLeftIcon, ChevronRightIcon, XIcon } from '~/components/icons'
 import { topLayerResetClass } from '~/components/ui/styles'
+import { fileIcon, formatBytes } from '~/features/files/fileLook'
 
-export const CHAT_IMAGE_FORMATS: ReadonlyArray<string> = [
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
-]
-
-export function chatImageFileKey(file: File): string {
-  return [file.name, file.size, file.lastModified].join(':')
-}
-
-export function isAcceptedChatImage(file: File): boolean {
-  return CHAT_IMAGE_FORMATS.includes(file.type)
-}
+import type { Attached } from './attached'
 
 export const AttachFilePreview = Mount.makeStream(
   'AttachFilePreview',
@@ -198,44 +186,55 @@ export const ChatImageGallery = Html.component({
   },
 })
 
-/** Adds picked, pasted or dropped images to the pending ones, without doubles. */
-export function mergeFiles(existing: ReadonlyArray<File>, incoming: ReadonlyArray<File>) {
-  const seen = new Set(existing.map(chatImageFileKey))
-  const next = [...existing]
-  for (const file of incoming) {
-    if (!isAcceptedChatImage(file)) continue
-    const key = chatImageFileKey(file)
-    if (!seen.has(key)) {
-      seen.add(key)
-      next.push(file)
-    }
-  }
-  return next
-}
-
+/** The files of the message being written. Once it is sent they say how far each upload is. */
 export function PendingFilesStrip<M>(
   h: Html.H<M>,
-  files: ReadonlyArray<File>,
-  onRemove: (index: number) => M,
+  options: {
+    readonly files: ReadonlyArray<Attached>
+    readonly sending: boolean
+    readonly onRemove: (index: number) => M
+  },
 ) {
-  if (files.length === 0) return null
-  return h.div.class('flex gap-2 overflow-x-auto px-2 py-1.5').children(
-    files.map((file, i) =>
+  const { files, sending, onRemove } = options
+  return h.div.class('flex gap-2 overflow-x-auto p-1.5').children(
+    files.map((item, i) =>
       h.div
-        .key(chatImageFileKey(file))
-        .class('relative max-w-full shrink-0')
+        .key(item.key)
+        .class(
+          'flex h-10 max-w-[220px] shrink-0 items-center gap-2 rounded-[8px] border border-border bg-card pr-1 pl-1.5',
+        )
         .children(
-          h.img
-            .attrs({ draggable: 'false', alt: file.name })
-            .class('size-10 rounded-lg border bg-white object-cover')
-            .onMount(AttachFilePreview({ file })),
+          item.file !== null && item.file.type.startsWith('image/')
+            ? h.img
+                .attrs({ draggable: 'false', alt: '' })
+                .class('size-7 shrink-0 rounded-[5px] object-cover')
+                .onMount(AttachFilePreview({ file: item.file }))
+            : h.span.class('grid size-7 shrink-0 place-items-center').children(
+                fileIcon(h, item.name, {
+                  className: 'size-4 text-muted-foreground',
+                  strokeWidth: 1.75,
+                }),
+              ),
+          h.span
+            .class('flex min-w-0 flex-col')
+            .children(
+              h.span.class('truncate text-[12px] leading-4 font-medium').children(item.name),
+              h.span
+                .class('text-[11px] leading-[14px] text-muted-foreground tabular-nums')
+                .children(
+                  sending && item.file !== null
+                    ? `${item.size === 0 ? 100 : Math.floor((item.at / item.size) * 100)}%`
+                    : formatBytes(item.size),
+                ),
+            ),
           h.button
-            .attrs({ type: 'button', 'aria-label': 'Remove image ' + String(i + 1) })
+            .attrs({ type: 'button', 'aria-label': `Remove ${item.name}` })
+            .disabled(sending)
             .class(
-              'absolute -top-1 -right-1 grid size-4 place-items-center rounded-full bg-zinc-800 text-white ring-1 ring-white',
+              'grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:invisible md:size-6',
             )
             .on('click', onRemove(i))
-            .children(XIcon(h, { className: 'size-3' })),
+            .children(XIcon(h, { className: 'size-3.5' })),
         ),
     ),
   )

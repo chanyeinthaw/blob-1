@@ -1,6 +1,8 @@
 import { Effect, Queue, Schema, Stream } from 'effect'
 import { Mount } from 'effect/ui'
 
+import type { Mention } from './attached'
+
 const EDGE_PX = 120
 export const DEFAULT_CHAT_RATIO = 0.3
 const MIN_CHAT_PX = 280
@@ -167,6 +169,17 @@ export type ComposerInputEvent =
   | { readonly _tag: 'Submitted' }
   | { readonly _tag: 'CancelledReply' }
   | { readonly _tag: 'PastedFiles'; readonly files: ReadonlyArray<File> }
+  | { readonly _tag: 'Mentioning'; readonly mention: Mention | null }
+
+/** The `@words` that end at the cursor. */
+function mentionAt(node: HTMLTextAreaElement): Mention | null {
+  const end = node.selectionStart
+  if (end !== node.selectionEnd) return null
+  const found = /(?:^|\s)@([^\s@]*)$/.exec(node.value.slice(0, end))
+  if (found === null) return null
+  const words = found[1] ?? ''
+  return { words, start: end - words.length - 1, end }
+}
 
 function resizeTextarea(node: HTMLTextAreaElement) {
   if (node.value === '') {
@@ -210,6 +223,14 @@ export const AttachComposerInput = Mount.makeStream(
           }
         }
 
+        let isMentioning = false
+        const onType = () => {
+          const mention = mentionAt(node)
+          if (mention === null && !isMentioning) return
+          isMentioning = mention !== null
+          Queue.offerUnsafe(queue, { _tag: 'Mentioning', mention })
+        }
+
         const onPaste = (event: ClipboardEvent) => {
           const list = event.clipboardData?.files
           if (!list || list.length === 0) return
@@ -226,6 +247,8 @@ export const AttachComposerInput = Mount.makeStream(
             window.addEventListener('resize', resize)
             node.addEventListener('keydown', onKeyDown)
             node.addEventListener('paste', onPaste)
+            node.addEventListener('input', onType)
+            node.addEventListener('click', onType)
           }),
           () =>
             Effect.sync(() => {
@@ -233,6 +256,8 @@ export const AttachComposerInput = Mount.makeStream(
               window.removeEventListener('resize', resize)
               node.removeEventListener('keydown', onKeyDown)
               node.removeEventListener('paste', onPaste)
+              node.removeEventListener('input', onType)
+              node.removeEventListener('click', onType)
             }),
         )
 
@@ -255,45 +280,42 @@ export type DropZoneEvent =
   | { readonly _tag: 'Dragging'; readonly active: boolean }
   | { readonly _tag: 'Dropped'; readonly files: ReadonlyArray<File> }
 
-export const AttachImageDropZone = Mount.makeStream(
-  'AttachImageDropZone',
-  {},
-  (node: HTMLDivElement) =>
-    Stream.callback<DropZoneEvent>(
-      Effect.fnUntraced(function* (queue) {
-        const onDragOver = (event: DragEvent) => {
-          if (!event.dataTransfer?.types.includes('Files')) return
-          event.preventDefault()
-          event.dataTransfer.dropEffect = 'copy'
-          Queue.offerUnsafe(queue, { _tag: 'Dragging', active: true })
+export const AttachDropZone = Mount.makeStream('AttachDropZone', {}, (node: HTMLDivElement) =>
+  Stream.callback<DropZoneEvent>(
+    Effect.fnUntraced(function* (queue) {
+      const onDragOver = (event: DragEvent) => {
+        if (!event.dataTransfer?.types.includes('Files')) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'copy'
+        Queue.offerUnsafe(queue, { _tag: 'Dragging', active: true })
+      }
+      const onDragLeave = (event: DragEvent) => {
+        if (event.relatedTarget instanceof Node && node.contains(event.relatedTarget)) return
+        Queue.offerUnsafe(queue, { _tag: 'Dragging', active: false })
+      }
+      const onDrop = (event: DragEvent) => {
+        event.preventDefault()
+        Queue.offerUnsafe(queue, { _tag: 'Dragging', active: false })
+        const list = event.dataTransfer?.files
+        if (list && list.length > 0) {
+          Queue.offerUnsafe(queue, { _tag: 'Dropped', files: Array.from(list) })
         }
-        const onDragLeave = (event: DragEvent) => {
-          if (event.relatedTarget instanceof Node && node.contains(event.relatedTarget)) return
-          Queue.offerUnsafe(queue, { _tag: 'Dragging', active: false })
-        }
-        const onDrop = (event: DragEvent) => {
-          event.preventDefault()
-          Queue.offerUnsafe(queue, { _tag: 'Dragging', active: false })
-          const list = event.dataTransfer?.files
-          if (list && list.length > 0) {
-            Queue.offerUnsafe(queue, { _tag: 'Dropped', files: Array.from(list) })
-          }
-        }
-        yield* Effect.acquireRelease(
+      }
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          node.addEventListener('dragover', onDragOver)
+          node.addEventListener('dragleave', onDragLeave)
+          node.addEventListener('drop', onDrop)
+        }),
+        () =>
           Effect.sync(() => {
-            node.addEventListener('dragover', onDragOver)
-            node.addEventListener('dragleave', onDragLeave)
-            node.addEventListener('drop', onDrop)
+            node.removeEventListener('dragover', onDragOver)
+            node.removeEventListener('dragleave', onDragLeave)
+            node.removeEventListener('drop', onDrop)
           }),
-          () =>
-            Effect.sync(() => {
-              node.removeEventListener('dragover', onDragOver)
-              node.removeEventListener('dragleave', onDragLeave)
-              node.removeEventListener('drop', onDrop)
-            }),
-        )
-      }),
-    ),
+      )
+    }),
+  ),
 )
 
 export type SplitResizeEvent =

@@ -1,7 +1,7 @@
 diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 --- a/pkg/ui/app/runner.blood	2026-12-27 21:33:58.364810749 +0900
 +++ b/pkg/ui/app/runner.blood	2026-12-27 21:33:58.391505851 +0900
-@@ -2828,3 +2828,61 @@
+@@ -2828,3 +2828,68 @@
      }
      0u8
  }
@@ -22,6 +22,13 @@ diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 +pub fn Runner.focus_last_field<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
 +    if r.live.is_empty() { return }
 +    r.live[0].session.scene.focus_last_field()
++    r.wake_now()
++}
++
++/// The first window's `Scene.focus_on`.
++pub fn Runner.focus_on<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, control: u64) {
++    if r.live.is_empty() { return }
++    r.live[0].session.scene.focus_on(control)
 +    r.wake_now()
 +}
 +
@@ -66,7 +73,7 @@ diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
 --- a/pkg/ui/app.blood	2026-12-27 21:33:58.364731441 +0900
 +++ b/pkg/ui/app.blood	2026-12-27 21:33:58.413514146 +0900
-@@ -180,3 +180,168 @@
+@@ -180,3 +180,177 @@
  pub fn Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id) {
      c.items.push(ui.Effect<Msg>.Authority { change: ui.engine.AuthorityChange.Retire { id } })
  }
@@ -109,6 +116,15 @@ diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
 +    let _ = ui.focus_button(mut w.eph, id)
 +    w.eph.focus_owner = .Some(pick.target.owner)
 +    let _ = ui.engine.place_field_focus(mut w, id)
++    w.pending = w.pending.join(.Paint)
++}
++
++/// Gives a control the keyboard, by the id that `focused_control` told.
++pub fn Scene.focus_on<Msg>(mut w: ui.Scene<Msg>, control: u64) {
++    let id = ui.Id { bits: control }
++    let .Some(pick) = w.control(id) else { return }
++    let _ = ui.focus_button(mut w.eph, id)
++    w.eph.focus_owner = .Some(pick.target.owner)
 +    w.pending = w.pending.join(.Paint)
 +}
 +

@@ -1,7 +1,6 @@
 import { Api } from '@blob-1/client/api'
-import { ChatMessage, ChatPage, type SecretCards } from '@blob-1/contracts'
+import { ChatMessage, ChatPage, type SecretCards, StoredFile } from '@blob-1/contracts'
 import { Duration, Effect, Schema } from 'effect'
-import { HttpClient } from 'effect/http'
 import { AsyncResult } from 'effect/reactivity'
 import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
@@ -14,7 +13,6 @@ import { PhoneHeader, phoneButtonClass } from '~/components/layout/Phone'
 import { buttonClass } from '~/components/ui/styles'
 import {
   ChatHistoryQuery,
-  ChatUnreadQuery,
   InvalidateQueries,
   queryErrorMessage,
   queryValue,
@@ -28,10 +26,10 @@ import { AppNavigation, AppRoute } from '~/routes'
 
 import { hasBrowserCards } from '~/features/browser/BrowserCards'
 import { hasMachineCards } from '~/features/machines/MachineCards'
-import { mergeFiles } from './ChatImages'
+import { afterSending, Attached, Mention, mentionFile, mergeFiles, uploadedTo } from './attached'
 import {
   AttachChatScroller,
-  AttachImageDropZone,
+  AttachDropZone,
   AttachSplitResize,
   type ChatScrollEvent,
   type ComposerInputEvent,
@@ -52,8 +50,9 @@ import {
 import { retryFor } from './FailedReply'
 import { ModelPicker } from './ModelPicker'
 import { SearchPanel } from './SearchPanel'
+import { SendEvent, SendMessage } from './sendMessage'
 import { TasksPanel } from './TasksPanel'
-import { MarkChatRead, ThreadPane, uploadChatImage } from './ThreadPane'
+import { MarkChatRead, ThreadPane } from './ThreadPane'
 
 const taskCount = (page: ChatPage): number => page.workingTasks ?? (page.working ? 1 : 0)
 
@@ -132,8 +131,9 @@ const WebChatMessage = UiSchema.TaggedEnum({
   StartedReply: { message: ChatMessage },
   CancelledReply: {},
   Submitted: {},
-  SentChat: {},
-  SendFailed: { error: Schema.String },
+  Mentioning: { mention: Schema.NullOr(Mention) },
+  Mentioned: { file: StoredFile },
+  Sending: { event: SendEvent },
   TypingExpired: {},
   OpenedThread: { id: Schema.Int },
   ClosedThread: {},
@@ -142,6 +142,7 @@ const WebChatMessage = UiSchema.TaggedEnum({
   ToggledSearch: {},
   ClosedSearch: {},
   OpenedFound: { message: ChatMessage },
+  LinkedToMessage: { id: Schema.Int },
   LoadedFound: { part: FoundPart },
   LoadFoundFailed: { error: Schema.String },
   ClickedLater: {},
@@ -224,40 +225,6 @@ export class FetchLaterWebChat extends Command.Service<FetchLaterWebChat>()(
   )
 }
 
-export class SendWebChat extends Command.Service<SendWebChat>()('webchat/SendWebChat', {
-  args: {
-    text: Schema.String,
-    files: Schema.Array(Schema.instanceOf(File)),
-    quoteId: Schema.optional(Schema.Int),
-  },
-  success: WebChatMessage,
-  invalidates: () => [ChatHistoryQuery, ChatUnreadQuery],
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      const http = yield* HttpClient.HttpClient
-      return ({ text, files, quoteId }) =>
-        Effect.gen(function* () {
-          const images = [
-            ...new Set(
-              yield* Effect.forEach(files, uploadChatImage, { concurrency: 2 }).pipe(
-                Effect.provideService(HttpClient.HttpClient, http),
-              ),
-            ),
-          ]
-          const request = quoteId === undefined ? { text, images } : { text, images, quoteId }
-          yield* api.request('chat.send', request)
-          return WebChatMessage.SentChat()
-        }).pipe(
-          Effect.catch(err =>
-            Effect.succeed(WebChatMessage.SendFailed({ error: formatApiError(err) })),
-          ),
-        )
-    }),
-  )
-}
-
 const ChatTypingTimeout = Command.make(
   'webchat/ChatTypingTimeout',
   { args: { waitMs: Schema.Finite }, mode: 'switch' },
@@ -271,6 +238,8 @@ export const WebChatPage = Html.component({
   name: 'WebChatPage',
   props: Schema.Struct({
     threadId: Schema.optional(Schema.Int),
+    /** An earlier message to show. */
+    messageId: Schema.optional(Schema.Int),
     /** The panel its own address opens, as the phone's menu does. */
     panel: Schema.optional(Schema.Literals(['tasks', 'search'])),
   }),
@@ -284,7 +253,8 @@ export const WebChatPage = Html.component({
     scrolledUp: Schema.Boolean,
     scrollToEndSeq: Schema.Int,
     text: Schema.String,
-    files: Schema.Array(Schema.instanceOf(File)),
+    files: Schema.Array(Attached),
+    mention: Schema.NullOr(Mention),
     dragging: Schema.Boolean,
     replyTo: Schema.NullOr(ChatMessage),
     focusSeq: Schema.Int,
@@ -314,31 +284,40 @@ export const WebChatPage = Html.component({
     machines: { query: MachinesQuery, args: () => ({}) },
   },
 }).make({
-  init: () => ({
-    olderMessages: [],
-    olderHasMore: null,
-    loadingOlder: false,
-    pendingMessages: [],
-    initialBoundary: null,
-    typingNow: Date.now() / 1000,
-    scrolledUp: false,
-    scrollToEndSeq: 0,
-    text: '',
-    files: [],
-    dragging: false,
-    replyTo: null,
-    focusSeq: 0,
-    sending: false,
-    sentSeq: 0,
-    lastSubmittedText: '',
-    sendError: null,
-    chatRatio: DEFAULT_CHAT_RATIO,
-    resizing: false,
-    tasksOpen: false,
-    searchOpen: false,
-    found: null,
-    loadingLater: false,
-  }),
+  init: $ => {
+    const initial = $.set({
+      olderMessages: [],
+      olderHasMore: null,
+      loadingOlder: false,
+      pendingMessages: [],
+      initialBoundary: null,
+      typingNow: Date.now() / 1000,
+      scrolledUp: false,
+      scrollToEndSeq: 0,
+      text: '',
+      files: [],
+      mention: null,
+      dragging: false,
+      replyTo: null,
+      focusSeq: 0,
+      sending: false,
+      sentSeq: 0,
+      lastSubmittedText: '',
+      sendError: null,
+      chatRatio: DEFAULT_CHAT_RATIO,
+      resizing: false,
+      tasksOpen: false,
+      searchOpen: false,
+      found: null,
+      loadingLater: false,
+    })
+    const { messageId } = $.props
+    return messageId === undefined ? initial : initial.run(FetchFound.make({ id: messageId }))
+  },
+  onPropsChange: (next, prev) =>
+    next.messageId !== undefined && next.messageId !== prev.messageId
+      ? WebChatMessage.LinkedToMessage({ id: next.messageId })
+      : undefined,
   update: {
     ChatSynced: ($, { page }) => {
       const typingUntil = (page.typingThreadId ?? null) === null ? page.typingUntil : null
@@ -427,30 +406,45 @@ export const WebChatPage = Html.component({
           : $.model.pendingMessages
       return $.evolve({
         pendingMessages: pending,
-        text: '',
-        files: [],
-        replyTo: null,
+        // With files the draft stays until they are uploaded, to show how far they are.
+        text: files.length === 0 ? '' : text,
+        replyTo: files.length === 0 ? null : $.model.replyTo,
+        mention: null,
         found: null,
         sending: true,
         sentSeq: s => s + 1,
         lastSubmittedText: text,
         sendError: null,
-      }).run(SendWebChat.make(quoteId !== undefined ? { text, files, quoteId } : { text, files }))
+      }).run(
+        SendMessage.make({ text, files, quoteId }).pipe(
+          Command.map(event => WebChatMessage.Sending({ event })),
+        ),
+      )
     },
-    SentChat: $ =>
-      $.evolve({
-        sending: false,
-        lastSubmittedText: '',
-        sendError: null,
-      }),
-    SendFailed: ($, { error }) =>
-      $.evolve({
-        sending: false,
-        pendingMessages: [],
-        text: $.model.text === '' ? $.model.lastSubmittedText : $.model.text,
-        lastSubmittedText: '',
-        sendError: error,
-      }),
+    Mentioning: ($, { mention }) => $.evolve({ mention }),
+    Mentioned: ($, { file }) => $.evolve({ ...mentionFile($.model, file), focusSeq: s => s + 1 }),
+    Sending: ($, { event }) => {
+      switch (event._tag) {
+        case 'Uploaded':
+          return $.evolve({ files: files => uploadedTo(files, event.key, event.at) })
+        case 'Sent':
+          return $.evolve({
+            ...afterSending($.model, { text: $.model.lastSubmittedText, keys: event.keys }),
+            replyTo: event.keys.length > 0 ? null : $.model.replyTo,
+            sending: false,
+            lastSubmittedText: '',
+            sendError: null,
+          })
+        case 'Failed':
+          return $.evolve({
+            sending: false,
+            pendingMessages: [],
+            text: $.model.text === '' ? $.model.lastSubmittedText : $.model.text,
+            lastSubmittedText: '',
+            sendError: event.error,
+          })
+      }
+    },
     TypingExpired: $ => $.evolve({ typingNow: Date.now() / 1000 }),
     OpenedThread: ($, { id }) =>
       $.evolve({ tasksOpen: false, searchOpen: false }).run(
@@ -498,6 +492,7 @@ export const WebChatPage = Html.component({
             ),
           )
     },
+    LinkedToMessage: ($, { id }) => $.run(FetchFound.make({ id })),
     LoadedFound: ($, { part }) =>
       $.evolve({ found: part, loadingOlder: false, loadingLater: false, scrolledUp: true }),
     LoadFoundFailed: ($, { error }) => $.evolve({ loadingLater: false, sendError: error }),
@@ -570,6 +565,7 @@ export const WebChatPage = Html.component({
                 dragging: model.dragging,
                 text: model.text,
                 files: model.files,
+                mention: model.mention,
                 sending: model.sending,
                 sendError: model.sendError,
                 replyTo: model.replyTo,
@@ -773,7 +769,8 @@ function renderChatPane(
     readonly workingTasks: number
     readonly dragging: boolean
     readonly text: string
-    readonly files: ReadonlyArray<File>
+    readonly files: ReadonlyArray<Attached>
+    readonly mention: Mention | null
     readonly sending: boolean
     readonly sendError: string | null
     readonly replyTo: ChatMessage | null
@@ -802,14 +799,14 @@ function renderChatPane(
     .children(
       h.div
         .class('relative flex min-h-0 flex-1 flex-col')
-        .onMount(AttachImageDropZone().pipe(Mount.map(mapDropEvent)))
+        .onMount(AttachDropZone().pipe(Mount.map(mapDropEvent)))
         .children(
           model.dragging
             ? h.div
                 .class(
                   'pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-primary bg-background/90 text-sm font-medium',
                 )
-                .children('Drop images to attach')
+                .children('Drop files to attach')
             : null,
           renderChatTimeline(h, {
             messages: model.messages,
@@ -831,11 +828,12 @@ function renderChatPane(
             placeholder: 'Message Blob-1…',
             text: model.text,
             files: model.files,
+            mention: model.mention,
             sending: model.sending,
             typing,
             workingTasks: model.workingTasks,
             error: model.sendError,
-            secrets: true,
+            pills: 'always',
             replyTo: model.replyTo,
             focusSeq: model.focusSeq,
             scrolledUp: model.scrolledUp,
@@ -844,6 +842,8 @@ function renderChatPane(
             onInput: value => WebChatMessage.UpdatedText({ value }),
             onFilesChosen: files => WebChatMessage.AddedFiles({ files }),
             onRemoveFile: index => WebChatMessage.RemovedFile({ index }),
+            onMention: mention => WebChatMessage.Mentioning({ mention }),
+            onMentioned: file => WebChatMessage.Mentioned({ file }),
             onCancelReply: WebChatMessage.CancelledReply(),
             onSubmit: WebChatMessage.Submitted(),
             onComposerEvent: mapComposerEvent,
@@ -875,6 +875,8 @@ function mapComposerEvent(event: ComposerInputEvent) {
       return WebChatMessage.Submitted()
     case 'CancelledReply':
       return WebChatMessage.CancelledReply()
+    case 'Mentioning':
+      return WebChatMessage.Mentioning({ mention: event.mention })
     case 'PastedFiles':
       return WebChatMessage.AddedFiles({ files: event.files })
   }

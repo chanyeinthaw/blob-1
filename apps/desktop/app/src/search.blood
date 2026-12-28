@@ -20,7 +20,7 @@ pub fn search_update(mut s: App, m: SearchMsg) needs { Rust } {
             s.picker.open = false
             if !s.search.open { return }
             s.tasks.open = false
-            s.chat.open = Pane {}
+            close_thread(mut s)
             s.asks.push(.FocusLast)
         },
         .Close => {

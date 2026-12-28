@@ -4,47 +4,35 @@ import { UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
-import {
-  DownloadIcon,
-  FileArchiveIcon,
-  FileCodeIcon,
-  FileTextIcon,
-  PaperclipIcon,
-  XIcon,
-} from '~/components/icons'
+import { DownloadIcon, XIcon } from '~/components/icons'
 import { topLayerResetClass } from '~/components/ui/styles'
 
-const imageIdPattern = /\.(?:jpeg|png|webp|gif)$/
-const archivePattern = /\.(?:zip|tar|gz|tgz|bz2|xz|7z|rar)$/i
-const codePattern = /\.(?:ts|tsx|js|jsx|json|yaml|yml|toml|sql|sh|py|rs|go|css|html|xml)$/i
-const docPattern = /\.(?:pdf|md|txt|csv|log|doc|docx)$/i
+import { downloadUrl, fileIcon, formatBytes, isImageFile, previewUrl } from './fileLook'
 
-const isImageAttachment = (file: WebAttachment) => imageIdPattern.test(file.id)
-const previewUrl = (file: WebAttachment) => `/api/files/${file.id}`
-const downloadUrl = (file: WebAttachment) =>
-  `/api/files/${file.id}?download=1&name=${encodeURIComponent(file.name)}`
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-function renderAttachmentIcon<M>(h: Html.H<M>, name: string) {
-  const opts = { className: 'size-4 shrink-0 text-muted-foreground', strokeWidth: 1.75 }
-  if (archivePattern.test(name)) return FileArchiveIcon(h, opts)
-  if (codePattern.test(name)) return FileCodeIcon(h, opts)
-  if (docPattern.test(name)) return FileTextIcon(h, opts)
-  return PaperclipIcon(h, opts)
-}
+const isDeleted = (file: WebAttachment) => file.deleted === true
+const isShown = (file: WebAttachment) => isImageFile(file) && !isDeleted(file)
 
 const AttachMessage = UiSchema.TaggedEnum({
   OpenedPreview: { file: WebAttachment },
   ClosedPreview: {},
 })
 
-export const InboxAttachments = Html.component({
-  name: 'InboxAttachments',
+function deletedCard(h: Html.H<typeof AttachMessage.Type>, file: WebAttachment) {
+  return h.div
+    .key(file.id)
+    .class(
+      'flex items-center gap-2.5 rounded-[8px] border border-border px-3 py-2 text-muted-foreground',
+    )
+    .children(
+      fileIcon(h, file.name, { className: 'size-4 shrink-0', strokeWidth: 1.75 }),
+      h.span.class('min-w-0 flex-1 truncate text-[13px]').children(file.name),
+      h.span.class('shrink-0 text-[11px]').children('Deleted'),
+    )
+}
+
+/** The files a message carries: images as pictures, all else as cards to download. */
+export const Attachments = Html.component({
+  name: 'Attachments',
   props: Schema.Struct({
     files: Schema.Array(WebAttachment),
   }),
@@ -61,8 +49,8 @@ export const InboxAttachments = Html.component({
   view: (h, model) => {
     const files = h.props.files
     if (files.length === 0) return h.div.class('hidden')
-    const images = files.filter(isImageAttachment)
-    const documents = files.filter(file => !isImageAttachment(file))
+    const images = files.filter(isShown)
+    const documents = files.filter(file => !isShown(file))
     const preview = model.preview
 
     return h.div.class('flex flex-col gap-2.5').children(
@@ -88,7 +76,7 @@ export const InboxAttachments = Html.component({
                       .children(
                         h.img
                           .attrs({
-                            src: previewUrl(file),
+                            src: previewUrl(file.id),
                             alt: file.name,
                             loading: 'lazy',
                             draggable: 'false',
@@ -109,7 +97,7 @@ export const InboxAttachments = Html.component({
                             .children(formatBytes(file.size)),
                           h.a
                             .attrs({
-                              href: downloadUrl(file),
+                              href: downloadUrl(file.id),
                               download: file.name,
                               'aria-label': `Download ${file.name}`,
                             })
@@ -128,26 +116,31 @@ export const InboxAttachments = Html.component({
       documents.length > 0
         ? h.div.class('flex flex-col gap-1.5').children(
             documents.map(file =>
-              h.a
-                .key(file.id)
-                .attrs({ href: downloadUrl(file), download: file.name })
-                .class(
-                  'group flex items-center gap-2.5 rounded-[8px] border border-border bg-card px-3 py-2 transition-colors hover:border-foreground/20 hover:bg-muted/40',
-                )
-                .children(
-                  renderAttachmentIcon(h, file.name),
-                  h.span
-                    .class('min-w-0 flex-1 truncate text-[13px] font-medium text-foreground')
-                    .children(file.name),
-                  h.span
-                    .class('shrink-0 text-[11px] text-muted-foreground tabular-nums')
-                    .children(formatBytes(file.size)),
-                  DownloadIcon(h, {
-                    className:
-                      'size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground',
-                    strokeWidth: 1.75,
-                  }),
-                ),
+              isDeleted(file)
+                ? deletedCard(h, file)
+                : h.a
+                    .key(file.id)
+                    .attrs({ href: downloadUrl(file.id), download: file.name })
+                    .class(
+                      'group flex items-center gap-2.5 rounded-[8px] border border-border bg-card px-3 py-2 transition-colors hover:border-foreground/20 hover:bg-muted/40',
+                    )
+                    .children(
+                      fileIcon(h, file.name, {
+                        className: 'size-4 shrink-0 text-muted-foreground',
+                        strokeWidth: 1.75,
+                      }),
+                      h.span
+                        .class('min-w-0 flex-1 truncate text-[13px] font-medium text-foreground')
+                        .children(file.name),
+                      h.span
+                        .class('shrink-0 text-[11px] text-muted-foreground tabular-nums')
+                        .children(formatBytes(file.size)),
+                      DownloadIcon(h, {
+                        className:
+                          'size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground',
+                        strokeWidth: 1.75,
+                      }),
+                    ),
             ),
           )
         : null,
@@ -182,7 +175,7 @@ export const InboxAttachments = Html.component({
                           h.div.class('absolute top-4 right-4 flex items-center gap-2').children(
                             h.a
                               .attrs({
-                                href: downloadUrl(preview),
+                                href: downloadUrl(preview.id),
                                 download: preview.name,
                                 'aria-label': `Download ${preview.name}`,
                               })
@@ -203,7 +196,7 @@ export const InboxAttachments = Html.component({
                               .children(XIcon(h, { className: 'size-4' })),
                           ),
                           h.img
-                            .attrs({ src: previewUrl(preview), alt: preview.name })
+                            .attrs({ src: previewUrl(preview.id), alt: preview.name })
                             .class('max-h-[84dvh] max-w-[90vw] rounded-lg object-contain'),
                           h.p
                             .class('mt-3 text-xs text-white/80')

@@ -1,0 +1,359 @@
+/// The Files page: every file the owner sent and the agent made, and beside them what the agent knows about one, as
+/// `apps/web/src/features/files` draws them.
+namespace app
+
+/// What the open dialog asks about.
+@derive(Copy, Eq)
+pub enum LibraryAsk { Nothing, Delete, Publish }
+
+pub struct Library {
+    pub loaded: bool = false
+    pub error: str = ""
+    pub list: Vec<files.Shown> = []
+    pub has_more: bool = false
+    pub words: str = ""
+    /// 0 all, 1 from the owner, 2 from the agent, 3 public.
+    pub filter: u64 = 0
+    pub limit: u64 = 60
+    /// The file chosen, or "" for the first.
+    pub selected: str = ""
+    pub detail: Option<files.Detail> = .None
+    pub detail_error: str = ""
+    pub asking: LibraryAsk = .Nothing
+    pub busy: bool = false
+    pub question: str = ""
+    pub is_sending: bool = false
+}
+
+pub enum LibraryMsg {
+    Words { text: str },
+    Filter { index: u64 },
+    More,
+    Select { id: str },
+    Ask { what: LibraryAsk },
+    Confirm,
+    Unpublish,
+    Question { text: str },
+    Send,
+    OpenUse { index: u64 },
+}
+
+priv const PAGE_OF_FILES: u64 = 60
+
+priv fn library_key(s: App) -> str { "${s.library.filter} ${s.library.limit} ${s.library.words.trim()}" }
+
+pub fn library_open(mut s: App) needs { Rust } {
+    let source = match s.library.filter { 1 => ",\"source\":\"you\"", 2 => ",\"source\":\"agent\"", _ => "" }
+    net_call(mut s.net, .Library, "files.list", library_key(s), "{\"words\":${std.json.encode(s.library.words.trim())}$source,\"isPublic\":${s.library.filter == 3},\"limit\":${s.library.limit}}")
+    library_detail(mut s)
+}
+
+/// The file whose details show.
+priv fn library_shown(s: App) -> str { if s.library.selected.is_empty() && !s.library.list.is_empty() { s.library.list[0].id.clone() } else { s.library.selected.clone() } }
+
+priv fn library_detail(mut s: App) needs { Rust } {
+    let id = library_shown(s)
+    if !id.is_empty() { net_call(mut s.net, .Library, "files.get", id, "{\"id\":${std.json.encode(id)}}") }
+}
+
+priv fn library_select(mut s: App, id: str) needs { Rust } {
+    s.library.selected = id.clone()
+    s.library.detail = .None
+    s.library.detail_error = ""
+    s.library.question = ""
+    library_detail(mut s)
+}
+
+/// A file was uploaded on the page.
+pub fn library_uploaded(mut s: App, id: str) needs { Rust } {
+    s.library.filter = 0
+    s.library.words = ""
+    library_select(mut s, id)
+    library_open(mut s)
+}
+
+priv fn library_change(mut s: App, method: str) needs { Rust } {
+    s.library.busy = true
+    s.library.asking = .Nothing
+    net_call(mut s.net, .Library, method, "", "{\"id\":${std.json.encode(library_shown(s))}}")
+}
+
+pub fn library_update(mut s: App, m: LibraryMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
+    match m {
+        .Words { text } => {
+            s.library.words = text.clone()
+            s.library.limit = PAGE_OF_FILES
+            library_open(mut s)
+        },
+        .Filter { index } => {
+            s.library.filter = index
+            s.library.limit = PAGE_OF_FILES
+            library_open(mut s)
+        },
+        .More => {
+            s.library.limit += PAGE_OF_FILES
+            library_open(mut s)
+        },
+        .Select { id } => { if id != library_shown(s) { library_select(mut s, id) } },
+        .Ask { what } => { if !s.library.busy { s.library.asking = what } },
+        .Confirm => library_change(mut s, if s.library.asking == .Delete { "files.delete" } else { "files.publish" }),
+        .Unpublish => { if !s.library.busy { library_change(mut s, "files.unpublish") } },
+        .Question { text } => s.library.question = text.clone(),
+        .Send => {
+            let text = s.library.question.trim()
+            let id = library_shown(s)
+            if text.is_empty() || id.is_empty() || s.library.is_sending { return }
+            s.library.is_sending = true
+            net_call(mut s.net, .Library, "chat.send", "", "{\"text\":${std.json.encode(text)},\"files\":[${std.json.encode(id)}]}")
+        },
+        .OpenUse { index } => {
+            let .Some(d) = s.library.detail else { return }
+            if index < d.uses.len() { open_use(mut s, d.uses[index].clone(), mut cmds) }
+        },
+    }
+}
+
+/// Goes to where a file came up.
+priv fn open_use(mut s: App, use: files.UsedIn, mut cmds: ui.Cmds<Msg>) needs { Rust } {
+    let id = std.num.parse_i64(use.r#ref) catch { _ => return }
+    if use.kind == "inbox" {
+        s.page = .Inbox
+        open_page(mut s)
+        return inbox_show(mut s, id)
+    }
+    s.page = .Chat
+    open_page(mut s)
+    search_update(mut s, .Open { id, thread: use.thread_id ?? 0 })
+}
+
+pub fn library_reply(mut s: App, reply: Reply) needs { Rust } {
+    match reply.method {
+        "files.list" => {
+            if reply.ctx != library_key(s) { return }
+            if !reply.ok { return s.library.error = reply.body.clone() }
+            let .Some(page) = read<files.Listing>(mut s, reply) else { return }
+            let before = library_shown(s)
+            s.library.list = page.files.clone()
+            s.library.has_more = page.has_more
+            s.library.loaded = true
+            s.library.error = ""
+            if library_shown(s) != before { library_select(mut s, "") }
+        },
+        "files.get" => {
+            if reply.ctx != library_shown(s) { return }
+            if !reply.ok {
+                s.library.detail = .None
+                return s.library.detail_error = reply.body.clone()
+            }
+            let .Some(d) = read<files.Detail>(mut s, reply) else { return }
+            if is_image_id(d.file.id) { want_picture(mut s, "/api/images/${d.file.id}") }
+            s.library.detail = .Some(d)
+            s.library.detail_error = ""
+        },
+        "chat.send" => {
+            s.library.is_sending = false
+            if !reply.ok { return notify(mut s, reply.body) }
+            s.library.question = ""
+            s.page = .Chat
+            open_page(mut s)
+            s.asks.push(.ScrollToEnd)
+        },
+        _ => {
+            s.library.busy = false
+            if !reply.ok { return notify(mut s, reply.body) }
+            if reply.method == "files.delete" { library_select(mut s, "") }
+            library_open(mut s)
+        },
+    }
+}
+
+// ---- Drawing ----
+
+priv const FILE_LIST: f32 = 290.0
+
+priv fn day_label(s: App, secs: i64) -> str {
+    let t = stamp(secs, s.zone)
+    let today = stamp(s.now, s.zone)
+    if t.days == today.days { "Today" } else if t.days == today.days - 1 { "Yesterday" } else if t.year == today.year { short_date(t) } else { full_date(t) }
+}
+
+priv fn source_label(f: files.Shown) -> str { if f.source == "agent" { "Agent" } else { "You" } }
+
+priv fn upload_button(mut v: ui.View<Msg>) { button(mut v, "upload", "Upload", I_UPLOAD, .Primary, true, .PickFiles { what: "library" }) }
+
+pub fn library_draw(s: App, mut v: ui.View<Msg>) {
+    let is_empty = s.library.loaded && s.library.list.is_empty() && s.library.words.trim().is_empty() && s.library.filter == 0
+    v.stack("library", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let card = header_at(mut v, "Files", title_lead(s)) { mut v =>
+                let coming = attached_in(s, "library")
+                if !coming.is_empty() { line(mut v, "coming", "${preview(coming[0].name, 40)} · ${percent_of(coming[0])}", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+                if !is_empty { upload_button(mut v) }
+            }
+            if is_empty {
+                v.col("none", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+                    icon(mut v, "i", I_FOLDER, 24.0, SUBTLE)
+                    line(mut v, "t", "No files yet", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+                    upload_button(mut v)
+                }
+            } else {
+                v.row("split", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("side", ui.Box { w: .Fixed { pt: FILE_LIST }, h: .Fill }) { mut v => library_side(s, mut v) }
+                    vline(mut v, "edge", .Fill)
+                    v.col("detail", ui.Box { w: .Fill, h: .Fill }) { mut v => library_known(s, mut v, content_width(s) - FILE_LIST - 1.0) }
+                }
+            }
+            v.end(move card)
+        }
+        if s.library.asking != .Nothing && s.library.detail is .Some(d) { library_dialog(s, mut v, d.file.name) }
+    }
+}
+
+priv fn library_dialog(s: App, mut v: ui.View<Msg>, name: str) {
+    let deletes = s.library.asking == .Delete
+    let close: Msg = .Library { m: .Ask { what: .Nothing } }
+    v.key(.Escape, ui.Mods {}, close.clone())
+    modal(mut v, if deletes { "Delete ${preview(name, 40)}?" } else { "Make a public link to ${preview(name, 30)}?" }, 420.0, close.clone()) { mut v =>
+        paragraph(mut v, "detail", if deletes { "It is also deleted from the chats it is in and from the backup storage." } else { "Anyone who has the link can open the file." }, 13.0, SANS, MUTED_FOREGROUND)
+        v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            button(mut v, "cancel", "Cancel", 0, .Ghost, true, close.clone())
+            button(mut v, "confirm", if deletes { "Delete" } else { "Make link" }, 0, if deletes { .Danger } else { .Primary }, true, .Library { m: .Confirm })
+        }
+    }
+}
+
+priv fn library_side(s: App, mut v: ui.View<Msg>) {
+    v.col("top", ui.Box { w: .Fill, gap: 8.0, pad: pad(10.0, 10.0, 10.0, 6.0) }) { mut v =>
+        input(mut v, "words", "Search", s.library.words, .Fill, false, |move t| .Library { m: .Words { text: t.clone() } })
+        let names: [str; 4] = ["All", "You", "Agent", "Public"]
+        tabs(mut v, "filter", names, s.library.filter, |i| .Library { m: .Filter { index: i } })
+    }
+    if !s.library.error.is_empty() {
+        v.row("error", ui.Box { w: .Fill, pad: pad_xy(18.0, 8.0) }) { mut v => paragraph(mut v, "t", s.library.error, 12.0, SANS, DESTRUCTIVE) }
+    } else if !s.library.loaded {
+        list_skeleton(s, mut v, FILE_LIST)
+    } else if s.library.list.is_empty() {
+        empty_pane(mut v, I_SEARCH, if s.library.filter == 3 && s.library.words.trim().is_empty() { "No public files" } else { "No files found" })
+    } else {
+        scroll_barred(mut v, "files", ui.Box { w: .Fill, h: .Fill }, 3.0) { mut v =>
+            v.col("rows", ui.Box { w: .Fill, gap: 2.0, pad: pad(8.0, 0.0, 8.0, 8.0) }) { mut v =>
+                let day = ""
+                for i in 0..s.library.list.len() {
+                    let f = s.library.list[i]
+                    let its = day_label(s, f.created_at)
+                    if its != day { v.row_at("day", i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .End, pad: pad(10.0, 0.0, 0.0, 4.0) }) { mut v => line(mut v, "t", its, 11.0, MEDIUM, MUTED_FOREGROUND, 16.0) } }
+                    day = its
+                    library_row(s, mut v, f, i)
+                }
+                if s.library.has_more { v.row("more", ui.Box { w: .Fill, justify: .Center, pad: pad_xy(0.0, 6.0) }) { mut v => button(mut v, "b", "Show more", 0, .Ghost, true, .Library { m: .More }) } }
+            }
+        }
+    }
+}
+
+priv fn library_row(s: App, mut v: ui.View<Msg>, f: files.Shown, i: u64) {
+    let is_active = f.id == library_shown(s)
+    let st = v.style(ui.Style { radius: 8.0, bg: if is_active { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+    v.row_at("file", i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 44.0 }, gap: 10.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        v.on_click(.Library { m: .Select { id: f.id.clone() } })
+        file_tile(mut v, f.name, 28.0)
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            line_fill(mut v, "name", f.name, 13.0, MEDIUM, FOREGROUND, 18.0)
+            line_fill(mut v, "about", "${source_label(f)} · ${bytes_text(f.size.to_u64())}", 11.0, SANS, MUTED_FOREGROUND, 15.0)
+        }
+        if f.is_public { icon(mut v, "public", I_GLOBE, 13.0, MUTED_FOREGROUND) }
+    }
+}
+
+priv fn file_tile(mut v: ui.View<Msg>, name: str, side: f32) {
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(SECONDARY)) })
+    v.row("tile", ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", file_icon(name), side * 0.5, MUTED_FOREGROUND) }
+}
+
+/// What the agent knows about the file.
+priv fn library_known(s: App, mut v: ui.View<Msg>, width: f32) {
+    let .Some(d) = s.library.detail else {
+        if !s.library.detail_error.is_empty() { empty_pane(mut v, I_FOLDER, s.library.detail_error) } else if !library_shown(s).is_empty() { list_skeleton(s, mut v, 320.0) }
+        return
+    }
+    let f = d.file
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 66.0 }, gap: 12.0, align: .Center, pad: pad_xy(20.0, 0.0) }) { mut v =>
+        if is_image_id(f.id) {
+            let path = "/api/images/${f.id}"
+            picture(s, mut v, "picture", path, 56.0, 40.0, .Zoom { path: path.clone() })
+        } else { file_tile(mut v, f.name, 40.0) }
+        v.col("who", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            line_fill(mut v, "name", f.name, 15.0, SEMIBOLD, FOREGROUND, 22.0)
+            line_fill(mut v, "meta", "${bytes_text(f.size.to_u64())} · ${source_label(f)} · ${day_label(s, f.created_at)}${if f.is_copied { " · Backed up" } else { "" }}", 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        }
+        if can_open(f.name) { button(mut v, "open", "Open", 0, .Outline, true, .Attach { m: .Save { id: f.id.clone(), name: f.name.clone(), open: true } }) }
+        button(mut v, "download", "Download", 0, .Outline, true, .Attach { m: .Save { id: f.id.clone(), name: f.name.clone(), open: false } })
+        if d.url.is_none() { button(mut v, "publish", "Public link", 0, .Outline, !s.library.busy, .Library { m: .Ask { what: .Publish } }) }
+        icon_button(mut v, "delete", I_TRASH, 28.0, MUTED_FOREGROUND, .Library { m: .Ask { what: .Delete } })
+    }
+    divider(mut v, "line")
+    v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("known", ui.Box { w: .Fill, max_w: 680.0, gap: 22.0, pad: pad_xy(20.0, 20.0) }) { mut v =>
+            if !f.about.is_empty() { paragraph(mut v, "about", f.about, 14.0, SANS, FOREGROUND) }
+            if !d.facts.is_empty() { library_facts(mut v, d.facts, std.f32.min(width, 680.0) - 40.0) }
+            if d.url is .Some(url) {
+                v.col("public", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    line(mut v, "title", "Public link", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0)
+                    v.row("link", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center }) { mut v =>
+                        v.row("url", ui.Box { w: .Fill }) { mut v =>
+                            v.on_click(.OpenUrl { url: url.clone() })
+                            line_fill(mut v, "t", url, 13.0, SANS, PRIMARY, 20.0)
+                        }
+                        icon_button(mut v, "copy", I_COPY, 26.0, MUTED_FOREGROUND, .Copy { text: url.clone() })
+                        icon_button(mut v, "stop", I_X, 26.0, MUTED_FOREGROUND, .Library { m: .Unpublish })
+                    }
+                }
+            }
+            if !d.uses.is_empty() { library_uses(s, mut v, d.uses) }
+        }
+    }
+    divider(mut v, "above-ask")
+    v.row("ask", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: pad_xy(20.0, 12.0) }) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Library { m: .Send })
+        input(mut v, "question", "Ask about this file…", s.library.question, .Fill, false, |move t| .Library { m: .Question { text: t.clone() } })
+        let can = !s.library.question.trim().is_empty() && !s.library.is_sending
+        let ink = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(if can { PRIMARY } else { PRIMARY_FAINT })) })
+        v.row("send", ui.Box { style: ink, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
+            if can { v.on_click(.Library { m: .Send }) }
+            icon(mut v, "i", I_ARROW_UP, 15.0, WHITE)
+        }
+    }
+}
+
+priv fn library_facts(mut v: ui.View<Msg>, facts: Vec<Vec<str>>, width: f32) {
+    let widest: f32 = 0.0
+    for fact in facts { if fact.len() == 2 { widest = std.f32.max(widest, v.measure_text(fact[0].clone(), font(13.0, SANS))) } }
+    let names = std.f32.min(widest + 2.0, width * 0.4)
+    v.col("facts", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        for i in 0..facts.len() {
+            if facts[i].len() != 2 { continue }
+            v.row_ix(i, ui.Box { w: .Fill, gap: 24.0 }) { mut v =>
+                v.col("name", ui.Box { w: .Fixed { pt: names } }) { mut v => paragraph(mut v, "t", facts[i][0], 13.0, SANS, MUTED_FOREGROUND) }
+                v.col("value", ui.Box { w: .Fill }) { mut v => paragraph(mut v, "t", facts[i][1], 13.0, SANS, FOREGROUND) }
+            }
+        }
+    }
+}
+
+priv fn library_uses(s: App, mut v: ui.View<Msg>, uses: Vec<files.UsedIn>) {
+    v.col("uses", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 } }) { mut v => line(mut v, "t", "Used in", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
+        for i in 0..uses.len() {
+            let u = uses[i]
+            let goes = u.kind != "task"
+            let st = v.style(ui.Style { radius: 7.0, hover_bg: if goes { .Some(rgb(ACCENT)) } else { .None } })
+            v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                if goes { v.on_click(.Library { m: .OpenUse { index: i } }) }
+                icon(mut v, "i", match u.kind { "inbox" => I_INBOX, "task" => I_LIST_CHECKS, _ => I_CHAT }, 13.0, MUTED_FOREGROUND)
+                let title = preview(u.title, 120)
+                line_fill(mut v, "t", if !title.is_empty() { title } else if goes { "Chat" } else { "Task" }, 13.0, SANS, FOREGROUND, 20.0)
+                line(mut v, "at", day_label(s, u.at), 12.0, SANS, MUTED_FOREGROUND, 18.0)
+            }
+        }
+    }
+}

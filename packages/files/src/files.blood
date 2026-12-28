@@ -1,0 +1,230 @@
+/// The owner's files. Each is `DATA/files/ID/NAME` and never changes: a new version is a new file. An id is the start of
+/// what is in it, as SHA-256, unless another file has that already.
+namespace files
+
+pub const YOU: str = "you"
+pub const AGENT: str = "agent"
+/// The largest file, in bytes.
+pub const LARGEST: i64 = 1_073_741_824
+/// Images up to this size are looked into.
+priv const LARGEST_IMAGE: u64 = 67_108_864
+
+/// A file as messages carry it. The id ends in the image's format, or in `bin`.
+@derive(std.Json, Eq)
+pub struct Carried { pub id: str, pub name: str, pub size: i64, pub mime: str, @std.Json(omit_empty: true) pub deleted: Option<bool> = .None }
+
+pub fn folder() -> str needs { shared.Settings } { "${shared.Settings.data_dir()}/files" }
+
+/// Where a file is.
+pub fn path_of(f: db.files.File) -> str needs { shared.Settings } { "${folder()}/${f.id}/${f.name}" }
+
+/// The extension of the id: what a browser may show as an image, and `bin` for all else.
+pub fn format_of(f: db.files.File) -> str {
+    match f.mime { "image/jpeg" => "jpeg", "image/png" => "png", "image/webp" => "webp", "image/gif" => "gif", _ => "bin" }
+}
+
+pub fn is_image(f: db.files.File) -> bool { format_of(f) != "bin" }
+
+/// How messages name an image.
+pub fn image_name(f: db.files.File) -> str { "${f.id[0..16]}.${format_of(f)}" }
+
+pub fn carried(f: db.files.File) -> Carried { Carried { id: "${f.id}.${format_of(f)}", name: f.name.clone(), size: f.size, mime: f.mime.clone() } }
+
+priv fn is_hex(s: str) -> bool {
+    let bytes: [u8] = s
+    for b in bytes { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    true
+}
+
+/// Finds a file by its id, with or without the ending, or by an image's name.
+pub fn find(given: str) -> Option<db.files.File> needs { sql.Db } fails { sql.Error } {
+    let id = given.split(".")[0].clone()
+    if !is_hex(id) { return .None }
+    let f = match id.len() { 32 => db.files.get(id)?, 16 => db.files.by_start(id)?, _ => return .None }
+    match f { .Some(x) if x.deleted_at.is_none() => .Some(x), _ => .None }
+}
+
+pub fn gone() -> shared.Problem { shared.Problem { message: "There is no such file", status: 404 } }
+
+/// A name that is safe on disk and in a header, and keeps its extension.
+pub fn clean_name(given: str) -> str {
+    let parts = given.replace("\\", "/").split("/")
+    let out = ""
+    for c in parts[parts.len() - 1].chars() { if c >= 32 && c != 127 && c != '"' { out.push_char(c) } }
+    let name = out.trim()
+    while name.starts_with(".") { name = name[1..].trim() }
+    if name.is_empty() { return "file" }
+    if name.len() <= 180 { return name }
+    let dot = name.rfind(".") catch { std.NotFound { .. } => return shared.clip_bytes(name, 180) }
+    let end = name[dot..].clone()
+    if end.len() > 20 { shared.clip_bytes(name, 180) } else { "${shared.clip_bytes(name[0..dot].clone(), 180 - end.len())}$end" }
+}
+
+priv fn mime_by_name(name: str) -> str {
+    let dot = name.rfind(".") catch { std.NotFound { .. } => return "application/octet-stream" }
+    let kind = std.mime.from_extension(std.text.ascii_lower_str(name[dot + 1..].clone())) ?? "application/octet-stream"
+    let plain = kind.split(";")[0].trim()
+    // Only what really is an image may be called one.
+    match plain { "image/jpeg" | "image/png" | "image/webp" | "image/gif" => "application/octet-stream", _ => plain }
+}
+
+/// What a file is: an image by its content, anything else by its name.
+priv fn mime_of(path: str, name: str, size: u64) -> str needs { native.Images, std.sys.Fs } {
+    if size <= LARGEST_IMAGE && looks_like_image(path) {
+        let data = std.sys.Fs.read(path) ?? []
+        if (try native.Images.probe(data)) is .Ok(info) { return "image/${info.format}" }
+    }
+    mime_by_name(name)
+}
+
+priv fn looks_like_image(path: str) -> bool needs { std.sys.Fs } {
+    let head = std.bytes.Bytes.new()
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return false }
+    let _ = std.sys.Fs.read_at(fd, 0, 12, mut head) ?? 0
+    std.sys.Fs.close_quiet(move fd)
+    let b: [u8] = head
+    if b.len() < 12 { return false }
+    (b[0] == 0xff && b[1] == 0xd8) || (b[0] == 0x89 && b[1] == 'P') || (b[0] == 'G' && b[1] == 'I') || (b[0] == 'R' && b[1] == 'I' && b[8] == 'W')
+}
+
+/// A file to take in. `at` is when it came.
+pub struct New { pub name: str, pub source: str, pub at: i64 }
+
+/// Takes in the file at `path`, which it moves away. One that is there already with that name is used again.
+pub fn take(path: str, n: New) -> db.files.File needs { sql.Db, native.Archives, native.Crypto, native.Images, secrets.Keyring, shared.Changes, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let bad = shared.problem("Cannot save ${n.name}")
+    let size = (std.sys.Fs.stat(path) catch { _ => fail bad }).len
+    let name = clean_name(n.name)
+    let hash = native.Archives.digest(path) catch { _ => fail bad }
+    if db.files.same(name, hash)? is .Some(old) {
+        // The disk may have lost it, and this is what was in it.
+        if std.sys.Fs.exists(path_of(old)) ?? false { std.sys.Fs.remove(path) ?? () } else { place(path, path_of(old)) catch { _ => fail bad } }
+        return old
+    }
+    let id = hash[0..32].clone()
+    if db.files.get(id)?.is_some() || db.files.by_start(id[0..16])?.is_some() { id = std.enc.hex_str(shared.random(16)?) }
+    let f = db.files.File {
+        id,
+        mime: mime_of(path, name, size),
+        name,
+        size: size.to_i64(),
+        hash,
+        source: n.source.clone(),
+        created_at: n.at,
+        copy_key: secrets.seal(shared.token()?)?,
+        copied_at: .None,
+        deleted_at: .None,
+        read_at: .None,
+        about: "",
+        facts: "[]",
+    }
+    let to = path_of(f)
+    place(path, to) catch { _ => fail bad }
+    db.files.add(f) catch { e => {
+        std.sys.Fs.remove_tree("${folder()}/${f.id}") ?? ()
+        fail e
+    } }
+    shared.Changes.publish("files")
+    f
+}
+
+priv fn place(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(to) ?? "/")?
+    std.sys.Fs.rename(from, to)?
+}
+
+/// Room for a file that is still arriving, on the same disk.
+pub fn waiting_room() -> str needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    let dir = "${folder()}/.arriving"
+    let bad = shared.problem("Cannot save a file")
+    std.sys.Fs.make_dir_all(folder()) catch { _ => fail bad }
+    if !(std.sys.Fs.exists(dir) ?? false) { std.sys.Fs.create_dir_mode(dir, 0o700) catch { _ => fail bad } }
+    dir
+}
+
+/// Takes in a file held in memory.
+pub fn take_bytes(data: [u8], n: New) -> db.files.File needs { sql.Db, native.Archives, native.Crypto, native.Images, secrets.Keyring, shared.Changes, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let path = "${waiting_room()?}/${std.enc.hex_str(shared.random(16)?)}"
+    write_private(path, data)?
+    take(path, n) catch { e => {
+        std.sys.Fs.remove(path) ?? ()
+        fail e
+    } }
+}
+
+/// Takes in a copy of a file elsewhere on this disk.
+pub fn take_copy(from: str, n: New) -> db.files.File needs { sql.Db, native.Archives, native.Crypto, native.Images, secrets.Keyring, shared.Changes, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let bad = shared.problem("Cannot read ${n.name}")
+    let stat = std.sys.Fs.stat(from) catch { _ => fail bad }
+    if stat.kind != .File { fail shared.problem("${n.name} is not a file") }
+    if stat.len.to_i64() > LARGEST { fail shared.problem("${n.name} is larger than 1 GB") }
+    let path = "${waiting_room()?}/${std.enc.hex_str(shared.random(16)?)}"
+    let _ = std.sys.Fs.copy_file_with(from, path, std.sys.CopyOptions {}) catch { _ => fail bad }
+    take(path, n) catch { e => {
+        std.sys.Fs.remove(path) ?? ()
+        fail e
+    } }
+}
+
+/// Writes a file only the owner can read.
+priv fn write_private(path: str, data: [u8]) needs { std.sys.Fs } fails { shared.Problem } {
+    let bad = shared.problem("Cannot save a file")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o600) catch { _ => fail bad }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data) catch { _ => fail bad }
+}
+
+/// Deletes a file for good: what is in it, its links and, later, its copy. Messages keep a note that it was there.
+pub fn delete(id: str) needs { sql.Db, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let .Some(f) = find(id)? else { fail gone() }
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            for message in db.files.messages(f.id)? { strike(message, f)? }
+            db.files.delete(f.id, shared.now())?
+        }
+    }?
+    std.sys.Fs.remove_tree("${folder()}/${f.id}") ?? ()
+    std.sys.Fs.remove(small_path(f)) ?? ()
+    shared.Changes.publish("files")
+    shared.Changes.publish("chat")
+    shared.Changes.publish("inbox")
+}
+
+/// Leaves a note in place of a file that a message carried.
+priv fn strike(message: i64, f: db.files.File) needs { sql.Db } fails { sql.Error } {
+    let .Some(m) = db.files.carrier(message)? else { return }
+    let names = [n.clone() for n in std.json.decode<Vec<str>>(m.names ?? "[]") ?? [] if n != image_name(f)]
+    let out: Vec<Carried> = []
+    let is_noted = false
+    for c in std.json.decode<Vec<Carried>>(m.files ?? "[]") ?? [] {
+        if c.id.starts_with(f.id) { is_noted = true; out.push(Carried { deleted: .Some(true), ..c.clone() }) } else { out.push(c.clone()) }
+    }
+    if !is_noted { out.push(Carried { deleted: .Some(true), ..carried(f) }) }
+    db.files.set_carried(message, names, std.json.encode(out))?
+}
+
+// ---- Smaller copies of images, for models ----
+
+/// The longest side a model needs to see.
+priv const LONGEST: i64 = 1568
+priv const LARGE_FILE: i64 = 1_048_576
+/// What `native.Images` can open.
+priv const MOST_PIXELS: i64 = 67_108_864
+
+priv fn small_path(f: db.files.File) -> str needs { shared.Settings } { "${shared.Settings.data_dir()}/cache/images/${f.id}.jpg" }
+
+/// An image as a model gets it. A large one is made smaller once, and that is kept beside the files.
+pub fn for_model(f: db.files.File) -> db.sessions.Image needs { native.Images, shared.Settings, std.sys.Fs } fails { shared.Problem } {
+    let bad = shared.problem("Image unavailable")
+    let small = small_path(f)
+    if (try std.sys.Fs.read(small)) is .Ok(data) { return db.sessions.Image { mime: "image/jpeg", data } }
+    let data = std.sys.Fs.read(path_of(f)) catch { _ => fail bad }
+    let info = native.Images.probe(data) catch { _ => fail bad }
+    if info.width * info.height > MOST_PIXELS { fail shared.problem("Images can have at most 67 megapixels") }
+    if info.width <= LONGEST && info.height <= LONGEST && f.size <= LARGE_FILE { return db.sessions.Image { mime: f.mime.clone(), data } }
+    let made = native.Images.shrink(data, LONGEST.to_u32()) catch { _ => fail shared.problem("Could not resize image") }
+    std.sys.Fs.make_dir_all(std.path.parent(small) ?? "/") ?? ()
+    // It can be made again.
+    write_private(small, made) ?? ()
+    db.sessions.Image { mime: "image/jpeg", data: made }
+}

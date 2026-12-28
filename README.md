@@ -1,6 +1,6 @@
 # Blob-1
 
-A self-hosted personal agent. One `blob-1` executable runs the agent, a web dashboard, and built-in Discord, webhooks and file sharing.
+A self-hosted personal agent. One `blob-1` executable runs the agent, a web dashboard, and built-in Discord, webhooks and a place for your files.
 
 The server is written in [Blood](https://blood-lang.org), with one Rust library for SQLite, crypto and outgoing connections. The dashboard is TypeScript.
 

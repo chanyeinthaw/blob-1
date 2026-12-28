@@ -31,7 +31,7 @@ priv fn opens_thread(t: Target, key: str) -> bool needs { Turn } {
 }
 
 /// Sends a short message and says where it went.
-pub fn send(p: std.json.Value) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, Turn, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
+pub fn send(p: std.json.Value) -> str needs { native.Images, native.Archives, std.sys.Random, sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, Turn, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
     if shared.char_count(shared.text_field(p, "text")) > 300 { fail shared.problem("Text exceeds 300 characters. Shorten the reply.") }
     let t = resolve_target(p)?
     let is_web = t.messenger == "web"
@@ -46,7 +46,7 @@ pub fn send(p: std.json.Value) -> str needs { sql.Db, native.Crypto, secrets.Key
 }
 
 /// Tells the owner something in the inbox.
-pub fn notify_owner(p: std.json.Value) -> str needs { sql.Db, native.Crypto, native.Images, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } { notify_message(p)? }
+pub fn notify_owner(p: std.json.Value) -> str needs { native.Archives, std.sys.Random, sql.Db, native.Crypto, native.Images, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } { notify_message(p)? }
 
 /// Who a secret went to, for the owner to read.
 priv fn share_reader(t: Target) -> str {

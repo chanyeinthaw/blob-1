@@ -189,10 +189,14 @@ priv fn private_route(q: native.WebRequest, at: Place, session: str) -> native.A
     if secrets.state(session)? != .Authenticated { return empty(401) }
     let path = at.path
     if path == "/api/images" && q.method == "POST" {
-        return native.Answer { headers: [("content-type", "text/plain")], body: shared.bytes(messenger.save_image(q.body)?) }
+        return native.Answer { headers: [("content-type", "text/plain")], body: shared.bytes(take_image(q.body, param(at.query, "name") ?? "")?) }
     }
-    if path == "/api/images" || path.starts_with("/api/images/") { return if q.method == "GET" { image_file(path) } else { empty(405) } }
-    if path.starts_with("/api/files/") { return if q.method == "GET" { attachment(path[11..], at.query) } else { empty(405) } }
+    if path == "/api/images" || path.starts_with("/api/images/") { return if q.method == "GET" { if path.len() > 12 { owned_file(path[12..], "")? } else { empty(404) } } else { empty(405) } }
+    if path == "/api/files" && q.method == "POST" {
+        let piece = files.Piece { upload: param(at.query, "upload") ?? "", name: param(at.query, "name") ?? "", size: whole(at.query, "size")?, at: whole(at.query, "at")? }
+        return json_answer(200, std.json.encode(files.receive(piece, q.body)?))
+    }
+    if path.starts_with("/api/files/") { return if q.method == "GET" { owned_file(path[11..], at.query)? } else { empty(405) } }
     match path {
         "/api/backup/download" => {
             let made = backup.make()?
@@ -224,36 +228,33 @@ priv fn private_route(q: native.WebRequest, at: Place, session: str) -> native.A
     }
 }
 
-priv fn private_file(folder: str, name: str, kind: str, extra: Vec<(str, str)>) -> native.Answer needs { shared.Settings } {
-    let headers: Vec<(str, str)> = [("content-type", kind.clone()), ("cache-control", "private, no-store"), ("x-content-type-options", "nosniff")]
-    for h in extra { headers.push(h.clone()) }
-    native.Answer { headers, file: .Some("${shared.Settings.data_dir()}/docs/$folder/$name") }
+priv fn whole(query: str, name: str) -> i64 fails { shared.Problem } {
+    std.text.parse_i64(param(query, name) ?? "") catch { _ => fail shared.problem("Expected a whole number in \"$name\"") }
 }
 
-priv fn image_file(path: str) -> native.Answer needs { shared.Settings } {
-    let name = if path.len() > 12 { path[12..].clone() } else { "" }
-    if !messenger.is_image_name(name) { return empty(404) }
-    private_file("images", name, "image/${name.split(".")[1]}", [])
+/// An image from an app that sends those by themselves. Returns the name messages have for it.
+priv fn take_image(data: Vec<u8>, name: str) -> str needs { sql.Db, native.Archives, native.Crypto, native.Images, secrets.Keyring, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let info = native.Images.probe(data) catch { _ => fail shared.problem("Use JPEG, PNG, WebP or GIF") }
+    let day = std.time.format_rfc3339(std.time.Timestamp { ns: shared.now() * 1_000_000_000 })[0..10].clone()
+    files.image_name(files.take_bytes(data, files.New { name: if name.is_empty() { "Image $day.${info.format}" } else { name.clone() }, source: files.YOU, at: shared.now() })?)
 }
 
-/// A name that is safe inside a header.
-priv fn download_name(name: str, fallback: str) -> str {
-    let parts = name.replace("\\", "/").split("/")
-    let out = ""
-    for c in parts[parts.len() - 1].chars() {
-        if c == '"' || c == '\r' || c == '\n' { continue }
-        if c >= ' ' && c <= '~' { out.push_char(c) } else { out.push("_") }
+/// One of the owner's files. Only what a browser shows safely opens in it, and never with rights of this page.
+priv fn owned_file(id: str, query: str) -> native.Answer needs { sql.Db, shared.Settings } fails { sql.Error } {
+    let .Some(f) = files.find(id)? else { return empty(404) }
+    let opens = files.is_image(f) || (param(query, "open") == .Some("1") && !f.mime.starts_with("text/html") && share.content_type(f.name).is_some())
+    let kind = if files.is_image(f) { f.mime.clone() } else if opens { share.content_type(f.name) ?? "" } else { "application/octet-stream" }
+    let is_attached = !opens || param(query, "download") == .Some("1")
+    native.Answer {
+        headers: [
+            ("content-type", kind),
+            ("content-disposition", "${if is_attached { "attachment" } else { "inline" }}; filename=\"${share.header_name(f.name)}\"; filename*=UTF-8''${shared.percent_encode(f.name)}"),
+            ("content-security-policy", "default-src 'none'; sandbox"),
+            ("cache-control", "private, no-store"),
+            ("x-content-type-options", "nosniff"),
+        ],
+        file: .Some(files.path_of(f)),
     }
-    let clean = out.trim()
-    if clean.is_empty() { fallback.clone() } else { clean }
-}
-
-priv fn attachment(id: str, query: str) -> native.Answer needs { shared.Settings } {
-    if !messenger.is_file_id(id) { return empty(404) }
-    let kind = id.split(".")[1].clone()
-    if kind != "bin" && param(query, "download") != .Some("1") { return private_file("files", id, "image/$kind", []) }
-    let name = download_name(param(query, "name") ?? id, id)
-    private_file("files", id, "application/octet-stream", [("content-disposition", "attachment; filename=\"$name\"")])
 }
 
 /// The public page behind a one-time link: a form that saves a secret, or a button that reveals one.

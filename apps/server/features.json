@@ -262,12 +262,107 @@
         ],
         "additionalProperties": true
       }
+    },
+    {
+      "name": "files",
+      "description": "The owner's files: what they sent and what you made for them. find searches names, contents' descriptions and the messages files came with, newest first. show tells what is known of one file, where it was used and its path. save keeps a workspace file among them. delete removes one for good, only on a request from the Blob-1 app.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "find",
+              "show",
+              "save",
+              "delete"
+            ],
+            "description": "Operation to perform"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Words that all have to match (find; omit for the newest)"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "you",
+                  "agent"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "\"you\" for files the owner sent, \"agent\" for yours (find)"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many at most (find; default 20)"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "File id (show and delete)"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Workspace file (save)"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Name to keep it under (save; default its own)"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
     }
   ],
   "task": [
     {
       "name": "publish",
-      "description": "Publish a workspace file or supplied content (25 MiB max) at a public URL. Browser-viewable files open inline; other files download normally. Pass id or the URL to replace it, or remove=true to revoke it. Never publish secrets.",
+      "description": "Publish a file or supplied content at a public URL that anyone can open, only when the owner asks for a public link. path is a workspace file or the path of one of the owner's files. Browser-viewable files open inline; other files download normally. Pass id or the URL to replace what it shows, or remove=true to revoke it, which keeps the file. Never publish secrets.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -643,6 +738,101 @@
               }
             ],
             "description": "Replace a file that is there (copy)"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "files",
+      "description": "The owner's files: what they sent and what you made for them. find searches names, contents' descriptions and the messages files came with, newest first. show tells what is known of one file, where it was used and its path. save keeps a workspace file among them. delete removes one for good, only on a request from the Blob-1 app.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "find",
+              "show",
+              "save",
+              "delete"
+            ],
+            "description": "Operation to perform"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Words that all have to match (find; omit for the newest)"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "you",
+                  "agent"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "\"you\" for files the owner sent, \"agent\" for yours (find)"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many at most (find; default 20)"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "File id (show and delete)"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Workspace file (save)"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Name to keep it under (save; default its own)"
           }
         },
         "required": [

@@ -30,7 +30,7 @@ func minutesLeft(_ end: Double) -> String {
     return minutes == 1 ? "1 minute left" : "\(minutes) minutes left"
 }
 
-/// What waits for the owner, over the composer of the main chat.
+/// What waits for the owner, over the composer of the main chat and of threads.
 struct OwnerPills: View {
     private struct Cards: Decodable {
         var asks: [SecretAsk] = []

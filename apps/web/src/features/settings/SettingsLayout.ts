@@ -9,7 +9,6 @@ import {
   GlobeIcon,
   HashIcon,
   KeyRoundIcon,
-  Link2Icon,
   MessageSquareIcon,
   PlugIcon,
   SendIcon,
@@ -30,7 +29,6 @@ import { GeneralPage } from '~/features/general/GeneralPage'
 import { McpPage } from '~/features/mcp/McpPage'
 import { ModelsPage } from '~/features/models/ModelsPage'
 import { SecretsPage } from '~/features/secrets/SecretsPage'
-import { SharingPage } from '~/features/sharing/SharingPage'
 import { WebhooksPage } from '~/features/webhooks/WebhooksPage'
 import { cn } from '~/lib/utils'
 import { AppRoute } from '~/routes'
@@ -45,7 +43,6 @@ export const SettingsSection = Schema.Literals([
   'slack',
   'webhooks',
   'browser',
-  'sharing',
   'skills',
   'secrets',
   'mcp',
@@ -63,7 +60,6 @@ const SECTION_TITLES = {
   slack: 'Slack',
   webhooks: 'Webhooks',
   browser: 'Browser',
-  sharing: 'Sharing',
   skills: 'Skills',
   secrets: 'Secrets',
   mcp: 'MCP',
@@ -104,7 +100,6 @@ function renderSettingsContent(
     slack: () => SlackPage(h, { key: 'settings-slack' }),
     browser: () => BrowserPage(h, { key: 'settings-browser' }),
     webhooks: () => WebhooksPage(h, { key: 'settings-webhooks' }),
-    sharing: () => SharingPage(h, { key: 'settings-sharing' }),
   }
   return simplePages[opts.section]()
 }
@@ -206,13 +201,6 @@ export const SettingsLayout = Html.component({
               label: 'Webhooks',
               icon: SendIcon(h, { className: iconCls, strokeWidth: 1.75 }),
               isActive: section === 'webhooks',
-            }),
-            SplitItem(h, {
-              key: 'nav-sharing',
-              href: AppRoute.SettingsSharing.href(),
-              label: 'Sharing',
-              icon: Link2Icon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'sharing',
             }),
             SplitItem(h, {
               key: 'nav-mcp',

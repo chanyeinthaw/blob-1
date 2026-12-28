@@ -36,6 +36,7 @@ pub struct ChatMessage {
     pub quote: Option<ShownQuote>
     pub bot: bool
     pub images: Vec<str>
+    @std.Json(omit_empty: true) pub files: Vec<files.Carried>
     @std.Json(omit_empty: true) pub failure: Option<str>
 }
 
@@ -66,7 +67,7 @@ pub struct InboxItem {
     pub archived: bool
     pub bot: bool
     pub images: Vec<str>
-    @std.Json(omit_empty: true) pub files: Vec<WebFile>
+    @std.Json(omit_empty: true) pub files: Vec<files.Carried>
 }
 
 @derive(std.Json)
@@ -103,6 +104,7 @@ priv fn show_message(m: db.messenger.WebMessage) -> ChatMessage fails { shared.P
         quote,
         bot: m.bot != 0,
         images: names_of(m.names)?,
+        files: std.json.decode<Vec<files.Carried>>(m.files.clone() ?? "") ?? [],
         failure: failure_of(m.descriptor),
     }
 }
@@ -166,7 +168,7 @@ priv fn show_notification(m: db.messenger.InboxMessage) -> InboxItem fails { sha
         archived: m.read_at.is_some(),
         bot: m.bot != 0,
         images: names_of(m.names)?,
-        files: std.json.decode<Vec<WebFile>>(m.files.clone() ?? "") ?? [],
+        files: std.json.decode<Vec<files.Carried>>(m.files.clone() ?? "") ?? [],
     }
 }
 
@@ -197,7 +199,7 @@ pub struct NewWebMessage {
     pub title: Option<str> = .None
     pub descriptor: Option<str> = .None
     pub images: Vec<str> = []
-    pub files: Vec<WebFile> = []
+    pub files: Vec<files.Carried> = []
     pub is_home: bool = false
     pub quote_id: Option<i64> = .None
     pub thread_id: Option<i64> = .None
@@ -209,6 +211,8 @@ priv fn save_all(m: NewWebMessage, text: str, title: Option<str>, now: i64) -> i
             let id = db.messenger.save_message(db.messenger.NewMessage { bot: if m.is_bot { 1 } else { 0 }, text: text.clone(), now, home: if m.is_home { 1 } else { 0 }, quote_id: m.quote_id, title: title.clone(), thread_id: m.thread_id })?
             if !m.images.is_empty() { db.messenger.attach_images(id, std.json.encode(m.images))? }
             if !m.files.is_empty() { db.messenger.attach_files(id, std.json.encode(m.files))? }
+            for name in m.images { if files.find(name)? is .Some(f) { db.files.use_in(f.id, "message", "$id", now)? } }
+            for c in m.files { if files.find(c.id)? is .Some(f) { db.files.use_in(f.id, "message", "$id", now)? } }
             if m.descriptor is .Some(d) { db.events.attach_surface(id, d, .None)? }
             if !m.is_bot && !m.is_home { db.messenger.mark_chat_read(m.thread_id ?? 0, id)? }
             id
@@ -265,17 +269,18 @@ pub fn ask_secrets(title: str, reason: str, url: str, fields: Vec<secrets.Wanted
 }
 
 /// The `notify` tool: an inbox item, and its copies in other messengers.
-priv fn notify_message(p: std.json.Value) -> str needs { sql.Db, native.Crypto, native.Images, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
+priv fn notify_message(p: std.json.Value) -> str needs { native.Archives, std.sys.Random, sql.Db, native.Crypto, native.Images, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, Peers, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let text = shared.text_field(p, "text")
-    let files = read_files(shared.texts_field(p, "files")?)?
+    let paths = shared.texts_field(p, "files")?
+    let kept = keep_files(paths)?
     let title: Option<str> = if shared.has_field(p, "title") { .Some(shared.text_field(p, "title")) } else { .None }
-    let id = web_message(NewWebMessage { text: text.clone(), title: title.clone(), files: store_files(files)?, is_home: true })?
+    let id = web_message(NewWebMessage { text: text.clone(), title: title.clone(), files: [files.carried(f) for f in kept], is_home: true })?
     let body = hide_shares(text.trim())
     let heading = trimmed(title)
     let shown = if heading.is_empty() { body } else if body.is_empty() { heading } else { "**$heading**\n$body" }
-    if !shown.is_empty() || !files.is_empty() {
+    if !shown.is_empty() || !kept.is_empty() {
         let mention = std.json.decode<Vec<str>>(shared.field(p, "mention").encode()) ?? []
-        Peers.copy_notification(id, shown, mention, encode_files(files))
+        Peers.copy_notification(id, shown, mention, small_enough(paths))
     }
     "Notified m$id"
 }
@@ -435,3 +440,7 @@ pub fn finish_inbox() needs { sql.Db, shared.Changes, std.sys.Clock } fails { sq
     shared.Changes.publish("inbox")
     shared.Changes.publish("chat")
 }
+
+/// The files another messenger takes. The notification is in the app with all of them, so one that is too large there is
+/// left out.
+priv fn small_enough(paths: Vec<str>) -> str needs { shared.Settings, std.sys.Fs } { encode_files(read_files(paths) catch { shared.Problem { .. } => [] }) }

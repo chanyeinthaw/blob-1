@@ -193,7 +193,6 @@ struct SettingsSheet: View {
                     NavigationLink { DiscordSettings() } label: { Label("Discord", systemImage: "message") }
                     NavigationLink { SlackSettings() } label: { Label("Slack", systemImage: "number") }
                     NavigationLink { WebhookSettings() } label: { Label("Webhooks", systemImage: "paperplane") }
-                    NavigationLink { SharingSettings() } label: { Label("Sharing", systemImage: "link") }
                     NavigationLink { McpSettings() } label: { Label("MCP", systemImage: "powerplug") }
                     NavigationLink { SecretSettings() } label: { Label("Secrets", systemImage: "key") }
                     NavigationLink { BackupSettings() } label: { Label("Backups & Security", systemImage: "externaldrive") }
@@ -231,6 +230,8 @@ struct General: Decodable {
     let codeMode: Bool
 }
 
+struct FileReading: Decodable { let enabled: Bool }
+
 struct PushStatus: Decodable { let inactiveTimeoutSeconds: Int }
 
 struct Usage: Decodable {
@@ -265,6 +266,7 @@ struct GeneralSettings: View {
     @Environment(Server.self) private var server
     @State private var data = Loaded<General>("general.get")
     @State private var push = Loaded<PushStatus>("push.status")
+    @State private var reading = Loaded<FileReading>("files.reading")
     @State private var usage = Loaded<Usage>("usage.get", ["days": .number(7)])
     @State private var days = 7
 
@@ -273,6 +275,11 @@ struct GeneralSettings: View {
             Section {
                 NavigationLink("Instructions") { InstructionsEditor(data: data) }
                 NavigationLink { TimezoneList(data: data) } label: { LabeledContent("Timezone", value: general.timezone) }
+                if let reading = reading.value {
+                    Toggle("Read my files", isOn: .init { reading.enabled } set: { on in
+                        Task { await self.reading.run(server, "files.setReading", ["enabled": .flag(on)]) }
+                    })
+                }
                 if let push = push.value {
                     Picker("Push inactive timeout", selection: .init { push.inactiveTimeoutSeconds } set: { seconds in
                         Task { await self.push.run(server, "push.setInactiveTimeout", ["seconds": .number(seconds)]) }
@@ -292,6 +299,7 @@ struct GeneralSettings: View {
             }
         }
         .task { await push.refresh(server) }
+        .task { await reading.refresh(server) }
         .task(id: days) {
             usage.payload = ["days": .number(days)]
             await usage.refresh(server)

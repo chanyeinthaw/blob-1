@@ -21,6 +21,7 @@ struct Message: Decodable, Identifiable, Hashable {
     let id: Int
     let bot: Bool
     var images: [String] = []
+    var files: [Attachment]?
     var failure: String?
     let text: String
     var threadId: Int?
@@ -65,6 +66,7 @@ struct Attachment: Decodable, Hashable, Identifiable {
     let name: String
     let size: Int
     let mime: String
+    var deleted: Bool?
 }
 
 struct InboxItem: Decodable, Identifiable, Hashable {
@@ -174,7 +176,8 @@ struct PageRequest: Encodable {
 
 struct SendRequest: Encodable {
     let text: String
-    let images: [String]?
+    /// Ids of files the server has, pictures among them.
+    let files: [String]
     let quoteId: Int?
     let threadId: Int?
 }

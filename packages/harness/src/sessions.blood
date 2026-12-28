@@ -87,7 +87,7 @@ priv fn read_texts(name: str) needs { sql.Db } fails { sql.Error } {
 }
 
 /// Runs a task that is on the board and returns its last words.
-priv fn run_task(name: str, choice: db.sessions.Slot, place: Option<machines.Place>) -> str needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn run_task(name: str, choice: db.sessions.Slot, place: Option<machines.Place>) -> str needs { native.Images, sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let c = open_context("task", .Some(name.clone()), place)?
     loop {
         if Board.take_news(name) { sql.tx { tx => provide { sql.InTx(tx.id()) } { read_texts(name)? } }? }
@@ -109,7 +109,7 @@ priv fn run_task(name: str, choice: db.sessions.Slot, place: Option<machines.Pla
     }
 }
 
-priv fn run_task_call(c: Context, call: llm.ToolCall) -> environment.Shown needs { sql.Db, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn run_task_call(c: Context, call: llm.ToolCall) -> environment.Shown needs { native.Images, sql.Db, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try {
         let p = check_call(c.tools, call)?
         task_tool(c, call.name, p)?

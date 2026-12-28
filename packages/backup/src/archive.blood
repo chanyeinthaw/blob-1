@@ -3,6 +3,7 @@ namespace backup
 
 /// The archive format this version writes. The first one held only the database.
 priv const FORMAT: i64 = 2
+/// Folders in backups from before files had a store of their own (see `copies.blood`).
 priv const DOCUMENTS: [str; 2] = ["docs/images", "docs/files"]
 
 @derive(std.Json)
@@ -44,7 +45,6 @@ priv fn write_archive(out: str) needs { sql.Db, native.Archives, secrets.Keyring
     let skip = db.backup.builtin_extension_ids()?
     skip.push(".sdk")
     let folders: Vec<native.ArchiveFolder> = [native.ArchiveFolder { name: "extensions", skip }]
-    for name in DOCUMENTS { folders.push(native.ArchiveFolder { name: name.clone(), skip: [] }) }
     let spec = native.ArchiveSpec {
         out: out.clone(),
         directory: shared.Settings.data_dir(),

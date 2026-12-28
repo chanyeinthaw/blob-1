@@ -1,0 +1,442 @@
+/// Files of the messages being written: chosen, dropped, or named with `@`. Each one goes to the server in pieces as soon
+/// as it is chosen. Also how files look in messages, and saving one on this computer.
+namespace app
+
+/// A file in a composer, or on its way to the Files page.
+pub struct Attached {
+    pub key: u64
+    /// The composer, as `picked` names it, or `library`.
+    pub what: str
+    pub name: str
+    pub size: u64
+    /// Its id on the server, or "" until all of it is there.
+    pub id: str = ""
+    /// How many bytes are there.
+    pub at: u64 = 0
+    priv path: str = ""
+    priv upload: str = ""
+    /// Whether it went with a message whose answer is still to come.
+    pub is_sent: bool = false
+}
+
+/// The `@words` at the caret of a composer, and the files they may mean.
+pub struct Mention {
+    pub what: str = ""
+    pub words: str = ""
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub found: Vec<files.Shown> = []
+    pub index: u64 = 0
+    pub is_closed: bool = false
+}
+
+pub struct Attaching {
+    pub list: Vec<Attached> = []
+    pub next: u64 = 0
+    /// Composers whose message goes once their files are there.
+    pub waiting: Vec<str> = []
+    pub mention: Mention = Mention {}
+}
+
+pub enum AttachMsg {
+    Remove { key: u64 },
+    MentionMove { down: bool },
+    MentionPick { index: u64 },
+    MentionClose,
+    /// Saves a file on this computer, and with `open` opens it.
+    Save { id: str, name: str, open: bool },
+}
+
+/// As many as the server takes with one message.
+priv const MOST_FILES: u64 = 20
+/// Bytes sent at a time.
+priv const PIECE: u64 = 4_194_304
+priv const LARGEST_FILE: u64 = 1_073_741_824
+
+pub fn is_image_id(id: str) -> bool { id.ends_with(".png") || id.ends_with(".jpeg") || id.ends_with(".webp") || id.ends_with(".gif") }
+
+/// The files in the composer `what`, less those of a message just sent.
+pub fn attached_in(s: App, what: str) -> Vec<Attached> { [a.clone() for a in s.attaching.list if a.what == what && !a.is_sent] }
+
+pub fn is_waiting(s: App, what: str) -> bool { s.attaching.waiting.contains(what) }
+
+/// Takes the files out of the composer `what`.
+pub fn attached_clear(mut s: App, what: str) {
+    s.attaching.list = [a.clone() for a in s.attaching.list if a.what != what]
+    s.attaching.waiting = [w.clone() for w in s.attaching.waiting if w != what]
+}
+
+/// The ids to send from `what`. None while some are still on their way: then the message waits for them.
+pub fn attached_take(mut s: App, what: str) -> Option<Vec<Attached>> {
+    let mine = attached_in(s, what)
+    for a in mine {
+        if a.id.is_empty() {
+            if !is_waiting(s, what) { s.attaching.waiting.push(what.clone()) }
+            return .None
+        }
+    }
+    for i in 0..s.attaching.list.len() { if s.attaching.list[i].what == what { s.attaching.list[i].is_sent = true } }
+    .Some(mine)
+}
+
+/// The message with these files arrived, or was refused, which gives them back.
+pub fn attached_sent(mut s: App, what: str, ok: bool) {
+    if ok {
+        s.attaching.list = [a.clone() for a in s.attaching.list if a.what != what || !a.is_sent]
+    } else {
+        for i in 0..s.attaching.list.len() { if s.attaching.list[i].what == what { s.attaching.list[i].is_sent = false } }
+    }
+}
+
+/// Starts uploading the files at `paths` for `what`.
+pub fn attach(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys.Fs } {
+    for path in paths {
+        if what != "library" && attached_in(s, what).len() >= MOST_FILES { return notify(mut s, "At most $MOST_FILES files") }
+        let parts = path.split("/")
+        let name = parts[parts.len() - 1].clone()
+        let stat = std.sys.Fs.stat(path) catch {
+            std.sys.IoError { .. } => {
+                notify(mut s, "Cannot read $name")
+                continue
+            },
+        }
+        if !(stat.kind is .File) {
+            notify(mut s, "$name is not a file")
+            continue
+        }
+        if stat.len > LARGEST_FILE {
+            notify(mut s, "$name is larger than 1 GB")
+            continue
+        }
+        s.attaching.next += 1
+        s.attaching.list.push(Attached { key: s.attaching.next, what: what.clone(), name, size: stat.len, path: path.clone() })
+        send_piece(mut s, s.attaching.list.len() - 1)
+    }
+}
+
+priv fn read_piece(path: str, at: u64) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return .Err("Cannot read it") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let piece = std.bytes.Bytes.new()
+    while piece.len() < PIECE {
+        let n = std.sys.Fs.read_at(fd, at + piece.len(), PIECE - piece.len(), mut piece) catch { std.sys.IoError { .. } => return .Err("Cannot read it") }
+        if n == 0 { break }
+    }
+    .Ok(piece.view_of().to_vec())
+}
+
+priv fn send_piece(mut s: App, i: u64) needs { Rust, std.sys.Fs } {
+    let a = s.attaching.list[i].clone()
+    match read_piece(a.path, a.at) {
+        .Err(why) => attach_failed(mut s, "${a.key}", why.clone()),
+        .Ok(piece) => {
+            let path = "/api/files?upload=${a.upload}&name=${shared.percent_encode(a.name)}&size=${a.size}&at=${a.at}"
+            if net_http(mut s.net, "POST", path, "application/octet-stream", piece.view_of(), .Http { what: "attach", ctx: "${a.key}" }) is .Some(why) { attach_failed(mut s, "${a.key}", why.clone()) }
+        },
+    }
+}
+
+priv fn attached_at(s: App, key: str) -> Option<u64> {
+    for i in 0..s.attaching.list.len() { if "${s.attaching.list[i].key}" == key { return .Some(i) } }
+    .None
+}
+
+/// An upload ended early.
+pub fn attach_failed(mut s: App, key: str, why: str) {
+    let .Some(i) = attached_at(s, key) else { return }
+    let a = s.attaching.list[i].clone()
+    s.attaching.list = [x.clone() for x in s.attaching.list if x.key != a.key]
+    s.attaching.waiting = [w.clone() for w in s.attaching.waiting if w != a.what]
+    notify(mut s, "Could not upload ${a.name}: $why")
+}
+
+@derive(std.Json)
+priv struct Refused { priv error: str = "" }
+
+/// A piece arrived, or a file to save here.
+pub fn attach_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
+    if what != "attach" { return save_file(mut s, what == "attach-open", ctx, result) }
+    // Taken out meanwhile.
+    let .Some(i) = attached_at(s, ctx) else { return }
+    let body = std.text.from_utf8_lossy(result.body.view_of())
+    if result.status != 200 {
+        let refused = std.json.decode<Refused>(body) ?? Refused {}
+        return attach_failed(mut s, ctx, if refused.error.is_empty() { "the server answered ${result.status}" } else { refused.error })
+    }
+    let step = std.json.decode<files.Uploading>(body) catch { std.json.Bad { .. } => return attach_failed(mut s, ctx, "unexpected answer") }
+    s.attaching.list[i].upload = step.upload.clone()
+    s.attaching.list[i].at = step.at.to_u64()
+    let .Some(f) = step.file else { return send_piece(mut s, i) }
+    s.attaching.list[i].id = f.id.clone()
+    let place = s.attaching.list[i].what.clone()
+    if place == "library" {
+        attached_drop(mut s, s.attaching.list[i].key)
+        return library_uploaded(mut s, f.id)
+    }
+    if is_image_id(f.id) { want_picture(mut s, "/api/images/${f.id}") }
+    // What was sent while this was on its way goes with the last file.
+    for a in s.attaching.list { if a.what == place && a.id.is_empty() { return } }
+    if !is_waiting(s, place) { return }
+    s.attaching.waiting = [w.clone() for w in s.attaching.waiting if w != place]
+    match place { "chat-main" => chat_send(mut s, false), "chat-thread" => chat_send(mut s, true), _ => inbox_send(mut s) }
+}
+
+priv fn attached_drop(mut s: App, key: u64) { s.attaching.list = [a.clone() for a in s.attaching.list if a.key != key] }
+
+pub fn attach_update(mut s: App, m: AttachMsg) needs { Rust } {
+    let found = s.attaching.mention.found.len()
+    match m {
+        .Remove { key } => attached_drop(mut s, key),
+        .MentionMove { down } => { if found > 0 { s.attaching.mention.index = (s.attaching.mention.index + (if down { 1 } else { found - 1 })) % found } },
+        .MentionPick { index } => { if index < found { mention_pick(mut s, s.attaching.mention.found[index].clone()) } },
+        .MentionClose => s.attaching.mention.is_closed = true,
+        .Save { id, name, open } => {
+            notify(mut s, "Downloading $name…")
+            if net_download(mut s.net, "/api/files/$id?download=1", .Http { what: if open { "attach-open" } else { "attach-save" }, ctx: name.clone() }) is .Some(why) { notify(mut s, why) }
+        },
+    }
+}
+
+// ---- Naming a file with @ ----
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' }
+
+/// Where the `@` before the caret is, when what is between them may name a file.
+priv fn mention_start(c: Caret) -> Option<u64> {
+    if c.at != c.anchor || !c.composing.is_empty() { return .None }
+    let at = c.at
+    while at > 0 {
+        at -= 1
+        let b = c.value.byte(at)
+        if is_blank(b) { return .None }
+        if b == '@' { return if at == 0 || is_blank(c.value.byte(at - 1)) { .Some(at) } else { .None } }
+    }
+    .None
+}
+
+/// Follows the caret: looks for files once it stands after `@words`.
+pub fn mention_follow(mut s: App) needs { Rust } {
+    let c = s.caret.clone()
+    // A press on one of the files takes the focus from the box first.
+    if c.blurred { return }
+    let is_composer = c.field == "chat-main" || c.field == "chat-thread" || c.field == "inbox-follow"
+    let start: Option<u64> = if is_composer { mention_start(c) } else { .None }
+    let .Some(from) = start else { return s.attaching.mention = Mention {} }
+    let was = s.attaching.mention.clone()
+    let is_same = was.what == c.field && was.start == from
+    let words = c.value[from + 1..c.at].clone()
+    s.attaching.mention.end = c.at
+    if is_same && was.words == words { return }
+    s.attaching.mention = Mention { what: c.field.clone(), words, start: from, end: c.at, found: if is_same { was.found.clone() } else { [] }, is_closed: is_same && was.is_closed }
+    net_call(mut s.net, .Attach, "files.list", s.attaching.mention.words, "{\"words\":${std.json.encode(s.attaching.mention.words)},\"limit\":6}")
+}
+
+pub fn attach_reply(mut s: App, reply: Reply) {
+    if s.attaching.mention.what.is_empty() || reply.ctx != s.attaching.mention.words { return }
+    let .Some(list) = read<files.Listing>(mut s, reply) else { return }
+    s.attaching.mention.found = list.files.clone()
+    s.attaching.mention.index = 0
+}
+
+/// Whether the files to name show over the composer `what`.
+pub fn is_mentioning(s: App, what: str) -> bool { s.attaching.mention.what == what && !s.attaching.mention.is_closed && !s.attaching.mention.found.is_empty() }
+
+/// What a key does while they show.
+pub fn mention_key(event: ui.InputEvent, index: u64) -> Option<Msg> {
+    let .Key { key, .. } = event.kind else { return .None }
+    if event.mods.shift || event.mods.cmd || event.mods.ctrl || event.mods.opt { return .None }
+    match key {
+        .Up => .Some(.Attach { m: .MentionMove { down: false } }),
+        .Down => .Some(.Attach { m: .MentionMove { down: true } }),
+        .Enter | .Tab => .Some(.Attach { m: .MentionPick { index } }),
+        .Escape => .Some(.Attach { m: .MentionClose }),
+        _ => .None,
+    }
+}
+
+/// Puts the file's name in the text and the file in the message.
+priv fn mention_pick(mut s: App, f: files.Shown) needs { Rust } {
+    let m = s.attaching.mention.clone()
+    s.attaching.mention = Mention {}
+    if s.caret.field != m.what || m.end > s.caret.value.len() { return }
+    s.caret = replaced(s.caret, m.start, m.end, "@${f.name} ", 0, false)
+    s.show_caret = 2
+    // A press on the list took the keyboard.
+    s.asks.push(.FocusBack)
+    let text = s.caret.value.clone()
+    match m.what { "chat-main" => s.chat.main.draft = text, "chat-thread" => s.chat.open.draft = text, _ => s.inbox.follow_up = text }
+    for a in attached_in(s, m.what) { if a.id == f.id { return } }
+    if attached_in(s, m.what).len() >= MOST_FILES { return notify(mut s, "At most $MOST_FILES files") }
+    s.attaching.next += 1
+    s.attaching.list.push(Attached { key: s.attaching.next, what: m.what.clone(), name: f.name.clone(), size: f.size.to_u64(), id: f.id.clone(), at: f.size.to_u64() })
+    if is_image_id(f.id) { want_picture(mut s, "/api/images/${f.id}") }
+}
+
+// ---- Saving here ----
+
+/// Whether the system's own app for `name` only shows it.
+pub fn can_open(name: str) -> bool {
+    let lower = std.text.lower(name)
+    let safe: [str; 18] = [".pdf", ".txt", ".md", ".csv", ".log", ".json", ".docx", ".xlsx", ".pptx", ".pages", ".numbers", ".key", ".mp3", ".m4a", ".wav", ".mp4", ".mov", ".heic"]
+    for ending in safe { if lower.ends_with(ending) { return true } }
+    false
+}
+
+/// A name in `folder` that is not taken: `report.pdf`, then `report 2.pdf`.
+priv fn free_path(folder: str, name: str) -> str needs { std.sys.Fs } {
+    let parts = name.split(".")
+    let ending = if parts.len() > 1 && !parts[0].is_empty() { ".${parts[parts.len() - 1]}" } else { "" }
+    let stem = name[0..name.len() - ending.len()].clone()
+    let path = "$folder/$name"
+    let n: u64 = 2
+    while std.sys.Fs.exists(path) ?? false {
+        path = "$folder/$stem $n$ending"
+        n += 1
+    }
+    path
+}
+
+priv fn save_file(mut s: App, open: bool, given: str, result: HttpResult) needs { std.sys.Fs } {
+    if result.status != 200 { return notify(mut s, "$given could not be downloaded") }
+    let name = given.replace("/", "-").replace("\\", "-")
+    if name.is_empty() || name.starts_with(".") { name = "file $name" }
+    let folder = "${user_home(s.home)}/Downloads"
+    let path = free_path(folder, name)
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(path, result.body.view_of())?
+        if open && can_open(name) { s.asks.push(.OpenFile { path: path.clone() }) }
+        notify(mut s, "Saved $path")
+    } catch {
+        std.sys.IoError { .. } => notify(mut s, "Could not save to $folder"),
+    }
+}
+
+// ---- Drawing ----
+
+pub fn bytes_text(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    if n < 10240 { return "${n / 1024}.${(n % 1024) * 10 / 1024} KB" }
+    if n < 1048576 { return "${(n + 512) / 1024} KB" }
+    if n < 1073741824 { return "${n / 1048576}.${(n % 1048576) * 10 / 1048576} MB" }
+    "${n / 1073741824}.${(n % 1073741824) * 10 / 1073741824} GB"
+}
+
+priv fn ends_in(name: str, endings: [str]) -> bool {
+    for e in endings { if name.ends_with(e) { return true } }
+    false
+}
+
+pub fn file_icon(name: str) -> u32 {
+    let lower = std.text.lower(name)
+    if ends_in(lower, [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic"]) { return I_FILE_IMAGE }
+    if ends_in(lower, [".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar"]) { return I_FILE_ARCHIVE }
+    if ends_in(lower, [".ts", ".tsx", ".js", ".jsx", ".json", ".yaml", ".yml", ".toml", ".sql", ".sh", ".py", ".rs", ".go", ".css", ".html", ".xml"]) { return I_FILE_CODE }
+    if ends_in(lower, [".pdf", ".md", ".txt", ".csv", ".log", ".doc", ".docx", ".xlsx", ".pptx"]) { return I_FILE_TEXT }
+    I_FILE
+}
+
+/// The files of a message that are not shown as pictures. A press saves one here.
+pub fn file_cards(mut v: ui.View<Msg>, list: Vec<files.Carried>, width: f32) {
+    if list.is_empty() { return }
+    v.col("file-cards", ui.Box { w: .Fixed { pt: width }, gap: 6.0 }) { mut v =>
+        for i in 0..list.len() {
+            let f = list[i]
+            let is_gone = f.deleted ?? false
+            let st = v.style(ui.Style { radius: 8.0, bg: if is_gone { .None } else { .Some(rgb(CARD)) }, border: .Some(rgb(BORDER)), border_w: 1.0, hover_bg: if is_gone { .None } else { .Some(rgb(MUTED)) } })
+            v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v =>
+                if !is_gone { v.on_click(.Attach { m: .Save { id: f.id.clone(), name: f.name.clone(), open: false } }) }
+                icon(mut v, "i", file_icon(f.name), 14.0, MUTED_FOREGROUND)
+                line_fill(mut v, "n", f.name, 13.0, if is_gone { SANS } else { MEDIUM }, if is_gone { MUTED_FOREGROUND } else { FOREGROUND }, 20.0)
+                line(mut v, "s", if is_gone { "Deleted" } else { bytes_text(f.size.to_u64()) }, 11.0, SANS, MUTED_FOREGROUND, 16.0)
+                if !is_gone { icon(mut v, "d", I_DOWNLOAD, 13.0, MUTED_FOREGROUND) }
+            }
+        }
+    }
+}
+
+priv const CHIP_HEIGHT: f32 = 36.0
+priv const CHIP_GAP: f32 = 6.0
+
+/// Chips to a row in a composer `width` wide.
+priv fn chips_across(width: f32) -> u64 { std.num.max((width / 210.0).to_f64().to_u64(), 1u64) }
+
+/// The room the files of a composer take, with the gap under them.
+pub fn attached_room(s: App, what: str, width: f32) -> f32 {
+    let n = attached_in(s, what).len()
+    let across = chips_across(width)
+    ((n + across - 1) / across).to_f64().to_f32() * (CHIP_HEIGHT + CHIP_GAP)
+}
+
+/// The files over a composer's box, with how far each has come.
+pub fn attached_strip(s: App, mut v: ui.View<Msg>, what: str, width: f32) {
+    let list = attached_in(s, what)
+    if list.is_empty() { return }
+    let across = chips_across(width)
+    let each = (width - CHIP_GAP * (across - 1).to_f64().to_f32()) / across.to_f64().to_f32()
+    v.col("attached", ui.Box { w: .Fill, gap: CHIP_GAP }) { mut v =>
+        for r in 0..(list.len() + across - 1) / across {
+            v.row_ix(r, ui.Box { w: .Fill, gap: CHIP_GAP }) { mut v =>
+                for i in r * across..std.num.min((r + 1) * across, list.len()) { attached_chip(s, mut v, list[i], i, std.f32.min(each, 260.0)) }
+            }
+        }
+    }
+}
+
+priv fn attached_chip(s: App, mut v: ui.View<Msg>, a: Attached, i: u64, width: f32) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+    v.row_ix(i, ui.Box { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: CHIP_HEIGHT }, gap: 8.0, align: .Center, pad: pad(9.0, 0.0, 6.0, 0.0) }) { mut v =>
+        if !a.id.is_empty() && is_image_id(a.id) {
+            let path = "/api/images/${a.id}"
+            picture(s, mut v, "p", path, 34.0, 26.0, .Zoom { path: path.clone() })
+        } else { icon(mut v, "i", file_icon(a.name), 14.0, MUTED_FOREGROUND) }
+        line_fill(mut v, "n", a.name, 12.5, MEDIUM, FOREGROUND, 18.0)
+        line(mut v, "s", if a.id.is_empty() { percent_of(a) } else { bytes_text(a.size) }, 11.0, SANS, MUTED_FOREGROUND, 16.0)
+        icon_button(mut v, "x", I_X, 20.0, MUTED_FOREGROUND, .Attach { m: .Remove { key: a.key } })
+    }
+}
+
+pub fn percent_of(a: Attached) -> str { "${a.at * 100 / std.num.max(a.size, 1u64)}%" }
+
+/// The files that the `@words` in a composer may mean.
+pub fn mention_list(s: App, mut v: ui.View<Msg>, what: str) {
+    if !is_mentioning(s, what) { return }
+    let m = s.attaching.mention
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.1 })
+    v.col("mention", ui.Box { style: st, w: .Fill, gap: 2.0, pad: pad_xy(4.0, 4.0) }) { mut v =>
+        for i in 0..m.found.len() {
+            let row = v.style(ui.Style { radius: 7.0, bg: if i == m.index { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+            v.row_ix(i, ui.Box { style: row, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 10.0, align: .Center, pad: pad_xy(9.0, 0.0) }) { mut v =>
+                v.on_click(.Attach { m: .MentionPick { index: i } })
+                icon(mut v, "i", file_icon(m.found[i].name), 14.0, MUTED_FOREGROUND)
+                line_fill(mut v, "n", m.found[i].name, 13.0, MEDIUM, FOREGROUND, 20.0)
+                line(mut v, "s", bytes_text(m.found[i].size.to_u64()), 11.0, SANS, MUTED_FOREGROUND, 16.0)
+            }
+        }
+    }
+}
+
+/// The box a message is written in: a clip for files, the text, and the button that sends. `what` names the composer.
+pub fn compose_box(s: App, mut v: ui.View<Msg>, what: str, hint: str, value: str, width: f32, busy: bool, move send: Msg, change: |move str| -> Msg) {
+    let can = (!value.trim().is_empty() || !attached_in(s, what).is_empty()) && !busy && !is_waiting(s, what)
+    let frame = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.05 })
+    v.stack("box", ui.Box { style: frame, w: .Fill, h: .Hug, min_h: 42.0 }) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Hug, min_h: 42.0, gap: 8.0, align: .End, pad: pad(7.0, 0.0, 7.0, 7.0) }) { mut v =>
+            icon_button(mut v, "attach", I_PAPERCLIP, 28.0, MUTED_FOREGROUND, .PickFiles { what: what.clone() })
+            v.col("entry", ui.Box { w: .Fill, pad: pad(0.0, 0.0, 0.0, 3.0) }) { mut v =>
+                // Up to the frame, so that is where its scrollbar is.
+                area(s, mut v, Area { key: what.clone(), hint: hint.clone(), value: value.clone(), width: width - 44.0, button: ui.Size { w: 48.0, h: 32.0 }, size: 14.0, face: SANS, framed: false }, .Some(send.clone()), change)
+            }
+        }
+        v.col("over", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: pad(7.0, 7.0, 7.0, 7.0) }) { mut v =>
+            let ink = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(if can { PRIMARY } else { PRIMARY_FAINT })) })
+            v.row("send", ui.Box { style: ink, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                if can { v.on_click(send.clone()) }
+                icon(mut v, "i", I_ARROW_UP, 15.0, WHITE)
+            }
+        }
+    }
+}
+
+/// The room a composer's box takes over one line of text.
+pub fn compose_growth(mut v: ui.View<Msg>, value: str, width: f32) -> f32 { (line_count(mut v, value, font(14.0, SANS), width - 92.0) - 1).to_f64().to_f32() * 22.0 }

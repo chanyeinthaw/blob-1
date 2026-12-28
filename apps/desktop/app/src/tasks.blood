@@ -21,7 +21,7 @@ pub fn tasks_update(mut s: App, m: TasksMsg) needs { Rust } {
             s.tasks = Tasks { open: !s.tasks.open }
             s.picker.open = false
             if s.tasks.open {
-                s.chat.open = Pane {}
+                close_thread(mut s)
                 s.search.open = false
             }
             tasks_refresh(mut s)

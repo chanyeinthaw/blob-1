@@ -8,7 +8,7 @@ priv const JOB_WORKERS: u64 = 24
 
 /// The parts that run beside each other. Each opens the database for itself.
 @derive(Copy, Eq)
-priv enum Part { Memory, Mcp, Chores, Tasks, Jobs, Schedule, Inbox, Feed, MemoryHarness, Backups, Discord, Slack, Attention, Browser }
+priv enum Part { Memory, Mcp, Chores, Tasks, Jobs, Schedule, Inbox, Feed, MemoryHarness, Backups, Discord, Slack, Attention, Browser, Copies, Reading }
 
 priv fn run_part(part: Part, path: str) needs { machines.State, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Server, native.Variables, backup.Turnstile, attention.Bursts, discord.Pulse, browser.State, discord.State, slack.State, discord.Work, attention.Batches, attention.Sources, environment.Environment, harness.Board, harness.MemoryState, harness.Features, harness.Jobs, llm.Language, mcp.Links, memory.Memory, messenger.Chores, messenger.Inbox, messenger.Peers, messenger.Presence, messenger.Turn, secrets.Keyring, shared.Actions, shared.Changes, shared.Log, shared.Settings, shared.Topics, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     match part {
@@ -28,6 +28,8 @@ priv fn run_part(part: Part, path: str) needs { machines.State, native.Ffi, nati
             match part {
                 .Schedule => automation.run(),
                 .Inbox => automation.run_inbox(),
+                .Copies => backup.run_copies(),
+                .Reading => files.run_reading(),
                 .Feed => harness.run_feed(),
                 .MemoryHarness => harness.run_memory(path),
                 .Backups => backup.run(),
@@ -35,6 +37,15 @@ priv fn run_part(part: Part, path: str) needs { machines.State, native.Ffi, nati
             }
         }
     } catch { e => shared.Log.error("Cannot open the database: $e") }
+}
+
+/// Puts what older versions kept elsewhere among the owner's files. The agent runs without that, and it is tried again at the
+/// next start.
+priv fn bring_files() needs { sql.Db, native.Archives, native.Crypto, native.Images, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Fs, std.sys.Random } {
+    files.move_in() catch {
+        shared.Problem { message, .. } => shared.Log.error("Moving files: $message"),
+        e => shared.Log.error("Moving files: database error: $e"),
+    }
 }
 
 /// Waits for the vault to open, then runs the agent until cancelled.
@@ -45,6 +56,7 @@ priv fn run_agent(path: str) needs { machines.State, native.Ffi, native.Archives
             prepare_features()?
             skills.restore()?
             memory.open()?
+            bring_files()
             harness.report_lost()?
             messenger.resume_web()?
             mcp.reconnect(.None)?
@@ -85,6 +97,10 @@ priv fn run_agent(path: str) needs { machines.State, native.Ffi, native.Archives
         parts.push_linear(move attention_part)
         let browser_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Browser, path) }
         parts.push_linear(move browser_part)
+        let copies_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Copies, path) }
+        parts.push_linear(move copies_part)
+        let reading_part: std.tasks.Task<(), std.tasks.NoError> = fork { run_part(.Reading, path) }
+        parts.push_linear(move reading_part)
         loop { std.tasks.sleep(std.time.seconds(3600)) catch { std.tasks.Cancelled { .. } => break } }
         memory.Memory.close()
         messenger.Inbox.close()

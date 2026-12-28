@@ -1,0 +1,45 @@
+/// Moving in what was kept elsewhere before: images and attachments in `DATA/docs`, and published files in the database.
+namespace files
+
+@derive(std.Json)
+priv struct Publication { priv name: str, priv data: str }
+
+/// Runs at every start, and does nothing once all is moved. Messages keep the names they have, which are the starts of
+/// the new ids.
+pub fn move_in() needs { sql.Db, native.Archives, native.Crypto, native.Images, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let docs = "${shared.Settings.data_dir()}/docs"
+    if std.sys.Fs.exists(docs) ?? false { move_docs(docs)? }
+    for e in db.extensions.entries("share", "publication:")? {
+        let p = std.json.decode<Publication>(e.value) catch { std.json.Bad { .. } => { shared.Log.warn("A published file cannot be read"); continue } }
+        let data = std.enc.base64_decode_vec(p.data, .Standard) catch { std.Malformed { .. } => { shared.Log.warn("${p.name} cannot be read"); continue } }
+        let f = take_bytes(data, New { name: p.name.clone(), source: AGENT, at: e.updated_at })?
+        db.files.add_link(e.key[12..].clone(), f.id, e.updated_at)?
+        let _ = db.extensions.delete_key("share", e.key)?
+    }
+}
+
+/// `2026-12-28` for a moment.
+priv fn day_of(at: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: at * 1_000_000_000 })[0..10].clone() }
+
+priv fn move_docs(docs: str) needs { sql.Db, native.Archives, native.Crypto, native.Images, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    for m in db.files.carriers()? {
+        let source = if m.bot != 0 { AGENT } else { YOU }
+        for name in std.json.decode<Vec<str>>(m.names ?? "[]") ?? [] {
+            let end = name.split(".")
+            move_one("$docs/images/$name", New { name: "Image ${day_of(m.created_at)}.${if end.len() > 1 { end[1].clone() } else { "" }}", source: source.clone(), at: m.created_at }, m.id)?
+        }
+        for c in std.json.decode<Vec<Carried>>(m.files ?? "[]") ?? [] { move_one("$docs/files/${c.id}", New { name: c.name.clone(), source: source.clone(), at: m.created_at }, m.id)? }
+    }
+    // What is left belongs to no message, such as an upload that was never sent, or is a smaller copy.
+    std.sys.Fs.remove_tree(docs) ?? ()
+}
+
+priv fn move_one(path: str, n: New, message: i64) needs { sql.Db, native.Archives, native.Crypto, native.Images, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let parts = path.split("/")
+    let known = find(parts[parts.len() - 1])?
+    if known.is_none() {
+        if !(std.sys.Fs.exists(path) ?? false) { return shared.Log.warn("${n.name} of message $message is missing") }
+        known = .Some(take(path, n)?)
+    }
+    if known is .Some(f) { db.files.use_in(f.id, "message", "$message", n.at)? }
+}

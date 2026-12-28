@@ -7,14 +7,15 @@ import { MarkdownView } from '~/components/ui/Markdown'
 import { ChatImageGallery } from '~/features/webchat/ChatImages'
 import { ChatComposerView, floatingComposerPaddingClass } from '~/features/webchat/ChatParts'
 import {
-  AttachImageDropZone,
+  AttachDropZone,
   type ComposerInputEvent,
   type DropZoneEvent,
 } from '~/features/webchat/chatMounts'
 import { ThreadPane } from '~/features/webchat/ThreadPane'
 import { cn } from '~/lib/utils'
 import { AppRoute } from '~/routes'
-import { InboxAttachments } from './InboxAttachments'
+import type { Attached, Mention } from '~/features/webchat/attached'
+import { Attachments } from '~/features/files/Attachments'
 import { InboxMessage } from './inboxMessages'
 import { renderItemActions } from './inboxActions'
 
@@ -31,9 +32,11 @@ export function renderInboxDetailPane(
     readonly remoteStatus: 'idle' | 'loading' | 'ready' | 'error'
     readonly remoteError: string | null
     readonly followUpText: string
+    readonly followUpMention: Mention | null
+    readonly followUpFocusSeq: number
     readonly followUpSending: boolean
     readonly followUpError: string | null
-    readonly followUpFiles: ReadonlyArray<File>
+    readonly followUpFiles: ReadonlyArray<Attached>
     readonly followUpDragging: boolean
     readonly followUps: ReadonlyArray<ChatMessage>
     readonly hasItems: boolean
@@ -163,9 +166,11 @@ function renderNotificationDetail(
   item: InboxItem,
   model: {
     readonly followUpText: string
+    readonly followUpMention: Mention | null
+    readonly followUpFocusSeq: number
     readonly followUpSending: boolean
     readonly followUpError: string | null
-    readonly followUpFiles: ReadonlyArray<File>
+    readonly followUpFiles: ReadonlyArray<Attached>
     readonly followUpDragging: boolean
     readonly followUps: ReadonlyArray<ChatMessage>
   },
@@ -175,14 +180,14 @@ function renderNotificationDetail(
   const files = item.files ?? []
   return h.div
     .class('relative flex min-h-0 flex-1 flex-col')
-    .onMount(AttachImageDropZone().pipe(Mount.map(mapDropEvent)))
+    .onMount(AttachDropZone().pipe(Mount.map(mapDropEvent)))
     .children(
       model.followUpDragging
         ? h.div
             .class(
               'pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-primary bg-background/90 text-sm font-medium',
             )
-            .children('Drop images to attach')
+            .children('Drop files to attach')
         : null,
       renderNotificationHeader(h, item),
       h.div
@@ -216,7 +221,7 @@ function renderNotificationDetail(
                   )
                 : null,
               files.length > 0
-                ? InboxAttachments(h, { key: `inbox-files-${item.id}`, props: { files } })
+                ? Attachments(h, { key: `inbox-files-${item.id}`, props: { files } })
                 : null,
               renderFollowUps(h, model.followUps),
             ),
@@ -225,16 +230,19 @@ function renderNotificationDetail(
         composerName: 'inbox',
         placeholder: 'Follow up in chat…',
         text: model.followUpText,
+        mention: model.followUpMention,
         files: model.followUpFiles,
         sending: model.followUpSending,
         typing: false,
         error: model.followUpError,
         replyTo: null,
-        focusSeq: 0,
+        focusSeq: model.followUpFocusSeq,
         scrolledUp: false,
         onInput: value => InboxMessage.UpdatedFollowUp({ value }),
         onFilesChosen: picked => InboxMessage.AddedFollowUpFiles({ files: picked }),
         onRemoveFile: index => InboxMessage.RemovedFollowUpFile({ index }),
+        onMention: mention => InboxMessage.MentioningInFollowUp({ mention }),
+        onMentioned: file => InboxMessage.MentionedInFollowUp({ file }),
         onCancelReply: InboxMessage.IgnoredComposer(),
         onSubmit: InboxMessage.SubmittedFollowUp(),
         onComposerEvent: mapComposerEvent,
@@ -254,6 +262,8 @@ function mapComposerEvent(event: ComposerInputEvent) {
       return InboxMessage.SubmittedFollowUp()
     case 'CancelledReply':
       return InboxMessage.IgnoredComposer()
+    case 'Mentioning':
+      return InboxMessage.MentioningInFollowUp({ mention: event.mention })
     case 'PastedFiles':
       return InboxMessage.AddedFollowUpFiles({ files: event.files })
   }

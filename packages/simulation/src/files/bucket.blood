@@ -1,0 +1,55 @@
+/// A bucket for copies, which can go away, and keeps what it is given.
+namespace simulation.files
+
+priv struct Kept { priv key: str, priv data: Vec<u8> }
+
+pub shareable service Shelf {
+    fn put(key: str, data: Vec<u8>)
+    fn get(key: str) -> Option<Vec<u8>>
+    fn delete(key: str)
+    fn keys() -> Vec<str>
+    fn switch(on: bool)
+    fn is_on() -> bool
+}
+
+pub layer Shelf.Live: Shelf {
+    let kept: std.sync.Mutex<Vec<Kept>> = std.sync.Mutex.new(Vec.new<Kept>())
+    let on: std.sync.Mutex<bool> = std.sync.Mutex.new(true)
+    fn put(key: str, data: Vec<u8>) { kept.with { all => { all.retain { k => k.key != key }; all.push(Kept { key: key.clone(), data: data.clone() }) } } }
+    fn get(key: str) -> Option<Vec<u8>> { kept.with { all => { for k in all { if k.key == key { return Option.Some(k.data.clone()) } }; Option<Vec<u8>>.None } } }
+    fn delete(key: str) { kept.with { all => all.retain { k => k.key != key } } }
+    fn keys() -> Vec<str> { kept.with { all => [k.key.clone() for k in all] } }
+    fn switch(on_now: bool) { on.with { o => o = on_now } }
+    fn is_on() -> bool { on.with { o => o } }
+}
+
+/// `https://s3.test/BUCKET/KEY`, as `BUCKET/KEY`.
+priv fn key_in(url: str) -> str { url.split("?")[0].strip_prefix("https://s3.test/") ?? "" }
+
+priv fn reply(status: i64, move body: Vec<u8>) -> native.HttpResponse { native.HttpResponse { status, url: "", headers: [], body } }
+
+pub layer ShelfHttp: native.Http needs { Shelf, std.sys.Fs } {
+    fn send(request: native.HttpRequest) -> native.HttpResponse fails { native.Failure } {
+        if !Shelf.is_on() { fail native.Failure { code: 3, message: "Nobody answers" } }
+        let key = key_in(request.url)
+        match request.method {
+            "PUT" => Shelf.put(key, std.sys.Fs.read(request.body_file ?? "") catch { _ => fail native.Failure { code: 1, message: "No such file" } }),
+            "DELETE" => Shelf.delete(key),
+            _ => return reply(405, []),
+        }
+        reply(200, [])
+    }
+    fn open(request: native.HttpRequest) -> native.HttpStream fails { native.Failure } {
+        if !Shelf.is_on() { fail native.Failure { code: 3, message: "Nobody answers" } }
+        let key = key_in(request.url)
+        let all = Shelf.keys()
+        for i in 0..all.len() { if all[i] == key { Shelf.put("reading", Shelf.get(key) ?? []); return native.HttpStream { id: 1, response: reply(200, []) } } }
+        native.HttpStream { id: 1, response: reply(404, []) }
+    }
+    fn chunk(_stream: u64) -> Vec<u8> fails { native.Failure } {
+        let data = Shelf.get("reading") ?? []
+        Shelf.delete("reading")
+        data
+    }
+    fn close(_stream: u64) { Shelf.delete("reading") }
+}

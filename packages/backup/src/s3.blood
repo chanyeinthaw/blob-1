@@ -1,4 +1,4 @@
-/// The part of S3 that backups use: put, list and delete, signed with AWS Signature Version 4.
+/// The part of S3 that backups use: put, get, list and delete, signed with AWS Signature Version 4.
 namespace backup
 
 priv const TIMEOUT_MS: u64 = 120_000
@@ -62,21 +62,44 @@ priv fn authorization(b: Bucket, t: Target, s: Signed) -> str {
     "AWS4-HMAC-SHA256 Credential=${b.access_key_id}/$scope, SignedHeaders=$SIGNED, Signature=${std.enc.hex_str(mac(key, text))}"
 }
 
+/// How long an exchange over `size` bytes may take: at least 256 KB a second.
+priv fn patience(size: i64) -> u64 { TIMEOUT_MS + (size / 256).to_u64() }
+
+priv fn sign(b: Bucket, t: Target, method: str, query: str, hash: str) -> Vec<(str, str)> needs { std.sys.Clock } {
+    let stamp = timestamp()
+    [
+        ("x-amz-date", stamp.clone()),
+        ("x-amz-content-sha256", hash.clone()),
+        ("authorization", authorization(b, t, Signed { method: method.clone(), query: query.clone(), hash: hash.clone(), stamp })),
+    ]
+}
+
+/// Fetches an object into a new file at `path`.
+priv fn fetch(b: Bucket, key: str, path: str, size: i64) needs { native.Http, std.sys.Clock, std.sys.Fs } fails { shared.Problem } {
+    let t = target(b, key)?
+    let stream = native.Http.open(native.HttpRequest { url: t.url.clone(), headers: sign(b, t, "GET", "", std.enc.hex_str(shared.sha([]))), timeout_ms: patience(size), max_bytes: 2_147_483_648 }) catch { e => fail shared.problem("Cannot reach the backup storage: ${e.message}") }
+    defer native.Http.close(stream.id)
+    if stream.response.status != 200 { fail shared.problem("The backup storage answered HTTP ${stream.response.status}") }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600) catch { e => fail from_io("Cannot write a file", e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    loop {
+        let piece = native.Http.chunk(stream.id) catch { e => fail shared.problem("The backup storage stopped: ${e.message}") }
+        if piece.is_empty() { return }
+        std.sys.Fs.write_all(fd, piece) catch { e => fail from_io("Cannot write a file", e) }
+    }
+}
+
 /// Sends one request, with `file` as its body, and returns the answer's text.
-priv fn send(b: Bucket, method: str, key: str, file: Option<str>, query: str) -> str needs { native.Http, native.Archives, std.sys.Clock } fails { shared.Problem } {
+priv fn send(b: Bucket, method: str, key: str, file: Option<str>, query: str) -> str needs { std.sys.Fs, native.Http, native.Archives, std.sys.Clock } fails { shared.Problem } {
     let t = target(b, key)?
     let hash = match file {
         .Some(path) => native.Archives.digest(path) catch { e => fail shared.problem(e.message) },
         .None => std.enc.hex_str(shared.sha([])),
     }
-    let stamp = timestamp()
-    let headers: Vec<(str, str)> = [
-        ("x-amz-date", stamp.clone()),
-        ("x-amz-content-sha256", hash.clone()),
-        ("authorization", authorization(b, t, Signed { method: method.clone(), query: query.clone(), hash, stamp })),
-    ]
+    let size = match file { .Some(path) => size_of(path)?, .None => 0 }
+    let headers = sign(b, t, method, query, hash)
     let url = if query.is_empty() { t.url.clone() } else { "${t.url}?$query" }
-    let r = native.Http.send(native.HttpRequest { method: method.clone(), url, headers, body_file: file.clone(), timeout_ms: TIMEOUT_MS }) catch { e => fail shared.problem("Cannot reach the backup storage: ${e.message}") }
+    let r = native.Http.send(native.HttpRequest { method: method.clone(), url, headers, body_file: file.clone(), timeout_ms: patience(size) }) catch { e => fail shared.problem("Cannot reach the backup storage: ${e.message}") }
     if r.status < 200 || r.status > 299 {
         let reason = element(r.text(), "Message") ?? ""
         fail shared.problem("The backup storage answered HTTP ${r.status}${if reason.is_empty() { "" } else { ": $reason" }}")
@@ -124,12 +147,12 @@ priv fn is_backup(name: str) -> bool {
 }
 
 /// The bucket's backups, newest first.
-priv fn list_objects(b: Bucket) -> Vec<Object> needs { native.Http, native.Archives, std.sys.Clock } fails { shared.Problem } {
+priv fn list_objects(b: Bucket) -> Vec<Object> needs { std.sys.Fs, native.Http, native.Archives, std.sys.Clock } fails { shared.Problem } {
     let out: Vec<Object> = []
     let cursor = ""
     loop {
         let more = if cursor.is_empty() { "" } else { "continuation-token=${encode(cursor)}&" }
-        let page = read_page(send(b, "GET", "", .None, "${more}list-type=2&prefix=${encode(b.prefix)}")?)
+        let page = read_page(send(b, "GET", "", .None, "${more}list-type=2&prefix=${encode("${b.prefix}blob-1-backup-")}")?)
         for o in page.objects { if o.key.starts_with(b.prefix) && is_backup(o.key[b.prefix.len()..]) { out.push(o.clone()) } }
         if page.next.is_empty() { break }
         if page.next == cursor { fail shared.problem("Repeated S3 continuation token") }

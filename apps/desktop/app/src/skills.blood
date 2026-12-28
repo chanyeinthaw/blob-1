@@ -5,7 +5,6 @@ namespace app
 const I_PACKAGE: u32 = 0xe12c
 const I_PACKAGE_PLUS: u32 = 0xe267
 const I_FOLDER_SEARCH: u32 = 0xe33c
-const I_FILE_TEXT: u32 = 0xe0d0
 
 pub struct Skills {
     pub rows: Vec<server.SkillView> = []

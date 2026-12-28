@@ -1,4 +1,4 @@
-/// Images dragged onto the window go to the composer of whatever they are dropped on.
+/// Files dragged onto the window go to the composer of whatever they are dropped on.
 ///
 /// The window code reports `O x y` while files are over it, `L` when they leave and
 /// `D x y` with one path to a line when they are dropped.
@@ -20,6 +20,7 @@ priv fn zone(s: App, x: f32) -> Option<Zone> {
         if x < after_rail + main_w + 4.0 { return .Some(Zone { what: "chat-main", left: after_rail, width: main_w }) }
         return .Some(Zone { what: "chat-thread", left: after_rail + main_w + 8.0, width: area - 8.0 - main_w })
     }
+    if s.page is .Library { return .Some(Zone { what: "library", left: after_rail, width: s.width - after_rail - 8.0 }) }
     if s.page is .Inbox {
         // Past the list, on whatever is being read.
         let left = after_rail + 310.0
@@ -68,8 +69,8 @@ pub fn drag_hint(s: App, mut v: ui.View<Msg>) {
     v.row("drop-over", ui.Box { style: top, w: .Fill, h: .Fill, pad: pad(z.left, title_bar() + 8.0, 0.0, 8.0) }) { mut v =>
         let st = v.style(ui.Style { radius: 10.0, bg: .Some(rgba(PRIMARY, 0.08)), border: .Some(rgb(PRIMARY)), border_w: 2.0 })
         v.col("drop-zone", ui.Box { style: st, w: .Fixed { pt: z.width }, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-            icon(mut v, "i", I_IMAGE_PLUS, 28.0, PRIMARY)
-            line(mut v, "t", "Drop images to attach", 13.0, MEDIUM, PRIMARY, 20.0)
+            icon(mut v, "i", if z.what == "library" { I_UPLOAD } else { I_PAPERCLIP }, 28.0, PRIMARY)
+            line(mut v, "t", if z.what == "library" { "Drop files to upload" } else { "Drop files to attach" }, 13.0, MEDIUM, PRIMARY, 20.0)
         }
     }
 }

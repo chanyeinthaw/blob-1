@@ -388,16 +388,37 @@ export class WebhooksQuery extends Query.Service<WebhooksQuery>()('blob1/webhook
   static readonly layer = this.toLayer(apiLayerFor('webhooks.list'))
 }
 
-export class SharedItemsQuery extends Query.Service<SharedItemsQuery>()('blob1/share.list', {
-  args: requests['share.list'].request,
-  success: requests['share.list'].reply,
+export class FilesQuery extends Query.Service<FilesQuery>()('blob1/files.list', {
+  args: requests['files.list'].request,
+  success: requests['files.list'].reply,
   error: ApiError,
   staleTime: STALE_TIME,
   idleTimeToLive: IDLE_TTL,
-  persist: true,
-  reactivityKeys: () => ['share', 'resync'],
+  reactivityKeys: () => ['files', 'resync'],
 }) {
-  static readonly layer = this.toLayer(apiLayerFor('share.list'))
+  static readonly layer = this.toLayer(apiLayerFor('files.list'))
+}
+
+export class FileQuery extends Query.Service<FileQuery>()('blob1/files.get', {
+  args: requests['files.get'].request,
+  success: requests['files.get'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['files', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('files.get'))
+}
+
+export class FilesReadingQuery extends Query.Service<FilesReadingQuery>()('blob1/files.reading', {
+  args: requests['files.reading'].request,
+  success: requests['files.reading'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['files', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('files.reading'))
 }
 
 export class TasksQuery extends Query.Service<TasksQuery>()('blob1/chat.tasks', {
@@ -486,7 +507,9 @@ export const AllQueryFetchersLayer = Layer.mergeAll(
   SlackQuery.layer,
   AttentionQuery.layer,
   WebhooksQuery.layer,
-  SharedItemsQuery.layer,
+  FilesQuery.layer,
+  FileQuery.layer,
+  FilesReadingQuery.layer,
 )
 
 const wsReactivityBridgeLayer = Layer.effectDiscard(
@@ -549,7 +572,7 @@ export const prefetchAllQueries = Effect.all(
     SlackQuery.prefetch({}),
     AttentionQuery.prefetch({}),
     WebhooksQuery.prefetch({}),
-    SharedItemsQuery.prefetch({}),
+    FilesReadingQuery.prefetch({}),
   ],
   { concurrency: 'unbounded', discard: true },
 )

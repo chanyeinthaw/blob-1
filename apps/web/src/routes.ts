@@ -6,7 +6,10 @@ export type InboxFilter = typeof InboxFilter.Type
 
 export const AppRoute = Route.union({
   Login: Route.make('/login'),
-  Chat: Route.make('/'),
+  Chat: Route.make('/', {
+    /** An earlier message to show. */
+    search: { message: Schema.optional(Schema.String) },
+  }),
   Thread: Route.make('/t/:threadId', {
     params: { threadId: Schema.String },
   }),
@@ -20,6 +23,10 @@ export const AppRoute = Route.union({
     params: { id: Schema.String },
   }),
   Schedules: Route.make('/schedules'),
+  Files: Route.make('/files'),
+  File: Route.make('/files/:id', {
+    params: { id: Schema.String },
+  }),
   Machines: Route.make('/machines'),
   Settings: Route.make('/settings'),
   SettingsGeneral: Route.make('/settings/general'),
@@ -38,7 +45,6 @@ export const AppRoute = Route.union({
   SettingsSlack: Route.make('/settings/slack'),
   SettingsWebhooks: Route.make('/settings/webhooks'),
   SettingsBrowser: Route.make('/settings/browser'),
-  SettingsSharing: Route.make('/settings/sharing'),
   NotFound: Route.make('/*'),
 })
 
@@ -56,6 +62,10 @@ export function isChatRoute(route: AppRoute): boolean {
 
 export function isInboxRoute(route: AppRoute): boolean {
   return ['Inbox', 'InboxItem', 'CatchUp'].includes(route._tag)
+}
+
+export function isFilesRoute(route: AppRoute): boolean {
+  return ['Files', 'File'].includes(route._tag)
 }
 
 export function isSchedulesRoute(route: AppRoute): boolean {

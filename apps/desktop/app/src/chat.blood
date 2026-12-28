@@ -8,6 +8,8 @@ pub struct Message {
     pub text: str
     pub blocks: Vec<MdBlock>
     pub images: Vec<str>
+    /// Its other files, and images that were deleted.
+    pub files: Vec<files.Carried> = []
     pub at: i64
     /// Why the turn failed, as the server names it; "" for a message that is not a failure.
     pub failure: str = ""
@@ -37,8 +39,6 @@ pub struct Pane {
     pub typing_until: i64 = 0
     pub tasks: u64 = 0
     pub draft: str = ""
-    pub images: Vec<str> = []
-    pub uploading: u64 = 0
     pub reply_to: i64 = 0
     pub sending: bool = false
     pub sent_text: str = ""
@@ -86,8 +86,6 @@ pub enum ChatMsg {
     Reply { thread: bool, id: i64 },
     CancelReply { thread: bool },
     Older { thread: bool },
-    Attach { thread: bool },
-    Unattach { thread: bool, index: u64 },
     Hover { id: i64 },
     Copy { id: i64, text: str },
     /// Go to a conversation's newest message.
@@ -101,7 +99,7 @@ pub enum ChatMsg {
 }
 
 priv fn ready(w: messenger.ChatMessage) -> Message {
-    let m = Message { id: w.id, bot: w.bot, text: w.text.clone(), blocks: if w.bot { parse_markdown(w.text) } else { [] }, images: w.images.clone(), at: w.created_at }
+    let m = Message { id: w.id, bot: w.bot, text: w.text.clone(), blocks: if w.bot { parse_markdown(w.text) } else { [] }, images: w.images.clone(), files: w.files.clone(), at: w.created_at }
     if w.failure is .Some(kind) { m.failure = kind.clone() }
     // Failures stored before the server marked them carry its model client's name, and only
     // their words say what went wrong.
@@ -153,11 +151,13 @@ pub fn chat_dropped(mut s: App) {
         s.chat.main.sending = false
         s.chat.main.messages = sent(s.chat.main.messages)
         if s.chat.main.draft.is_empty() { s.chat.main.draft = s.chat.main.sent_text.clone() }
+        attached_sent(mut s, "chat-main", false)
     }
     if s.chat.open.sending {
         s.chat.open.sending = false
         s.chat.open.messages = sent(s.chat.open.messages)
         if s.chat.open.draft.is_empty() { s.chat.open.draft = s.chat.open.sent_text.clone() }
+        attached_sent(mut s, "chat-thread", false)
     }
 }
 
@@ -228,6 +228,7 @@ pub fn chat_reply(mut s: App, reply: Reply) needs { Rust } {
     if reply.method == "chat.send" {
         let thread = reply.ctx == "thread"
         if thread { s.chat.open.sending = false } else { s.chat.main.sending = false }
+        attached_sent(mut s, composer_of(thread), reply.ok)
         if !reply.ok {
             // Give the words back.
             if thread { s.chat.open.messages = sent(s.chat.open.messages) } else { s.chat.main.messages = sent(s.chat.main.messages) }
@@ -337,33 +338,53 @@ priv fn sent(messages: Vec<Message>) -> Vec<Message> {
     out
 }
 
-priv fn send(mut s: App, thread: bool) needs { Rust } {
-    let text = if thread { s.chat.open.draft.trim() } else { s.chat.main.draft.trim() }
-    let images = if thread { s.chat.open.images.clone() } else { s.chat.main.images.clone() }
-    let busy = if thread { s.chat.open.sending || s.chat.open.uploading > 0 } else { s.chat.main.sending || s.chat.main.uploading > 0 }
-    if busy || (text.is_empty() && images.is_empty()) { return }
-    let payload = "{\"text\":${std.json.encode(text)}"
-    if !images.is_empty() { payload.push(",\"images\":${std.json.encode(images)}") }
-    if !thread { s.chat.past = Past {} }
-    let pending = Message { id: 0, bot: false, text: text.clone(), blocks: [], images: images.clone(), at: s.now }
-    let quote = if thread { s.chat.open.reply_to } else { s.chat.main.reply_to }
+/// The composer of a conversation, as `picked` names it.
+priv fn composer_of(thread: bool) -> str { if thread { "chat-thread" } else { "chat-main" } }
+
+/// Sends what is written, once the files with it have arrived.
+pub fn chat_send(mut s: App, thread: bool) needs { Rust } {
+    let pane = if thread { s.chat.open.clone() } else { s.chat.main.clone() }
+    let what = composer_of(thread)
+    let text = pane.draft.trim()
+    if pane.sending || (text.is_empty() && attached_in(s, what).is_empty()) { return }
+    let .Some(mine) = attached_take(mut s, what) else { return }
+    if thread {
+        s.chat.open.draft = ""
+        s.chat.open.reply_to = 0
+    } else {
+        s.chat.main.draft = ""
+        s.chat.main.reply_to = 0
+    }
+    let pending = Message {
+        id: 0,
+        bot: false,
+        text: text.clone(),
+        blocks: [],
+        images: [a.id.clone() for a in mine if is_image_id(a.id)],
+        files: [files.Carried { id: a.id.clone(), name: a.name.clone(), size: a.size.to_i64(), mime: "" } for a in mine if !is_image_id(a.id)],
+        at: s.now,
+    }
+    say(mut s, thread, pending, pane.reply_to, pane.draft)
+}
+
+/// Sends `m`, which shows at once. `draft` goes back in the box should the server refuse it.
+priv fn say(mut s: App, thread: bool, m: Message, quote: i64, draft: str) needs { Rust } {
+    let ids = m.images.clone()
+    for f in m.files { if !(f.deleted ?? false) { ids.push(f.id.clone()) } }
+    let payload = "{\"text\":${std.json.encode(m.text)}"
+    if !ids.is_empty() { payload.push(",\"files\":${std.json.encode(ids)}") }
     if quote != 0 { payload.push(",\"quoteId\":$quote") }
-    if thread { payload.push(",\"threadId\":${s.chat.open.thread}") }
+    if thread { payload.push(",\"threadId\":${s.chat.open.thread}") } else { s.chat.past = Past {} }
     payload.push("}")
     if thread {
-        s.chat.open.sent_text = s.chat.open.draft.clone()
-        s.chat.open.draft = ""
-        s.chat.open.images.clear()
-        s.chat.open.reply_to = 0
+        s.chat.open.sent_text = draft.clone()
         s.chat.open.sending = true
+        s.chat.open.messages.push(m.clone())
     } else {
-        s.chat.main.sent_text = s.chat.main.draft.clone()
-        s.chat.main.draft = ""
-        s.chat.main.images.clear()
-        s.chat.main.reply_to = 0
+        s.chat.main.sent_text = draft.clone()
         s.chat.main.sending = true
+        s.chat.main.messages.push(m.clone())
     }
-    if thread { s.chat.open.messages.push(pending) } else { s.chat.main.messages.push(pending) }
     scroll_newest(mut s, thread)
     net_call(mut s.net, .Chat, "chat.send", if thread { "thread" } else { "main" }, payload)
 }
@@ -378,22 +399,22 @@ priv fn last_said(pane: Pane) -> Option<Message> {
 
 /// Sends that again, leaving whatever is being written as it was.
 priv fn retry(mut s: App, thread: bool) needs { Rust } {
-    let found = last_said(if thread { s.chat.open } else { s.chat.main })
-    let .Some(said) = found else { return }
-    let draft = if thread { s.chat.open.draft.clone() } else { s.chat.main.draft.clone() }
-    let images = if thread { s.chat.open.images.clone() } else { s.chat.main.images.clone() }
-    let quote = if thread { s.chat.open.reply_to } else { s.chat.main.reply_to }
-    if thread { s.chat.open.draft = said.text.clone(); s.chat.open.images = said.images.clone(); s.chat.open.reply_to = 0 }
-    else { s.chat.main.draft = said.text.clone(); s.chat.main.images = said.images.clone(); s.chat.main.reply_to = 0 }
-    send(mut s, thread)
-    if thread { s.chat.open.draft = draft; s.chat.open.images = images; s.chat.open.reply_to = quote }
-    else { s.chat.main.draft = draft; s.chat.main.images = images; s.chat.main.reply_to = quote }
+    let pane = if thread { s.chat.open.clone() } else { s.chat.main.clone() }
+    if pane.sending { return }
+    let .Some(said) = last_said(pane) else { return }
+    say(mut s, thread, Message { id: 0, bot: false, text: said.text.clone(), blocks: [], images: said.images.clone(), files: said.files.clone(), at: s.now }, 0, pane.draft)
+}
+
+pub fn close_thread(mut s: App) {
+    s.chat.open = Pane {}
+    attached_clear(mut s, "chat-thread")
 }
 
 /// Opens the thread under the message `id` beside the conversation.
 pub fn chat_show_thread(mut s: App, id: i64) needs { Rust } {
     wait_again(mut s)
-    s.chat.open = Pane { thread: id }
+    close_thread(mut s)
+    s.chat.open.thread = id
     s.tasks.open = false
     s.search.open = false
     thread_page(mut s)
@@ -403,9 +424,9 @@ pub fn chat_show_thread(mut s: App, id: i64) needs { Rust } {
 pub fn chat_update(mut s: App, m: ChatMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
     match m {
         .Draft { thread, text } => { if thread { s.chat.open.draft = text.clone() } else { s.chat.main.draft = text.clone() } },
-        .Send { thread } => send(mut s, thread),
+        .Send { thread } => chat_send(mut s, thread),
         .OpenThread { id } => chat_show_thread(mut s, id),
-        .CloseThread => s.chat.open = Pane {},
+        .CloseThread => close_thread(mut s),
         .Reply { thread, id } => { if thread { s.chat.open.reply_to = id } else { s.chat.main.reply_to = id } },
         .CancelReply { thread } => { if thread { s.chat.open.reply_to = 0 } else { s.chat.main.reply_to = 0 } },
         .Older { thread } => {
@@ -414,13 +435,6 @@ pub fn chat_update(mut s: App, m: ChatMsg, mut cmds: ui.Cmds<Msg>) needs { Rust 
             s.asks.push(.HoldPlace)
             if thread { s.chat.open.loading_older = true } else if s.chat.past.found != 0 { s.chat.past.loading_older = true } else { s.chat.main.loading_older = true }
             older_page(mut s, thread)
-        },
-        .Attach { thread } => s.asks.push(.PickFiles { what: if thread { "chat-thread" } else { "chat-main" } }),
-        .Unattach { thread, index } => {
-            let kept: Vec<str> = []
-            let images = if thread { s.chat.open.images.clone() } else { s.chat.main.images.clone() }
-            for i in 0..images.len() { if i != index { kept.push(images[i].clone()) } }
-            if thread { s.chat.open.images = kept } else { s.chat.main.images = kept }
         },
         .Hover { id } => s.chat.hover = id,
         .SplitDrag { on } => {
@@ -454,45 +468,6 @@ pub fn chat_update(mut s: App, m: ChatMsg, mut cmds: ui.Cmds<Msg>) needs { Rust 
             s.asks.push(.Copy { text: text.clone() })
         },
     }
-}
-
-/// Uploads chosen images.
-pub fn chat_picked(mut s: App, what: str, paths: Vec<str>) needs { Rust, std.sys.Fs } {
-    let thread = what == "chat-thread"
-    for path in paths {
-        let have = if thread { s.chat.open.images.len() + s.chat.open.uploading } else { s.chat.main.images.len() + s.chat.main.uploading }
-        if have >= 20 { return notify(mut s, "At most 20 images") }
-        if upload_image(mut s, path, what) { if thread { s.chat.open.uploading += 1 } else { s.chat.main.uploading += 1 } }
-    }
-}
-
-/// Starts uploading the image at `path` for `what`, a composer. False when it cannot be sent.
-pub fn upload_image(mut s: App, path: str, what: str) -> bool needs { Rust, std.sys.Fs } {
-    let lower = std.text.lower(path)
-    let kind = if lower.ends_with(".png") { "image/png" } else if lower.ends_with(".gif") { "image/gif" } else if lower.ends_with(".webp") { "image/webp" } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg" } else { "" }
-    if kind.is_empty() {
-        notify(mut s, "Only PNG, JPEG, GIF and WebP images can be attached")
-        return false
-    }
-    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
-        std.sys.IoError { .. } => {
-            notify(mut s, "Cannot read $path")
-            return false
-        },
-    }
-    let owner = if what.starts_with("inbox") { "inbox-upload" } else { "chat-image" }
-    net_http(mut s.net, "POST", "/api/images", kind, bytes.view_of(), .Http { what: owner, ctx: what.clone() }).is_none()
-}
-
-pub fn chat_http(mut s: App, what: str, ctx: str, result: HttpResult) needs { Rust, std.sys.Fs } {
-    let ok = result.status >= 200 && result.status < 300
-    let thread = ctx == "chat-thread"
-    let waiting = if thread { s.chat.open.uploading } else { s.chat.main.uploading }
-    if waiting > 0 { if thread { s.chat.open.uploading = waiting - 1 } else { s.chat.main.uploading = waiting - 1 } }
-    if !ok { return notify(mut s, "The image could not be uploaded") }
-    let id = std.text.from_utf8_lossy(result.body.view_of()).trim()
-    want_picture(mut s, "/api/images/$id")
-    if thread { s.chat.open.images.push(id) } else { s.chat.main.images.push(id) }
 }
 
 // ---- Drawing ----
@@ -548,6 +523,7 @@ priv fn message_row(s: App, mut v: ui.View<Msg>, m: Message, column: f32, thread
                 }
             }
         }
+        file_cards(mut v, m.files, std.f32.min(limit, 340.0))
         if !m.text.trim().is_empty() { bubble(s, mut v, m, limit, thread) }
         v.row("meta", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 2.0, align: .Center, pad: pad_xy(4.0, 0.0) }) { mut v =>
             if m.bot { line(mut v, "time", message_time(s, m.at), 11.0, SANS, SUBTLE, 16.0) }
@@ -664,17 +640,7 @@ priv fn composer(s: App, mut v: ui.View<Msg>, pane: Pane, hint: str, column: f32
             }
         }
         if !thread { cards_draw(s, mut v, column) }
-        if !pane.images.is_empty() || pane.uploading > 0 {
-            v.row("files", ui.Box { style: chip, w: .Fill, h: .Fixed { pt: 64.0 }, gap: 10.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
-                for i in 0..pane.images.len() {
-                    v.row_ix(i, ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-                        picture(s, mut v, "p", "/api/images/${pane.images[i]}", 72.0, 48.0, .Zoom { path: "/api/images/${pane.images[i]}" })
-                        icon_button(mut v, "x", I_X, 20.0, MUTED_FOREGROUND, .Chat { m: .Unattach { thread, index: i } })
-                    }
-                }
-                if pane.uploading > 0 { line(mut v, "up", "Uploading…", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
-            }
-        }
+        attached_strip(s, mut v, composer_of(thread), column)
         if pane.reply_to != 0 {
             v.row("reply", ui.Box { style: chip, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v =>
                 icon(mut v, "i", I_REPLY, 13.0, PRIMARY)
@@ -686,24 +652,8 @@ priv fn composer(s: App, mut v: ui.View<Msg>, pane: Pane, hint: str, column: f32
                 icon_button(mut v, "x", I_X, 20.0, MUTED_FOREGROUND, .Chat { m: .CancelReply { thread } })
             }
         }
-        let frame = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CARD)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.05 })
-        v.stack("box", ui.Box { style: frame, w: .Fill, h: .Hug, min_h: 42.0 }) { mut v =>
-            v.row("in", ui.Box { w: .Fill, h: .Hug, min_h: 42.0, gap: 8.0, align: .End, pad: pad(7.0, 0.0, 7.0, 7.0) }) { mut v =>
-                icon_button(mut v, "attach", I_IMAGE_PLUS, 28.0, MUTED_FOREGROUND, .Chat { m: .Attach { thread } })
-                v.col("entry", ui.Box { w: .Fill, pad: pad(0.0, 0.0, 0.0, 3.0) }) { mut v =>
-                    // Up to the frame, so that is where its scrollbar is.
-                    area(s, mut v, Area { key: if thread { "reply" } else { "message" }, hint: hint.clone(), value: pane.draft.clone(), width: column - 44.0, button: ui.Size { w: 48.0, h: 32.0 }, size: 14.0, face: SANS, framed: false }, .Some(.Chat { m: .Send { thread } }), |move t| .Chat { m: .Draft { thread, text: t.clone() } })
-                }
-            }
-            v.col("over", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: pad(7.0, 7.0, 7.0, 7.0) }) { mut v =>
-                let can = (!pane.draft.trim().is_empty() || !pane.images.is_empty()) && !pane.sending && pane.uploading == 0
-                let send_st = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(if can { PRIMARY } else { PRIMARY_FAINT })) })
-                v.row("send", ui.Box { style: send_st, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
-                    if can { v.on_click(.Chat { m: .Send { thread } }) }
-                    icon(mut v, "i", I_ARROW_UP, 15.0, WHITE)
-                }
-            }
-        }
+        mention_list(s, mut v, composer_of(thread))
+        compose_box(s, mut v, composer_of(thread), hint, pane.draft, column, pane.sending, .Chat { m: .Send { thread } }, |move t| .Chat { m: .Draft { thread, text: t.clone() } })
     }
 }
 
@@ -713,11 +663,10 @@ priv fn composer_room(s: App, mut v: ui.View<Msg>, pane: Pane, column: f32, thre
     // The arrow back to the newest message stands over the button for later ones.
     if !thread && s.chat.past.found != 0 { room += 38.0 }
     if pane.typing_until > s.now || (pane.tasks > 0 && (thread || !(title_bar() > 0.0))) { room += 32.0 }
-    if !pane.images.is_empty() || pane.uploading > 0 { room += 70.0 }
+    room += attached_room(s, composer_of(thread), column)
     if pane.reply_to != 0 { room += 36.0 }
     if !thread && has_cards(s) { room += 30.0 }
-    let lines = line_count(mut v, pane.draft, font(14.0, SANS), column - 92.0)
-    room + (lines - 1).to_f64().to_f32() * 22.0
+    room + compose_growth(mut v, pane.draft, column)
 }
 
 /// A round arrow over the foot of a conversation that leads back to its newest message.

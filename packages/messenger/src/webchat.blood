@@ -7,7 +7,7 @@ priv const ROUTE_PROMPT: str = "Decide whether to reply inline in main web chat 
 /// A message the owner typed.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct WebInput { pub text: str, pub images: Option<Vec<str>> = .None, pub quote_id: Option<i64> = .None, pub thread_id: Option<i64> = .None }
+pub struct WebInput { pub text: str, pub images: Option<Vec<str>> = .None, pub files: Option<Vec<str>> = .None, pub quote_id: Option<i64> = .None, pub thread_id: Option<i64> = .None }
 
 priv fn web_place(thread: Option<i64>) -> contracts.Place {
     contracts.Place { channel: "web", thread: match thread { .Some(id) => .Some("$id"), .None => Option<str>.None }, dm: true }
@@ -72,7 +72,7 @@ priv fn is_quick(id: i64, text: str, images: u64, quote: Option<contracts.Quote>
     let parts: Vec<str> = ["Channel: web chat"]
     parts.push(if lines.is_empty() { "Recent messages: (none)" } else { "Recent messages:\n${std.text.join(lines, "\n")}" })
     if quote is .Some(q) { parts.push("Quoting [${q.author.name}]: ${q.text}") }
-    parts.push("Message from Owner: $text${if images > 0 { " [$images image(s) attached]" } else { "" }}")
+    parts.push("Message from Owner: $text${if images > 0 { " [$images file(s) attached]" } else { "" }}")
     let question = llm.Question {
         state: std.text.join(parts, "\n\n"),
         instructions: ROUTE_PROMPT,
@@ -99,10 +99,44 @@ priv fn is_quick(id: i64, text: str, images: u64, quote: Option<contracts.Quote>
     d.choice == "INLINE"
 }
 
+/// What comes with a message: images the model looks at, by name, and all other files.
+priv struct Sent { priv images: Vec<str>, priv others: Vec<db.files.File> }
+
+priv const MOST: u64 = 20
+
+/// Finds the files of a message that arrives.
+priv fn sort_files(p: WebInput) -> Sent needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let ids = p.images.clone() ?? []
+    for id in p.files.clone() ?? [] { ids.push(id.clone()) }
+    if ids.len() > MOST { fail shared.problem("At most $MOST files can be sent") }
+    let sees = accepts_images()?
+    let out = Sent { images: [], others: [] }
+    for id in ids {
+        let .Some(f) = files.find(id)? else { fail files.gone() }
+        // A model that takes no images still gets to know where they are.
+        if files.is_image(f) && sees { out.images.push(files.image_name(f)) } else { out.others.push(f) }
+    }
+    out
+}
+
+/// The same for a stored message. What was deleted since is left out.
+priv fn sent_before(names: Vec<str>, carried: str) -> Sent needs { sql.Db } fails { sql.Error } {
+    let out = Sent { images: names.clone(), others: [] }
+    for c in std.json.decode<Vec<files.Carried>>(carried) ?? [] { if files.find(c.id)? is .Some(f) { out.others.push(f) } }
+    out
+}
+
+/// `2.4 MB`, for the agent to read.
+priv fn size_words(size: i64) -> str {
+    if size < 1024 { return "$size B" }
+    if size < 1_048_576 { return "${size / 1024} KB" }
+    "${size / 1_048_576}.${size % 1_048_576 * 10 / 1_048_576} MB"
+}
+
 /// Stores a message from the owner and queues it for the agent.
-pub fn receive_web(p: WebInput) needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, Presence, Chores, Inbox, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+pub fn receive_web(p: WebInput) needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, Presence, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     if llm.slots()?.main.is_none() { fail shared.problem("Configure a main model first") }
-    check_images(p.images.clone() ?? [])?
+    let sent = sort_files(p)?
     let starter: Option<db.messenger.RawMessage> = if p.thread_id is .Some(id) { .Some(starter_of(id)?) } else { .None }
     let quote: Option<db.messenger.RawMessage> = .None
     if p.quote_id is .Some(id) {
@@ -111,14 +145,14 @@ pub fn receive_web(p: WebInput) needs { sql.Db, llm.Language, native.Http, nativ
     }
     let replies = if starter is .Some(s) { db.messenger.thread_reply_count(s.id)? } else { 0 }
     let thread: Option<i64> = match starter { .Some(s) => .Some(s.id), .None => Option<i64>.None }
-    let id = web_message(NewWebMessage { text: p.text.clone(), is_bot: false, images: p.images.clone() ?? [], quote_id: p.quote_id, thread_id: thread })?
+    let id = web_message(NewWebMessage { text: p.text.clone(), is_bot: false, images: sent.images.clone(), files: [files.carried(f) for f in sent.others], quote_id: p.quote_id, thread_id: thread })?
     if quote is .Some(q) && q.home != 0 { shared.Changes.publish("inbox") }
-    offer_web(id, p, starter, quote, replies == 0)?
+    offer_web(id, p, sent, starter, quote, replies == 0)?
 }
 
 /// Queues a stored message for the agent. `is_first` is for the first reply in a thread.
-priv fn offer_web(id: i64, p: WebInput, starter: Option<db.messenger.RawMessage>, quoted: Option<db.messenger.RawMessage>, is_first: bool) needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
-    let images = p.images.clone() ?? []
+priv fn offer_web(id: i64, p: WebInput, sent: Sent, starter: Option<db.messenger.RawMessage>, quoted: Option<db.messenger.RawMessage>, is_first: bool) needs { shared.Settings, sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
+    let images = sent.images.clone()
     let quote: Option<contracts.Quote> = match quoted { .Some(q) => .Some(quote_of(q)), .None => Option<contracts.Quote>.None }
     let r#where = "web chat"
     let is_inline = true
@@ -127,7 +161,7 @@ priv fn offer_web(id: i64, p: WebInput, starter: Option<db.messenger.RawMessage>
         r#where = "web thread \"${thread_label(s.text, s.title, s.id)}\""
         if quote.is_none() && is_first { quote = .Some(quote_of(s)) }
     } else {
-        is_inline = is_quick(id, p.text, images.len(), quote)?
+        is_inline = is_quick(id, p.text, images.len() + sent.others.len(), quote)?
     }
     let place = web_place(match starter { .Some(s) => .Some(s.id), .None => Option<i64>.None })
     let from = memory.Incoming {
@@ -144,27 +178,28 @@ priv fn offer_web(id: i64, p: WebInput, starter: Option<db.messenger.RawMessage>
         place: .Some(place),
     }
     let text = p.text.clone()
-    for name in images { text.push("\n[image docs/images/$name]") }
+    for name in images { if files.find(name)? is .Some(f) { text.push("\n[image ${files.path_of(f)}]") } }
+    for f in sent.others { text.push("\n[file ${files.path_of(f)}, ${size_words(f.size)}]") }
     Inbox.offer(Input { text, kind: "user", meta: .Message { from } })
 }
 
 /// Queues what the owner wrote but the agent never read, because the server stopped. Call it once at the
 /// start. What is older than a day stays unanswered.
-pub fn resume_web() needs { sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+pub fn resume_web() needs { shared.Settings, sql.Db, llm.Language, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, Chores, Inbox, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     for m in db.messenger.unread_by_agent(shared.now() - 86400)? {
         let starter = if m.thread_id is .Some(id) { db.messenger.message(id)? } else { Option<db.messenger.RawMessage>.None }
         let quoted = if m.quote_id is .Some(id) { db.messenger.message(id)? } else { Option<db.messenger.RawMessage>.None }
-        offer_web(m.id, WebInput { text: m.text.clone(), images: .Some(names_of(m.names)?), quote_id: m.quote_id, thread_id: m.thread_id }, starter, quoted, false)?
+        offer_web(m.id, WebInput { text: m.text.clone(), quote_id: m.quote_id, thread_id: m.thread_id }, sent_before(names_of(m.names)?, m.files.clone() ?? "[]")?, starter, quoted, false)?
     }
 }
 
-priv fn say_web(p: std.json.Value, thread: Option<i64>) -> i64 needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, std.sys.Clock } fails { sql.Error, shared.Problem } {
-    let files = shared.field(p, "files")
-    if files.is_array() && files.len() > 0 { fail shared.problem("Web chat cannot send files") }
-    web_message(NewWebMessage { text: shared.text_field(p, "text"), thread_id: thread })?
+priv fn say_web(p: std.json.Value, thread: Option<i64>) -> i64 needs { native.Images, native.Archives, std.sys.Random, std.sys.Fs, sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    let kept = keep_files(shared.texts_field(p, "files")?)?
+    // Images show as pictures, whoever sent them.
+    web_message(NewWebMessage { text: shared.text_field(p, "text"), thread_id: thread, images: [files.image_name(f) for f in kept if files.is_image(f)], files: [files.carried(f) for f in kept if !files.is_image(f)] })?
 }
 
-priv fn send_web(t: Target, p: std.json.Value, fit: Fit) -> str needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, std.sys.Clock } fails { sql.Error, shared.Problem } {
+priv fn send_web(t: Target, p: std.json.Value, fit: Fit) -> str needs { native.Images, native.Archives, std.sys.Random, std.sys.Fs, sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Presence, Chores, std.sys.Clock } fails { sql.Error, shared.Problem } {
     if t.place.thread.is_none() && !fit.in_thread { return "Sent m${say_web(p, .None)?}" }
     let from = if t.place.thread is .Some(thread) { thread.clone() } else {
         let original = match t.original { .Some(o) => o.message.clone() ?? "", .None => "" }

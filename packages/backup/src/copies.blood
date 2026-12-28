@@ -1,0 +1,91 @@
+/// A copy of each of the owner's files in the backup storage, encrypted with a key of its own. It only goes that way: a file
+/// that is missing here is fetched again, and only one that was really deleted loses its copy.
+namespace backup
+
+priv fn key_of(b: Bucket, f: db.files.File) -> str { "${b.prefix}files/${f.id}" }
+
+/// Where copies go, or nothing while backups are off.
+priv fn storage() -> Option<Bucket> needs { sql.Db, native.Crypto, secrets.Keyring } fails { sql.Error, shared.Problem } {
+    match db.backup.status()? { .Some(r) if r.enabled != 0 => .Some(bucket_of(r)?), _ => .None }
+}
+
+priv fn copy_out(b: Bucket, f: db.files.File) needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let temp = make_temp(files.waiting_room()?)?
+    defer remove_temp(temp)
+    let out = "$temp/copy"
+    let key = secrets.open(f.copy_key)?
+    let salt = shared.random(16)?
+    native.Archives.pack(native.ArchiveSpec { out: out.clone(), directory: temp.clone(), files: [native.ArchiveFile { name: "file", path: files.path_of(f) }], folders: [] }, key, salt) catch { e => fail from_native(e) }
+    let _ = send(b, "PUT", key_of(b, f), .Some(out), "")?
+    db.files.set_copied(f.id, .Some(shared.now()))?
+}
+
+priv fn fetch_back(b: Bucket, f: db.files.File) needs { native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { shared.Problem } {
+    let temp = make_temp(files.waiting_room()?)?
+    defer remove_temp(temp)
+    fetch(b, key_of(b, f), "$temp/copy", f.size)?
+    let key = secrets.open(f.copy_key)?
+    native.Archives.unpack("$temp/copy", temp, key) catch { e => fail from_native(e) }
+    if (native.Archives.digest("$temp/file") catch { e => fail from_native(e) }) != f.hash { fail shared.problem("The copy of ${f.name} is damaged") }
+    let to = files.path_of(f)
+    std.sys.Fs.make_dir_all(std.path.parent(to) ?? "/") catch { e => fail from_io("Cannot write ${f.name}", e) }
+    std.sys.Fs.rename("$temp/file", to) catch { e => fail from_io("Cannot write ${f.name}", e) }
+}
+
+priv fn is_here(f: db.files.File) -> bool needs { shared.Settings, std.sys.Fs } { std.sys.Fs.exists(files.path_of(f)) ?? true }
+
+/// Does the next thing there is to do, and returns whether there was one.
+pub fn tend_copies() -> bool needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let .Some(b) = storage()? else { return false }
+    for f in db.files.leftover_copies(1)? {
+        let _ = send(b, "DELETE", key_of(b, f), .None, "")?
+        db.files.set_copied(f.id, .None)?
+        return true
+    }
+    for f in db.files.uncopied(20)? {
+        // One that is lost and has no copy stays in the list, and holds nothing else up.
+        if !is_here(f) { continue }
+        copy_out(b, f)?
+        shared.Changes.publish("files")
+        return true
+    }
+    false
+}
+
+/// Fetches files that are missing here, as after putting back a backup.
+pub fn fetch_missing() needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let .Some(b) = storage()? else { return }
+    for f in db.files.copied()? {
+        if is_here(f) { continue }
+        fetch_back(b, f)?
+        shared.Changes.publish("files")
+    }
+}
+
+/// Keeps the copies up to date until cancelled. A failure is logged once, and tried again after a while.
+pub fn run_copies() needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let told = ""
+    let checked: i64 = 0
+    loop {
+        let pause: i64 = 5
+        try {
+            if shared.now() - checked >= 3600 {
+                fetch_missing()?
+                checked = shared.now()
+            }
+            if tend_copies()? { pause = 0 }
+            told = ""
+        } catch {
+            shared.Problem { message, .. } => {
+                if message != told { shared.Log.error("Copying files: $message") }
+                told = message
+                pause = 60
+            },
+            e => {
+                shared.Log.error("Copying files: database error: $e")
+                pause = 60
+            },
+        }
+        std.tasks.sleep(std.time.seconds(pause)) catch { std.tasks.Cancelled { .. } => return }
+    }
+}

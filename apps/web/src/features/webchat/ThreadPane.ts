@@ -1,7 +1,6 @@
 import { Api, ApiError } from '@blob-1/client/api'
-import { ChatImage, ChatMessage, ThreadPage } from '@blob-1/contracts'
+import { ChatMessage, ThreadPage, StoredFile } from '@blob-1/contracts'
 import { Duration, Effect, Schema } from 'effect'
-import { HttpClient, HttpClientRequest } from 'effect/http'
 import { AsyncResult } from 'effect/reactivity'
 import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
@@ -17,19 +16,17 @@ import { ChatSkeleton } from '~/components/layout/Skeleton'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass } from '~/components/ui/styles'
 import {
-  ChatHistoryQuery,
   ChatThreadQuery,
   ChatUnreadQuery,
   InvalidateQueries,
   queryErrorMessage,
 } from '~/lib/queries'
-import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
-import { mergeFiles } from './ChatImages'
+import { afterSending, Attached, Mention, mentionFile, mergeFiles, uploadedTo } from './attached'
 import {
   AttachChatScroller,
-  AttachImageDropZone,
+  AttachDropZone,
   type ChatScrollEvent,
   type ComposerInputEvent,
   type DropZoneEvent,
@@ -45,29 +42,7 @@ import {
   latestBotId,
 } from './ChatParts'
 import { retryFor } from './FailedReply'
-
-const decodeImage = Schema.decodeUnknownEffect(ChatImage)
-
-export const uploadChatImage = Effect.fn('Chat.uploadImage')(function* (file: File) {
-  const http = yield* HttpClient.HttpClient
-  const bytes = yield* Effect.tryPromise({
-    try: () => file.arrayBuffer().then(buf => new Uint8Array(buf)),
-    catch: () => new ApiError({ message: 'Could not upload ' + file.name }),
-  })
-  const request = HttpClientRequest.post('/api/images').pipe(
-    HttpClientRequest.bodyUint8Array(bytes, file.type || 'application/octet-stream'),
-  )
-  const response = yield* http
-    .execute(request)
-    .pipe(Effect.mapError(() => new ApiError({ message: 'Could not upload ' + file.name })))
-  if (response.status < 200 || response.status >= 300) {
-    return yield* new ApiError({ message: 'Image upload failed' })
-  }
-  const name = yield* response.text.pipe(
-    Effect.mapError(() => new ApiError({ message: 'Could not upload ' + file.name })),
-  )
-  return yield* decodeImage(name)
-})
+import { SendEvent, SendMessage } from './sendMessage'
 
 const pendingReply = (
   seq: number,
@@ -110,8 +85,9 @@ const ThreadMessage = UiSchema.TaggedEnum({
   StartedReply: { message: ChatMessage },
   CancelledReply: {},
   Submitted: {},
-  SentReply: {},
-  SendFailed: { error: Schema.String },
+  Mentioning: { mention: Schema.NullOr(Mention) },
+  Mentioned: { file: StoredFile },
+  Sending: { event: SendEvent },
   TypingExpired: {},
   ClickedClose: {},
   ClickedOpenInChat: {},
@@ -142,46 +118,6 @@ export class FetchOlderThread extends Command.Service<FetchOlderThread>()(
             onSuccess: page => ThreadMessage.LoadedOlder({ page }),
             onFailure: () => ThreadMessage.LoadOlderFailed(),
           }),
-        )
-    }),
-  )
-}
-
-export class SendThreadReply extends Command.Service<SendThreadReply>()('webchat/SendThreadReply', {
-  args: {
-    threadId: Schema.Int,
-    text: Schema.String,
-    files: Schema.Array(Schema.instanceOf(File)),
-    quoteId: Schema.optional(Schema.Int),
-  },
-  success: ThreadMessage,
-  invalidates: ({ threadId }) => [
-    ChatThreadQuery.entry({ threadId, limit: 60 }),
-    ChatHistoryQuery,
-    ChatUnreadQuery,
-  ],
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* Api
-      const http = yield* HttpClient.HttpClient
-      return ({ threadId, text, files, quoteId }) =>
-        Effect.gen(function* () {
-          const images = [
-            ...new Set(
-              yield* Effect.forEach(files, uploadChatImage, { concurrency: 2 }).pipe(
-                Effect.provideService(HttpClient.HttpClient, http),
-              ),
-            ),
-          ]
-          const request =
-            quoteId === undefined ? { text, images, threadId } : { text, images, threadId, quoteId }
-          yield* api.request('chat.send', request)
-          return ThreadMessage.SentReply()
-        }).pipe(
-          Effect.catch(err =>
-            Effect.succeed(ThreadMessage.SendFailed({ error: formatApiError(err) })),
-          ),
         )
     }),
   )
@@ -241,7 +177,8 @@ export const ThreadPane = Html.component({
     scrolledUp: Schema.Boolean,
     scrollToEndSeq: Schema.Int,
     text: Schema.String,
-    files: Schema.Array(Schema.instanceOf(File)),
+    files: Schema.Array(Attached),
+    mention: Schema.NullOr(Mention),
     dragging: Schema.Boolean,
     replyTo: Schema.NullOr(ChatMessage),
     focusSeq: Schema.Int,
@@ -274,6 +211,7 @@ export const ThreadPane = Html.component({
     scrollToEndSeq: 0,
     text: '',
     files: [],
+    mention: null,
     dragging: false,
     replyTo: null,
     focusSeq: 0,
@@ -349,35 +287,44 @@ export const ThreadPane = Html.component({
           : $.model.pendingMessages
       return $.evolve({
         pendingMessages: pending,
-        text: '',
-        files: [],
-        replyTo: null,
+        // With files the draft stays until they are uploaded, to show how far they are.
+        text: files.length === 0 ? '' : text,
+        replyTo: files.length === 0 ? null : $.model.replyTo,
+        mention: null,
         sending: true,
         sentSeq: s => s + 1,
         lastSubmittedText: text,
         sendError: null,
       }).run(
-        SendThreadReply.make(
-          quoteId !== undefined
-            ? { threadId: $.props.threadId, text, files, quoteId }
-            : { threadId: $.props.threadId, text, files },
+        SendMessage.make({ threadId: $.props.threadId, text, files, quoteId }).pipe(
+          Command.map(event => ThreadMessage.Sending({ event })),
         ),
       )
     },
-    SentReply: $ =>
-      $.evolve({
-        sending: false,
-        lastSubmittedText: '',
-        sendError: null,
-      }),
-    SendFailed: ($, { error }) =>
-      $.evolve({
-        sending: false,
-        pendingMessages: [],
-        text: $.model.text === '' ? $.model.lastSubmittedText : $.model.text,
-        lastSubmittedText: '',
-        sendError: error,
-      }),
+    Mentioning: ($, { mention }) => $.evolve({ mention }),
+    Mentioned: ($, { file }) => $.evolve({ ...mentionFile($.model, file), focusSeq: s => s + 1 }),
+    Sending: ($, { event }) => {
+      switch (event._tag) {
+        case 'Uploaded':
+          return $.evolve({ files: files => uploadedTo(files, event.key, event.at) })
+        case 'Sent':
+          return $.evolve({
+            ...afterSending($.model, { text: $.model.lastSubmittedText, keys: event.keys }),
+            replyTo: event.keys.length > 0 ? null : $.model.replyTo,
+            sending: false,
+            lastSubmittedText: '',
+            sendError: null,
+          })
+        case 'Failed':
+          return $.evolve({
+            sending: false,
+            pendingMessages: [],
+            text: $.model.text === '' ? $.model.lastSubmittedText : $.model.text,
+            lastSubmittedText: '',
+            sendError: event.error,
+          })
+      }
+    },
     TypingExpired: $ => $.evolve({ typingNow: Date.now() / 1000 }),
     ClickedClose: $ => $.emit(ThreadPaneEvents.Closed()),
     ClickedOpenInChat: $ => $.emit(ThreadPaneEvents.OpenedInChat()),
@@ -478,7 +425,8 @@ function buildThreadViewModel(
     readonly typingNow: number
     readonly dragging: boolean
     readonly text: string
-    readonly files: ReadonlyArray<File>
+    readonly files: ReadonlyArray<Attached>
+    readonly mention: Mention | null
     readonly sending: boolean
     readonly sendError: string | null
     readonly replyTo: ChatMessage | null
@@ -498,6 +446,7 @@ function buildThreadViewModel(
     dragging: model.dragging,
     text: model.text,
     files: model.files,
+    mention: model.mention,
     sending: model.sending,
     sendError: model.sendError,
     replyTo: model.replyTo,
@@ -524,7 +473,8 @@ function renderThreadReadyAside(
       readonly typingNow: number
       readonly dragging: boolean
       readonly text: string
-      readonly files: ReadonlyArray<File>
+      readonly files: ReadonlyArray<Attached>
+      readonly mention: Mention | null
       readonly sending: boolean
       readonly sendError: string | null
       readonly replyTo: ChatMessage | null
@@ -543,50 +493,59 @@ function renderThreadReadyAside(
     .children(
       h.div
         .class('relative flex min-h-0 flex-1 flex-col')
-        .onMount(AttachImageDropZone().pipe(Mount.map(mapThreadDropEvent)))
+        .onMount(AttachDropZone().pipe(Mount.map(mapThreadDropEvent)))
         .children(
           model.dragging
             ? h.div
                 .class(
                   'pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-primary bg-background/90 text-sm font-medium',
                 )
-                .children('Drop images to attach')
+                .children('Drop files to attach')
             : null,
           opts.header,
-          h.div.class('relative flex min-h-0 flex-1 flex-col').children(
-            renderThreadTimeline(h, {
-              starter,
-              messages: model.messages,
-              hasMore: model.hasMore,
-              lastReadId: model.lastReadId,
-              scrollToEndSeq: model.scrollToEndSeq,
-              firstUnreadId,
-              replyCount: opts.replyCount,
-              dismiss: false,
-              hasReply: model.replyTo !== null,
-              hasFiles: model.files.length > 0,
-            }),
-            ChatComposerView(h, {
-              composerName: 'thread',
-              placeholder: 'Reply in thread…',
-              text: model.text,
-              files: model.files,
-              sending: model.sending,
-              typing,
-              error: model.sendError,
-              replyTo: model.replyTo,
-              focusSeq: model.focusSeq,
-              scrolledUp: model.scrolledUp,
-              scrollToEndLabel: 'Scroll to the newest reply',
-              onScrollToEnd: ThreadMessage.ClickedScrollToEnd(),
-              onInput: value => ThreadMessage.UpdatedText({ value }),
-              onFilesChosen: files => ThreadMessage.AddedFiles({ files }),
-              onRemoveFile: index => ThreadMessage.RemovedFile({ index }),
-              onCancelReply: ThreadMessage.CancelledReply(),
-              onSubmit: ThreadMessage.Submitted(),
-              onComposerEvent: mapThreadComposerEvent,
-            }),
-          ),
+          h.div
+            // Room for the pills, which only phones have here.
+            .class(
+              'relative flex min-h-0 flex-1 flex-col max-md:has-[[data-pills]_button]:[--composer-extra:38px]',
+            )
+            .children(
+              renderThreadTimeline(h, {
+                starter,
+                messages: model.messages,
+                hasMore: model.hasMore,
+                lastReadId: model.lastReadId,
+                scrollToEndSeq: model.scrollToEndSeq,
+                firstUnreadId,
+                replyCount: opts.replyCount,
+                dismiss: false,
+                hasReply: model.replyTo !== null,
+                hasFiles: model.files.length > 0,
+              }),
+              ChatComposerView(h, {
+                composerName: 'thread',
+                pills: 'phone',
+                placeholder: 'Reply in thread…',
+                text: model.text,
+                files: model.files,
+                mention: model.mention,
+                sending: model.sending,
+                typing,
+                error: model.sendError,
+                replyTo: model.replyTo,
+                focusSeq: model.focusSeq,
+                scrolledUp: model.scrolledUp,
+                scrollToEndLabel: 'Scroll to the newest reply',
+                onScrollToEnd: ThreadMessage.ClickedScrollToEnd(),
+                onInput: value => ThreadMessage.UpdatedText({ value }),
+                onFilesChosen: files => ThreadMessage.AddedFiles({ files }),
+                onRemoveFile: index => ThreadMessage.RemovedFile({ index }),
+                onMention: mention => ThreadMessage.Mentioning({ mention }),
+                onMentioned: file => ThreadMessage.Mentioned({ file }),
+                onCancelReply: ThreadMessage.CancelledReply(),
+                onSubmit: ThreadMessage.Submitted(),
+                onComposerEvent: mapThreadComposerEvent,
+              }),
+            ),
         ),
     )
 }
@@ -614,6 +573,8 @@ function mapThreadComposerEvent(event: ComposerInputEvent) {
       return ThreadMessage.Submitted()
     case 'CancelledReply':
       return ThreadMessage.CancelledReply()
+    case 'Mentioning':
+      return ThreadMessage.Mentioning({ mention: event.mention })
     case 'PastedFiles':
       return ThreadMessage.AddedFiles({ files: event.files })
   }

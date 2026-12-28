@@ -1,4 +1,3 @@
-import QuickLook
 import SwiftUI
 
 struct InboxPlace: View {
@@ -208,7 +207,6 @@ struct InboxDetail: View {
     @State private var problem = ""
     @State private var chat = Conversation()
     @State private var followUps: [Message] = []
-    @State private var opened: URL?
 
     var body: some View {
         Group {
@@ -253,26 +251,13 @@ struct InboxDetail: View {
         if let got = try? await server.call("inbox.followUps", IdRequest(id: id), as: FollowUps.self) { followUps = got.messages }
     }
 
-    private func attachment(_ file: Attachment) -> some View {
-        Button {
-            Task {
-                if let data = try? await server.http("GET", "/api/files/\(file.id)?download=1") { opened = save(data, as: file.name) }
-            }
-        } label: {
-            HStack {
-                Label(file.name, systemImage: "doc").lineLimit(1)
-                Text(file.size.formatted(.byteCount(style: .file))).foregroundStyle(.secondary)
-            }
-        }
-    }
-
     private func page(_ item: InboxItem) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(item.date, format: .dateTime.weekday(.wide).day().month(.wide).hour().minute()).font(.footnote).foregroundStyle(.secondary)
                 if let failure = item.failure { Failure(kind: failure, text: item.text) } else { Markdown(item.text) }
                 if !item.images.isEmpty { Pictures(ids: item.images) }
-                ForEach(item.files ?? [], content: attachment)
+                ForEach(item.files ?? []) { FileCard(file: $0) }
                 if !followUps.isEmpty { Divider() }
                 ForEach(followUps) { MessageRow(message: $0, chat: chat) }
             }
@@ -283,7 +268,6 @@ struct InboxDetail: View {
         .safeAreaBar(edge: .bottom) { FollowUpBox(item: item, sent: refresh) }
         .navigationTitle(item.heading)
         .navigationBarTitleDisplayMode(.inline)
-        .quickLookPreview($opened)
     }
 }
 

@@ -1,4 +1,4 @@
-import { ChatMessage, type ChatQuote } from '@blob-1/contracts'
+import { ChatMessage, type ChatQuote, StoredFile } from '@blob-1/contracts'
 import { Duration, Effect, Schema, Stream } from 'effect'
 import { Command, Mount, Subscription, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
@@ -7,7 +7,7 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   CornerUpLeftIcon,
-  ImagePlusIcon,
+  PaperclipIcon,
   XIcon,
 } from '~/components/icons'
 import { focusRingClassName } from '~/components/layout/Page'
@@ -18,7 +18,10 @@ import { buttonClass } from '~/components/ui/styles'
 import { cn } from '~/lib/utils'
 import { AppRoute } from '~/routes'
 
-import { CHAT_IMAGE_FORMATS, ChatImageGallery, PendingFilesStrip } from './ChatImages'
+import { Attachments } from '~/features/files/Attachments'
+import { MentionPicker } from '~/features/files/MentionPicker'
+import type { Attached, Mention } from './attached'
+import { ChatImageGallery, PendingFilesStrip } from './ChatImages'
 import { AttachComposerInput, type ComposerInputEvent } from './chatMounts'
 import { FailedReply, failureKind, type Retry } from './FailedReply'
 import { SecretCards } from './SecretCards'
@@ -268,6 +271,7 @@ export function MessageBubble<M>(
 ) {
   const { message, onReply, onOpenThread } = options
   const images = message.images ?? []
+  const files = message.files ?? []
   const failed = failureKind(message)
   if (failed !== undefined) {
     return FailedReply(h, {
@@ -287,6 +291,11 @@ export function MessageBubble<M>(
       message.quote ? QuoteHeader(h, message.quote, !message.bot) : null,
       images.length > 0
         ? ChatImageGallery(h, { key: `gallery-${message.id}`, props: { images } })
+        : null,
+      files.length > 0
+        ? h.div
+            .class('w-[300px] max-w-full')
+            .children(Attachments(h, { key: `files-${message.id}`, props: { files } }))
         : null,
       renderMessageContent(h, message),
       h.div
@@ -336,13 +345,14 @@ export interface ChatComposerViewOptions<M> {
   readonly composerName: 'chat' | 'thread' | 'inbox'
   readonly placeholder: string
   readonly text: string
-  readonly files: ReadonlyArray<File>
+  readonly files: ReadonlyArray<Attached>
+  readonly mention: Mention | null
   readonly sending: boolean
   readonly typing: boolean
   readonly workingTasks?: number | undefined
   readonly error: string | null
-  /** Whether what waits for the owner stands over the composer. */
-  readonly secrets?: boolean | undefined
+  /** Where what waits for the owner shows: a phone has no main chat beside a thread. */
+  readonly pills?: 'always' | 'phone' | undefined
   readonly replyTo: ChatMessage | null
   readonly focusSeq: number
   readonly scrolledUp?: boolean | undefined
@@ -351,6 +361,8 @@ export interface ChatComposerViewOptions<M> {
   readonly onInput: (value: string) => M
   readonly onFilesChosen: (files: ReadonlyArray<File>) => M
   readonly onRemoveFile: (index: number) => M
+  readonly onMention: (mention: Mention | null) => M
+  readonly onMentioned: (file: StoredFile) => M
   readonly onCancelReply: M
   readonly onSubmit: M
   readonly onComposerEvent: (event: ComposerInputEvent) => M
@@ -455,17 +467,40 @@ export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptio
             )
           : null,
         renderComposerStatus(h, options.error, options.typing, workingTasks),
-        options.secrets ? SecretCards(h, { key: 'secrets' }) : null,
-        options.secrets ? BrowserCards(h, { key: 'browser' }) : null,
-        options.secrets ? MachineCards(h, { key: 'machines' }) : null,
+        options.pills === undefined
+          ? null
+          : h.div
+              .attrs({ 'data-pills': '' })
+              .class(cn('flex flex-col gap-1.5', options.pills === 'phone' && 'md:hidden'))
+              .children(
+                SecretCards(h, { key: 'secrets' }),
+                BrowserCards(h, { key: 'browser' }),
+                MachineCards(h, { key: 'machines' }),
+              ),
         options.files.length > 0
           ? h.div
               .class(
                 'pointer-events-auto rounded-[14px] border border-border/80 bg-card/90 shadow-[var(--shadow-card)] backdrop-blur-md md:rounded-[10px]',
               )
-              .children(PendingFilesStrip(h, options.files, options.onRemoveFile))
+              .children(
+                PendingFilesStrip(h, {
+                  files: options.files,
+                  sending: options.sending,
+                  onRemove: options.onRemoveFile,
+                }),
+              )
           : null,
         renderReplyBar(h, options.replyTo, options.onCancelReply),
+        options.mention === null
+          ? null
+          : MentionPicker(h, {
+              key: 'mention',
+              props: { words: options.mention.words },
+              onEmit: {
+                Picked: ({ file }) => options.onMentioned(file),
+                Closed: () => options.onMention(null),
+              },
+            }),
         h.form
           .class(
             'pointer-events-auto flex items-end gap-1 rounded-[26px] border border-border bg-card/90 p-1.5 shadow-[var(--shadow-popover)] backdrop-blur-md transition-colors focus-within:border-ring/70 md:rounded-[12px]',
@@ -473,7 +508,7 @@ export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptio
           .on('submit', options.onSubmit)
           .children(
             h.label
-              .attrs({ 'aria-label': 'Attach images' })
+              .attrs({ 'aria-label': 'Attach files' })
               .class(
                 buttonClass({
                   variant: 'ghost',
@@ -483,12 +518,11 @@ export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptio
                 }),
               )
               .children(
-                ImagePlusIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 }),
+                PaperclipIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 }),
                 h.input
                   .attrs({
                     type: 'file',
                     multiple: '',
-                    accept: CHAT_IMAGE_FORMATS.join(','),
                   })
                   .class('sr-only')
                   .value('')

@@ -168,6 +168,12 @@ final class Server {
     // MARK: HTTP
 
     func http(_ method: String, _ path: String, body: Data? = nil, type: String? = nil) async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(for: try request(method, path, body: body, type: type))
+        try check(response, data)
+        return data
+    }
+
+    private func request(_ method: String, _ path: String, body: Data? = nil, type: String? = nil) throws -> URLRequest {
         guard let url = URL(string: address + path) else { throw ServerError(message: "Bad address") }
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.httpMethod = method
@@ -176,17 +182,54 @@ final class Server {
         request.httpShouldHandleCookies = false
         if let type { request.setValue(type, forHTTPHeaderField: "content-type") }
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        return request
+    }
+
+    private func check(_ response: URLResponse, _ data: Data) throws {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             throw ServerError(message: (try? JSONDecoder().decode(Problem.self, from: data).error) ?? "The server answered \(status)")
         }
-        return data
     }
 
-    func upload(_ image: Data, type: String) async throws -> String {
-        String(decoding: try await http("POST", "/api/images", body: image, type: type), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    private struct Step: Decodable {
+        let upload: String
+        let at: Int
+        /// There once all of it has arrived.
+        var file: Attachment?
+    }
+
+    /// Uploads a file in pieces of 4 MB. `piece` reads some of it from a place on, and `moved` hears how much has arrived.
+    func upload(_ name: String, size: Int, piece: (Int, Int) throws -> Data, moved: (Int) -> Void) async throws -> Attachment {
+        guard size <= 1 << 30 else { throw ServerError(message: "\(name) is larger than 1 GB") }
+        let named = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file"
+        var (id, at) = ("", 0)
+        while true {
+            let data = try piece(at, 4 << 20)
+            let step = try JSONDecoder().decode(Step.self, from: try await sendPiece("/api/files?upload=\(id)&name=\(named)&size=\(size)&at=\(at)", data))
+            (id, at) = (step.upload, step.at)
+            moved(at)
+            if let file = step.file { return file }
+        }
+    }
+
+    /// Tries again when the network fails, which it does more often for a phone on the move.
+    private func sendPiece(_ path: String, _ data: Data) async throws -> Data {
+        for wait in [1, 3] {
+            do { return try await http("POST", path, body: data, type: "application/octet-stream") } catch let error as URLError where error.code != .cancelled {
+                try await Task.sleep(for: .seconds(wait))
+            }
+        }
+        return try await http("POST", path, body: data, type: "application/octet-stream")
+    }
+
+    /// Downloads one of the files to where Quick Look and the share sheet can take it from.
+    func download(_ id: String, as name: String) async throws -> URL {
+        let (got, response) = try await URLSession.shared.download(for: try request("GET", "/api/files/\(id)?download=1"))
+        try check(response, Data())
+        let file = try temporaryPlace(name)
+        try FileManager.default.moveItem(at: got, to: file)
+        return file
     }
 
     // MARK: WebSocket

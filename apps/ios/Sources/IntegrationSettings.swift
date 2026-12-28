@@ -255,38 +255,6 @@ struct CopyRow: View {
     }
 }
 
-// MARK: Sharing
-
-struct SharedList: Decodable {
-    struct Item: Decodable, Identifiable {
-        let id: String
-        let name: String
-        let url: String
-        let size: Int
-        let updatedAt: Double
-    }
-
-    let items: [Item]
-}
-
-struct SharingSettings: View {
-    @Environment(Server.self) private var server
-    @State private var data = Loaded<SharedList>("share.list")
-
-    var body: some View {
-        SettingsForm(title: "Sharing", data: data) { list in
-            if list.items.isEmpty { EmptySection(title: "Nothing Is Shared", icon: "link") }
-            ForEach(list.items) { item in
-                Section(item.name) {
-                    CopyRow(text: item.url)
-                    LabeledContent(Date(timeIntervalSince1970: item.updatedAt).formatted(date: .abbreviated, time: .shortened), value: item.size.formatted(.byteCount(style: .file)))
-                    ConfirmButton(label: "Stop Sharing", question: "Stop sharing \(item.name)? Its link stops working.") { await data.run(server, "share.remove", ["id": .text(item.id)]) }
-                }
-            }
-        }
-    }
-}
-
 // MARK: MCP
 
 struct McpList: Decodable {

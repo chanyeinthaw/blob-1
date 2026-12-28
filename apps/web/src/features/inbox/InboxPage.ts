@@ -5,7 +5,15 @@ import { Command } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Framed, PageError } from '~/components/layout/Page'
 import { ListSkeleton } from '~/components/layout/Skeleton'
-import { mergeFiles } from '~/features/webchat/ChatImages'
+import {
+  afterSending,
+  Attached,
+  Mention,
+  mentionFile,
+  mergeFiles,
+  uploadedTo,
+} from '~/features/webchat/attached'
+import { SendMessage } from '~/features/webchat/sendMessage'
 import {
   CatchUpOverviewQuery,
   InboxFollowUpsQuery,
@@ -25,7 +33,6 @@ import {
   MarkInboxRead,
   MarkInboxSeen,
   ReopenInboxItem,
-  SendInboxFollowUp,
 } from './inboxMessages'
 import { renderInboxSidebar, renderInboxStrip } from './inboxSidebar'
 import { renderInboxDetailPane } from './inboxDetail'
@@ -98,7 +105,9 @@ export const InboxPage = Html.component({
     followUpText: Schema.String,
     followUpSending: Schema.Boolean,
     followUpError: Schema.NullOr(Schema.String),
-    followUpFiles: Schema.Array(Schema.instanceOf(File)),
+    followUpFiles: Schema.Array(Attached),
+    followUpMention: Schema.NullOr(Mention),
+    followUpFocusSeq: Schema.Int,
     followUpDragging: Schema.Boolean,
   }),
   message: InboxMessage,
@@ -163,6 +172,8 @@ export const InboxPage = Html.component({
       followUpSending: false,
       followUpError: null,
       followUpFiles: [],
+      followUpMention: null,
+      followUpFocusSeq: 0,
       followUpDragging: false,
     })
     return $.props.selectedId === undefined
@@ -175,7 +186,13 @@ export const InboxPage = Html.component({
     prev.selectedId !== next.selectedId ? InboxMessage.SelectedIdChanged() : undefined,
   update: {
     SelectedIdChanged: $ => {
-      const next = $.evolve({ followUpText: '', followUpError: null, followUpFiles: [] })
+      const next = $.evolve({
+        followUpText: '',
+        followUpMention: null,
+        followUpError: null,
+        followUpFiles: [],
+        followUpSending: false,
+      })
       const id = $.props.selectedId
       if (id === undefined) return next
       const selected = queryValue($.queries.open)?.items.find(item => item.id === id)
@@ -271,7 +288,9 @@ export const InboxPage = Html.component({
       if (id === undefined || $.model.followUpSending) return $.model
       if (text === '' && files.length === 0) return $.model
       return $.evolve({ followUpSending: true, followUpError: null }).run(
-        SendInboxFollowUp.make({ quoteId: id, text, files }),
+        SendMessage.make({ quoteId: id, text, files }).pipe(
+          Command.map(event => InboxMessage.SendingFollowUp({ event })),
+        ),
       )
     },
     AddedFollowUpFiles: ($, { files }) =>
@@ -280,14 +299,38 @@ export const InboxPage = Html.component({
       $.evolve({ followUpFiles: current => current.filter((_, i) => i !== index) }),
     DraggingOverFollowUp: ($, { active }) => $.evolve({ followUpDragging: active }),
     IgnoredComposer: $ => $.model,
-    FollowUpSent: $ =>
-      $.evolve({
+    MentioningInFollowUp: ($, { mention }) => $.evolve({ followUpMention: mention }),
+    MentionedInFollowUp: ($, { file }) => {
+      const { text, files } = mentionFile(
+        {
+          text: $.model.followUpText,
+          files: $.model.followUpFiles,
+          mention: $.model.followUpMention,
+        },
+        file,
+      )
+      return $.evolve({
+        followUpText: text,
+        followUpFiles: files,
+        followUpMention: null,
+        followUpFocusSeq: s => s + 1,
+      })
+    },
+    SendingFollowUp: ($, { event }) => {
+      if (event._tag === 'Uploaded') {
+        return $.evolve({ followUpFiles: files => uploadedTo(files, event.key, event.at) })
+      }
+      if (event._tag === 'Failed') {
+        return $.evolve({ followUpSending: false, followUpError: event.error })
+      }
+      return $.evolve({
         followUpText: '',
-        followUpFiles: [],
+        followUpFiles: files =>
+          afterSending({ text: '', files }, { text: '', keys: event.keys }).files,
         followUpSending: false,
         followUpError: null,
-      }),
-    FollowUpFailed: ($, { error }) => $.evolve({ followUpSending: false, followUpError: error }),
+      })
+    },
     ClosedDetail: $ => $.run(AppNavigation.Inbox.push().pipe(Command.asNoop)),
     OpenedThreadInChat: ($, { id }) =>
       $.run(AppNavigation.Thread.push({ params: { threadId: String(id) } }).pipe(Command.asNoop)),
@@ -383,7 +426,9 @@ function buildInboxViewData(
     readonly followUpText: string
     readonly followUpSending: boolean
     readonly followUpError: string | null
-    readonly followUpFiles: ReadonlyArray<File>
+    readonly followUpFiles: ReadonlyArray<Attached>
+    readonly followUpMention: Mention | null
+    readonly followUpFocusSeq: number
     readonly followUpDragging: boolean
   },
   selectedId: number | undefined,
@@ -440,6 +485,8 @@ function buildInboxViewData(
       followUpSending: model.followUpSending,
       followUpError: model.followUpError,
       followUpFiles: model.followUpFiles,
+      followUpMention: model.followUpMention,
+      followUpFocusSeq: model.followUpFocusSeq,
       followUpDragging: model.followUpDragging,
     },
   }

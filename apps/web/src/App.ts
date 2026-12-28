@@ -11,6 +11,7 @@ import { Tooltip } from 'effect/ui/kit'
 import { BlobTile } from '~/components/BlobMark'
 import {
   CalendarClockIcon,
+  FolderIcon,
   InboxIcon,
   LaptopIcon,
   MessageSquareIcon,
@@ -22,6 +23,7 @@ import { AttachViewportShell, SignOutButton } from '~/components/layout/Shell'
 import { tooltipPopupClass, topLayerResetClass } from '~/components/ui/styles'
 import { CatchUpPage } from '~/features/inbox/CatchUpPage'
 import { InboxPage } from '~/features/inbox/InboxPage'
+import { FilesPage } from '~/features/files/FilesPage'
 import { MachinesPage } from '~/features/machines/MachinesPage'
 import { SchedulesPage } from '~/features/schedules/SchedulesPage'
 import { SetupPage } from '~/features/setup/SetupPage'
@@ -51,6 +53,7 @@ import {
   AppNavigation,
   AppRoute,
   isChatRoute,
+  isFilesRoute,
   isInboxRoute,
   isSchedulesRoute,
   isSettingsRoute,
@@ -61,12 +64,21 @@ const RailTipMessage = UiSchema.TaggedEnum({
   Closed: {},
 })
 
+const RAIL_ICONS = {
+  chat: MessageSquareIcon,
+  inbox: InboxIcon,
+  schedules: CalendarClockIcon,
+  files: FolderIcon,
+  machines: LaptopIcon,
+  settings: SettingsIcon,
+}
+
 const RailLink = Html.component({
   name: 'RailLink',
   props: Schema.Struct({
     href: Schema.String,
     label: Schema.String,
-    kind: Schema.Literals(['logo', 'chat', 'inbox', 'schedules', 'machines', 'settings']),
+    kind: Schema.Literals(['logo', 'chat', 'inbox', 'schedules', 'files', 'machines', 'settings']),
     active: Schema.Boolean,
     unread: Schema.Int,
   }),
@@ -84,15 +96,7 @@ const RailLink = Html.component({
     const icon =
       kind === 'logo'
         ? BlobTile(h)
-        : kind === 'chat'
-          ? MessageSquareIcon(h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
-          : kind === 'inbox'
-            ? InboxIcon(h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
-            : kind === 'schedules'
-              ? CalendarClockIcon(h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
-              : kind === 'machines'
-                ? LaptopIcon(h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
-                : SettingsIcon(h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
+        : RAIL_ICONS[kind](h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
 
     return Tooltip(h, {
       props: { open: model.open, delay: 300, side: 'right', sideOffset: 8 },
@@ -254,7 +258,6 @@ const SIMPLE_SETTINGS_SECTION = new Map<AppRoute['_tag'], SettingsSection>([
   ['SettingsSlack', 'slack'],
   ['SettingsWebhooks', 'webhooks'],
   ['SettingsBrowser', 'browser'],
-  ['SettingsSharing', 'sharing'],
 ])
 
 interface ResolvedSettingsProps {
@@ -550,6 +553,7 @@ function renderAppShell(
     'Inbox',
     'CatchUp',
     'Schedules',
+    'Files',
     'Machines',
     'Settings',
   ].includes(route._tag)
@@ -611,9 +615,10 @@ function renderInboxRoute(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRou
   return InboxPage(h, { key: 'inbox', props: filter !== undefined ? { filter } : {} })
 }
 
-function renderRouteView(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRoute) {
+function renderChatRoute(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRoute) {
   if (route._tag === 'Chat') {
-    return WebChatPage(h, { key: 'webchat', props: {} })
+    const messageId = parsePositiveInt(route.search.message ?? '')
+    return WebChatPage(h, { key: 'webchat', props: messageId !== undefined ? { messageId } : {} })
   }
   if (route._tag === 'Tasks' || route._tag === 'Search') {
     const panel = route._tag === 'Tasks' ? 'tasks' : 'search'
@@ -626,11 +631,21 @@ function renderRouteView(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRout
       props: threadId !== undefined ? { threadId } : {},
     })
   }
+  return WebChatPage(h, { key: 'webchat', props: {} })
+}
+
+function renderRouteView(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRoute) {
   if (isInboxRoute(route)) {
     return renderInboxRoute(h, route)
   }
   if (route._tag === 'Schedules') {
     return SchedulesPage(h, { key: 'schedules' })
+  }
+  if (isFilesRoute(route)) {
+    return FilesPage(h, {
+      key: 'files',
+      props: { selected: route._tag === 'File' ? route.params.id : null },
+    })
   }
   if (route._tag === 'Machines') {
     return MachinesPage(h, { key: 'machines' })
@@ -639,7 +654,7 @@ function renderRouteView(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRout
   if (settings !== null) {
     return SettingsLayout(h, { key: 'settings', props: settings })
   }
-  return WebChatPage(h, { key: 'webchat', props: {} })
+  return renderChatRoute(h, route)
 }
 
 function renderIconRail(
@@ -695,6 +710,16 @@ function renderIconRail(
             label: 'Schedules',
             kind: 'schedules',
             active: schedulesActive,
+            unread: 0,
+          },
+        }),
+        RailLink(h, {
+          key: 'rail-files',
+          props: {
+            href: AppRoute.Files.href(),
+            label: 'Files',
+            kind: 'files',
+            active: isFilesRoute(route),
             unread: 0,
           },
         }),

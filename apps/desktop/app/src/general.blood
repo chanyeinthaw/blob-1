@@ -23,6 +23,7 @@ pub struct General {
     pub zone: str = "UTC"
     /// None when the server is from before code mode.
     pub code_mode: Option<bool> = .None
+    pub reads_files: bool = true
     pub zone_open: bool = false
     pub zone_query: str = ""
     pub timeout: u64 = 60
@@ -47,6 +48,7 @@ pub enum GeneralMsg {
     ZoneQuery { text: str },
     ZonePick { zone: str },
     CodeMode { on: bool },
+    ReadFiles { on: bool },
     TimeoutToggle,
     TimeoutPick { index: u64 },
     Range { index: u64 },
@@ -128,6 +130,7 @@ priv fn fetch_usage(mut s: App) needs { Rust } {
 pub fn general_open(mut s: App) needs { Rust } {
     net_call(mut s.net, .General, "general.get", "", "{}")
     net_call(mut s.net, .General, "push.status", "", "{}")
+    net_call(mut s.net, .General, "files.reading", "", "{}")
     fetch_usage(mut s)
 }
 
@@ -139,6 +142,10 @@ priv fn kind_row(b: db.settings.KindBucket) -> UsageRow {
 priv fn model_row(b: db.settings.ModelBucket) -> UsageRow {
     UsageRow { label: b.model.clone(), sublabel: b.provider.clone(), calls: b.calls.to_u64(), input: b.input_tokens.to_u64(), cached: b.cached_tokens.to_u64(), output: b.output_tokens.to_u64() }
 }
+
+/// Whether the agent reads files as they come in.
+@derive(std.Json)
+priv struct Reading { priv enabled: bool }
 
 pub fn general_reply(mut s: App, reply: Reply) needs { Rust } {
     match reply.method {
@@ -164,6 +171,11 @@ pub fn general_reply(mut s: App, reply: Reply) needs { Rust } {
             s.general.saving = false
             net_call(mut s.net, .General, "general.get", "", "{}")
         },
+        "files.reading" => {
+            let .Some(reading) = read<Reading>(mut s, reply) else { return }
+            s.general.reads_files = reading.enabled
+        },
+        "files.setReading" => net_call(mut s.net, .General, "files.reading", "", "{}"),
         "push.status" => {
             if !reply.ok { return }
             let .Some(push) = read<messenger.PushStatus>(mut s, reply) else { return }
@@ -224,6 +236,10 @@ pub fn general_update(mut s: App, m: GeneralMsg, mut cmds: ui.Cmds<Msg>) needs {
         .CodeMode { on } => {
             s.general.code_mode = .Some(on)
             net_call(mut s.net, .General, "general.setCodeMode", "", "{\"enabled\":$on}")
+        },
+        .ReadFiles { on } => {
+            s.general.reads_files = on
+            net_call(mut s.net, .General, "files.setReading", "", "{\"enabled\":$on}")
         },
         .TimeoutToggle => {
             s.general.timeout_open = !s.general.timeout_open
@@ -304,6 +320,13 @@ priv fn preferences(s: App, mut v: ui.View<Msg>) {
             for i in 0..4u64 { if TIMEOUTS[i] == s.general.timeout { current = i } }
             let labels = timeout_labels()
             select(s, mut v, "select", labels, current, 160.0, s.general.timeout_open, .General { m: .TimeoutToggle }, |i| .General { m: .TimeoutPick { index: i } })
+        }
+        divider(mut v, "above-files")
+        v.row("files", ui.Box { w: .Fill, gap: 12.0, align: .Center, pad: pad_xy(16.0, 12.0) }) { mut v =>
+            tile(mut v, I_FOLDER, MUTED_FOREGROUND)
+            line(mut v, "title", "Read my files", 13.0, MEDIUM, FOREGROUND, 20.0)
+            grow(mut v, "grow")
+            toggle(mut v, "on", s.general.reads_files, .General { m: .ReadFiles { on: !s.general.reads_files } })
         }
         // Only an app that can replace itself has a channel.
         if !s.local.program.is_empty() {

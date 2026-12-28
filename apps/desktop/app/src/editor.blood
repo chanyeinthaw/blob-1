@@ -563,7 +563,7 @@ pub fn area(s: App, mut v: ui.View<Msg>, spec: Area, submit: Option<Msg>, change
         scroll_barred(mut v, "scroll", ui.Box { w: .Fill, h: .Fill }, if sized { 14.0 } else { std.f32.max(spec.button.h, 3.0) }) { mut v =>
             // At least as tall as the box, so a press below the text lands in it.
             v.col("lines", ui.Box { w: .Fill, min_h: height - 2.0, pad: pad_xy(pad_x, pad_y) }) { mut v => area_lines(mut v, look) }
-            area_input(mut v, start, box, submit, change)
+            area_input(mut v, start, box, if is_mentioning(s, spec.key) { .Some(s.attaching.mention.index) } else { .None }, submit, change)
         }
         if sized { area_corner(s, mut v, spec.key, height) }
     }
@@ -699,8 +699,10 @@ pub fn corner_moved(mut s: App, key: str, y: f32, height: f32, step: CornerStep)
 }
 
 /// Hands what is typed and pressed in the box declared last to its caret.
-priv fn area_input(mut v: ui.View<Msg>, start: Caret, box: Drawn, submit: Option<Msg>, change: |move str| -> Msg) {
+/// While files to name show over the box, `naming` is the one marked, and some keys are theirs.
+priv fn area_input(mut v: ui.View<Msg>, start: Caret, box: Drawn, naming: Option<u64>, submit: Option<Msg>, change: |move str| -> Msg) {
     v.on_input() { move event =>
+        if naming is .Some(index) && mention_key(event, index) is .Some(m) { return .Send(m) }
         match key_edit(event, start, box) {
             .Pass => .Pass,
             .Take => .Take,

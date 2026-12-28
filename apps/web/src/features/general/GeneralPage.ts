@@ -19,6 +19,7 @@ import {
   queryValue,
 } from '~/lib/queries'
 
+import { ReadFilesRow } from '~/features/files/ReadFilesRow'
 import { NotificationsRow } from './NotificationsSection'
 import { UsageSection } from './UsageSection'
 
@@ -258,6 +259,7 @@ export const GeneralPage = Html.component({
                   ),
                 ),
               NotificationsRow(h, { key: 'notifications' }),
+              ReadFilesRow(h, { key: 'read-files' }),
             ),
         ),
         Section(

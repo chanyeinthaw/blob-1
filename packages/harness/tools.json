@@ -73,7 +73,7 @@
     },
     {
       "name": "send",
-      "description": "Send a short chat message (up to 300 characters) and/or workspace files. Supply exactly one of reply (m-token) or to (d-token). Use notify for Inbox notifications. Use thread: true to escalate an inline reply into a thread. Pass messenger user IDs in mention instead of writing <@id> in text.",
+      "description": "Send a short chat message (up to 300 characters) and/or files. Supply exactly one of reply (m-token) or to (d-token). Use notify for Inbox notifications. Use thread: true to escalate an inline reply into a thread. Pass messenger user IDs in mention instead of writing <@id> in text.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -149,7 +149,7 @@
                 "type": "null"
               }
             ],
-            "description": "Relative workspace file paths to attach (max 10 files, 10 MiB each, 25 MiB total)"
+            "description": "Files to attach: workspace paths, or paths of the owner's files (max 10; other messengers take 10 MiB each, 25 MiB total)"
           }
         },
         "additionalProperties": true
@@ -205,7 +205,7 @@
                 "type": "null"
               }
             ],
-            "description": "Relative workspace file paths to attach (max 10 files, 10 MiB each, 25 MiB total)"
+            "description": "Files to attach: workspace paths, or paths of the owner's files (max 10; other messengers take 10 MiB each, 25 MiB total)"
           },
           "about": {
             "anyOf": [
@@ -597,7 +597,7 @@
     },
     {
       "name": "secret",
-      "description": "Manage secrets without exposing values in chat. list returns stored secret names. request asks the owner for one or more values with a form in the Blob-1 app, wherever the conversation is, and does not wait: an event follows. share hands over a stored secret once and returns a [share:<handle>] placeholder to include in send; delegate file sharing to a task.",
+      "description": "Manage secrets without exposing values in chat. list returns stored secret names. request asks the owner for one or more values with a form in the Blob-1 app, wherever the conversation is, and does not wait: an event follows. share hands over a stored secret once and returns a [share:<handle>] placeholder to include in send. Attach ordinary files with send instead.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1120,7 +1120,7 @@
     },
     {
       "name": "secret",
-      "description": "Manage secrets without values entering conversation. list returns stored names. read writes a stored secret to a short-lived 0600 temp file and returns its path (ttl_minutes default 15, max 60; never echo/cat it). request asks the owner for one or more values with a form in the Blob-1 app and does not wait: end your turn and say what you need, and you are told to go on once they answer. share hands over a stored secret (name) or text file (path, deleted once shared) once and returns a [share:<handle>] placeholder.",
+      "description": "Manage secrets without values entering conversation. list returns stored names. read writes a stored secret to a short-lived 0600 temp file and returns its path (ttl_minutes default 15, max 60; never echo/cat it). request asks the owner for one or more values with a form in the Blob-1 app and does not wait: end your turn and say what you need, and you are told to go on once they answer. share hands over a stored secret (name) or secret text file (path) once and returns a [share:<handle>] placeholder. Not for ordinary files, which the main agent attaches with send.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1227,7 +1227,7 @@
                 "type": "null"
               }
             ],
-            "description": "Text file path to share instead of name (<= 64 KiB; deleted once shared)"
+            "description": "Secret text file to share instead of name (<= 64 KiB)"
           },
           "label": {
             "anyOf": [

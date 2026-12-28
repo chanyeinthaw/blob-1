@@ -1,0 +1,87 @@
+/// Files as the apps show them, and the agent's `files` tool.
+namespace files
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Shown { pub id: str, pub name: str, pub size: i64, pub mime: str, pub source: str, pub created_at: i64, pub about: str, pub is_public: bool, pub is_copied: bool }
+
+/// Where a file came up. `kind` is `message`, `inbox` or `task`, and `ref` the id of it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct UsedIn { pub kind: str, pub r#ref: str, pub title: str, pub at: i64, pub thread_id: Option<i64> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Detail { pub file: Shown, pub facts: Vec<Vec<str>>, pub uses: Vec<UsedIn>, pub url: Option<str>, pub is_read: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Listing { pub files: Vec<Shown>, pub has_more: bool }
+
+pub fn shown(f: db.files.File) -> Shown needs { sql.Db } fails { sql.Error } {
+    Shown { id: "${f.id}.${format_of(f)}", name: f.name.clone(), size: f.size, mime: f.mime.clone(), source: f.source.clone(), created_at: f.created_at, about: f.about.clone(), is_public: !db.files.links(f.id)?.is_empty(), is_copied: f.copied_at.is_some() }
+}
+
+pub fn list(q: db.files.Search) -> Listing needs { sql.Db } fails { sql.Error } {
+    let limit = std.num.clamp(q.limit, 1i64, 5000i64)
+    let found = db.files.search(db.files.Search { limit: limit + 1, ..q.clone() })?
+    Listing { files: [shown(found[i])? for i in 0..std.num.min(found.len(), limit.to_u64())], has_more: found.len() > limit.to_u64() }
+}
+
+priv const PUBLIC: str = "share"
+
+pub fn detail(id: str) -> Detail needs { sql.Db, shared.Settings } fails { sql.Error, shared.Problem } {
+    let .Some(f) = find(id)? else { fail gone() }
+    let links = db.files.links(f.id)?
+    let uses = [UsedIn { kind: u.kind.clone(), r#ref: u.r#ref.clone(), title: shared.clip_bytes(u.title.trim(), 200), at: u.at, thread_id: u.thread_id } for u in db.files.uses(f.id)?]
+    Detail { facts: std.json.decode<Vec<Vec<str>>>(f.facts) ?? [], uses, url: if links.is_empty() { .None } else { .Some(shared.public_link(PUBLIC, links[0].id)?) }, is_read: f.read_at.is_some(), file: shown(f)? }
+}
+
+@derive(std.Json)
+priv struct Found { priv id: str, priv name: str, priv size: i64, priv from: str, priv date: str, priv about: str, priv path: str }
+
+@derive(std.Json)
+priv struct FoundOne { priv file: Found, priv facts: Vec<Vec<str>>, priv used_in: Vec<UsedIn>, priv public_url: Option<str> }
+
+priv fn found(f: db.files.File) -> Found needs { shared.Settings } { Found { id: f.id.clone(), name: f.name.clone(), size: f.size, from: f.source.clone(), date: day_of(f.created_at), about: f.about.clone(), path: path_of(f) } }
+
+/// Runs the `files` tool.
+pub fn run_tool(args: str) -> str needs { sql.Db, native.Archives, native.Crypto, native.Images, secrets.Keyring, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let p = std.json.Value.parse(args) catch { _ => fail shared.problem("Invalid arguments") }
+    match shared.text_field(p, "action") {
+        "find" => {
+            let all = db.files.search(db.files.Search { words: shared.text_field(p, "query"), source: shared.text_field(p, "from"), limit: std.num.clamp(shared.int_field(p, "limit", 20), 1i64, 50i64) })?
+            std.json.encode([found(f) for f in all])
+        },
+        "show" => {
+            let .Some(f) = find(shared.text_field(p, "id"))? else { fail gone() }
+            let d = detail(f.id)?
+            std.json.encode(FoundOne { file: found(f), facts: d.facts.clone(), used_in: d.uses.clone(), public_url: d.url.clone() })
+        },
+        "save" => {
+            let root = std.sys.Fs.resolve(shared.Settings.workspace()) catch { _ => fail shared.problem("The workspace is missing") }
+            let given = shared.text_field(p, "path")
+            let path = std.sys.Fs.resolve(shared.resolve(root, given)) catch { _ => fail shared.problem("Cannot read $given") }
+            if !path.starts_with("$root/") { fail shared.problem("Choose a workspace file") }
+            let parts = path.split("/")
+            let name = shared.text_field(p, "name")
+            std.json.encode(found(take_copy(path, New { name: if name.is_empty() { parts[parts.len() - 1].clone() } else { name }, source: AGENT, at: shared.now() })?))
+        },
+        "delete" => {
+            delete(shared.text_field(p, "id"))?
+            "Deleted"
+        },
+        _ => fail shared.problem("Unsupported files action"),
+    }
+}
+
+/// Notes the files a task's brief names by their path.
+pub fn note_task(brief: str, task: str, now: i64) needs { sql.Db, shared.Settings } fails { sql.Error } {
+    for part in brief.split("${folder()}/") {
+        if part.len() < 33 { continue }
+        let raw: [u8] = part
+        if raw[32] != '/' { continue }
+        let id = std.text.from_utf8_lossy(raw[0..32])
+        if find(id)? is .Some(f) { db.files.use_in(f.id, "task", task, now)? }
+    }
+}

@@ -6,7 +6,7 @@ priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, st
     std.sys.Fs.remove_tree(root) ?? ()
     std.sys.Fs.make_dir_all(root) ?? ()
     defer std.sys.Fs.remove_tree(root) ?? ()
-    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Faults.Live, simulation.Errors.Live, simulation.KeptLog, simulation.Summaries.Live, simulation.SimMemory, simulation.KeyBox.Live, simulation.BoxedKeyring, simulation.QuietEnvironment, simulation.NoFeatures, simulation.NoActions, simulation.NoPeers, Script.Live, harness.Board.Live, messenger.Presence.Live, messenger.Chores.Live, mcp.Links.Live, shared.Changes.None, shared.Settings.Fixed("/nowhere", "/nowhere", "/nowhere", .None), native.Assets.Embedded, native.Crypto.Live, native.Http.Live, native.Rpc.Live, native.Sqlite("$root/agent.db", false) } {
+    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Faults.Live, simulation.Errors.Live, simulation.KeptLog, simulation.Summaries.Live, simulation.SimMemory, simulation.KeyBox.Live, simulation.BoxedKeyring, simulation.QuietEnvironment, simulation.NoFeatures, simulation.NoActions, simulation.NoPeers, Script.Live, harness.Board.Live, messenger.Presence.Live, messenger.Chores.Live, mcp.Links.Live, shared.Changes.None, shared.Settings.Fixed("/nowhere", "/nowhere", "/nowhere", .None), native.Assets.Embedded, native.Crypto.Live, native.Images.Live, native.Http.Live, native.Rpc.Live, native.Sqlite("$root/agent.db", false) } {
         provide { simulation.FaultyDb } { provide { ScriptedModel } { play(run, "$root/agent.db") } }
     }
 }

@@ -8,6 +8,7 @@ import {
   CalendarClockIcon,
   LaptopIcon,
   ListChecksIcon,
+  FolderIcon,
   InboxIcon,
   MessageSquareIcon,
   SearchIcon,
@@ -15,7 +16,7 @@ import {
 } from '~/components/icons'
 import { focusRingClassName } from '~/components/layout/Page'
 import { cn } from '~/lib/utils'
-import { AppRoute, isInboxRoute, isSchedulesRoute, isSettingsRoute } from '~/routes'
+import { AppRoute, isFilesRoute, isInboxRoute, isSchedulesRoute, isSettingsRoute } from '~/routes'
 
 /*
  * The app below 768px, which matches the iPhone app: one page at a time on a card that slides right
@@ -339,6 +340,7 @@ export function PhoneMenu<M>(
         isSchedulesRoute(route),
         0,
       ),
+      row(AppRoute.Files.href(), 'Files', FolderIcon(h, icon), isFilesRoute(route), 0),
       row(AppRoute.Machines.href(), 'Machines', LaptopIcon(h, icon), route._tag === 'Machines', 0),
       threads.length > 0
         ? h.p

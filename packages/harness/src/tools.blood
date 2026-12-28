@@ -11,7 +11,7 @@ priv struct ImportArgs { priv repo: str, priv commit: str, priv folders: Vec<str
 priv fn shown(text: str) -> environment.Shown { environment.Shown { text: text.clone() } }
 
 /// Opens a memory line, a message, a task's chat or an inbox batch.
-priv fn zoom_tool(p: std.json.Value) -> environment.Shown needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
+priv fn zoom_tool(p: std.json.Value) -> environment.Shown needs { native.Images, sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let given = shared.field(p, "id")
     let at = shared.int_field(p, "at", 0)
     if given.as_i64() is .Some(id) {
@@ -47,7 +47,7 @@ priv struct Origin {
     priv woken_by: Vec<i64> = []
 }
 
-/// Refuses to change schedules, watches, check-ins, settings, skills or machines for anyone but the owner in the app.
+/// Refuses to change schedules, watches, check-ins, settings, skills or machines, and to delete files, for anyone but the owner in the app.
 priv fn guard_change(name: str, action: str, origin: Origin) fails { shared.Problem } {
     let changes = match name {
         "schedule" => action == "add" || action == "remove",
@@ -55,6 +55,7 @@ priv fn guard_change(name: str, action: str, origin: Origin) fails { shared.Prob
         "watch" => action == "add" || (action == "remove" && !origin.is_checkin),
         "settings" => action == "set_timezone" || action == "checkin_set" || action == "checkin_off",
         "machine" => action == "pair" || action == "remove",
+        "files" => action == "delete",
         "manage_skills" => action != "list" && action != "read" && action != "github_preview",
         _ => false,
     }
@@ -102,12 +103,12 @@ priv fn skills_tool(p: std.json.Value) -> str needs { sql.Db, shared.Actions, sh
 }
 
 /// The tools both agents have.
-priv fn shared_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+priv fn shared_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { native.Images, sql.Db, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     match name {
         "zoom" => zoom_tool(p)?,
         "date" => shown(memory.read(shared.int_field(p, "id", 0))?.row.date),
         "secret" => shown(secret_tool(p, c.task, origin)?),
-        "machine" => {
+        "machine" | "files" => {
             let in_app = match Board.get(c.task.clone() ?? "") { .Some(t) => t.in_app, .None => origin.in_app }
             guard_change(name, shared.text_field(p, "action"), Origin { in_app })?
             Features.run(name, p.encode(), c.task.clone() ?? "")?
@@ -117,7 +118,7 @@ priv fn shared_tool(c: Context, name: str, p: std.json.Value, origin: Origin) ->
 }
 
 /// The tools only tasks have.
-priv fn task_tool(c: Context, name: str, p: std.json.Value) -> environment.Shown needs { sql.Db, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn task_tool(c: Context, name: str, p: std.json.Value) -> environment.Shown needs { native.Images, sql.Db, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "read" => environment.Environment.read(p.encode())?,
         "write" => shown(environment.Environment.write(p.encode())?),

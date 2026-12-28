@@ -56,11 +56,13 @@ struct Pictures: View {
 
 /// Puts a download where Quick Look can show it.
 func save(_ data: Data, as name: String) -> URL? {
+    guard let file = try? temporaryPlace(name), (try? data.write(to: file)) != nil else { return nil }
+    return file
+}
+
+/// Where a file called `name` can be put, in a folder of its own.
+nonisolated func temporaryPlace(_ name: String) throws -> URL {
     let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
-    let file = folder.appending(path: name.replacing("/", with: "_"))
-    do {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try data.write(to: file)
-        return file
-    } catch { return nil }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    return folder.appending(path: name.replacing("/", with: "_"))
 }

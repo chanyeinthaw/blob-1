@@ -2,7 +2,7 @@ namespace simulation.links
 
 priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.os.Libc, std.sys.Host } fails { sql.Error } {
     let root = "/tmp/blob-1-simulation-links-${run.seed}"
-    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Faults.Live, webhooks.Arrivals.Live, shared.Changes.None, shared.Settings.Fixed("$root/data", "$root/work", "$root/skills", .Some("https://blob.test")), native.Assets.Embedded, native.Sqlite(":memory:", false) } {
+    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Faults.Live, webhooks.Arrivals.Live, simulation.KeyBox.Live, simulation.BoxedKeyring, native.Archives.Live, native.Crypto.Live, native.Images.Live, shared.Changes.None, shared.Settings.Fixed("$root/data", "$root/work", "$root/skills", .Some("https://blob.test")), native.Assets.Embedded, native.Sqlite(":memory:", false) } {
         provide { simulation.FaultyDb } { play(run, root) }
     }
 }

@@ -74,6 +74,15 @@ pub fn reset_instructions() needs { sql.Db } fails { sql.Error } {
 /// Whether tasks work by writing programs, an experiment that is off until the owner turns it on.
 pub fn code_mode() -> bool needs { sql.Db } fails { sql.Error } { (sql"select code_mode from settings".scalar_opt<i64>()? ?? 0) != 0 }
 
+/// Whether the agent reads files when they come in, to say what is in them.
+pub fn reads_files() -> bool needs { sql.Db } fails { sql.Error } { (sql"select read_files from settings".scalar_opt<i64>()? ?? 1) != 0 }
+
+pub fn set_reads_files(enabled: bool) needs { sql.Db } fails { sql.Error } {
+    let value = if enabled { 1i64 } else { 0i64 }
+    let _ = sql"insert or ignore into settings default values".exec()?
+    let _ = sql"update settings set read_files=$value".exec()?
+}
+
 pub fn set_code_mode(enabled: bool) needs { sql.Db } fails { sql.Error } {
     let value: i64 = if enabled { 1 } else { 0 }
     let _ = sql"update settings set code_mode=$value".exec()?

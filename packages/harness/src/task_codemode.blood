@@ -227,7 +227,7 @@ priv fn fetch(input: str) -> str needs { native.Http } fails { shared.Problem } 
 }
 
 /// Carries out a call for a program.
-priv fn call_for(c: CodeContext, name: str, asked: Asked) -> Answer needs { sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_for(c: CodeContext, name: str, asked: Asked) -> Answer needs { native.Images, sql.Db, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     if asked.path == "__call" {
         Board.step(name, "fetch", shared.now())
         return Answer { call: asked.call_id, value: fetch(if asked.args.len() > 1 { asked.args[1].encode() } else { "{}" })? }
@@ -259,7 +259,7 @@ priv fn call_for(c: CodeContext, name: str, asked: Asked) -> Answer needs { sql.
 }
 
 /// Each call has its own task, which opens the database for itself.
-priv fn answer_call(path: str, c: CodeContext, name: str, asked: Asked) -> Answer needs { native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn answer_call(path: str, c: CodeContext, name: str, asked: Asked) -> Answer needs { native.Images, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try { provide { native.Sqlite(path, false) } { call_for(c, name, asked)? } } catch {
         shared.Problem { message, .. } => Answer { call: asked.call_id, failure: .Some(message) },
         e => Answer { call: asked.call_id, failure: .Some("Database error: $e") },
@@ -278,7 +278,7 @@ priv fn fit_result(text: str) -> str needs { environment.Environment } {
 }
 
 /// Runs a call of the model: a program, one of our direct tools, or a tool of a server that is not in code mode.
-priv fn run_code_call(path: str, c: CodeContext, name: str, call: llm.ToolCall) -> environment.Shown needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn run_code_call(path: str, c: CodeContext, name: str, call: llm.ToolCall) -> environment.Shown needs { native.Images, sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try {
         for t in c.remote {
             if t.path[0] != call.name { continue }
@@ -296,7 +296,7 @@ priv fn run_code_call(path: str, c: CodeContext, name: str, call: llm.ToolCall) 
 }
 
 /// Runs a task that is on the board and returns its last words, as `run_task` does.
-priv fn run_code_task(path: str, name: str, choice: db.sessions.Slot, place: Option<machines.Place>) -> str needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn run_code_task(path: str, name: str, choice: db.sessions.Slot, place: Option<machines.Place>) -> str needs { native.Images, sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let c = open_code_context(name, place)?
     loop {
         if Board.take_news(name) { sql.tx { tx => provide { sql.InTx(tx.id()) } { read_texts(name)? } }? }
@@ -319,7 +319,7 @@ priv fn run_code_task(path: str, name: str, choice: db.sessions.Slot, place: Opt
 }
 
 /// `attempt`, in this harness.
-priv fn attempt_code(path: str, name: str, place: Option<machines.Place>) -> Outcome needs { sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn attempt_code(path: str, name: str, place: Option<machines.Place>) -> Outcome needs { native.Images, sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, Board, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let choice = match Board.get(name) { .Some(t) => t.choice.clone(), .None => return Outcome { status: "failed", text: "Unknown task" } }
     let result = try { Outcome { status: "done", text: run_code_task(path, name, choice, place)? } } catch {
         shared.Problem { message, .. } => Outcome { status: "failed", text: message },

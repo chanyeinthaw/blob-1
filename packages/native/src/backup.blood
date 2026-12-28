@@ -174,7 +174,7 @@ priv fn is_safe(name: str) -> bool {
 }
 
 priv fn takes_file(name: str) -> bool {
-    if name == "manifest.json" || name == "agent.db" { return true }
+    if name == "manifest.json" || name == "agent.db" || name == "file" { return true }
     for folder in ["extensions/", "docs/images/", "docs/files/"] { if name.starts_with(folder) { return true } }
     false
 }

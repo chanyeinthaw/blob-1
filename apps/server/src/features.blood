@@ -14,12 +14,13 @@ priv fn tools_of(kind: str) -> Vec<harness.ToolSpec> needs { native.Assets, disc
     [t.clone() for t in if kind == "chat" { all.chat } else { all.task } if !off.contains(t.name)]
 }
 
-priv fn run_feature_tool(name: str, args: str) -> str needs { sql.Db, native.Http, native.Variables, discord.State, slack.State, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn run_feature_tool(name: str, args: str) -> str needs { native.Crypto, native.Images, native.Archives, secrets.Keyring, sql.Db, native.Http, native.Variables, discord.State, slack.State, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let (feature, out) = match name {
         "discord" => return discord.run_tool(args)?,
         "slack" => return slack.run_tool(args)?,
         "webhook" | "callback" => ("webhooks", webhooks.run_tool(name, args)?),
-        "publish" => ("share", share.run_tool(args)?),
+        "publish" => ("files", share.run_tool(args)?),
+        "files" => return files.run_tool(args)?,
         _ => fail shared.problem("Unknown tool $name"),
     }
     shared.Changes.publish(feature)
@@ -37,7 +38,7 @@ priv fn own_words(path: str) -> str needs { native.Ffi } fails { shared.Problem 
 /// What the agent is told about other machines.
 priv fn machines_prompt(path: str) -> str needs { native.Ffi } fails { sql.Error } { provide { native.Sqlite(path, false) } { machines.prompt()? } }
 
-layer BuiltIn(path: str): harness.Features needs { environment.Environment, machines.State, native.Server, shared.Log, native.Ffi, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.Variables, browser.State, discord.State, slack.State, messenger.Chores, messenger.Presence, secrets.Keyring, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+layer BuiltIn(path: str): harness.Features needs { native.Images, native.Archives, environment.Environment, machines.State, native.Server, shared.Log, native.Ffi, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.Variables, browser.State, discord.State, slack.State, messenger.Chores, messenger.Presence, secrets.Keyring, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     fn prompts(kind: str) -> Vec<str> {
         let out: Vec<str> = []
         if kind == "chat" { out.push(browser.prompt()) }
@@ -93,7 +94,7 @@ priv fn prepare_features() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
 }
 
 /// Answers `/e/webhooks/<id>` and `/e/share/<id>`, which need no sign-in.
-priv fn public_feature(q: native.WebRequest, path: str) -> native.Answer needs { sql.Db, slack.State, secrets.Keyring, webhooks.Arrivals, shared.Changes, std.sys.Clock } fails { sql.Error, shared.Problem } {
+priv fn public_feature(q: native.WebRequest, path: str) -> native.Answer needs { shared.Settings, sql.Db, slack.State, secrets.Keyring, webhooks.Arrivals, shared.Changes, std.sys.Clock } fails { sql.Error, shared.Problem } {
     if secrets.Keyring.get().is_none() { fail shared.Problem { message: "Server is sealed", status: 423 } }
     let parts = path.split("/")
     let id = std.text.join(parts.slice(std.num.min(3u64, parts.len()), parts.len()), "/")
@@ -211,6 +212,33 @@ priv fn call_machines(name: str, p: std.json.Value) -> str needs { sql.Db, harne
         },
         "machines.dismiss" => machines.dismiss(text(p, "id")?)?,
         "machines.remove" => machines.remove(text(p, "name")?)?,
+        _ => fail unknown(name),
+    }
+    OK
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct FileSearch { priv words: Option<str>, priv source: Option<str>, priv is_public: Option<bool>, priv limit: Option<i64> }
+
+priv fn call_files(name: str, p: std.json.Value) -> str needs { sql.Db, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+    match name {
+        "files.list" => {
+            let q = read<FileSearch>(p)?
+            return std.json.encode(files.list(db.files.Search { words: q.words ?? "", source: q.source ?? "", is_public: q.is_public ?? false, limit: q.limit ?? 60 })?)
+        },
+        "files.get" => return std.json.encode(files.detail(text(p, "id")?)?),
+        "files.reading" => return "{\"enabled\":${db.settings.reads_files()?}}",
+        "files.setReading" => db.settings.set_reads_files(flag(p, "enabled")?)?,
+        "files.publish" => {
+            let .Some(f) = files.find(text(p, "id")?)? else { fail files.gone() }
+            return "{\"url\":${std.json.encode(share.publish(f)?.url)}}"
+        },
+        "files.unpublish" => {
+            let .Some(f) = files.find(text(p, "id")?)? else { fail files.gone() }
+            for l in db.files.links(f.id)? { let _ = share.remove(l.id)? }
+        },
+        "files.delete" => files.delete(text(p, "id")?)?,
         _ => fail unknown(name),
     }
     OK

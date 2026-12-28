@@ -11,7 +11,7 @@ pub fn dialog_open(s: App) -> bool {
         .Discord => s.discord.confirm_remove || s.discord.connecting,
         .Slack => s.slack.adding || !s.slack.removing.is_empty(),
         .Webhooks => s.webhooks.adding || !s.webhooks.removing.is_empty(),
-        .Sharing => !s.sharing.removing.is_empty(),
+        .Library => s.library.asking != .Nothing,
         .Mcp => s.mcp.adding || !s.mcp.removing.is_empty(),
         .Secrets => s.secrets.adding || !s.secrets.removing.is_empty(),
         .Backups => s.backups.clearing,
@@ -60,7 +60,7 @@ pub fn close_dialogs(mut s: App) {
     s.slack.removing = ""
     s.webhooks.adding = false
     s.webhooks.removing = ""
-    s.sharing.removing = ""
+    s.library.asking = .Nothing
     s.mcp.adding = false
     s.mcp.removing = ""
     s.secrets.adding = false

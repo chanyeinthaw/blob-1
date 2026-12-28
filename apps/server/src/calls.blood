@@ -43,7 +43,7 @@ priv fn one_of(value: str, allowed: Vec<str>) fails { shared.Problem } {
 priv fn topic_of(name: str) -> Option<str> {
     let parts = name.split(".")
     match parts[parts.len() - 1] {
-        "get" | "list" | "history" | "thread" | "unread" | "status" | "read" | "occurrences" | "githubPreview" | "send" | "markRead" | "tasks" | "followUps" | "link" | "links" | "cards" | "asks" | "search" | "prepare" | "startChatgpt" | "startCode" => return .None,
+        "get" | "list" | "history" | "thread" | "unread" | "status" | "read" | "occurrences" | "githubPreview" | "send" | "markRead" | "tasks" | "followUps" | "link" | "links" | "cards" | "asks" | "search" | "prepare" | "startChatgpt" | "startCode" | "reading" => return .None,
         // It announces what it changed itself.
         _ if parts[0] == "catchup" || parts[0] == "updates" => return .None,
         _ => (),
@@ -66,6 +66,7 @@ priv fn run_call(name: str, p: std.json.Value) -> str needs { machines.State, na
         "models" | "providers" => call_models(name, p)?,
         "discord" | "slack" | "attention" | "webhooks" | "share" => call_features(name, p)?,
         "browser" => call_browser(name, p)?,
+        "files" => call_files(name, p)?,
         "machines" => call_machines(name, p)?,
         "secrets" | "security" => call_secrets(name, p)?,
         "updates" => call_updates(name, p)?,
@@ -169,7 +170,7 @@ priv fn conversation(move starter: Option<messenger.ChatMessage>, move messages:
     std.json.encode(Conversation { starter, messages, has_more, last_read_id, unread_count, working: now.working, working_tasks: now.working_tasks, typing_until: now.typing_until, typing_thread_id: now.typing_thread_id })
 }
 
-priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Crypto, native.Http, native.PushCrypto, harness.Board, harness.MemoryState, llm.Language, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Crypto, native.Http, native.PushCrypto, harness.Board, harness.MemoryState, llm.Language, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "chat.history" => {
             let page = match opt_int(p, "after")? {

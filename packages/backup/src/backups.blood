@@ -77,6 +77,7 @@ pub fn set(c: Change) needs { sql.Db, native.Crypto, secrets.Keyring, std.sys.Ra
     let bad = shared.problem("Invalid S3 endpoint or bucket")
     let _ = std.url.parse(c.endpoint) catch { _ => fail bad }
     if !is_web || c.bucket.is_empty() { fail bad }
+    if db.backup.status()? is .Some(r) && (r.endpoint != c.endpoint || r.bucket != c.bucket || trim_slashes(r.prefix) != trim_slashes(c.prefix)) { db.files.forget_copies()? }
     db.backup.save(db.backup.Status {
         enabled: if c.enabled { 1 } else { 0 },
         endpoint: c.endpoint.clone(),
@@ -122,12 +123,12 @@ priv fn configured() -> db.backup.Status needs { sql.Db } fails { sql.Error, sha
     r
 }
 
-pub fn list() -> Vec<Object> needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, std.sys.Clock } fails { sql.Error, shared.Problem } {
+pub fn list() -> Vec<Object> needs { std.sys.Fs, sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, std.sys.Clock } fails { sql.Error, shared.Problem } {
     list_objects(bucket_of(configured()?)?)?
 }
 
 /// Deletes all but the newest `keep` backups, always keeping `key`. 0 keeps everything.
-priv fn prune(b: Bucket, key: str, keep: i64) -> i64 needs { native.Http, native.Archives, std.sys.Clock } fails { shared.Problem } {
+priv fn prune(b: Bucket, key: str, keep: i64) -> i64 needs { std.sys.Fs, native.Http, native.Archives, std.sys.Clock } fails { shared.Problem } {
     if keep == 0 { return 0 }
     let others = [o.key.clone() for o in list_objects(b)? if o.key != key]
     let removed: i64 = 0

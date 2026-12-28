@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 struct ChatPlace: View {
@@ -61,7 +60,13 @@ struct ConversationView: View {
                     Divider()
                 }
                 ForEach(chat.messages) { MessageRow(message: $0, chat: chat) }
-                if let said = chat.sending { Bubble(text: said).opacity(0.6) }
+                if let said = chat.sending {
+                    VStack(alignment: .trailing, spacing: 8) {
+                        ForEach(chat.sendingFiles) { SendingFile(item: $0) }
+                        if !said.isEmpty { Bubble(text: said) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing).opacity(0.6)
+                }
                 TimelineView(.periodic(from: .now, by: 1)) { now in
                     if chat.typingUntil > now.date {
                         Text(thinkingWord(now.date)).foregroundStyle(.secondary)
@@ -87,7 +92,7 @@ struct ConversationView: View {
         }
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 0) {
-                if chat.thread == nil { OwnerPills() }
+                OwnerPills()
                 Composer(chat: chat) { position.scrollTo(edge: .bottom) }
             }
         }
@@ -143,6 +148,7 @@ struct MessageRow: View {
                 Label("\(quote.who): \(quote.line)", systemImage: "arrowshape.turn.up.left").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             if !message.images.isEmpty { Pictures(ids: message.images) }
+            ForEach(message.files ?? []) { FileCard(file: $0) }
             if let failure = message.failed {
                 Failure(kind: failure, text: message.text, retry: isLatest ? { Task { await chat.retry(server) } } : nil)
             } else if !message.text.isEmpty {
@@ -216,7 +222,8 @@ struct Composer: View {
     @Bindable var chat: Conversation
     let sent: () -> Void
     @Environment(Server.self) private var server
-    @State private var picked: [PhotosPickerItem] = []
+    /// The files that the `@words` being typed may mean.
+    @State private var found: [StoredFile] = []
     /// The height of one line, and of the buttons beside it.
     @ScaledMetric private var side = 34
 
@@ -230,24 +237,30 @@ struct Composer: View {
                 }
                 .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.top, 4)
             }
-            if !chat.images.isEmpty || chat.uploading > 0 {
-                ScrollView(.horizontal) {
-                    HStack {
-                        ForEach(chat.images, id: \.self) { id in
-                            Picture(id: id).frame(width: 64, height: 64).clipShape(.rect(cornerRadius: 12))
-                                .overlay(alignment: .topTrailing) {
-                                    Button("Remove photo", systemImage: "xmark.circle.fill") { chat.images.removeAll { $0 == id } }
-                                        .labelStyle(.iconOnly).symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.6)).padding(3)
-                                }
+            if !found.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(found) { file in
+                        Button { chat.mention(file) } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: fileSymbol(file.name)).foregroundStyle(.secondary).frame(width: 22)
+                                Text(file.name).lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 6)
+                                Text(file.amount).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 8).frame(minHeight: 42)
+                            .contentShape(.rect)
                         }
-                        if chat.uploading > 0 { ProgressView().frame(width: 64, height: 64) }
+                        .buttonStyle(.plain)
                     }
                 }
-                .scrollIndicators(.hidden)
+            }
+            if !chat.attached.isEmpty {
+                ScrollView(.horizontal) { HStack { ForEach(chat.attached) { item in AttachedChip(item: item) { chat.detach(item) } } } }
+                    .scrollIndicators(.hidden)
             }
             HStack(alignment: .bottom, spacing: 10) {
-                PhotosPicker(selection: $picked, maxSelectionCount: 20, matching: .images) {
-                    Label("Add photos", systemImage: "plus").labelStyle(.iconOnly).font(.title3).frame(width: side, height: side)
+                AttachMenu(add: chat.attach) {
+                    Label("Attach", systemImage: "plus").labelStyle(.iconOnly).font(.title3).frame(width: side, height: side)
                 }
                 TextField("Message", text: $chat.draft, axis: .vertical).lineLimit(1...8).padding(.vertical, 2).frame(minHeight: side)
                 Button("Send", systemImage: "arrow.up") {
@@ -260,7 +273,8 @@ struct Composer: View {
             }
         }
         .padding(7)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 25))
+        // Behind the box: around it, the glass keeps taps from a menu that lies over it.
+        .background { Color.clear.glassEffect(.regular, in: .rect(cornerRadius: 25)) }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .background {
@@ -269,10 +283,11 @@ struct Composer: View {
                 .padding(.top, -14)
                 .ignoresSafeArea()
         }
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            picked = []
-            Task { await chat.attach(items, server) }
+        .task(id: chat.mentioned) {
+            guard let words = chat.mentioned else { return found = [] }
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let list = try? await server.call("files.list", JSON.object(["words": .text(words), "limit": .number(4)]), as: FileList.self), !Task.isCancelled else { return }
+            found = list.files
         }
     }
 }

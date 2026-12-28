@@ -41,7 +41,6 @@ import {
   MarkInboxRead,
   MarkInboxSeen,
   ReopenInboxItem,
-  SendInboxFollowUp,
 } from '~/features/inbox/inboxMessages'
 import { AddMcpServer, RunMcpAction } from '~/features/mcp/McpPage'
 import { AddProvider, MutateModels, UpdateProviderKey } from '~/features/models/modelsMessages'
@@ -60,7 +59,6 @@ import {
   SubmitSetup,
   SubmitUnlock,
 } from '~/features/session/SignInScreen'
-import { CopySharedLink, RemoveSharedItem } from '~/features/sharing/SharingPage'
 import { FinishChatGpt, StartChatGpt } from '~/features/setup/ChatGptSignIn'
 import { ChangeRole, ConnectProvider } from '~/features/setup/SetupPage'
 import {
@@ -77,14 +75,12 @@ import { RemoveMachine } from '~/features/machines/MachinesPage'
 import { AnswerBrowser } from '~/features/browser/BrowserCards'
 import { ChangeBrowser } from '~/features/browser/BrowserPage'
 import { AnswerSecrets, DismissSecret, ShowSecret } from '~/features/webchat/SecretCards'
+import { SendMessage } from '~/features/webchat/sendMessage'
+import { AskAboutFile, ChangeFile, CopyFileLink, UploadFiles } from '~/features/files/FilesPage'
+import { SetFilesReading } from '~/features/files/ReadFilesRow'
 import { StopTask } from '~/features/webchat/TasksPanel'
-import { FetchOlderThread, MarkChatRead, SendThreadReply } from '~/features/webchat/ThreadPane'
-import {
-  FetchFound,
-  FetchLaterWebChat,
-  FetchOlderWebChat,
-  SendWebChat,
-} from '~/features/webchat/WebChatPage'
+import { FetchOlderThread, MarkChatRead } from '~/features/webchat/ThreadPane'
+import { FetchFound, FetchLaterWebChat, FetchOlderWebChat } from '~/features/webchat/WebChatPage'
 import { ChangeWebhook, CopyWebhookUrl } from '~/features/webhooks/WebhooksPage'
 import { handAlertToIphoneApp } from '~/lib/iphoneApp'
 import { AppServicesLayer } from '~/lib/runtime'
@@ -116,9 +112,13 @@ const AllCommandsLayer = Layer.mergeAll(
   RemoveMachine.layer,
   StartMachineCode.layer,
   ChangeBrowser.layer,
-  SendWebChat.layer,
+  SendMessage.layer,
+  UploadFiles.layer,
+  ChangeFile.layer,
+  AskAboutFile.layer,
+  CopyFileLink.layer,
+  SetFilesReading.layer,
   FetchOlderThread.layer,
-  SendThreadReply.layer,
   MarkChatRead.layer,
   FetchInboxOlder.layer,
   AskAboutCatchUp.layer,
@@ -130,7 +130,6 @@ const AllCommandsLayer = Layer.mergeAll(
   MarkInboxSeen.layer,
   MarkAllInboxRead.layer,
   ReopenInboxItem.layer,
-  SendInboxFollowUp.layer,
   MutateGeneral.layer,
   ToggleDesktopNotifications.layer,
   SendTestPush.layer,
@@ -166,8 +165,6 @@ const AllCommandsLayer = Layer.mergeAll(
   CopySlackRequest.layer,
   ChangeWebhook.layer,
   CopyWebhookUrl.layer,
-  RemoveSharedItem.layer,
-  CopySharedLink.layer,
   RunScheduleAction.layer,
 )
 

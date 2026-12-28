@@ -15,6 +15,8 @@ export const WebAttachment = Schema.Struct({
   name: Schema.NonEmptyString,
   size: Schema.Finite,
   mime: Schema.String,
+  /** It was deleted since. */
+  deleted: Schema.optional(Schema.Boolean),
 })
 export type WebAttachment = typeof WebAttachment.Type
 const files = Schema.optional(Schema.Array(WebAttachment))
@@ -33,6 +35,7 @@ export const ChatMessage = Schema.Struct({
   id: Schema.Finite,
   bot: Schema.Boolean,
   images,
+  files,
   failure: Schema.optional(Schema.String),
   text: Schema.String,
   threadId: Schema.optional(Schema.NullOr(Schema.Int)),
@@ -180,6 +183,10 @@ export const chatRequests = {
     request: Schema.Struct({
       text: Schema.String,
       images,
+      /** Ids of files the server has. */
+      files: Schema.optional(
+        Schema.Array(WebAttachmentId).check(Schema.isMaxLength(maxChatImages)),
+      ),
       quoteId: Schema.optional(Schema.Int),
       threadId: Schema.optional(Schema.Int),
     }),
