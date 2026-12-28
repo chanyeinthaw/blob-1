@@ -193,11 +193,18 @@ priv fn mark_read(mut s: App, thread: bool) needs { Rust } {
     net_call(mut s.net, .Chat, "chat.markRead", "", "{\"threadId\":$id,\"upToId\":$last}")
 }
 
+/// The id of the newest message the server has, past one still on its way (id 0).
+priv fn newest_id(messages: Vec<Message>) -> i64 {
+    let newest: i64 = 0
+    for m in messages { if m.id > newest { newest = m.id } }
+    newest
+}
+
 /// Puts a fetched page into `pane`; true when something new arrived at the end.
 priv fn take_page(mut pane: Pane, page: server.Conversation, older: bool) -> bool {
     let fresh: Vec<Message> = []
     for w in page.messages { fresh.push(ready(w.clone())) }
-    let before = if pane.messages.len() > 0 { pane.messages[pane.messages.len() - 1].id } else { 0 }
+    let before = newest_id(pane.messages)
     if older {
         for m in pane.messages { fresh.push(m.clone()) }
         pane.messages = fresh
@@ -209,10 +216,13 @@ priv fn take_page(mut pane: Pane, page: server.Conversation, older: bool) -> boo
     let kept: Vec<Message> = []
     // After a long time away there can be messages between the two that neither holds, so then only the page is kept.
     let joined = !page.has_more || before >= first
-    // A message still on its way (id 0) is dropped: the page holds its saved copy.
     for m in pane.messages { if joined && m.id > 0 && m.id < first { kept.push(m.clone()) } }
     if kept.is_empty() { pane.has_more = page.has_more }
     for m in fresh { kept.push(m.clone()) }
+    // A message still on its way goes once the page holds its saved copy.
+    if ![!m.bot && m.id > before for m in fresh].contains(true) {
+        for m in pane.messages { if m.id == 0 { kept.push(m.clone()) } }
+    }
     pane.messages = kept
     pane.loaded = true
     if pane.boundary < 0 { pane.boundary = page.last_read_id }
@@ -220,8 +230,7 @@ priv fn take_page(mut pane: Pane, page: server.Conversation, older: bool) -> boo
     pane.tasks = page.working_tasks.to_u64()
     let typing_here = (page.typing_thread_id ?? 0) == pane.thread
     pane.typing_until = if typing_here { page.typing_until ?? 0 } else { 0 }
-    let last = if pane.messages.len() > 0 { pane.messages[pane.messages.len() - 1].id } else { 0 }
-    last > before
+    newest_id(pane.messages) > before
 }
 
 pub fn chat_reply(mut s: App, reply: Reply) needs { Rust } {

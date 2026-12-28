@@ -265,7 +265,7 @@ struct InboxDetail: View {
             .padding(16)
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaBar(edge: .bottom) { FollowUpBox(item: item, sent: refresh) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { FollowUpBox(item: item, sent: refresh) }
         .navigationTitle(item.heading)
         .navigationBarTitleDisplayMode(.inline)
     }

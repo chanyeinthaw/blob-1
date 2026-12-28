@@ -232,7 +232,7 @@ struct FileScreen: View {
                     }
                 }
             }
-            .safeAreaBar(edge: .bottom) { if data.value != nil { Composer(chat: chat, prompt: "Ask about this file", fades: false) {} } }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if data.value != nil { Composer(chat: chat, prompt: "Ask about this file") {} } }
         }
         .task(id: server.revision) { await data.refresh(server) }
         .onChange(of: chat.sending) { _, now in

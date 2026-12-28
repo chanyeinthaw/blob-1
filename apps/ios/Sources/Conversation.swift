@@ -12,6 +12,10 @@ final class Conversation {
     private(set) var tasks = 0
     private(set) var typingUntil = Date.distantPast
     private(set) var sending: String?
+    /// The newest message when that was sent.
+    private var sentAfter = 0
+    /// The message being sent, until its saved copy is here, which can be before the server has answered.
+    var onItsWay: String? { messages.contains { !$0.bot && $0.id > sentAfter } ? nil : sending }
     /// The files of the message being sent.
     private(set) var sendingFiles: [Attached] = []
     var draft = ""
@@ -88,7 +92,7 @@ final class Conversation {
     func send(_ server: Server) async {
         guard canSend else { return }
         let (text, files, quote) = (draft.trimmingCharacters(in: .whitespacesAndNewlines), attached, quoted)
-        (draft, attached, quoted, sending, sendingFiles) = ("", [], nil, text, files)
+        (draft, attached, quoted, sending, sendingFiles, sentAfter) = ("", [], nil, text, files, messages.last?.id ?? 0)
         defer { (sending, sendingFiles) = (nil, []) }
         var unsent: [UUID] = []
         var ids = about.map { [$0] } ?? []
@@ -110,7 +114,7 @@ final class Conversation {
     /// Says the last thing again, after a failed reply.
     func retry(_ server: Server) async {
         guard sending == nil, let last = messages.last(where: { !$0.bot }) else { return }
-        sending = last.text
+        (sending, sentAfter) = (last.text, messages.last?.id ?? 0)
         defer { sending = nil }
         _ = await post(server, text: last.text, files: last.images + (last.files ?? []).filter { $0.deleted != true }.map(\.id), quote: nil)
     }

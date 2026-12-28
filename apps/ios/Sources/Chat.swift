@@ -60,7 +60,7 @@ struct ConversationView: View {
                     Divider()
                 }
                 ForEach(chat.messages) { MessageRow(message: $0, chat: chat) }
-                if let said = chat.sending {
+                if let said = chat.onItsWay {
                     VStack(alignment: .trailing, spacing: 8) {
                         ForEach(chat.sendingFiles) { SendingFile(item: $0) }
                         if !said.isEmpty { Bubble(text: said) }
@@ -90,7 +90,7 @@ struct ConversationView: View {
                     .padding(.trailing, 16).padding(.bottom, 8)
             }
         }
-        .safeAreaBar(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 OwnerPills()
                 Composer(chat: chat) { position.scrollTo(edge: .bottom) }
@@ -218,11 +218,10 @@ struct Failure: View {
     }
 }
 
+/// The box for writing. It floats over what is behind it, so attach it with `safeAreaInset`: `safeAreaBar` blurs that and draws a line.
 struct Composer: View {
     @Bindable var chat: Conversation
     var prompt = "Message"
-    /// Whether what is behind fades out under the box.
-    var fades = true
     let sent: () -> Void
     @Environment(Server.self) private var server
     /// The files that the `@words` being typed may mean.
@@ -280,14 +279,6 @@ struct Composer: View {
         .background { Color.clear.glassEffect(.regular, in: .rect(cornerRadius: 25)) }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
-        .background {
-            // Messages fade out under the box instead of showing below it.
-            if fades {
-                LinearGradient(stops: [.init(color: Color(.systemBackground).opacity(0), location: 0), .init(color: Color(.systemBackground), location: 0.55)], startPoint: .top, endPoint: .bottom)
-                    .padding(.top, -14)
-                    .ignoresSafeArea()
-            }
-        }
         .task(id: chat.mentioned) {
             guard let words = chat.mentioned else { return found = [] }
             try? await Task.sleep(for: .milliseconds(150))
