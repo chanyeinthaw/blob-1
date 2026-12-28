@@ -10,7 +10,13 @@ import { EmptyState, focusRingClassName } from '~/components/layout/Page'
 import { ListSkeleton } from '~/components/layout/Skeleton'
 import { PhoneHeader } from '~/components/layout/Phone'
 import { TipButton } from '~/components/ui/TipButton'
-import { InvalidateQueries, queryErrorMessage, queryValue, TasksQuery } from '~/lib/queries'
+import {
+  InvalidateQueries,
+  MachineTasksQuery,
+  queryErrorMessage,
+  queryValue,
+  TasksQuery,
+} from '~/lib/queries'
 import { cn } from '~/lib/utils'
 
 const TasksMessage = UiSchema.TaggedEnum({
@@ -24,7 +30,7 @@ const TasksMessage = UiSchema.TaggedEnum({
 export class StopTask extends Command.Service<StopTask>()('webchat/StopTask', {
   args: { id: Schema.String },
   success: TasksMessage,
-  invalidates: () => [TasksQuery],
+  invalidates: () => [TasksQuery, MachineTasksQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -129,6 +135,53 @@ export const TasksPanel = Html.component({
                 .class('min-h-0 flex-1 overflow-y-auto')
                 .children(rows(h, tasks, since, model.stopping)),
       )
+  },
+})
+
+/** The same for one machine, on its page. An empty name is the server. */
+export const MachineTasks = Html.component({
+  name: 'MachineTasks',
+  props: Schema.Struct({ machine: Schema.String }),
+  model: Schema.Struct({
+    now: Schema.Finite,
+    receivedAt: Schema.Finite,
+    stopping: Schema.NullOr(Schema.String),
+  }),
+  message: TasksMessage,
+  queries: {
+    tasks: {
+      query: MachineTasksQuery,
+      args: ({ props }) => ({ name: props.machine }),
+      onChange: () => TasksMessage.Synced(),
+    },
+  },
+}).make({
+  init: () => ({ now: Date.now(), receivedAt: Date.now(), stopping: null }),
+  subscriptions: () => [
+    Subscription.make('tasks-tick', Stream.tick('1 second').pipe(Stream.as(TasksMessage.Ticked()))),
+  ],
+  update: {
+    Ticked: $ =>
+      $.evolve({ now: Date.now() }).run(
+        InvalidateQueries.make({ keys: ['tasks'] }).pipe(Command.asNoop),
+      ),
+    Synced: $ => $.evolve({ receivedAt: Date.now(), now: Date.now() }),
+    ClickedStop: ($, { id }) => $.evolve({ stopping: id }).run(StopTask.make({ id })),
+    StopSettled: $ => $.evolve({ stopping: null }),
+    ClickedClose: $ => $.model,
+  },
+  view: (h, model) => {
+    const tasks = queryValue(h.queries.tasks)?.tasks
+    if (tasks === undefined)
+      return AsyncResult.isFailure(h.queries.tasks)
+        ? h.p
+            .class('px-3 py-3 text-xs text-muted-foreground')
+            .children(queryErrorMessage(h.queries.tasks, 'Failed to load tasks'))
+        : ListSkeleton(h)
+    if (tasks.length === 0)
+      return EmptyState(h, { icon: CheckCheckIcon, text: 'No tasks here yet', className: 'pb-11' })
+    const since = Math.max(0, Math.floor((model.now - model.receivedAt) / 1000))
+    return h.div.children(rows(h, tasks, since, model.stopping))
   },
 })
 

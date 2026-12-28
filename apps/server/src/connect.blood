@@ -12,6 +12,8 @@ priv struct JoinRequest { priv code: str, priv host: str }
 priv struct Refusal { priv error: str }
 
 priv const LONGEST_WAIT: i64 = 30
+/// How long after a failed update the next try is, in seconds.
+priv const RETRY: i64 = 3600
 
 priv fn post(url: str, token: str, body: str) -> str needs { native.Http } fails { shared.Problem } {
     let headers: Vec<(str, str)> = [("content-type", "application/json")]
@@ -28,7 +30,7 @@ priv fn connection_file(f: Folders) -> str { "${f.data}/machine.json" }
 priv fn program_link(f: Folders) -> str { "${f.data}/machine-program" }
 
 /// Joins a server with a one-time code, and works for it in the background.
-priv fn run_connect(w: Words, f: Folders) needs { native.Assets, native.Http, native.Links, native.Process, native.Variables, std.sys.Fs, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { shared.Problem } {
+priv fn run_connect(w: Words, f: Folders) needs { native.Assets, native.Http, native.Links, native.Process, native.Variables, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { shared.Problem } {
     if w.rest.len() < 2 || !is_web_url(w.rest[1]) { fail shared.problem("Give the address of your Blob-1, such as https://blob.example.com") }
     if option(w, "--code").is_empty() { fail shared.problem("Give the code from the app with --code") }
     let file = connection_file(f)
@@ -84,7 +86,7 @@ priv fn machine_service(action: str, f: Folders) needs { native.Process, native.
 
 /// `blob-1 machine`, which the background service runs. `updates` lets it take the server's version and end, to be started
 /// again. It also ends when the server no longer knows this computer, or when it is asked to.
-priv fn run_machine(f: Folders, updates: bool) needs { native.Assets, native.Links, native.Process, native.Variables, std.sys.Fs, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { shared.Problem } {
+priv fn run_machine(f: Folders, updates: bool) needs { native.Assets, native.Links, native.Process, native.Variables, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { shared.Problem } {
     let file = connection_file(f)
     if !there(file) { return say("This computer is not connected") }
     let c = read_json<Connection>(file)?
@@ -93,6 +95,7 @@ priv fn run_machine(f: Folders, updates: bool) needs { native.Assets, native.Lin
     let home = native.Variables.get("HOME") ?? "/"
     let hello = machines.Hello { protocol: machines.PROTOCOL, version: shared.VERSION.clone(), system: run_program("uname", ["-sm"])?, home: home.clone(), updates, skips: "" }
     let wanted = ""
+    let skipped = std.time.Timer.start()
     let is_over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let open: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     scope {
@@ -105,13 +108,14 @@ priv fn run_machine(f: Folders, updates: bool) needs { native.Assets, native.Lin
         provide { shared.Settings.Fixed(f.data, home, f.skills, .None), environment.Environment.Local("/tmp") } {
             let wait: i64 = 1
             while !is_over.load(.Acquire) {
+                if skipped.elapsed_ms() >= (RETRY * 1000).to_u64() { hello.skips = "" }
                 let link = dial(c, f)
                 if link == 0 && !there(file) { break }
                 if link > 0 {
                     open.store(link, .Release)
                     say("Online as ${c.name}")
                     wait = 1
-                    let end = if is_over.load(.Acquire) { machines.End.Closed { code: 0 } } else { machines.work_for(link, hello) }
+                    let end = if is_over.load(.Acquire) { machines.End.Closed { code: 0 } } else { machines.work_for(link, hello, RETRY) }
                     native.Links.close(link, 1000)
                     match end {
                         .Closed { code } => if code == machines.OUTDATED.to_i64() { say("${c.url} runs another version of Blob-1, which this computer needs too") },
@@ -119,6 +123,7 @@ priv fn run_machine(f: Folders, updates: bool) needs { native.Assets, native.Lin
                             wanted = take_version(f, version)
                             if !wanted.is_empty() { break }
                             hello.skips = version
+                            skipped = std.time.Timer.start()
                             continue
                         },
                     }
@@ -166,11 +171,24 @@ priv fn take_version(f: Folders, version: str) -> str needs { native.Assets, nat
         let dir = runtime_folder()?
         if !there(version_file(dir, version)) { let _ = stage(dir, version, if version.contains("-") { "latest" } else { "stable" })? }
         link_program(f, version_file(dir, version))?
+        // A launcher keeps the versions of a server on this computer itself.
+        if !there("$dir/service-state.json") {
+            point_links(dir, version_file(dir, version))?
+            remove_versions(dir, [version.clone(), shared.VERSION.clone()])
+        }
         version.clone()
     } catch { e => {
         say("Cannot install $version: ${e.message}")
         ""
     } }
+}
+
+/// Deletes the installed versions that are not in `keep`.
+priv fn remove_versions(dir: str, keep: Vec<str>) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list("$dir/versions") ?? [] {
+        // One that is just being installed has no mark yet.
+        if is_release(e.name) && !keep.contains(e.name) && there("$dir/versions/${e.name}/.install-complete") { std.sys.Fs.remove_tree("$dir/versions/${e.name}") ?? () }
+    }
 }
 
 /// Leaves the server, also when that cannot be reached.

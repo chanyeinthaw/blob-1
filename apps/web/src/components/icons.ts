@@ -249,6 +249,12 @@ export const GlobeIcon = icon([
   ['path', { d: 'M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20' }],
   ['path', { d: 'M2 12h20' }],
 ])
+export const ServerIcon = icon([
+  ['rect', { width: '20', height: '8', x: '2', y: '2', rx: '2', ry: '2' }],
+  ['rect', { width: '20', height: '8', x: '2', y: '14', rx: '2', ry: '2' }],
+  ['line', { x1: '6', x2: '6.01', y1: '6', y2: '6' }],
+  ['line', { x1: '6', x2: '6.01', y1: '18', y2: '18' }],
+])
 export const LaptopIcon = icon([
   [
     'path',

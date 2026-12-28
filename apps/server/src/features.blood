@@ -199,9 +199,11 @@ priv fn call_browser(name: str, p: std.json.Value) -> str needs { sql.Db, native
     OK
 }
 
-priv fn call_machines(name: str, p: std.json.Value) -> str needs { sql.Db, machines.State, native.Server, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+priv fn call_machines(name: str, p: std.json.Value) -> str needs { sql.Db, harness.Board, machines.State, native.Server, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
     match name {
         "machines.list" => return std.json.encode(MachinePage { machines: machines.list()?, asks: machines.asks()? }),
+        // "" is the server itself.
+        "machines.tasks" => return std.json.encode(RunningTasks { tasks: harness.listed_tasks(.Some(text(p, "name")?))? }),
         "machines.startCode" => {
             // Without a public address, the one the owner's app uses is the best there is.
             let c = machines.make_code(db.machines.Code { ask: opt_text(p, "ask")?, name: "", for_token: .None })?

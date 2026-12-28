@@ -604,6 +604,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
             if s.auth is .SignedIn | .Outdated && !s.connected { net_connect(mut s.net) }
             chat_tick(mut s)
             tasks_refresh(mut s)
+            machine_tasks_refresh(mut s)
             updates_tick(mut s)
         },
         .Go { page } => {
@@ -1027,7 +1028,7 @@ fn bundle() -> str needs { std.sys.Process } {
 
 /// A toast, a copied mark or a machine's command running out, a connection being retried, or the bot typing.
 fn counting(s: App) -> bool {
-    s.notice_left > 0 || !(s.updates.step is .Nothing) || s.tasks.open || s.machines.connecting.open || s.chat.copied_left > 0 || (s.auth is .SignedIn | .Outdated && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
+    s.notice_left > 0 || !(s.updates.step is .Nothing) || s.tasks.open || s.machines.connecting.open || s.page is .Machines || s.chat.copied_left > 0 || (s.auth is .SignedIn | .Outdated && !s.connected) || s.chat.main.typing_until > s.now || s.chat.open.typing_until > s.now
 }
 
 /// Gives a new window its typefaces and pictures.

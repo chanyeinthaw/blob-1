@@ -5,18 +5,12 @@ struct TasksPlace: View {
     @State private var tasks: [RunningTask]?
     @State private var loadedAt = Date.now
     @State private var problem = ""
-    @State private var stopping: Set<String> = []
 
     var body: some View {
         NavigationStack {
             Group {
                 if let tasks, !tasks.isEmpty {
-                    List {
-                        let running = tasks.filter(\.isRunning)
-                        let ended = tasks.filter { !$0.isRunning }
-                        if !running.isEmpty { Section("Running") { ForEach(running, content: live) } }
-                        if !ended.isEmpty { Section("Earlier") { ForEach(ended, content: past) } }
-                    }
+                    List { TaskSections(tasks: tasks, loadedAt: loadedAt, refresh: refresh) }
                 } else if tasks != nil {
                     ContentUnavailableView("No Tasks Yet", systemImage: "checklist")
                 } else if !problem.isEmpty {
@@ -43,6 +37,22 @@ struct TasksPlace: View {
             tasks = try await server.call("chat.tasks", as: TaskList.self).tasks
             loadedAt = .now
         } catch { problem = error.localizedDescription }
+    }
+}
+
+/// Tasks as sections of a list: those that run, which can be stopped, and those that ended.
+struct TaskSections: View {
+    let tasks: [RunningTask]
+    let loadedAt: Date
+    let refresh: () async -> Void
+    @Environment(Server.self) private var server
+    @State private var stopping: Set<String> = []
+
+    var body: some View {
+        let running = tasks.filter(\.isRunning)
+        let ended = tasks.filter { !$0.isRunning }
+        if !running.isEmpty { Section("Running") { ForEach(running, content: live) } }
+        if !ended.isEmpty { Section("Earlier") { ForEach(ended, content: past) } }
     }
 
     private func live(_ task: RunningTask) -> some View {

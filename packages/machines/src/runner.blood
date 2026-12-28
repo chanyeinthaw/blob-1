@@ -10,6 +10,8 @@ priv const WORKERS: u64 = 64
 /// Orders under way, and the commands and secret files that have to end with the connection.
 priv shareable service Desk {
     fn take_in(order: i64)
+    /// Whether nothing is under way and no command runs.
+    fn is_idle() -> bool
     /// Whether the server still waits for an order.
     fn is_wanted(order: i64) -> bool
     /// Forgets an order, because it is done or was cancelled. Returns whether it was still wanted.
@@ -29,6 +31,7 @@ priv layer Desk.Live: Desk {
     let work: std.sync.Mutex<Work> = std.sync.Mutex.new(Work { orders: [], processes: [], files: [], is_over: false })
 
     fn take_in(order: i64) { work.with { w => w.orders.push(order) } }
+    fn is_idle() -> bool { work.with { w => w.orders.is_empty() && w.processes.is_empty() } }
     fn is_wanted(order: i64) -> bool { work.with { w => w.orders.contains(order) && !w.is_over } }
     fn put_away(order: i64) -> bool {
         work.with { w =>
@@ -134,13 +137,22 @@ priv fn work_off(link: u64, orders: std.sync.Channel<Order>) needs { environment
     }
 }
 
-/// Works for the server behind `link` until the connection ends, and then ends every command it ran for it. Returns why.
-pub fn work_for(link: u64, hello: Hello) -> End needs { environment.Environment, native.Links, shared.Settings, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
-    native.Links.send(link, std.json.encode(hello)) catch { native.Failure { .. } => return .Closed { code: 0 } }
-    provide { Desk.Live } { serve(link, hello) }
+/// Closes the link of a machine that could not install the server's version, once `retry` seconds have passed and nothing
+/// is under way, so that it connects again and tries once more.
+priv fn close_to_retry(link: u64, hello: Hello, retry: i64) needs { native.Links, Desk, std.tasks.Tasks } {
+    if hello.skips.is_empty() { return }
+    std.tasks.sleep(std.time.seconds(retry)) catch { std.tasks.Cancelled { .. } => return }
+    while !Desk.is_idle() { std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => return } }
+    native.Links.close(link, 1000)
 }
 
-priv fn serve(link: u64, hello: Hello) -> End needs { environment.Environment, native.Links, Desk, shared.Settings, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+/// Works for the server behind `link` until the connection ends, and then ends every command it ran for it. Returns why.
+pub fn work_for(link: u64, hello: Hello, retry: i64) -> End needs { environment.Environment, native.Links, shared.Settings, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    native.Links.send(link, std.json.encode(hello)) catch { native.Failure { .. } => return .Closed { code: 0 } }
+    provide { Desk.Live } { serve(link, hello, retry) }
+}
+
+priv fn serve(link: u64, hello: Hello, retry: i64) -> End needs { environment.Environment, native.Links, Desk, shared.Settings, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let orders: std.sync.Channel<Order> = std.sync.Channel.unbounded<Order>()
     defer std.sync.Channel.release<Order>(move orders)
     let end: End = .Closed { code: 0 }
@@ -152,6 +164,7 @@ priv fn serve(link: u64, hello: Hello) -> End needs { environment.Environment, n
             let task: std.tasks.Task<(), std.tasks.NoError> = fork { work_off(link, orders) }
             workers.push_linear(move task)
         }
+        let later: std.tasks.Task<(), std.tasks.NoError> = fork { close_to_retry(link, hello, retry) }
         loop {
             let text = match native.Links.read(link) catch { native.Failure { .. } => break } {
                 .Text { text: said } => said,
@@ -169,6 +182,7 @@ priv fn serve(link: u64, hello: Hello) -> End needs { environment.Environment, n
             Desk.take_in(o.id)
             let _ = orders.try_send(o)
         }
+        std.tasks.Task.cancel(move later)
         let (left_over, _) = Desk.close()
         for p in left_over { environment.Environment.kill(p) }
         std.sync.Channel.close(orders)

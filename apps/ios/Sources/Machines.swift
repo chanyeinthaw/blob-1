@@ -4,6 +4,7 @@ import SwiftUI
 struct Machine: Decodable, Identifiable {
     let name: String
     let system: String
+    let version: String
     let online: Bool
     let seenAt: Double
     var id: String { name }
@@ -23,26 +24,63 @@ struct MachinePage: Decodable {
     var asks: [MachineAsk] = []
 }
 
-/// The computers the agent may work on besides its server.
+/// One place the agent works at. The server's `name` is empty.
+private struct WorkPlace: Identifiable, Equatable {
+    let name: String
+    let label: String
+    let about: String
+    let isOnline: Bool
+    let state: String
+    var id: String { name }
+
+    init(_ machine: Machine) {
+        name = machine.name
+        label = machine.name
+        about = [machine.kind, machine.version].filter { !$0.isEmpty }.joined(separator: " · ")
+        isOnline = machine.online
+        state = machine.online ? "Online" : "Offline since \(Self.seen(machine.seenAt))"
+    }
+
+    init(server address: String) {
+        name = ""
+        label = URL(string: address)?.host() ?? "Server"
+        about = "Server"
+        isOnline = true
+        state = "Online"
+    }
+
+    private static func seen(_ at: Double) -> String {
+        let date = Date(timeIntervalSince1970: at)
+        return Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.month().day())
+    }
+}
+
+private struct StateLabel: View {
+    let place: WorkPlace
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(place.isOnline ? .green : Color(.tertiaryLabel)).frame(width: 7, height: 7)
+            Text(place.state)
+        }
+        .foregroundStyle(.secondary)
+    }
+}
+
+/// Where the agent can work: its server and the computers connected to it.
 struct MachinesPlace: View {
     @Environment(Server.self) private var server
     @State private var machines: [Machine]?
     @State private var problem = ""
     @State private var isConnecting = false
-    @State private var removing: Machine?
+    @State private var open: WorkPlace?
 
     var body: some View {
         NavigationStack {
             Group {
-                if let machines, !machines.isEmpty {
-                    List(machines) { machine in
-                        row(machine).swipeActions { Button("Remove", systemImage: "trash") { removing = machine }.tint(.red) }
-                    }
-                } else if machines != nil {
-                    ContentUnavailableView {
-                        Label("No Machines Yet", systemImage: "laptopcomputer")
-                    } actions: {
-                        Button("Connect a Machine") { isConnecting = true }.buttonStyle(.borderedProminent)
+                if let machines {
+                    List([WorkPlace(server: server.address)] + machines.map { WorkPlace($0) }) { place in
+                        Button { open = place } label: { row(place) }
                     }
                 } else {
                     Waiting(problem: problem, look: .list)
@@ -57,40 +95,86 @@ struct MachinesPlace: View {
         }
         .task(id: server.revision) { await load() }
         .sheet(isPresented: $isConnecting) { ConnectSheet(ask: nil, done: load) }
-        .confirmationDialog("Remove \(removing?.name ?? "")?", isPresented: .init { removing != nil } set: { if !$0 { removing = nil } }, titleVisibility: .visible, presenting: removing) { machine in
-            Button("Remove", role: .destructive) { remove(machine) }
-        } message: { _ in Text("The agent can no longer work on it. What runs there now ends.") }
-        .alert("Couldn't Remove It", isPresented: .init { machines != nil && !problem.isEmpty } set: { if !$0 { problem = "" } }) { Button("OK") {} } message: { Text(problem) }
+        .sheet(item: $open) { MachineSheet(place: $0, done: load) }
     }
 
-    private func row(_ machine: Machine) -> some View {
+    private func row(_ place: WorkPlace) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "laptopcomputer").foregroundStyle(.secondary).frame(width: 26)
+            Image(systemName: place.name.isEmpty ? "server.rack" : "laptopcomputer").foregroundStyle(.secondary).frame(width: 26)
             VStack(alignment: .leading, spacing: 3) {
-                Text(machine.name).fontWeight(.medium)
-                HStack(spacing: 6) {
-                    Circle().fill(machine.online ? .green : Color(.tertiaryLabel)).frame(width: 7, height: 7)
-                    Text(machine.online ? "Online" : "Offline since \(seen(machine.seenAt))")
-                    if !machine.kind.isEmpty { Text("· \(machine.kind)") }
+                Text(place.label).fontWeight(.medium).foregroundStyle(place.isOnline ? .primary : .secondary)
+                StateLabel(place: place).font(.footnote)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+        }
+        .contentShape(.rect)
+    }
+
+    private func load() async {
+        do { machines = try await server.call("machines.list", as: MachinePage.self).machines } catch { problem = error.localizedDescription }
+    }
+}
+
+/// One machine: how it is, and what the agent does and did there.
+private struct MachineSheet: View {
+    let place: WorkPlace
+    let done: () async -> Void
+    @Environment(Server.self) private var server
+    @Environment(\.dismiss) private var close
+    @State private var tasks: [RunningTask]?
+    @State private var loadedAt = Date.now
+    @State private var problem = ""
+    @State private var isRemoving = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent("Status") { StateLabel(place: place) }
+                    if !place.about.isEmpty { LabeledContent("System", value: place.about) }
                 }
-                .font(.footnote).foregroundStyle(.secondary)
+                if let tasks, !tasks.isEmpty {
+                    TaskSections(tasks: tasks, loadedAt: loadedAt, refresh: refresh)
+                } else if tasks != nil {
+                    Section { Label("No Tasks Here Yet", systemImage: "checklist").foregroundStyle(.secondary) }
+                } else if problem.isEmpty {
+                    Section { Bar(width: 220) }
+                }
+                if !problem.isEmpty { Section { Text(problem).foregroundStyle(.red) } }
+                if !place.name.isEmpty { Section { Button("Remove", role: .destructive) { isRemoving = true } } }
+            }
+            .navigationTitle(place.label).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
+            .confirmationDialog("Remove \(place.label)?", isPresented: $isRemoving, titleVisibility: .visible) {
+                Button("Remove", role: .destructive) { remove() }
+            } message: { Text("The agent can no longer work on it. What runs there now ends.") }
+        }
+        .presentationDetents([.medium, .large])
+        .task {
+            // Steps and tokens move without the server saying so.
+            while !Task.isCancelled {
+                await refresh()
+                try? await Task.sleep(for: .seconds(2))
             }
         }
     }
 
-    private func seen(_ at: Double) -> String {
-        let date = Date(timeIntervalSince1970: at)
-        return Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.month().day())
+    private func refresh() async {
+        do {
+            tasks = try await server.call("machines.tasks", JSON.object(["name": .text(place.name)]), as: TaskList.self).tasks
+            loadedAt = .now
+            problem = ""
+        } catch { if !Task.isCancelled { problem = error.localizedDescription } }
     }
 
-    private func load() async {
-        do { machines = try await server.call("machines.list", as: MachinePage.self).machines } catch { if machines == nil { problem = error.localizedDescription } }
-    }
-
-    private func remove(_ machine: Machine) {
+    private func remove() {
         Task {
-            do { try await server.run("machines.remove", JSON.object(["name": .text(machine.name)])) } catch { problem = error.localizedDescription }
-            await load()
+            do {
+                try await server.run("machines.remove", JSON.object(["name": .text(place.name)]))
+                await done()
+                close()
+            } catch { problem = error.localizedDescription }
         }
     }
 }
@@ -134,8 +218,16 @@ struct ConnectSheet: View {
                         } else {
                             Button("Try Again", systemImage: "arrow.clockwise") { Task { await start() } }
                         }
+                    } header: {
+                        Text("Run this in its terminal")
                     } footer: {
-                        Text(!problem.isEmpty ? problem : isOld ? "This command is too old." : "Run it on the other computer within 10 minutes. The agent can then do there whatever you can.")
+                        if !problem.isEmpty {
+                            Text(problem)
+                        } else if isOld {
+                            Text("This command is too old")
+                        } else if let made {
+                            Text("Waiting for it · \(Text(timerInterval: Date.now...max(Date.now, Date(timeIntervalSince1970: made.expiresAt))))").monospacedDigit()
+                        }
                     }
                     if let ask { Section { Button("Dismiss", role: .destructive) { dismiss(ask) } } }
                 }

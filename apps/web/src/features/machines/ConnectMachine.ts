@@ -1,6 +1,6 @@
 import { Api } from '@blob-1/client/api'
-import { Duration, Effect, Schema } from 'effect'
-import { Command, UiSchema } from 'effect/ui'
+import { Effect, Schema, Stream } from 'effect'
+import { Command, Subscription, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { CheckIcon, CopyIcon, LaptopIcon, XIcon } from '~/components/icons'
@@ -12,7 +12,7 @@ import { cn } from '~/lib/utils'
 const ConnectMessage = UiSchema.TaggedEnum({
   Renewed: {},
   Started: { command: Schema.String, expiresAt: Schema.Finite },
-  Expired: { command: Schema.String },
+  Ticked: {},
   ClickedCopy: {},
   Copied: { ok: Schema.Boolean },
   ClickedDismiss: {},
@@ -73,22 +73,14 @@ const CopyCommand = Command.make(
     ),
 )
 
-const Expire = Command.make(
-  'machines/Expire',
-  { args: { command: Schema.String, expiresAt: Schema.Finite } },
-  ({ command, expiresAt }) =>
-    Effect.sleep(Duration.millis(Math.max(0, expiresAt * 1000 - Date.now()))).pipe(
-      Effect.as(ConnectMessage.Expired({ command })),
-    ),
-)
-
 /** The command that connects a computer, until one has joined. `ask` is the agent's offer it answers. */
 export const ConnectMachine = Html.component({
   name: 'ConnectMachine',
   props: Schema.Struct({ ask: Schema.NullOr(Schema.String), reason: Schema.String }),
   model: Schema.Struct({
     command: Schema.NullOr(Schema.String),
-    expired: Schema.Boolean,
+    expiresAt: Schema.Finite,
+    now: Schema.Finite,
     copied: Schema.Boolean,
     error: Schema.NullOr(Schema.String),
     /** The machines there were before. */
@@ -99,21 +91,33 @@ export const ConnectMachine = Html.component({
   queries: { machines: { query: MachinesQuery, args: () => ({}) } },
 }).make({
   init: $ =>
-    $.set({ command: null, expired: false, copied: false, error: null, known: [] }).run(
-      StartMachineCode.make({ ask: $.props.ask }),
+    $.set({
+      command: null,
+      expiresAt: 0,
+      now: Date.now(),
+      copied: false,
+      error: null,
+      known: [],
+    }).run(StartMachineCode.make({ ask: $.props.ask })),
+  subscriptions: () => [
+    Subscription.make(
+      'machine-code-tick',
+      Stream.tick('1 second').pipe(Stream.as(ConnectMessage.Ticked())),
     ),
+  ],
   update: {
     Renewed: $ =>
-      $.evolve({ command: null, expired: false, copied: false, error: null }).run(
+      $.evolve({ command: null, copied: false, error: null }).run(
         StartMachineCode.make({ ask: $.props.ask }),
       ),
     Started: ($, { command, expiresAt }) =>
       $.evolve({
         command,
+        expiresAt,
+        now: Date.now(),
         known: queryValue($.queries.machines)?.machines.map(machine => machine.name) ?? [],
-      }).run(Expire.make({ command, expiresAt })),
-    Expired: ($, { command }) =>
-      $.model.command === command ? $.evolve({ expired: true, copied: false }) : $.model,
+      }),
+    Ticked: $ => $.evolve({ now: Date.now() }),
     ClickedCopy: $ =>
       $.model.command === null ? $.model : $.run(CopyCommand.make({ command: $.model.command })),
     Copied: ($, { ok }) =>
@@ -165,6 +169,7 @@ export const ConnectMachine = Html.component({
           .children(
             ...(joined === undefined
               ? [
+                  waiting(h, model),
                   h.props.ask === null
                     ? null
                     : textButton(h, 'Dismiss', 'ghost', ConnectMessage.ClickedDismiss()),
@@ -180,37 +185,49 @@ type H = Html.H<typeof ConnectMessage.Type>
 
 interface CommandState {
   readonly command: string | null
-  readonly expired: boolean
+  readonly expiresAt: number
+  readonly now: number
   readonly copied: boolean
   readonly error: string | null
 }
 
-function commandPart(h: H, reason: string, { command, expired }: CommandState) {
+const secondsLeft = ({ command, expiresAt, now }: CommandState): number =>
+  command === null ? 0 : Math.max(0, Math.ceil(expiresAt - now / 1000))
+
+const isExpired = (state: CommandState): boolean =>
+  state.command !== null && secondsLeft(state) === 0
+
+function waiting(h: H, state: CommandState) {
+  const left = secondsLeft(state)
+  return h.span
+    .key('waiting')
+    .class('mr-auto text-[13px] text-muted-foreground tabular-nums md:text-xs')
+    .children(
+      state.command === null
+        ? ''
+        : left === 0
+          ? 'This command is too old'
+          : `Waiting for it · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`,
+    )
+}
+
+function commandPart(h: H, reason: string, state: CommandState) {
   return h.div
     .class('flex flex-col gap-3')
     .children(
-      reason === ''
-        ? null
-        : h.p.class('text-[14px] text-muted-foreground md:text-[13px]').children(reason),
-      command === null
+      h.p
+        .class('text-[14px] text-muted-foreground md:text-[13px]')
+        .children(reason === '' ? 'Run this in its terminal:' : reason),
+      state.command === null
         ? h.div.attrs({ 'aria-hidden': 'true' }).class('h-[92px] rounded-[8px] bg-muted')
         : h.code
             .class(
               cn(
                 'rounded-[8px] bg-muted p-2.5 font-mono text-[13px] leading-6 [overflow-wrap:anywhere] whitespace-pre-wrap select-all md:text-xs md:leading-6',
-                expired && 'line-through opacity-50',
+                isExpired(state) && 'line-through opacity-50',
               ),
             )
-            .children(command),
-      command === null
-        ? null
-        : h.p
-            .class('text-[13px] text-muted-foreground md:text-xs')
-            .children(
-              expired
-                ? 'This command is too old.'
-                : 'Run it on the other computer within 10 minutes. The agent can then do there whatever you can.',
-            ),
+            .children(state.command),
     )
 }
 
@@ -229,8 +246,9 @@ function textButton(
 }
 
 /** Copies the command, or makes a new one when there is none that works. */
-function mainButton(h: H, { command, expired, copied, error }: CommandState) {
-  if (expired || (command === null && error !== null))
+function mainButton(h: H, state: CommandState) {
+  const { command, copied, error } = state
+  if (isExpired(state) || (command === null && error !== null))
     return textButton(h, 'New command', 'default', ConnectMessage.Renewed())
   return h.button
     .key('copy')

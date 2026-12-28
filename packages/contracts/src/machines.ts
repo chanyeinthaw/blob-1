@@ -1,4 +1,5 @@
 import { Schema } from 'effect'
+import { RunningTask } from './chat.ts'
 import { EmptyPayload, OkReply } from './shared.ts'
 
 /** Another computer the agent may work on. */
@@ -29,6 +30,11 @@ export type MachinesPayload = typeof MachinesPayload.Type
 
 export const machineRequests = {
   'machines.list': { request: EmptyPayload, reply: MachinesPayload },
+  /** What runs on one now and what ran there last. An empty name is the server. */
+  'machines.tasks': {
+    request: Schema.Struct({ name: Schema.String }),
+    reply: Schema.Struct({ tasks: Schema.Array(RunningTask) }),
+  },
   /** Makes the command that connects a computer once. `url` is where the app finds the server, for one without a public address. */
   'machines.startCode': {
     request: Schema.Struct({ url: Schema.String, ask: Schema.optional(Schema.String) }),

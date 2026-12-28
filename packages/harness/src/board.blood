@@ -213,12 +213,12 @@ priv fn asked(brief: str) -> str {
     shared.clip_bytes(line.trim(), 120)
 }
 
-/// The tasks running now, then those that ended last.
-pub fn listed_tasks() -> Vec<ShownTask> needs { sql.Db, Board, std.sys.Clock } fails { sql.Error } {
+/// The tasks running now, then those that ended last: all of them, or those of one machine, where "" is the server.
+pub fn listed_tasks(on: Option<str>) -> Vec<ShownTask> needs { sql.Db, Board, std.sys.Clock } fails { sql.Error } {
     let now = shared.now()
     let out: Vec<ShownTask> = []
-    for t in Board.all() { out.push(ShownTask { id: t.name.clone(), title: t.title.clone(), provider: t.choice.provider.clone(), model: t.choice.model.clone(), reasoning: t.choice.reasoning.clone(), step: t.step.clone(), tokens: t.tokens, seconds: now - t.started, status: "running", ago: 0 }) }
-    for r in db.sessions.recent_tasks(30)? {
+    for t in Board.all() { if on.is_none() || on == .Some(t.machine.clone()) { out.push(ShownTask { id: t.name.clone(), title: t.title.clone(), provider: t.choice.provider.clone(), model: t.choice.model.clone(), reasoning: t.choice.reasoning.clone(), step: t.step.clone(), tokens: t.tokens, seconds: now - t.started, status: "running", ago: 0 }) } }
+    for r in db.sessions.recent_tasks(30, on)? {
         if Board.get(r.id).is_some() { continue }
         let title = if r.title.is_empty() { asked(r.brief) } else { r.title.clone() }
         let seconds = if r.ended > 0 { r.ended - r.started } else { 0 }

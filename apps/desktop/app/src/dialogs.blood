@@ -16,7 +16,7 @@ pub fn dialog_open(s: App) -> bool {
         .Secrets => s.secrets.adding || !s.secrets.removing.is_empty(),
         .Backups => s.backups.clearing,
         .Browser => browser_dialog(s),
-        .Machines => !s.machines.removing.is_empty(),
+        .Machines => !s.machines.removing.is_empty() || is_connecting_here(s),
         .Chat | .Inbox | .Schedules | .Attention => false,
     }
 }

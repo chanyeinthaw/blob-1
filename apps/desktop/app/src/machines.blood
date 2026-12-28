@@ -1,4 +1,4 @@
-/// The Machines page: other computers the agent may work on, and connecting one, also from the
+/// The Machines page: the server and the other computers the agent may work on, with what it does on each, and connecting one, also from the
 /// agent's offers over the composer, as `apps/web/src/features/machines` draws them.
 namespace app
 
@@ -23,6 +23,13 @@ pub struct Machines {
     pub busy: bool = false
     pub removing: str = ""
     pub error: str = ""
+    /// The one whose details show, where "" is the server.
+    pub selected: str = ""
+    /// Its tasks, and when they arrived.
+    pub tasks: Vec<harness.ShownTask> = []
+    pub tasks_loaded: bool = false
+    pub tasks_error: str = ""
+    pub tasks_at: i64 = 0
 }
 
 pub enum MachinesMsg {
@@ -33,9 +40,26 @@ pub enum MachinesMsg {
     AskRemove { name: str },
     CloseRemove,
     Remove,
+    Select { name: str },
 }
 
-pub fn machines_open(mut s: App) needs { Rust } { net_call(mut s.net, .Machines, "machines.list", "", "{}") }
+pub fn machines_open(mut s: App) needs { Rust } {
+    net_call(mut s.net, .Machines, "machines.list", "", "{}")
+    machine_tasks_refresh(mut s)
+}
+
+/// Asks what the chosen machine does, while the page is open.
+pub fn machine_tasks_refresh(mut s: App) needs { Rust } {
+    if s.page is .Machines && s.auth is .SignedIn { net_call(mut s.net, .Machines, "machines.tasks", s.machines.selected, "{\"name\":${std.json.encode(s.machines.selected)}}") }
+}
+
+priv fn select_machine(mut s: App, name: str) needs { Rust } {
+    s.machines.selected = name.clone()
+    s.machines.tasks = []
+    s.machines.tasks_loaded = false
+    s.machines.tasks_error = ""
+    machine_tasks_refresh(mut s)
+}
 
 pub fn machines_update(mut s: App, m: MachinesMsg) needs { Rust } {
     match m {
@@ -48,6 +72,7 @@ pub fn machines_update(mut s: App, m: MachinesMsg) needs { Rust } {
         .Dismiss => net_call(mut s.net, .Machines, "machines.dismiss", "", "{\"id\":${std.json.encode(s.machines.connecting.ask)}}"),
         .AskRemove { name } => { if !s.machines.busy { s.machines.removing = name.clone() } },
         .CloseRemove => s.machines.removing = "",
+        .Select { name } => { if name != s.machines.selected { select_machine(mut s, name) } },
         .Remove => {
             s.machines.busy = true
             s.machines.error = ""
@@ -67,6 +92,16 @@ pub fn machines_reply(mut s: App, reply: Reply) needs { Rust } {
             s.machines.asks = page.asks.clone()
             s.machines.loaded = true
             s.machines.error = ""
+            if !s.machines.selected.is_empty() && chosen_machine(s).is_none() { select_machine(mut s, "") }
+        },
+        "machines.tasks" => {
+            if reply.ctx != s.machines.selected { return }
+            if !reply.ok { return s.machines.tasks_error = reply.body.clone() }
+            let .Some(list) = read<server.RunningTasks>(mut s, reply) else { return }
+            s.machines.tasks = list.tasks.clone()
+            s.machines.tasks_loaded = true
+            s.machines.tasks_error = ""
+            s.machines.tasks_at = s.now
         },
         "machines.startCode" => {
             // The popup was closed, or opened for another offer meanwhile.
@@ -87,6 +122,11 @@ pub fn machines_reply(mut s: App, reply: Reply) needs { Rust } {
             machines_open(mut s)
         },
     }
+}
+
+priv fn chosen_machine(s: App) -> Option<machines.Machine> {
+    for m in s.machines.list { if m.name == s.machines.selected { return .Some(m.clone()) } }
+    .None
 }
 
 /// The machine that joined since the popup opened.
@@ -132,16 +172,18 @@ priv fn connect_card(s: App, mut v: ui.View<Msg>, width: f32) {
             return
         }
         card_head(mut v, I_LAPTOP, "Connect a machine", I_X, .Machines { m: .Close })
-        if !c.reason.is_empty() { paragraph(mut v, "why", c.reason, 13.0, SANS, MUTED_FOREGROUND) }
+        paragraph(mut v, "why", if c.reason.is_empty() { "Run this in its terminal:" } else { c.reason }, 13.0, SANS, MUTED_FOREGROUND)
         let well = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(MUTED)) })
         if c.command.is_empty() {
             v.rect("well", ui.Box { style: well, w: .Fill, h: .Fixed { pt: 80.0 } })
         } else {
             v.row("well", ui.Box { style: well, w: .Fill, pad: pad_xy(10.0, 8.0) }) { mut v => paragraph(mut v, "command", c.command, 12.0, MONO, if is_old { SUBTLE } else { FOREGROUND }) }
-            paragraph(mut v, "how", if is_old { "This command is too old." } else { "Run it on the other computer within 10 minutes. The agent can then do there whatever you can." }, 12.0, SANS, MUTED_FOREGROUND)
         }
         if !c.error.is_empty() { line_fill(mut v, "error", c.error, 12.0, SANS, DESTRUCTIVE, 18.0) }
-        v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        v.row("foot", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            let left = std.num.max(c.expires_at - s.now, 0i64)
+            if !c.command.is_empty() { line(mut v, "left", if is_old { "This command is too old" } else { "Waiting for it · ${left / 60}:${two((left % 60).to_u64())}" }, 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+            grow(mut v, "grow")
             if !c.ask.is_empty() { button(mut v, "dismiss", "Dismiss", 0, .Ghost, true, .Machines { m: .Dismiss }) }
             if is_old || !c.error.is_empty() {
                 button(mut v, "again", "New command", 0, .Primary, true, again)
@@ -157,22 +199,34 @@ priv fn connect_card(s: App, mut v: ui.View<Msg>, width: f32) {
 /// `Darwin arm64` as people call it.
 priv fn system_label(system: str) -> str { system.replace("Darwin", "macOS") }
 
+/// The list's width.
+priv const LIST_WIDTH: f32 = 220.0
+
 pub fn machines_draw(s: App, mut v: ui.View<Msg>) {
-    let on_page = s.machines.connecting.open && s.machines.connecting.ask.is_empty()
-    let connect: Msg = .Machines { m: .Connect { ask: "", reason: "" } }
-    let width = std.f32.min(content_width(s) - 48.0, 1040.0)
     v.stack("machines", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            page_at(mut v, "Machines", title_lead(s), 1040.0, { mut v => if !s.machines.list.is_empty() { button(mut v, "add", "Connect a machine", I_PLUS, .Primary, !on_page, connect.clone()) } }) { mut v =>
-                if !s.machines.error.is_empty() { line_fill(mut v, "error", s.machines.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
-                if on_page { connect_card(s, mut v, std.f32.min(width, 460.0)) }
-                if !s.machines.loaded {
-                    if s.machines.error.is_empty() { table_skeleton(s, mut v) }
-                } else if s.machines.list.is_empty() {
-                    if !on_page { empty_page(mut v, I_LAPTOP, "The agent works on its server only", { mut v => button(mut v, "add", "Connect a machine", I_PLUS, .Primary, true, connect.clone()) }) }
-                } else {
-                    v.col("table", ui.Box { w: .Fill }) { mut v => for i in 0..s.machines.list.len() { v.col_ix(i, ui.Box { w: .Fill }) { mut v => machine_row(s, mut v, s.machines.list[i], std.f32.max(width - 140.0 - 200.0 - 24.0 - 36.0, 80.0)) } } }
+            let card = header_at(mut v, "Machines", title_lead(s)) { mut v => button(mut v, "add", "Connect a machine", I_PLUS, .Primary, true, .Machines { m: .Connect { ask: "", reason: "" } }) }
+            if s.machines.loaded {
+                v.row("split", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("list", ui.Box { w: .Fixed { pt: LIST_WIDTH }, h: .Fill, gap: 2.0, pad: pad_xy(8.0, 8.0) }) { mut v =>
+                        machine_item(s, mut v, 0, "", server_name(s, s.net.server), true)
+                        for i in 0..s.machines.list.len() { machine_item(s, mut v, i + 1, s.machines.list[i].name, s.machines.list[i].name, s.machines.list[i].online) }
+                    }
+                    vline(mut v, "edge", .Fill)
+                    machine_detail(s, mut v, content_width(s) - LIST_WIDTH - 1.0)
                 }
+            } else if s.machines.error.is_empty() {
+                list_skeleton(s, mut v, 320.0)
+            } else {
+                v.row("error", ui.Box { w: .Fill, pad: pad_xy(24.0, 18.0) }) { mut v => line_fill(mut v, "t", s.machines.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
+            }
+            v.end(move card)
+        }
+        if is_connecting_here(s) {
+            let shade = v.style(ui.Style { bg: .Some(rgba(0x000000, 0.25)), overlay: true })
+            v.col("connect-over", ui.Box { style: shade, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(.Machines { m: .Close })
+                connect_card(s, mut v, 460.0)
             }
         }
         if !s.machines.removing.is_empty() {
@@ -188,19 +242,52 @@ pub fn machines_draw(s: App, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn machine_row(s: App, mut v: ui.View<Msg>, m: machines.Machine, name_w: f32) {
-    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(MUTED)) })
-    v.row("row", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center }) { mut v =>
-        v.row("name", ui.Box { w: .Fixed { pt: name_w }, gap: 8.0, align: .Center }) { mut v =>
-            icon(mut v, "i", I_LAPTOP, 14.0, MUTED_FOREGROUND)
-            line_fill(mut v, "t", m.name, 13.0, MEDIUM, FOREGROUND, 20.0)
+/// Whether the popup is the page's own, over which it lies.
+pub fn is_connecting_here(s: App) -> bool { s.machines.connecting.open && s.machines.connecting.ask.is_empty() }
+
+priv fn status_dot(mut v: ui.View<Msg>, online: bool) {
+    let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(if online { 0x059669u32 } else { SUBTLE })) })
+    v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
+}
+
+priv fn machine_item(s: App, mut v: ui.View<Msg>, i: u64, name: str, label: str, online: bool) {
+    let active = s.machines.selected == name
+    let st = v.style(ui.Style { radius: 7.0, bg: if active { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
+    v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 34.0 }, gap: 10.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+        v.on_click(.Machines { m: .Select { name: name.clone() } })
+        icon(mut v, "i", if name.is_empty() { I_SERVER } else { I_LAPTOP }, 14.0, MUTED_FOREGROUND)
+        line_fill(mut v, "t", label, 13.0, MEDIUM, if online { FOREGROUND } else { MUTED_FOREGROUND }, 20.0)
+        status_dot(mut v, online)
+    }
+}
+
+priv fn machine_detail(s: App, mut v: ui.View<Msg>, width: f32) {
+    let m = chosen_machine(s)
+    v.col("detail", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 66.0 }, gap: 10.0, align: .Center, pad: pad_xy(20.0, 0.0) }) { mut v =>
+            v.col("who", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                v.row("name", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                    line(mut v, "t", match m { .Some(x) => x.name.clone(), .None => server_name(s, s.net.server) }, 16.0, SEMIBOLD, FOREGROUND, 24.0)
+                    v.row("state", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        let online = match m { .Some(x) => x.online, .None => true }
+                        status_dot(mut v, online)
+                        line(mut v, "t", match m { .Some(x) if !x.online => "Offline since ${message_time(s, x.seen_at)}", _ => "Online" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+                    }
+                }
+                line_fill(mut v, "about", match m { .Some(x) => if x.system.is_empty() { "" } else { "${system_label(x.system)} · ${x.version}" }, .None => "Server" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+            }
+            if m is .Some(x) { button(mut v, "remove", "Remove", 0, .Outline, !s.machines.busy, .Machines { m: .AskRemove { name: x.name.clone() } }) }
         }
-        v.row("system", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v => line(mut v, "t", system_label(m.system), 12.0, SANS, MUTED_FOREGROUND, 18.0) }
-        v.row("state", ui.Box { w: .Fixed { pt: 200.0 }, gap: 6.0, align: .Center }) { mut v =>
-            let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(if m.online { 0x059669u32 } else { SUBTLE })) })
-            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
-            line(mut v, "t", if m.online { "Online" } else { "Offline since ${message_time(s, m.seen_at)}" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        divider(mut v, "line")
+        if !s.machines.error.is_empty() { v.row("error", ui.Box { w: .Fill, pad: pad_xy(20.0, 8.0) }) { mut v => line_fill(mut v, "t", s.machines.error, 12.0, SANS, DESTRUCTIVE, 18.0) } }
+        if !s.machines.tasks_error.is_empty() {
+            v.row("failed", ui.Box { w: .Fill, pad: pad_xy(20.0, 10.0) }) { mut v => line_fill(mut v, "t", s.machines.tasks_error, 12.0, SANS, MUTED_FOREGROUND, 18.0) }
+        } else if !s.machines.tasks_loaded {
+            list_skeleton(s, mut v, 320.0)
+        } else if s.machines.tasks.is_empty() {
+            empty_pane(mut v, I_CHECK_CHECK, "No tasks here yet")
+        } else {
+            scroll_barred(mut v, "tasks", ui.Box { w: .Fill, h: .Fill, pad: pad_xy(8.0, 0.0) }, 3.0) { mut v => task_rows(s, mut v, s.machines.tasks, width - 16.0, s.machines.tasks_at) }
         }
-        icon_button(mut v, "remove", I_TRASH, 24.0, MUTED_FOREGROUND, .Machines { m: .AskRemove { name: m.name.clone() } })
     }
 }

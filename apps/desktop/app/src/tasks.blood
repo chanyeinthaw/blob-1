@@ -47,6 +47,7 @@ pub fn tasks_reply(mut s: App, reply: Reply) needs { Rust } {
     // A task that had just ended cannot be stopped, and the new list says so.
     if reply.method == "chat.stopTask" {
         s.tasks.stopping = ""
+        machine_tasks_refresh(mut s)
         return tasks_refresh(mut s)
     }
     s.tasks.loaded = true
@@ -101,25 +102,30 @@ pub fn tasks_panel(s: App, mut v: ui.View<Msg>) {
             v.row("note", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: pad_xy(12.0, 0.0) }) { mut v => line_fill(mut v, "t", note, 12.0, SANS, MUTED_FOREGROUND, 18.0) }
             return
         }
-        let earlier = false
-        for i in 0..s.tasks.running.len() {
-            let task = s.tasks.running[i].clone()
-            let live = is_live(task)
-            if !live && !earlier {
-                earlier = true
-                if i > 0 { divider(mut v, "earlier-line") }
-                v.row("earlier", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .End, pad: pad_xy(12.0, 0.0) }) { mut v => line(mut v, "t", "Earlier", 11.0, SEMIBOLD, SUBTLE, 18.0) }
-            } else if i > 0 { divider(mut v, "line${i}") }
-            task_row(s, mut v, task, live, i)
-        }
+        task_rows(s, mut v, s.tasks.running, TASKS_WIDTH, s.tasks.at)
+    }
+}
+
+/// Running tasks, then those that ended, `width` wide. `at` is when they were read.
+priv fn task_rows(s: App, mut v: ui.View<Msg>, tasks: Vec<harness.ShownTask>, width: f32, at: i64) {
+    let earlier = false
+    for i in 0..tasks.len() {
+        let task = tasks[i].clone()
+        let live = is_live(task)
+        if !live && !earlier {
+            earlier = true
+            if i > 0 { divider(mut v, "earlier-line") }
+            v.row("earlier", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .End, pad: pad_xy(12.0, 0.0) }) { mut v => line(mut v, "t", "Earlier", 11.0, SEMIBOLD, SUBTLE, 18.0) }
+        } else if i > 0 { divider(mut v, "line${i}") }
+        task_row(s, mut v, task, live, i, width, at)
     }
 }
 
 /// How an ended task went, in a word.
 priv fn outcome(status: str) -> str { match status { "done" => "Done", "failed" => "Failed", "stopped" => "Stopped", _ => "Ended" } }
 
-/// A running task stands out; an ended one is muted and marked with how it went.
-priv fn task_row(s: App, mut v: ui.View<Msg>, task: harness.ShownTask, live: bool, i: u64) {
+/// A running task stands out; an ended one is muted and marked with how it went. `at` is when it was read.
+priv fn task_row(s: App, mut v: ui.View<Msg>, task: harness.ShownTask, live: bool, i: u64, width: f32, at: i64) {
     v.row_ix(i, ui.Box { w: .Fill, gap: 8.0, pad: pad(12.0, 8.0, 12.0, 8.0) }) { mut v =>
         v.col("mark", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
             if task.status == "done" {
@@ -133,9 +139,9 @@ priv fn task_row(s: App, mut v: ui.View<Msg>, task: harness.ShownTask, live: boo
         }
         v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
             let title = if task.title.is_empty() { "Task ${task.id}" } else { task.title.clone() }
-            markdown(mut v, "title", [MdBlock { kind: .Para, spans: [Span { text: title, style: STYLE_PLAIN, dest: "" }], quote: 0 }], TASKS_WIDTH - (if live { 74.0 } else { 46.0 }), 13.0, if live { FOREGROUND } else { MUTED_FOREGROUND }, "")
+            markdown(mut v, "title", [MdBlock { kind: .Para, spans: [Span { text: title, style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - (if live { 74.0 } else { 46.0 }), 13.0, if live { FOREGROUND } else { MUTED_FOREGROUND }, "")
             v.row("model", ui.Box { w: .Fill, pad: pad(0.0, 3.0, 0.0, 0.0) }) { mut v => line_fill(mut v, "t", "${task.model} · ${effort_name(task.reasoning)}", 12.0, SANS, SUBTLE, 18.0) }
-            let age = elapsed(task.seconds + std.num.max(s.now - s.tasks.at, 0i64))
+            let age = elapsed(task.seconds + std.num.max(s.now - at, 0i64))
             let use = if live {
                 "${spent(task.tokens)} · $age · ${task.step}"
             } else if task.status.is_empty() {

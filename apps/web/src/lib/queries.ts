@@ -262,6 +262,17 @@ export class MachinesQuery extends Query.Service<MachinesQuery>()('blob1/machine
   static readonly layer = this.toLayer(apiLayerFor('machines.list'))
 }
 
+export class MachineTasksQuery extends Query.Service<MachineTasksQuery>()('blob1/machines.tasks', {
+  args: requests['machines.tasks'].request,
+  success: requests['machines.tasks'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['tasks', 'chat', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('machines.tasks'))
+}
+
 export class BrowserStatusQuery extends Query.Service<BrowserStatusQuery>()(
   'blob1/browser.status',
   {
@@ -466,6 +477,7 @@ export const AllQueryFetchersLayer = Layer.mergeAll(
   BrowserAsksQuery.layer,
   BrowserStatusQuery.layer,
   MachinesQuery.layer,
+  MachineTasksQuery.layer,
   SecretLinksQuery.layer,
   McpQuery.layer,
   BackupsQuery.layer,
