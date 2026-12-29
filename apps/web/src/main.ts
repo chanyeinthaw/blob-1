@@ -28,6 +28,8 @@ import {
   WriteBrief,
 } from '~/features/inbox/CatchUpPage'
 import { ChangeAttention } from '~/features/attention/AttentionPage'
+import { ChangeBridges, RetryBridges } from '~/features/bridges/BridgesPage'
+import { StartBridgeCode } from '~/features/bridges/PairBrowser'
 import { ChangeDiscord, RefreshDiscord } from '~/features/discord/DiscordPage'
 import { MutateGeneral } from '~/features/general/GeneralPage'
 import {
@@ -172,6 +174,9 @@ const AllCommandsLayer = Layer.mergeAll(
   RefreshSlack.layer,
   PrepareSlack.layer,
   CopySlackRequest.layer,
+  ChangeBridges.layer,
+  RetryBridges.layer,
+  StartBridgeCode.layer,
   ChangeWebhook.layer,
   CopyWebhookUrl.layer,
   RunScheduleAction.layer,

@@ -24,6 +24,21 @@ pub fn random(size: u64) -> Vec<u8> needs { std.sys.Random } fails { Problem } {
 /// 32 random bytes as lowercase hex.
 pub fn token() -> str needs { std.sys.Random } fails { Problem } { std.enc.hex_str(random(32)?) }
 
+/// Letters and digits that are not mistaken for each other. There are 32, so that every byte gives one fairly.
+priv const LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+/// A code such as `K7QM-9XRT`, for people to copy.
+pub fn spoken_code() -> str needs { std.sys.Random } fails { Problem } {
+    let raw = random(8)?
+    let code = ""
+    for i in 0..raw.len() {
+        let at = raw[i].to_u64() % LETTERS.len()
+        if i == 4 { code.push("-") }
+        code.push(LETTERS[at..at + 1])
+    }
+    code
+}
+
 pub fn sha(data: [u8]) -> Vec<u8> {
     let digest = std.crypto.sha256(data)
     let out: Vec<u8> = Vec.with_capacity(32)

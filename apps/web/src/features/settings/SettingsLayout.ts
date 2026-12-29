@@ -11,6 +11,7 @@ import {
   KeyRoundIcon,
   MessageSquareIcon,
   PlugIcon,
+  PuzzleIcon,
   SendIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
@@ -22,6 +23,7 @@ import { SplitGroupLabel, SplitItem } from '~/components/layout/SplitPage'
 import { BackupsPage } from '~/features/backups/BackupsPage'
 import { SkillsPage } from '~/features/skills/SkillsPage'
 import { AttentionPage } from '~/features/attention/AttentionPage'
+import { BridgesPage } from '~/features/bridges/BridgesPage'
 import { BrowserPage } from '~/features/browser/BrowserPage'
 import { DiscordPage } from '~/features/discord/DiscordPage'
 import { SlackPage } from '~/features/slack/SlackPage'
@@ -41,6 +43,7 @@ export const SettingsSection = Schema.Literals([
   'attention',
   'discord',
   'slack',
+  'bridges',
   'webhooks',
   'browser',
   'skills',
@@ -58,6 +61,7 @@ const SECTION_TITLES = {
   attention: 'Attention',
   discord: 'Discord',
   slack: 'Slack',
+  bridges: 'Bridges',
   webhooks: 'Webhooks',
   browser: 'Browser',
   skills: 'Skills',
@@ -98,6 +102,7 @@ function renderSettingsContent(
     attention: () => AttentionPage(h, { key: 'settings-attention' }),
     discord: () => DiscordPage(h, { key: 'settings-discord' }),
     slack: () => SlackPage(h, { key: 'settings-slack' }),
+    bridges: () => BridgesPage(h, { key: 'settings-bridges' }),
     browser: () => BrowserPage(h, { key: 'settings-browser' }),
     webhooks: () => WebhooksPage(h, { key: 'settings-webhooks' }),
   }
@@ -194,6 +199,13 @@ export const SettingsLayout = Html.component({
               label: 'Slack',
               icon: HashIcon(h, { className: iconCls, strokeWidth: 1.75 }),
               isActive: section === 'slack',
+            }),
+            SplitItem(h, {
+              key: 'nav-bridges',
+              href: AppRoute.SettingsBridges.href(),
+              label: 'Bridges',
+              icon: PuzzleIcon(h, { className: iconCls, strokeWidth: 1.75 }),
+              isActive: section === 'bridges',
             }),
             SplitItem(h, {
               key: 'nav-webhooks',

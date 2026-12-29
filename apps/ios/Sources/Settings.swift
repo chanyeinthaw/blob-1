@@ -204,6 +204,7 @@ struct SettingsSheet: View {
                 Section("Integrations") {
                     NavigationLink { DiscordSettings() } label: { Label("Discord", systemImage: "message") }
                     NavigationLink { SlackSettings() } label: { Label("Slack", systemImage: "number") }
+                    NavigationLink { BridgeSettings() } label: { Label("Bridges", systemImage: "puzzlepiece.extension") }
                     NavigationLink { WebhookSettings() } label: { Label("Webhooks", systemImage: "paperplane") }
                     NavigationLink { McpSettings() } label: { Label("MCP", systemImage: "powerplug") }
                     NavigationLink { SecretSettings() } label: { Label("Secrets", systemImage: "key") }

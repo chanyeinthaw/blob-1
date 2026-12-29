@@ -1,0 +1,251 @@
+/// Which browsers are connected, and what is known of each account. Every worker shares it.
+namespace bridge
+
+priv const RECENT_MESSAGES: u64 = 40
+priv const RECENT_ROOMS: u64 = 256
+priv const CLAIMS: u64 = 4096
+priv const MOST_NAMES: u64 = 20000
+
+/// What the owner chose for an account.
+@derive(std.Json)
+priv struct Config {
+    /// Whether Blob-1 reads it.
+    priv on: bool = false
+    /// `wake`, `store` or `ignore`.
+    priv level: str = "store"
+    /// Rooms that differ. `attention.DIRECT` stands for all direct chats.
+    priv channels: Vec<attention.Level> = []
+}
+
+priv struct Account {
+    /// `slack:T0123`.
+    priv id: str
+    priv service: str
+    priv name: str
+    priv url: str
+    priv me: contracts.Person
+    priv config: Config
+}
+
+/// A browser's socket. `browser` is empty until it said who it is.
+priv struct Line { priv socket: u64, priv browser: str = "", priv name: str = "", priv since: i64 }
+/// What one browser says of an account.
+priv struct Report { priv socket: u64, priv account: str, priv status: str }
+/// Something a browser said, which waits for its turn.
+priv struct Said { priv socket: u64, priv frame: Frame }
+/// Since when nothing comes from an account, and whether the owner was told.
+@derive(Copy)
+priv struct Outage { priv since: i64, priv is_told: bool }
+
+pub shareable service State {
+    /// Notes a socket that has yet to say who it is. False when too many wait.
+    fn open(socket: u64, now: i64) -> bool
+    fn is_line(socket: u64) -> bool
+    fn browser_of(socket: u64) -> Option<str>
+    /// The socket is this browser's from now on. Returns the one it had before.
+    fn login(socket: u64, browser: str, name: str) -> Option<u64>
+    fn close(socket: u64) -> bool
+    /// Sockets that have not said who they are since `before`.
+    fn strangers(before: i64) -> Vec<u64>
+    /// Every browser that is connected.
+    fn lines() -> Vec<Line>
+
+    fn accounts() -> Vec<Account>
+    fn account(id: str) -> Option<Account>
+    fn put(account: Account)
+    fn remove(id: str)
+    /// Replaces what a browser says of its accounts.
+    fn report(socket: u64, reports: Vec<(str, str)>)
+    /// The best that any browser says of an account, and the name of that browser. `offline` when none does.
+    fn status(account: str) -> (str, str)
+    fn outage(account: str) -> Option<Outage>
+    fn set_outage(account: str, outage: Option<Outage>)
+
+    fn rooms(account: str) -> Vec<Room>
+    fn set_rooms(account: str, rooms: Vec<Room>)
+    /// Adds a room, or renames it.
+    fn put_room(account: str, room: Room)
+    fn remove_room(account: str, room: str)
+    /// The name of a person or a room.
+    fn name(account: str, id: str) -> Option<str>
+    fn learn(account: str, people: Vec<contracts.Person>)
+    fn people(account: str) -> Vec<contracts.Person>
+
+    /// Notes a message for later context. False when it is known.
+    fn record(account: str, room: str, message: contracts.Missed) -> bool
+    fn recent(account: str, room: str) -> Vec<contracts.Missed>
+
+    /// Keeps what browsers say in order, for one worker.
+    fn push(said: Said)
+    fn take() -> Option<Said>
+}
+
+priv struct Memory {
+    priv lines: Vec<Line>
+    priv accounts: Vec<Account>
+    priv reports: Vec<Report>
+    priv outages: Map<str, Outage>
+    priv rooms: Map<str, Vec<Room>>
+    priv people: Map<str, Map<str, contracts.Person>>
+    priv recent: Map<str, Vec<contracts.Missed>>
+    /// Keys of `recent`, the longest unused first.
+    priv order: Vec<str>
+    priv claims: Vec<str>
+    priv said: Vec<Said>
+}
+
+pub layer State.Live: State {
+    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory { lines: [], accounts: [], reports: [], outages: Map.new(), rooms: Map.new(), people: Map.new(), recent: Map.new(), order: [], claims: [], said: [] })
+
+    fn open(socket: u64, now: i64) -> bool {
+        held.with { m =>
+            let waiting: u64 = 0
+            for l in m.lines { if l.browser.is_empty() { waiting += 1 } }
+            if waiting >= 32 { return false }
+            m.lines.push(Line { socket, since: now })
+            true
+        }
+    }
+    fn is_line(socket: u64) -> bool {
+        held.with { m =>
+            for l in m.lines { if l.socket == socket { return true } }
+            false
+        }
+    }
+    fn browser_of(socket: u64) -> Option<str> {
+        held.with { m =>
+            for l in m.lines { if l.socket == socket && !l.browser.is_empty() { return Option.Some(l.browser.clone()) } }
+            Option<str>.None
+        }
+    }
+    fn login(socket: u64, browser: str, name: str) -> Option<u64> {
+        held.with { m =>
+            let old: Option<u64> = .None
+            for l in m.lines { if l.browser == browser && l.socket != socket { old = .Some(l.socket) } }
+            if old is .Some(gone) {
+                m.lines.retain { l => l.socket != gone }
+                m.reports.retain { r => r.socket != gone }
+            }
+            for l in mut m.lines { if l.socket == socket { l.browser = browser.clone(); l.name = name.clone() } }
+            old
+        }
+    }
+    fn close(socket: u64) -> bool {
+        held.with { m =>
+            let before = m.lines.len()
+            m.lines.retain { l => l.socket != socket }
+            m.reports.retain { r => r.socket != socket }
+            m.lines.len() < before
+        }
+    }
+    fn strangers(before: i64) -> Vec<u64> { held.with { m => [l.socket for l in m.lines if l.browser.is_empty() && l.since < before] } }
+    fn lines() -> Vec<Line> { held.with { m => [l.clone() for l in m.lines if !l.browser.is_empty()] } }
+
+    fn accounts() -> Vec<Account> { held.with { m => m.accounts.clone() } }
+    fn account(id: str) -> Option<Account> {
+        held.with { m =>
+            for a in m.accounts { if a.id == id { return Option.Some(a.clone()) } }
+            Option<Account>.None
+        }
+    }
+    fn put(account: Account) {
+        held.with { m =>
+            let next = [a.clone() for a in m.accounts if a.id != account.id]
+            next.push(account.clone())
+            m.accounts = next
+        }
+    }
+    fn remove(id: str) {
+        held.with { m =>
+            m.accounts.retain { a => a.id != id }
+            let _ = m.outages.remove(id)
+            let _ = m.rooms.remove(id)
+            let _ = m.people.remove(id)
+        }
+    }
+    fn report(socket: u64, reports: Vec<(str, str)>) {
+        held.with { m =>
+            m.reports.retain { r => r.socket != socket }
+            for r in reports {
+                let (account, status) = r
+                m.reports.push(Report { socket, account: account.clone(), status: status.clone() })
+            }
+        }
+    }
+    fn status(account: str) -> (str, str) {
+        held.with { m =>
+            let best = ("offline", "")
+            for r in m.reports {
+                if r.account != account { continue }
+                let name = ""
+                for l in m.lines { if l.socket == r.socket { name = l.name.clone() } }
+                if r.status == "live" { return ("live", name) }
+                best = (r.status.clone(), name)
+            }
+            best
+        }
+    }
+    fn outage(account: str) -> Option<Outage> { held.with { m => m.outages.get_cloned(account) } }
+    fn set_outage(account: str, outage: Option<Outage>) {
+        held.with { m => if outage is .Some(o) { m.outages.insert(account.clone(), o) } else { let _ = m.outages.remove(account) } }
+    }
+
+    fn rooms(account: str) -> Vec<Room> { held.with { m => m.rooms.get_cloned(account) ?? Vec.new<Room>() } }
+    fn set_rooms(account: str, rooms: Vec<Room>) { held.with { m => m.rooms.insert(account.clone(), rooms.clone()) } }
+    fn put_room(account: str, room: Room) {
+        held.with { m =>
+            let next = [r.clone() for r in m.rooms.get_cloned(account) ?? Vec.new<Room>() if r.id != room.id]
+            next.push(room.clone())
+            m.rooms.insert(account.clone(), next)
+        }
+    }
+    fn remove_room(account: str, room: str) { held.with { m => m.rooms.insert(account.clone(), [r.clone() for r in m.rooms.get_cloned(account) ?? Vec.new<Room>() if r.id != room]) } }
+    fn name(account: str, id: str) -> Option<str> {
+        held.with { m =>
+            if m.people.get_view(account) is .Some(known) && known.get_cloned(id) is .Some(p) { return Option.Some(p.name.clone()) }
+            for r in m.rooms.get_cloned(account) ?? Vec.new<Room>() { if r.id == id { return Option.Some(r.name.clone()) } }
+            Option<str>.None
+        }
+    }
+    fn learn(account: str, people: Vec<contracts.Person>) {
+        held.with { m =>
+            let known = m.people.remove(account) ?? Map.new<str, contracts.Person>()
+            for p in people { if known.len() < MOST_NAMES || known.contains(p.id) { known.insert(p.id.clone(), p.clone()) } }
+            m.people.insert(account.clone(), known)
+        }
+    }
+    fn people(account: str) -> Vec<contracts.Person> {
+        held.with { m => match m.people.get_view(account) { .Some(known) => [p.clone() for p in known.values()], .None => Vec.new<contracts.Person>() } }
+    }
+
+    fn record(account: str, room: str, message: contracts.Missed) -> bool {
+        held.with { m =>
+            let key = "$account $room"
+            let claim = "$key ${message.message}"
+            if m.claims.contains(claim) { return false }
+            m.claims.push(claim)
+            if m.claims.len() > CLAIMS { m.claims = m.claims.slice(CLAIMS / 2, m.claims.len()) }
+            let list = m.recent.get_cloned(key) ?? Vec.new<contracts.Missed>()
+            list.push(message.clone())
+            if list.len() > RECENT_MESSAGES { list = list.slice(list.len() - RECENT_MESSAGES, list.len()) }
+            m.recent.insert(key.clone(), list)
+            m.order.retain { k => k != key }
+            m.order.push(key)
+            if m.order.len() > RECENT_ROOMS {
+                let oldest = m.order[0].clone()
+                let _ = m.recent.remove(oldest)
+                m.order = m.order.slice(1, m.order.len())
+            }
+            true
+        }
+    }
+    fn recent(account: str, room: str) -> Vec<contracts.Missed> { held.with { m => m.recent.get_cloned("$account $room") ?? Vec.new<contracts.Missed>() } }
+
+    fn push(said: Said) { held.with { m => m.said.push(said.clone()) } }
+    fn take() -> Option<Said> {
+        held.with { m =>
+            if m.said.is_empty() { return Option<Said>.None }
+            Option.Some(m.said.remove(0) catch { std.NotFound { .. } => return Option<Said>.None })
+        }
+    }
+}

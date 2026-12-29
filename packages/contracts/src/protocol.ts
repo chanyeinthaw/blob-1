@@ -9,6 +9,7 @@ import { secretRequests } from './secrets.ts'
 import { browserRequests } from './browser.ts'
 import { machineRequests } from './machines.ts'
 import { fileRequests } from './files.ts'
+import { bridgeRequests } from './bridge.ts'
 import { featureRequests } from './features.ts'
 import { catchUpRequests } from './catchup.ts'
 import { mcpRequests } from './mcp.ts'
@@ -83,6 +84,7 @@ export {
   SecretsPayload,
 } from './secrets.ts'
 export { BrowserAsk, BrowserAsks, BrowserInstall, BrowserStatus } from './browser.ts'
+export { BridgeAccount, BridgesStatus, DIRECT_CHANNEL } from './bridge.ts'
 export { Machine, MachineAsk, MachinesPayload } from './machines.ts'
 export { StoredFile, FileDetail, FileUse, FilesPage, UploadStep } from './files.ts'
 export { CatchUpItem, CatchUpOverview, CatchUpMessage } from './catchup.ts'
@@ -124,6 +126,7 @@ export const requests = {
   ...skillRequests,
   ...secretRequests,
   ...featureRequests,
+  ...bridgeRequests,
   ...catchUpRequests,
   ...mcpRequests,
   ...modelRequests,

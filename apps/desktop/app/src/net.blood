@@ -69,7 +69,7 @@ pub struct Pending {
 
 /// Who takes the reply to a call.
 @derive(Copy, Eq)
-pub enum Asker { Attach, Attention, Backups, Badge, Browser, CatchUp, Chat, ChatGpt, Chips, Discord, General, Inbox, Library, Machines, Mcp, Models, Preview, Schedules, Search, Secrets, Setup, Skills, Slack, Tasks, Updates, Webhooks }
+pub enum Asker { Attach, Attention, Backups, Badge, Bridges, Browser, CatchUp, Chat, ChatGpt, Chips, Discord, General, Inbox, Library, Machines, Mcp, Models, Preview, Schedules, Search, Secrets, Setup, Skills, Slack, Tasks, Updates, Webhooks }
 
 /// A call over the WebSocket waiting for its reply.
 pub struct Call {

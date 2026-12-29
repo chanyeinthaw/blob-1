@@ -8,3 +8,4 @@ dist
 native/target/
 packages/native/lib/
 apps/*/bin/
+apps/web/public/extension.zip

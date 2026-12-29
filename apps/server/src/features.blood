@@ -38,13 +38,14 @@ priv fn own_words(path: str) -> str needs { native.Ffi } fails { shared.Problem 
 /// What the agent is told about other machines.
 priv fn machines_prompt(path: str) -> str needs { native.Ffi } fails { sql.Error } { provide { native.Sqlite(path, false) } { machines.prompt()? } }
 
-layer BuiltIn(path: str): harness.Features needs { native.Images, native.Archives, environment.Environment, machines.State, native.Server, shared.Log, native.Ffi, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.Variables, browser.State, discord.State, slack.State, messenger.Chores, messenger.Presence, secrets.Keyring, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+layer BuiltIn(path: str): harness.Features needs { native.Images, native.Archives, environment.Environment, machines.State, native.Server, shared.Log, native.Ffi, native.Assets, native.Crypto, native.Http, native.Links, native.Process, native.Variables, browser.State, discord.State, slack.State, bridge.State, messenger.Chores, messenger.Presence, secrets.Keyring, shared.Settings, shared.Changes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     fn prompts(kind: str) -> Vec<str> {
         let out: Vec<str> = []
         if kind == "chat" { out.push(browser.prompt()) }
         if kind == "chat" { out.push(machines_prompt(path) catch { e => { shared.Log.warn("The agent goes without the list of machines: $e"); "" } }) }
         if kind == "chat" && discord.is_on() { out.push(discord.PROMPT.clone()) }
         if kind == "chat" && slack.is_on() { out.push(slack.PROMPT.clone()) }
+        if kind == "chat" && bridge.is_on() { out.push(bridge.PROMPT.clone()) }
         if kind == "chat" {
             let own = own_words(path) catch { shared.Problem { message, .. } => { shared.Log.warn("The agent goes without what is important: $message"); "" } }
             if !own.is_empty() { out.push(own) }
@@ -61,15 +62,16 @@ layer BuiltIn(path: str): harness.Features needs { native.Images, native.Archive
     fn ended(task: str) { browser.ended(task) }
 }
 
-/// The messengers besides the web chat. Each Slack workspace is one.
-layer Messengers: messenger.Peers needs { native.Http, native.Variables, discord.State, discord.Work, slack.State, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+/// The messengers besides the web chat. Each Slack workspace and each account of a bridge is one.
+layer Messengers: messenger.Peers needs { native.Http, native.Variables, discord.State, discord.Work, slack.State, bridge.State, shared.Log, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     fn ids() -> Vec<str> {
         let out = slack.ids()
+        for id in bridge.ids() { out.push(id.clone()) }
         if discord.is_on() { out.push("discord") }
         out
     }
-    fn origins(id: str) -> Vec<str> { if id == "discord" { discord.origins() } else { slack.origins(id) } }
-    fn request(id: str, frame: str) -> str fails { shared.Problem } { if id == "discord" { discord.request(frame)? } else { slack.request(id, frame)? } }
+    fn origins(id: str) -> Vec<str> { if id == "discord" { discord.origins() } else if bridge.is_bridge(id) { bridge.origins(id) } else { slack.origins(id) } }
+    fn request(id: str, frame: str) -> str fails { shared.Problem } { if id == "discord" { discord.request(frame)? } else if bridge.is_bridge(id) { bridge.request(id, frame)? } else { slack.request(id, frame)? } }
     fn copy_notification(_message: i64, text: str, mention: Vec<str>, files: str) {
         discord.copy_notification(text, mention, files)
         slack.copy_notification(text, files)
@@ -77,12 +79,12 @@ layer Messengers: messenger.Peers needs { native.Http, native.Variables, discord
 }
 
 /// What `attention` asks of each messenger.
-layer Rooms: attention.Sources needs { native.Http, native.Variables, discord.State, slack.State, std.sys.Clock, std.tasks.Tasks } {
-    fn rules(messenger: str) -> Option<attention.Rules> { if messenger == "discord" { .Some(discord.rules()) } else { slack.rules(messenger) } }
-    fn context(room: attention.Room, except: Vec<str>) -> Vec<contracts.Missed> { if room.messenger == "discord" { discord.context(room, except) } else { slack.context(room, except) } }
-    fn activity(room: attention.Room) -> Option<attention.Activity> { if room.messenger == "discord" { discord.activity(room) } else { slack.activity(room) } }
-    fn earlier(a: attention.Arrival) -> Option<Vec<contracts.Missed>> { if a.room.messenger == "discord" { discord.earlier(a) } else { slack.earlier(a) } }
-    fn named(messenger: str, m: contracts.Missed, keep_ids: bool) -> contracts.Missed { if messenger == "discord" { discord.name(m, keep_ids) } else { slack.name(messenger, m, keep_ids) } }
+layer Rooms: attention.Sources needs { native.Http, native.Variables, discord.State, slack.State, bridge.State, std.sys.Clock, std.tasks.Tasks } {
+    fn rules(messenger: str) -> Option<attention.Rules> { if messenger == "discord" { .Some(discord.rules()) } else if bridge.is_bridge(messenger) { bridge.rules(messenger) } else { slack.rules(messenger) } }
+    fn context(room: attention.Room, except: Vec<str>) -> Vec<contracts.Missed> { if room.messenger == "discord" { discord.context(room, except) } else if bridge.is_bridge(room.messenger) { bridge.context(room, except) } else { slack.context(room, except) } }
+    fn activity(room: attention.Room) -> Option<attention.Activity> { if room.messenger == "discord" { discord.activity(room) } else if bridge.is_bridge(room.messenger) { bridge.activity(room) } else { slack.activity(room) } }
+    fn earlier(a: attention.Arrival) -> Option<Vec<contracts.Missed>> { if a.room.messenger == "discord" { discord.earlier(a) } else if bridge.is_bridge(a.room.messenger) { .None } else { slack.earlier(a) } }
+    fn named(messenger: str, m: contracts.Missed, keep_ids: bool) -> contracts.Missed { if messenger == "discord" { discord.name(m, keep_ids) } else if bridge.is_bridge(messenger) { bridge.name(messenger, m, keep_ids) } else { slack.name(messenger, m, keep_ids) } }
 }
 
 /// The features keep their data under an extension's name, which has to exist.
@@ -118,7 +120,7 @@ priv fn public_feature(q: native.WebRequest, path: str) -> native.Answer needs {
     }
 }
 
-priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, native.Crypto, native.Http, native.Variables, discord.State, slack.State, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_features(name: str, p: std.json.Value) -> str needs { shared.Changes, native.Server, sql.Db, native.Crypto, native.Http, native.Variables, discord.State, slack.State, bridge.State, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "discord.status" => std.json.encode(discord.status(shared.field(p, "refresh").as_bool() ?? false)?),
         "discord.link" => match discord.linked(text(p, "guildId")?, text(p, "channelId")?) { .Some(l) => std.json.encode(l), .None => "{}" },
@@ -166,6 +168,24 @@ priv fn call_features(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
         },
         "slack.setLevel" => {
             slack.set_level(text(p, "id")?, text(p, "channelId")?, opt_text(p, "level")?)?
+            OK
+        },
+        "bridges.status" => std.json.encode(bridge.status()?),
+        "bridges.startCode" => std.json.encode(bridge.make_code()?),
+        "bridges.switch" => {
+            bridge.switch_account(text(p, "id")?, flag(p, "on")?)?
+            OK
+        },
+        "bridges.setLevel" => {
+            bridge.set_level(text(p, "id")?, opt_text(p, "channelId")?, opt_text(p, "level")?)?
+            OK
+        },
+        "bridges.remove" => {
+            bridge.remove(text(p, "id")?)?
+            OK
+        },
+        "bridges.unpair" => {
+            bridge.unpair(text(p, "id")?)?
             OK
         },
         "webhooks.list" => std.json.encode(Webhooks { webhooks: webhooks.list()? }),

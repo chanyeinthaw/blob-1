@@ -1,0 +1,72 @@
+/// What the extension and Blob-1 say to each other, each frame one JSON object with a `type`. `packages/contracts/src/bridge.ts`
+/// has the same. Unknown types are ignored, so that one side can be newer.
+namespace bridge
+
+/// Raise it when a frame changes for those already out there.
+pub const PROTOCOL: i64 = 1
+
+@derive(std.Json)
+priv struct Room {
+    priv id: str
+    /// As it should show, such as `#general`.
+    priv name: str
+    /// A private chat of the owner's with one person.
+    priv direct: bool = false
+}
+
+@derive(std.Json)
+priv struct File { priv name: str, priv mime: Option<str> = .None, priv size: Option<i64> = .None, priv url: str = "" }
+
+/// Its text names people as `<@id>` and channels as `<#id>`, whose names may be learned later.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Message {
+    priv id: str
+    priv room: Room
+    priv thread: Option<str> = .None
+    priv author: contracts.Person
+    priv text: str
+    /// As in RFC 3339.
+    priv at: str
+    priv url: str
+    /// It mentions the owner, answers them or is private.
+    priv to_me: bool = false
+    priv files: Vec<File> = []
+}
+
+/// An account that the browser is signed in to, or was. `status` is `live`, `signed-out`, `no-tab` or `silent`.
+@derive(std.Json)
+priv struct Reported { priv id: str, priv service: str, priv name: str, priv url: str, priv me: contracts.Person, priv status: str }
+
+@derive(std.Json)
+priv struct Frame {
+    @std.Json(rename: "type") priv kind: str = ""
+    priv protocol: i64 = 0
+    /// `pair`: a code, and what the browser calls itself.
+    priv code: str = ""
+    priv name: str = ""
+    /// `hello`: what pairing gave.
+    priv token: str = ""
+    /// `accounts`: all of them.
+    priv accounts: Vec<Reported> = []
+    /// The account that the rest is about.
+    priv account: str = ""
+    /// `rooms`: all of them. `room`: one that is new, or has another name, or with `gone` is there no more.
+    priv rooms: Vec<Room> = []
+    priv room: Option<Room> = .None
+    priv gone: bool = false
+    /// `people`: names that were learned.
+    priv people: Vec<contracts.Person> = []
+    /// `messages`: oldest first, and answered with an `ack` of its number.
+    priv seq: i64 = 0
+    priv messages: Vec<Message> = []
+    /// `set`: whether Blob-1 reads the account.
+    priv on: bool = false
+}
+
+priv fn paired(token: str) -> str { "{\"type\":\"paired\",\"token\":${std.json.encode(token)}}" }
+/// `why` is `code`, `token` or `protocol`.
+priv fn refused(why: str) -> str { "{\"type\":\"refused\",\"reason\":\"$why\"}" }
+priv fn ack(seq: i64) -> str { "{\"type\":\"ack\",\"seq\":$seq}" }
+/// Which accounts Blob-1 reads. The extension sends nothing of the others.
+priv fn reading(on: Vec<str>) -> str { "{\"type\":\"reading\",\"on\":${std.json.encode(on)}}" }

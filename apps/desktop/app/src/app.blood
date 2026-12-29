@@ -26,6 +26,7 @@ pub enum Page {
     Browser,
     Discord,
     Slack,
+    Bridges,
     Webhooks,
     Mcp,
     Secrets,
@@ -47,6 +48,7 @@ pub fn page_name(p: Page) -> str {
         .Browser => "browser",
         .Discord => "discord",
         .Slack => "slack",
+        .Bridges => "bridges",
         .Webhooks => "webhooks",
         .Mcp => "mcp",
         .Secrets => "secrets",
@@ -68,6 +70,7 @@ fn page_named(name: str) -> Page {
         "browser" => .Browser,
         "discord" => .Discord,
         "slack" => .Slack,
+        "bridges" => .Bridges,
         "webhooks" => .Webhooks,
         "mcp" => .Mcp,
         "secrets" => .Secrets,
@@ -217,6 +220,7 @@ pub struct App {
     pub hand: Handoff = Handoff {}
     pub discord: Discord = Discord {}
     pub slack: Slack = Slack {}
+    pub bridges: Bridges = Bridges {}
     pub webhooks: Webhooks = Webhooks {}
     pub mcp: Mcp = Mcp {}
     pub secrets: Secrets = Secrets {}
@@ -284,6 +288,7 @@ pub enum Msg {
     Handoff { m: HandoffMsg },
     Discord { m: DiscordMsg },
     Slack { m: SlackMsg },
+    Bridges { m: BridgesMsg },
     Webhooks { m: WebhooksMsg },
     Mcp { m: McpMsg },
     Secrets { m: SecretsMsg },
@@ -316,6 +321,7 @@ pub fn open_page(mut s: App) needs { Rust } {
         .Browser => browser_open(mut s),
         .Discord => discord_open(mut s),
         .Slack => slack_open(mut s),
+        .Bridges => bridges_open(mut s),
         .Webhooks => webhooks_open(mut s),
         .Mcp => mcp_open(mut s),
         .Secrets => secrets_open(mut s),
@@ -342,6 +348,7 @@ fn page_changed(mut s: App, topic: str) needs { Rust } {
         (.Browser, "browser") => browser_open(mut s),
         (.Discord, "discord" | "secrets") => discord_open(mut s),
         (.Slack, "slack") => slack_open(mut s),
+        (.Bridges, "bridges") => bridges_open(mut s),
         (.Webhooks, "webhooks") => webhooks_open(mut s),
         (.Mcp, "mcp") => mcp_open(mut s),
         (.Secrets, "secrets") => secrets_open(mut s),
@@ -386,6 +393,7 @@ fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs, std.sys.Stdio
         .Setup => setup_reply(mut s, reply),
         .Skills => skills_reply(mut s, reply),
         .Slack => slack_reply(mut s, reply),
+        .Bridges => bridges_reply(mut s, reply),
         .Tasks => tasks_reply(mut s, reply),
         .Updates => updates_reply(mut s, reply),
         .Webhooks => webhooks_reply(mut s, reply),
@@ -525,6 +533,7 @@ pub fn forget_pages(mut s: App) {
     s.hand = Handoff { image: s.hand.image }
     s.discord = Discord {}
     s.slack = Slack {}
+    s.bridges = Bridges {}
     s.webhooks = Webhooks {}
     s.library = Library {}
     s.attaching = Attaching { next: s.attaching.next }
@@ -734,6 +743,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         .Handoff { m } => handoff_update(mut s, m),
         .Discord { m } => discord_update(mut s, m, mut cmds),
         .Slack { m } => slack_update(mut s, m),
+        .Bridges { m } => bridges_update(mut s, m),
         .Webhooks { m } => webhooks_update(mut s, m, mut cmds),
         .Library { m } => library_update(mut s, m, mut cmds),
         .Attach { m } => attach_update(mut s, m),
@@ -878,6 +888,7 @@ fn settings_nav(s: App, mut v: ui.View<Msg>) {
         v.row("group", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .End, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", "Integrations", 12.0, MEDIUM, MUTED_FOREGROUND, 24.0) }
         settings_item(mut v, s.page, .Discord, I_CHAT, "Discord")
         settings_item(mut v, s.page, .Slack, I_HASH, "Slack")
+        settings_item(mut v, s.page, .Bridges, I_PUZZLE, "Bridges")
         settings_item(mut v, s.page, .Webhooks, I_SEND, "Webhooks")
         settings_item(mut v, s.page, .Mcp, I_PLUG, "MCP")
         settings_item(mut v, s.page, .Secrets, I_KEY_ROUND, "Secrets")
@@ -990,6 +1001,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                                 .Browser => browser_draw(s, mut v),
                                 .Discord => discord_draw(s, mut v),
                                 .Slack => slack_draw(s, mut v),
+                                .Bridges => bridges_draw(s, mut v),
                                 .Webhooks => webhooks_draw(s, mut v),
                                 .Mcp => mcp_draw(s, mut v),
                                 .Secrets => secrets_draw(s, mut v),

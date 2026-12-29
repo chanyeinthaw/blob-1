@@ -365,6 +365,18 @@ export class SlackQuery extends Query.Service<SlackQuery>()('blob1/slack.status'
   static readonly layer = this.toLayer(apiLayerFor('slack.status'))
 }
 
+export class BridgesQuery extends Query.Service<BridgesQuery>()('blob1/bridges.status', {
+  args: requests['bridges.status'].request,
+  success: requests['bridges.status'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  persist: true,
+  reactivityKeys: () => ['bridges', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('bridges.status'))
+}
+
 export class AttentionQuery extends Query.Service<AttentionQuery>()('blob1/attention.get', {
   args: requests['attention.get'].request,
   success: requests['attention.get'].reply,
@@ -538,6 +550,7 @@ export const AllQueryFetchersLayer = Layer.mergeAll(
   BackupRemoteListQuery.layer,
   DiscordQuery.layer,
   SlackQuery.layer,
+  BridgesQuery.layer,
   AttentionQuery.layer,
   WebhooksQuery.layer,
   FilesQuery.layer,
@@ -605,6 +618,7 @@ export const prefetchAllQueries = Effect.all(
     BackupsQuery.prefetch({}),
     DiscordQuery.prefetch({}),
     SlackQuery.prefetch({}),
+    BridgesQuery.prefetch({}),
     AttentionQuery.prefetch({}),
     WebhooksQuery.prefetch({}),
     FilesReadingQuery.prefetch({}),

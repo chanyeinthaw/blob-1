@@ -134,17 +134,25 @@ pub struct Room {
     pub server: str
     pub id: str
     pub name: str
+    /// What stands before the name of a channel.
+    pub mark: str = "#"
     /// The channel a thread belongs to, or "".
     pub parent_id: str = ""
     pub parent: str = ""
+    /// A private chat of the owner's with someone else, which a bridge sees.
+    pub is_direct: bool = false
 }
 
+/// What the level of all direct chats is kept under.
+pub const DIRECT: str = "direct"
+
 /// How Catch Up lists it.
-pub fn Room.location(r: Room) -> str { if r.parent_id.is_empty() { "#${r.name}" } else { "#${r.parent} › ${r.name}" } }
+pub fn Room.location(r: Room) -> str { if r.parent_id.is_empty() { "${r.mark}${r.name}" } else { "${r.mark}${r.parent} › ${r.name}" } }
 
 pub fn level_of(rules: Rules, room: Room) -> str {
     if find_level(rules.channels, room.id) is .Some(l) { return l }
     if find_level(rules.channels, room.parent_id) is .Some(l) { return l }
+    if room.is_direct && find_level(rules.channels, DIRECT) is .Some(l) { return l }
     let .Some(servers) = rules.servers.clone() else { return "wake" }
     find_level(servers, room.server_id) ?? "store"
 }

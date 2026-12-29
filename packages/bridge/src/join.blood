@@ -1,0 +1,107 @@
+/// Pairing a browser, its socket and what it says of its accounts.
+namespace bridge
+
+priv const CODE_SECONDS: i64 = 600
+/// How long a socket may take to say who it is.
+priv const GREETING_MS: i64 = 10_000
+priv const MOST_ACCOUNTS: u64 = 50
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Code { pub code: str, pub expires_at: i64 }
+
+/// A code that pairs one browser.
+pub fn make_code() -> Code needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let code = shared.spoken_code()?
+    let now = shared.now()
+    db.bridge.put_code(shared.sha(shared.bytes(code)), now + CODE_SECONDS, now)?
+    Code { code, expires_at: now + CODE_SECONDS }
+}
+
+/// Lets a socket in, which then has to pair or say who it is. A browser's sockets cannot send a header with a token.
+pub fn open_line(socket: u64) needs { State, std.sys.Clock } fails { shared.Problem } {
+    if !State.open(socket, now_ms()) { fail shared.Problem { message: "Too many browsers are connecting", status: 429 } }
+}
+
+pub fn is_line(socket: u64) -> bool needs { State } { State.is_line(socket) }
+
+pub fn close_line(socket: u64) needs { State, shared.Changes } { if State.close(socket) { shared.Changes.publish("bridges") } }
+
+priv fn turn_away(socket: u64, why: str) needs { native.Server } {
+    native.Server.send(socket, refused(why))
+    native.Server.close(socket, 1008)
+}
+
+/// Takes in what the extension says. Only `run` acts on it, because web workers would do so in any order.
+pub fn hear(socket: u64, text: str) needs { sql.Db, State, native.Server, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random } {
+    let frame = std.json.decode<Frame>(text) catch { std.json.Bad { .. } => return native.Server.close(socket, 1002) }
+    if frame.kind == "ping" { return native.Server.send(socket, "{\"type\":\"pong\"}") }
+    if State.browser_of(socket).is_some() { return State.push(Said { socket, frame }) }
+    greet(socket, frame) catch {
+        shared.Problem { message, .. } => shared.Log.warn("Bridge: $message"),
+        e => shared.Log.error("Bridge: database error: $e"),
+    }
+}
+
+/// Acts on what a browser said of its accounts.
+priv fn learn(socket: u64, f: Frame) needs { sql.Db, State, native.Server, shared.Changes, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    if f.kind == "accounts" { return take_accounts(socket, f.accounts)? }
+    if State.account(f.account).is_none() { return }
+    match f.kind {
+        "set" => switch_account(f.account, f.on)?,
+        "rooms" => State.set_rooms(f.account, f.rooms),
+        "room" => if f.room is .Some(r) { if f.gone { State.remove_room(f.account, r.id) } else { State.put_room(f.account, r) } },
+        "people" => return State.learn(f.account, f.people),
+        _ => return,
+    }
+    shared.Changes.publish("bridges")
+}
+
+priv fn greet(socket: u64, f: Frame) needs { sql.Db, State, native.Server, shared.Changes, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    if f.kind != "pair" && f.kind != "hello" { return native.Server.close(socket, 1008) }
+    if f.protocol != PROTOCOL { return turn_away(socket, "protocol") }
+    let now = shared.now()
+    let browser: Option<db.bridge.Browser> = .None
+    if f.kind == "pair" {
+        if !db.bridge.take_code(shared.sha(shared.bytes(std.text.upper(f.code.trim()))), now)? { return turn_away(socket, "code") }
+        let token = shared.token()?
+        let name = shared.clip_bytes(f.name.trim(), 60)
+        let b = db.bridge.Browser { id: shared.token()?[0..16].clone(), name: if name.is_empty() { "Browser" } else { name }, created_at: now }
+        db.bridge.add_browser(b, shared.sha(shared.bytes(token)))?
+        native.Server.send(socket, paired(token))
+        browser = .Some(b)
+    } else { browser = db.bridge.owner(shared.sha(shared.bytes(f.token)))? }
+    let .Some(b) = browser else { return turn_away(socket, "token") }
+    if State.login(socket, b.id, b.name) is .Some(old) { native.Server.close(old, 1000) }
+    native.Server.send(socket, reading(ids_read()))
+    shared.Changes.publish("bridges")
+}
+
+priv fn is_plain(id: str, service: str) -> bool { id.starts_with("$service:") && id.len() > service.len() + 1 && id.len() <= 120 && !id.contains(" ") && !service.is_empty() }
+
+priv fn take_accounts(socket: u64, list: Vec<Reported>) needs { sql.Db, State, shared.Changes, std.sys.Clock } fails { sql.Error, shared.Problem } {
+    let reports: Vec<(str, str)> = []
+    for r in list.slice(0, std.num.min(MOST_ACCOUNTS, list.len())) {
+        if !is_plain(r.id, r.service) || r.me.id.is_empty() { fail shared.problem("the extension reported an account that has no id") }
+        let old = State.account(r.id)
+        let config = match old { .Some(a) => a.config.clone(), .None => Config {} }
+        let next = Account { id: r.id.clone(), service: r.service.clone(), name: shared.clip_bytes(r.name, 120), url: r.url.clone(), me: r.me.clone(), config }
+        let is_same = old is .Some(a) && a.name == next.name && a.url == next.url && a.me == next.me
+        if !is_same {
+            db.bridge.put_account(db.bridge.Account { id: next.id.clone(), service: next.service.clone(), name: next.name.clone(), url: next.url.clone(), me: std.json.encode(next.me), config: std.json.encode(next.config), last_at: 0 }, shared.now())?
+            State.put(next)
+        }
+        reports.push((r.id.clone(), match r.status { "live" | "signed-out" | "no-tab" => r.status.clone(), _ => "silent" }))
+    }
+    State.report(socket, reports)
+    shared.Changes.publish("bridges")
+}
+
+/// The accounts Blob-1 reads.
+priv fn ids_read() -> Vec<str> needs { State } { [a.id.clone() for a in State.accounts() if a.config.on] }
+
+/// Tells every browser which accounts Blob-1 reads now.
+priv fn tell_all() needs { State, native.Server } {
+    let text = reading(ids_read())
+    for l in State.lines() { native.Server.send(l.socket, text) }
+}

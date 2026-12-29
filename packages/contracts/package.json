@@ -6,6 +6,10 @@
     ".": {
       "types": "./src/protocol.ts",
       "default": "./src/protocol.ts"
+    },
+    "./bridge": {
+      "types": "./src/bridge.ts",
+      "default": "./src/bridge.ts"
     }
   },
   "scripts": {

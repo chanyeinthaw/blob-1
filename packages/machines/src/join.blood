@@ -1,8 +1,6 @@
 /// How machines join and leave: one-time codes, tokens and their sockets.
 namespace machines
 
-/// Letters and digits that are not mistaken for each other. There are 32, so that every byte gives one fairly.
-priv const LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 priv const CODE_SECONDS: i64 = 600
 
 @derive(std.Json)
@@ -54,13 +52,7 @@ pub fn make_code(c: db.machines.Code) -> Code needs { sql.Db, std.sys.Clock, std
         if !is_name(c.name) { fail shared.problem("A machine's name has small letters, digits, - and _") }
         if db.machines.exists(c.name)? { fail shared.problem("There is a machine named ${c.name} already") }
     }
-    let raw = shared.random(8)?
-    let code = ""
-    for i in 0..raw.len() {
-        let at = raw[i].to_u64() % LETTERS.len()
-        if i == 4 { code.push("-") }
-        code.push(LETTERS[at..at + 1])
-    }
+    let code = shared.spoken_code()?
     let now = shared.now()
     db.machines.put_code(shared.sha(shared.bytes(code)), c, now + CODE_SECONDS, now)?
     Code { code, expires_at: now + CODE_SECONDS }

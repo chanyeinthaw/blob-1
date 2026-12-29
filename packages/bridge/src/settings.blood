@@ -1,0 +1,97 @@
+/// The Bridges settings page.
+namespace bridge
+
+priv fn load() needs { sql.Db, State } fails { sql.Error, shared.Problem } {
+    for r in db.bridge.accounts()? {
+        let damaged = shared.problem("the settings of ${r.name} are damaged")
+        State.put(Account {
+            id: r.id.clone(),
+            service: r.service.clone(),
+            name: r.name.clone(),
+            url: r.url.clone(),
+            me: std.json.decode<contracts.Person>(r.me) catch { _ => fail damaged },
+            config: std.json.decode<Config>(r.config) catch { _ => fail damaged },
+        })
+    }
+}
+
+priv fn known(id: str) -> Account needs { State } fails { shared.Problem } {
+    let .Some(a) = State.account(id) else { fail shared.problem("Unknown account") }
+    a
+}
+
+priv fn save(a: Account, config: Config) needs { sql.Db, State } fails { sql.Error } {
+    db.bridge.set_config(a.id, std.json.encode(config))?
+    State.put(Account { config: config.clone(), ..a.clone() })
+}
+
+/// Whether Blob-1 reads an account. The extension's own switch does the same.
+pub fn switch_account(id: str, on: bool) needs { sql.Db, State, native.Server, shared.Changes } fails { sql.Error, shared.Problem } {
+    let a = known(id)?
+    save(a, Config { on, ..a.config.clone() })?
+    State.set_outage(id, .None)
+    tell_all()
+    shared.Changes.publish("bridges")
+}
+
+pub fn set_level(id: str, channel: Option<str>, level: Option<str>) needs { sql.Db, State } fails { sql.Error, shared.Problem } {
+    if level is .Some(l) && !attention.is_level(l) { fail shared.problem("Unknown level") }
+    let a = known(id)?
+    if channel is .Some(c) { return save(a, Config { channels: attention.with_level(a.config.channels, c, level), ..a.config.clone() })? }
+    save(a, Config { level: match level { .Some(l) => l.clone(), .None => "store" }, ..a.config.clone() })?
+}
+
+/// Forgets an account. A browser that still has it brings it back, turned off.
+pub fn remove(id: str) needs { sql.Db, State, native.Server } fails { sql.Error } {
+    db.bridge.remove_account(id)?
+    State.remove(id)
+    tell_all()
+}
+
+/// Ends a browser's access.
+pub fn unpair(id: str) needs { sql.Db, State, native.Server } fails { sql.Error, shared.Problem } {
+    if !db.bridge.remove_browser(id)? { fail shared.problem("Unknown browser") }
+    for l in State.lines() { if l.browser == id { turn_away(l.socket, "token") } }
+}
+
+@derive(std.Json)
+pub struct ShownRoom { pub id: str, pub name: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ShownAccount {
+    pub id: str
+    /// Such as `slack`.
+    pub service: str
+    pub name: str
+    pub me: str
+    pub on: bool
+    /// `live`, `signed-out`, `no-tab`, `silent`, or `offline` when no connected browser has it.
+    pub status: str
+    pub level: str
+    pub direct_level: Option<str>
+    /// What is not listed follows the account.
+    pub channel_levels: Vec<attention.Level>
+    pub channels: Vec<ShownRoom>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ShownBrowser { pub id: str, pub name: str, pub online: bool }
+
+@derive(std.Json)
+pub struct Status { pub accounts: Vec<ShownAccount>, pub browsers: Vec<ShownBrowser> }
+
+pub fn status() -> Status needs { sql.Db, State } fails { sql.Error } {
+    let all = State.accounts()
+    all.sort_by { a, b => a.name.cmp(b.name) }
+    let online = [l.browser.clone() for l in State.lines()]
+    let accounts: Vec<ShownAccount> = []
+    for a in all {
+        let (now_is, _) = State.status(a.id)
+        let rooms = [ShownRoom { id: r.id.clone(), name: r.name.clone() } for r in State.rooms(a.id) if !r.direct]
+        rooms.sort_by { x, y => x.name.cmp(y.name) }
+        accounts.push(ShownAccount { id: a.id.clone(), service: a.service.clone(), name: a.name.clone(), me: a.me.name.clone(), on: a.config.on, status: now_is, level: a.config.level.clone(), direct_level: attention.find_level(a.config.channels, attention.DIRECT), channel_levels: [l.clone() for l in a.config.channels if l.id != attention.DIRECT], channels: rooms })
+    }
+    Status { accounts, browsers: [ShownBrowser { id: b.id.clone(), name: b.name.clone(), online: online.contains(b.id) } for b in db.bridge.browsers()?] }
+}
