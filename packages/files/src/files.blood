@@ -1,5 +1,6 @@
 /// The owner's files. Each is `DATA/files/ID/NAME` and never changes: a new version is a new file. An id is the start of
-/// what is in it, as SHA-256, unless another file has that already.
+/// what is in it, as SHA-256, unless another file has that already. A file can get a better name, but keeps the one it
+/// came with on disk, because messages and tasks hold its path.
 namespace files
 
 pub const YOU: str = "you"
@@ -16,7 +17,7 @@ pub struct Carried { pub id: str, pub name: str, pub size: i64, pub mime: str, @
 pub fn folder() -> str needs { shared.Settings } { "${shared.Settings.data_dir()}/files" }
 
 /// Where a file is.
-pub fn path_of(f: db.files.File) -> str needs { shared.Settings } { "${folder()}/${f.id}/${f.name}" }
+pub fn path_of(f: db.files.File) -> str needs { shared.Settings } { "${folder()}/${f.id}/${f.original}" }
 
 /// The extension of the id: what a browser may show as an image, and `bin` for all else.
 pub fn format_of(f: db.files.File) -> str {
@@ -38,10 +39,15 @@ priv fn is_hex(s: str) -> bool {
 
 /// Finds a file by its id, with or without the ending, or by an image's name.
 pub fn find(given: str) -> Option<db.files.File> needs { sql.Db } fails { sql.Error } {
+    match recall(given)? { .Some(f) if f.deleted_at.is_none() => .Some(f), _ => .None }
+}
+
+/// The same, and also a deleted file of which something is still known.
+pub fn recall(given: str) -> Option<db.files.File> needs { sql.Db } fails { sql.Error } {
     let id = given.split(".")[0].clone()
     if !is_hex(id) { return .None }
     let f = match id.len() { 32 => db.files.get(id)?, 16 => db.files.by_start(id)?, _ => return .None }
-    match f { .Some(x) if x.deleted_at.is_none() => .Some(x), _ => .None }
+    match f { .Some(x) if !x.name.is_empty() => .Some(x), _ => .None }
 }
 
 pub fn gone() -> shared.Problem { shared.Problem { message: "There is no such file", status: 404 } }
@@ -58,6 +64,29 @@ pub fn clean_name(given: str) -> str {
     let dot = name.rfind(".") catch { std.NotFound { .. } => return shared.clip_bytes(name, 180) }
     let end = name[dot..].clone()
     if end.len() > 20 { shared.clip_bytes(name, 180) } else { "${shared.clip_bytes(name[0..dot].clone(), 180 - end.len())}$end" }
+}
+
+/// What a name ends in, such as `.pdf`, or "" when that is no extension.
+priv fn extension(name: str) -> str {
+    let dot = name.rfind(".") catch { std.NotFound { .. } => return "" }
+    let end: [u8] = name[dot + 1..]
+    let has_letter = false
+    for b in end {
+        let is_letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if !is_letter && !(b >= '0' && b <= '9') { return "" }
+        has_letter = has_letter || is_letter
+    }
+    if has_letter && end.len() <= 10 { name[dot..].clone() } else { "" }
+}
+
+/// `given` as another name for a file called `old`. The extension stays, whether `given` has it or not.
+priv fn new_name(given: str, old: str) -> str {
+    let end = extension(old)
+    // A slash is part of a name here, and not of a path.
+    let name = clean_name(given.replace("/", "-").replace("\\", "-"))
+    let its = extension(name)
+    if end.is_empty() || std.text.lower(its) == std.text.lower(end) { name = name[0..name.len() - its.len()].trim() }
+    clean_name("$name$end")
 }
 
 priv fn mime_by_name(name: str) -> str {
@@ -106,6 +135,8 @@ pub fn take(path: str, n: New) -> db.files.File needs { sql.Db, native.Archives,
     let f = db.files.File {
         id,
         mime: mime_of(path, name, size),
+        original: name.clone(),
+        is_named: 0,
         name,
         size: size.to_i64(),
         hash,
@@ -174,13 +205,16 @@ priv fn write_private(path: str, data: [u8]) needs { std.sys.Fs } fails { shared
     std.sys.Fs.write_all(fd, data) catch { _ => fail bad }
 }
 
-/// Deletes a file for good: what is in it, its links and, later, its copy. Messages keep a note that it was there.
-pub fn delete(id: str) needs { sql.Db, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
-    let .Some(f) = find(id)? else { fail gone() }
+/// Deletes a file: what is in it, its links and, later, its copy. What is known of it stays, unless `everything` is to
+/// go, which also works for a file that is deleted already. Messages keep a note that it was there.
+pub fn delete(id: str, everything: bool) needs { sql.Db, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let .Some(f) = (if everything { recall(id)? } else { find(id)? }) else { fail gone() }
+    // A better name can say what was in the file.
+    let noted = db.files.File { name: if everything { f.original.clone() } else { f.name.clone() }, ..f.clone() }
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
-            for message in db.files.messages(f.id)? { strike(message, f)? }
-            db.files.delete(f.id, shared.now())?
+            for message in db.files.messages(f.id)? { strike(message, noted)? }
+            if everything { db.files.forget(f.id, shared.now())? } else { db.files.delete(f.id, shared.now())? }
         }
     }?
     std.sys.Fs.remove_tree("${folder()}/${f.id}") ?? ()
@@ -197,10 +231,38 @@ priv fn strike(message: i64, f: db.files.File) needs { sql.Db } fails { sql.Erro
     let out: Vec<Carried> = []
     let is_noted = false
     for c in std.json.decode<Vec<Carried>>(m.files ?? "[]") ?? [] {
-        if c.id.starts_with(f.id) { is_noted = true; out.push(Carried { deleted: .Some(true), ..c.clone() }) } else { out.push(c.clone()) }
+        if c.id.starts_with(f.id) { is_noted = true; out.push(Carried { name: f.name.clone(), deleted: .Some(true), ..c.clone() }) } else { out.push(c.clone()) }
     }
     if !is_noted { out.push(Carried { deleted: .Some(true), ..carried(f) }) }
     db.files.set_carried(message, names, std.json.encode(out))?
+}
+
+/// Gives a file the name its owner chose. Nothing else renames it after that.
+pub fn rename(id: str, given: str) needs { sql.Db, shared.Changes } fails { sql.Error, shared.Problem } {
+    if given.trim().is_empty() { fail shared.problem("Enter a name") }
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            let .Some(f) = find(id)? else { fail gone() }
+            set_name(f, new_name(given, f.original), true)?
+        }
+    }?
+    tell_renamed()
+}
+
+/// Names a file, also in the messages that carry it.
+priv fn set_name(f: db.files.File, name: str, is_named: bool) needs { sql.Db } fails { sql.Error } {
+    db.files.rename(f.id, name, is_named)?
+    for message in db.files.messages(f.id)? {
+        let .Some(m) = db.files.carrier(message)? else { continue }
+        let out = [if c.id.starts_with(f.id) { Carried { name: name.clone(), ..c.clone() } } else { c.clone() } for c in std.json.decode<Vec<Carried>>(m.files ?? "[]") ?? []]
+        db.files.set_carried(message, std.json.decode<Vec<str>>(m.names ?? "[]") ?? [], std.json.encode(out))?
+    }
+}
+
+priv fn tell_renamed() needs { shared.Changes } {
+    shared.Changes.publish("files")
+    shared.Changes.publish("chat")
+    shared.Changes.publish("inbox")
 }
 
 // ---- Smaller copies of images, for models ----

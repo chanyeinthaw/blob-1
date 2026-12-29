@@ -55,13 +55,14 @@ function renderConfirmIcon(name: ConfirmIconName): IconRenderer | null {
 const ConfirmMessage = UiSchema.TaggedEnum({
   Opened: {},
   Closed: {},
-  Confirmed: {},
+  Confirmed: { other: Schema.Boolean },
   TipOpened: {},
   TipClosed: {},
 })
 
 export const ConfirmEvents = UiSchema.TaggedEnum({
-  Confirmed: {},
+  /** `other` when it was the button of `otherLabel`. */
+  Confirmed: { other: Schema.Boolean },
 })
 
 const ButtonVariantSchema = Schema.Literals([
@@ -91,6 +92,8 @@ export const ConfirmDialog = Html.component({
     detail: Schema.optional(Schema.String),
     confirmLabel: Schema.String,
     confirmVariant: Schema.optional(Schema.Literals(['destructive', 'default'])),
+    /** A second way to go on. */
+    otherLabel: Schema.optional(Schema.String),
     triggerLabel: Schema.optional(Schema.String),
     triggerAriaLabel: Schema.optional(Schema.String),
     triggerVariant: Schema.optional(ButtonVariantSchema),
@@ -114,7 +117,8 @@ export const ConfirmDialog = Html.component({
   update: {
     Opened: () => ({ open: true, tipOpen: false }),
     Closed: () => ({ open: false, tipOpen: false }),
-    Confirmed: $ => $.set({ open: false, tipOpen: false }).emit(ConfirmEvents.Confirmed()),
+    Confirmed: ($, { other }) =>
+      $.set({ open: false, tipOpen: false }).emit(ConfirmEvents.Confirmed({ other })),
     TipOpened: $ => ($.model.open ? $.model : $.evolve({ tipOpen: true })),
     TipClosed: $ => $.evolve({ tipOpen: false }),
   },
@@ -218,10 +222,17 @@ export const ConfirmDialog = Html.component({
                         .initialFocus(dialog.close(h.button.attrs({ type: 'button' })))
                         .class(buttonClass({ variant: 'outline' }))
                         .children('Cancel'),
+                      h.props.otherLabel === undefined
+                        ? null
+                        : h.button
+                            .attrs({ type: 'button' })
+                            .class(buttonClass({ variant: 'outline' }))
+                            .on('click', ConfirmMessage.Confirmed({ other: true }))
+                            .children(h.props.otherLabel),
                       h.button
                         .attrs({ type: 'button' })
                         .class(buttonClass({ variant: confirmVariant }))
-                        .on('click', ConfirmMessage.Confirmed())
+                        .on('click', ConfirmMessage.Confirmed({ other: false }))
                         .children(h.props.confirmLabel),
                     ),
                   ),

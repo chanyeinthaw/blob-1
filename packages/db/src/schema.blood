@@ -98,6 +98,16 @@ priv fn upgrade(tables: Set<str>) needs { sql.Db } fails { sql.Error } {
     if !names(sql"pragma table_info(settings)")?.contains("read_files") { run_all(["alter table settings add column read_files INTEGER NOT NULL DEFAULT 1 CHECK (read_files IN (0, 1))"])? }
     if !names(sql"pragma table_info(settings)")?.contains("copy_files") { run_all(["alter table settings add column copy_files INTEGER NOT NULL DEFAULT 1 CHECK (copy_files IN (0, 1))"])? }
     if !names(sql"pragma table_info(settings)")?.contains("attention") { run_all(["alter table settings add column attention TEXT NOT NULL DEFAULT ''"])? }
+    if !names(sql"pragma table_info(files)")?.contains("original") {
+        run_all([
+            "alter table files add column original TEXT NOT NULL DEFAULT ''",
+            "alter table files add column is_named INTEGER NOT NULL DEFAULT 0 CHECK (is_named IN (0, 1))",
+            "alter table files add column text TEXT NOT NULL DEFAULT ''",
+            "update files set original=name",
+            // Nothing was kept of these, which is what no name means.
+            "update files set name='',original='' where deleted_at is not null",
+        ])?
+    }
     if names(sql"pragma table_info(chatgpt)")?.contains("client_id") {
         // There was one account once.
         run_all([

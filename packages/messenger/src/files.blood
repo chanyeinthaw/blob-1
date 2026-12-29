@@ -27,13 +27,15 @@ priv fn locate(raw: str) -> str needs { shared.Settings, std.sys.Fs } fails { sh
     path
 }
 
-priv fn read_file(raw: str) -> OutFile needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+priv fn read_file(raw: str) -> OutFile needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let path = locate(raw)?
     let size = (std.sys.Fs.stat(path) catch { _ => fail shared.problem("Cannot attach file: $raw") }).len
     if size > MAX_FILE { fail shared.problem("File exceeds 10 MiB limit: $raw") }
     let data = std.sys.Fs.read(path) catch { _ => fail shared.problem("Cannot read file: $raw") }
     let parts = path.split("/")
     let name = parts[parts.len() - 1].clone()
+    // One of the owner's goes out under the name it has now.
+    if path.starts_with("${std.sys.Fs.resolve(files.folder()) ?? files.folder()}/") && files.find(parts[parts.len() - 2])? is .Some(f) { name = f.name.clone() }
     OutFile { mime: mime_type(name), name, data }
 }
 
@@ -54,7 +56,7 @@ priv fn keep_files(paths: Vec<str>) -> Vec<db.files.File> needs { native.Crypto,
 }
 
 /// Reads files for sending. Links may not lead outside the workspace.
-priv fn read_files(paths: Vec<str>) -> Vec<OutFile> needs { shared.Settings, std.sys.Fs } fails { shared.Problem } {
+priv fn read_files(paths: Vec<str>) -> Vec<OutFile> needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
     if paths.is_empty() { return [] }
     if paths.len() > MAX_FILES { fail shared.problem("At most $MAX_FILES files can be attached") }
     let out: Vec<OutFile> = []

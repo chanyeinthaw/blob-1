@@ -1,14 +1,25 @@
-/// The owner's files: uploads, what the agent makes, public links, copies in a bucket, which can be turned off, and files that get lost.
+/// The owner's files: uploads, what the agent makes and reads in them, names, public links, copies in a bucket, which can be turned off, and files that get lost.
 namespace simulation.files
 
 priv struct Thing {
     priv id: str
     priv name: str
+    /// The name it came with, and what that ends in.
+    priv original: str
+    priv end: str
     priv body: str
     priv source: str
     priv message: i64 = 0
     priv link: str = ""
+    /// Whether the owner named it.
+    priv is_named: bool = false
+    /// What the agent read in it.
+    priv about: str = ""
+    priv total: str = ""
+    priv text: str = ""
     priv is_gone: bool = false
+    /// Deleted with all that was known of it.
+    priv is_forgotten: bool = false
     /// Its disk lost it, so only the copy is left.
     priv is_lost: bool = false
 }
@@ -29,7 +40,10 @@ priv enum Act {
     Say { thing: u64 },
     Publish { thing: u64 },
     Hide { thing: u64 },
-    Delete { thing: u64, statement: u64 },
+    Delete { thing: u64, everything: bool, statement: u64 },
+    Rename { thing: u64, name: u64, ends: bool, statement: u64 },
+    /// `name` past the end of `BETTER` suggests none.
+    Read { thing: u64, name: u64, nonsense: bool, statement: u64 },
     Copy { times: u64, change: u64 },
     Lose { thing: u64 },
     Fetch,
@@ -41,10 +55,16 @@ priv enum Act {
 
 priv const NAMES: [str; 7] = ["lease.pdf", "a b.txt", "../../etc/passwd", ".hidden", "Ä日本.md", "x\"y\n.csv", ""]
 
+priv const ENDS: [str; 7] = [".pdf", ".txt", "", "", ".md", ".csv", ""]
+/// What a file is to be called, and what comes of it before the extension.
+priv const BETTER: [(str, str); 4] = [("Lease 2026", "Lease 2026"), ("Receipt 12/2026", "Receipt 12-2026"), ("  .Ä 3.5 ", "Ä 3.5"), ("x\ny", "xy")]
+
 priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
-    let kind = simulation.weighted(mut r, [6, 2, 3, 3, 3, 1, 3, 7, 2, 3, 2, 1, 4, 2])
+    let kind = simulation.weighted(mut r, [6, 2, 3, 3, 3, 1, 4, 7, 2, 3, 2, 1, 4, 2, 3, 5])
     if w.things.is_empty() && kind != 2 && kind != 10 && kind != 11 && kind != 13 { return .Upload { pieces: 1, name: 0, lost_answer: false, change: 0, statement: 0 } }
-    let one = if w.things.is_empty() { 0 } else { r.below(w.things.len()) }
+    // Often one of the newest, so that much happens to the same file.
+    let near = if r.below(3) > 0 { std.num.min(w.things.len(), 3u64) } else { w.things.len() }
+    let one = if w.things.is_empty() { 0 } else { w.things.len() - 1 - r.below(near) }
     let change = if r.below(5) == 0 { 1 + r.below(4) } else { 0 }
     let statement = if r.below(6) == 0 { 1 + r.below(6) } else { 0 }
     match kind {
@@ -54,13 +74,15 @@ priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
         3 => .Say { thing: one },
         4 => .Publish { thing: one },
         5 => .Hide { thing: one },
-        6 => .Delete { thing: one, statement },
+        6 => .Delete { thing: one, everything: r.below(3) == 0, statement },
         7 => .Copy { times: 1 + r.below(6), change },
         8 => .Lose { thing: one },
         9 => .Fetch,
         10 => .Switch { on: r.below(3) > 0 },
         11 => .Move,
         13 => .Copying { on: !w.copies },
+        14 => .Rename { thing: one, name: r.below(BETTER.len()), ends: r.below(2) == 0, statement },
+        15 => .Read { thing: one, name: r.below(BETTER.len() + 2), nonsense: r.below(6) == 0, statement },
         _ => .Look { thing: one },
     }
 }
@@ -75,7 +97,9 @@ priv fn describe(a: Act) -> simulation.Move {
         .Say { thing } => simulation.Move { who: "someone", does: "sends file $thing in a message" },
         .Publish { thing } => simulation.Move { who: "owner", does: "makes file $thing public" },
         .Hide { thing } => simulation.Move { who: "owner", does: "stops sharing file $thing" },
-        .Delete { thing, statement } => simulation.Move { who: "owner", does: "deletes file $thing${trouble(0, statement)}" },
+        .Delete { thing, everything, statement } => simulation.Move { who: "owner", does: "deletes file $thing${if everything { " and what is known of it" } else { "" }}${trouble(0, statement)}" },
+        .Rename { thing, name, ends, statement } => simulation.Move { who: "owner", does: "names file $thing ${std.json.encode(BETTER[name].0)}${if ends { " with its extension" } else { "" }}${trouble(0, statement)}" },
+        .Read { thing, name, nonsense, statement } => simulation.Move { who: "agent", does: "reads file $thing${if nonsense { ", and says nonsense" } else if name < BETTER.len() { ", and suggests ${std.json.encode(BETTER[name].0)}" } else { "" }}${trouble(0, statement)}" },
         .Copy { times, change } => simulation.Move { who: "server", does: "tends to the copies $times times${trouble(change, 0)}" },
         .Lose { thing } => simulation.Move { who: "disk", does: "loses file $thing" },
         .Fetch => simulation.Move { who: "server", does: "fetches what is missing" },
@@ -92,6 +116,26 @@ priv fn known(id: str) -> Option<db.files.File> needs { sql.Db } fails { simulat
 
 priv fn copy_key(w: World, t: Thing) -> str { "${w.bucket}/files/${t.id}" }
 
+/// What the model says next about a file.
+pub shareable service Reader {
+    fn say(text: str)
+    fn said() -> str
+}
+
+pub layer Reader.Live: Reader {
+    let next: std.sync.Mutex<str> = std.sync.Mutex.new("")
+    fn say(text: str) { next.with { n => n = text.clone() } }
+    fn said() -> str { next.with { n => n.clone() } }
+}
+
+/// Files are anyone's words, so what reads them gets no tools.
+pub layer ReadingModel: llm.Language needs { Reader } {
+    fn generate(request: llm.Request) -> llm.Generation fails { shared.Problem } {
+        if !request.tools.is_empty() { fail shared.problem("A file is read with tools") }
+        llm.Generation { parts: [llm.Part.Text { text: Reader.said(), item_id: .None }] }
+    }
+}
+
 /// Rules that hold after every move.
 priv fn check(w: World) needs { sql.Db, shared.Settings, Shelf, std.sys.Fs } fails { simulation.Broken } {
     let live: u64 = 0
@@ -107,6 +151,7 @@ priv fn check(w: World) needs { sql.Db, shared.Settings, Shelf, std.sys.Fs } fai
             if !t.is_lost && on_disk != .Some(t.body.clone()) { fail simulation.broken("a file never changes", "File $i is ${if on_disk is .Some(x) { "${x.len()} bytes, and not ${t.body.len()}" } else { "gone" }}") }
             if f.source != t.source { fail simulation.broken("a file keeps who it is from", "File $i is from ${f.source}") }
         }
+        known_of(t, f, i)?
         // A copy that is noted is there, and nobody can read it in the bucket.
         if f.copied_at.is_some() {
             let .Some(data) = Shelf.get(copy_key(w, t)) else { fail simulation.broken("a noted copy is in the bucket", "That of file $i is not") }
@@ -122,10 +167,29 @@ priv fn check(w: World) needs { sql.Db, shared.Settings, Shelf, std.sys.Fs } fai
             let .Some(m) = (db.files.carrier(t.message) catch { _ => fail unexpected("Cannot read a message") }) else { fail unexpected("A message is gone") }
             let carried = std.json.decode<Vec<files.Carried>>(m.files ?? "[]") ?? []
             if carried.len() != 1 || !carried[0].id.starts_with(t.id) || (carried[0].deleted ?? false) != t.is_gone { fail simulation.broken("a message shows its file, or that it was deleted", "Message ${t.message} of file $i") }
+            // The better name could say what was in it.
+            if carried[0].name != (if t.is_forgotten { t.original } else { t.name }) { fail simulation.broken("a message has its file's name, and only the first one once all is deleted", "Message ${t.message} of file $i says ${carried[0].name}") }
         }
     }
     let listed = files.list(db.files.Search { limit: 200 }) catch { _ => fail unexpected("Cannot list the files") }
     if listed.files.len() != live { fail simulation.broken("every file is listed once", "$live are there, and ${listed.files.len()} are listed") }
+    let deleted = files.list(db.files.Search { is_deleted: true, limit: 200 }) catch { _ => fail unexpected("Cannot list the deleted files") }
+    let kept: u64 = 0
+    for t in w.things { if t.is_gone && !t.is_forgotten { kept += 1 } }
+    if deleted.files.len() != kept { fail simulation.broken("a deleted file is listed among those while something is known of it", "$kept are, and ${deleted.files.len()} are listed") }
+    for f in deleted.files { if f.deleted_at.is_none() { fail simulation.broken("a deleted file has the time of that", f.id) } }
+}
+
+/// What is known of a file stays through deleting it, and goes when all of it is to.
+priv fn known_of(t: Thing, f: db.files.File, i: u64) needs { sql.Db } fails { simulation.Broken } {
+    let text = db.files.text(t.id) catch { _ => fail unexpected("Cannot read a file's text") }
+    if t.is_forgotten {
+        if !(f.name.is_empty() && f.original.is_empty() && f.about.is_empty() && f.facts == "[]" && text.is_empty()) { fail simulation.broken("nothing is known of a file that was deleted with everything", "File $i") }
+        return
+    }
+    if f.name != t.name || f.original != t.original { fail simulation.broken("a file has the name it was given, and keeps the first one", "File $i is ${std.json.encode(f.name)} and was ${std.json.encode(f.original)}, and not ${std.json.encode(t.name)} and ${std.json.encode(t.original)}") }
+    let facts = if t.total.is_empty() { "[]" } else { "[[\"Total\",\"${t.total}\"]]" }
+    if f.about != t.about || f.facts != facts || text != t.text { fail simulation.broken("what was read in a file stays known", "File $i") }
 }
 
 priv fn name_of(given: str) -> str { files.clean_name(given) }
@@ -164,29 +228,29 @@ priv fn set_bucket(name: str) needs { sql.Db, native.Crypto, secrets.Keyring, st
     backup.set(backup.Change { enabled: true, endpoint: "https://s3.test", r#region: "auto", bucket: name.clone(), prefix: "", access_key_id: "id", secret_access_key: .Some("secret"), path_style: true, every: 86400.0, keep: 14.0 }) catch { _ => fail unexpected("Cannot set the storage") }
 }
 
-priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, native.Archives, native.Crypto, native.Http, native.Images, secrets.Keyring, shared.Changes, shared.Settings, messenger.Chores, messenger.Presence, simulation.Faults, simulation.Time, Shelf, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { simulation.Broken } {
+priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, llm.Language, Reader, native.Archives, native.Crypto, native.Http, native.Images, secrets.Keyring, shared.Changes, shared.Settings, messenger.Chores, messenger.Presence, simulation.Faults, simulation.Time, Shelf, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { simulation.Broken } {
     w.count += 1
     simulation.Time.set(simulation.Time.now() + 7)
     let outcome: str = match act {
         .Upload { pieces, name, lost_answer, change, statement } => {
-            let body = "owner text ${w.count} ${"word ".repeat(w.count * 13 % 90)}"
+            let body = "owner text ${w.count}x ${"word ".repeat(w.count * 13 % 90)}"
             if change > 0 { simulation.Faults.break_disk(change) }
             if statement > 0 { simulation.Faults.break_database(statement) }
             let got = upload(NAMES[name], body, pieces, lost_answer)?
             let did_break = simulation.Faults.settle()
             if got.is_none() && !did_break { fail unexpected("An upload was refused") }
-            if got is .Some(u) && u.file is .Some(c) { take_in(mut w, Thing { id: c.id.split(".")[0].clone(), name: name_of(NAMES[name]), body, source: files.YOU.clone() })?; "ok: uploads" } else { "refused: uploads" }
+            if got is .Some(u) && u.file is .Some(c) { take_in(mut w, Thing { id: c.id.split(".")[0].clone(), name: name_of(NAMES[name]), original: name_of(NAMES[name]), end: ENDS[name].clone(), body, source: files.YOU.clone() })?; "ok: uploads" } else { "refused: uploads" }
         },
         .Again { thing } => {
             let t = w.things[thing].clone()
-            let got = upload(t.name, t.body, 2, false)?
+            let got = upload(t.original, t.body, 2, false)?
             // One like it that is there, which this one may be itself.
             let twin: Option<u64> = .None
-            for i in 0..w.things.len() { if !w.things[i].is_gone && w.things[i].name == t.name && w.things[i].body == t.body { twin = .Some(i) } }
+            for i in 0..w.things.len() { if !w.things[i].is_gone && w.things[i].original == t.original && w.things[i].body == t.body { twin = .Some(i) } }
             let .Some(own) = twin else {
                 let .Some(u) = got else { fail unexpected("An upload was refused") }
                 let .Some(c) = u.file else { fail unexpected("An upload did not end") }
-                take_in(mut w, Thing { id: c.id.split(".")[0].clone(), name: t.name.clone(), body: t.body.clone(), source: files.YOU.clone() })?
+                take_in(mut w, Thing { id: c.id.split(".")[0].clone(), name: t.original.clone(), original: t.original.clone(), end: t.end.clone(), body: t.body.clone(), source: files.YOU.clone() })?
                 return done(w, "ok: uploads a deleted file again")?
             }
             // Its content is back with it.
@@ -196,13 +260,13 @@ priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, native.Ar
             "ok: finds a file again"
         },
         .Make { name, change } => {
-            let body = "agent text ${w.count} for the owner"
+            let body = "agent text ${w.count}x for the owner"
             std.sys.Fs.write("$root/work/made", shared.bytes(body)) catch { _ => fail unexpected("Cannot write to the workspace") }
             if change > 0 { simulation.Faults.break_disk(change) }
             let got: Option<db.files.File> = try files.take_copy("$root/work/made", files.New { name: NAMES[name].clone(), source: files.AGENT, at: simulation.Time.now() })
             let did_break = simulation.Faults.settle()
             if got.is_none() && !did_break { fail unexpected("A file of the agent was refused") }
-            if got is .Some(f) { take_in(mut w, Thing { id: f.id.clone(), name: name_of(NAMES[name]), body, source: files.AGENT.clone() })?; "ok: makes a file" } else { "refused: makes a file" }
+            if got is .Some(f) { take_in(mut w, Thing { id: f.id.clone(), name: name_of(NAMES[name]), original: name_of(NAMES[name]), end: ENDS[name].clone(), body, source: files.AGENT.clone() })?; "ok: makes a file" } else { "refused: makes a file" }
         },
         .Say { thing } => {
             let t = w.things[thing].clone()
@@ -225,15 +289,47 @@ priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, native.Ar
             w.things[thing].link = ""
             "ok: stops sharing"
         },
-        .Delete { thing, statement } => {
+        .Delete { thing, everything, statement } => {
             if statement > 0 { simulation.Faults.break_database(statement) }
-            let got: Option<()> = try files.delete(w.things[thing].id)
+            let got: Option<()> = try files.delete(w.things[thing].id, everything)
             let did_break = simulation.Faults.settle()
-            if got.is_some() == w.things[thing].is_gone && !did_break { fail simulation.broken("a file can be deleted once", "File $thing") }
+            let could = if everything { !w.things[thing].is_forgotten } else { !w.things[thing].is_gone }
+            if got.is_some() != could && !did_break { fail simulation.broken("a file can be deleted once, and what is known of it later", "File $thing") }
             if got.is_none() { return done(w, "refused: deletes")? }
             w.things[thing].is_gone = true
+            w.things[thing].is_forgotten = everything
             w.things[thing].link = ""
-            "ok: deletes"
+            if everything { "ok: deletes everything" } else { "ok: deletes" }
+        },
+        .Rename { thing, name, ends, statement } => {
+            let t = w.things[thing].clone()
+            if statement > 0 { simulation.Faults.break_database(statement) }
+            let got: Option<()> = try files.rename(t.id, "${BETTER[name].0}${if ends { t.end } else { "" }}")
+            let did_break = simulation.Faults.settle()
+            if got.is_some() == t.is_gone && !did_break { fail simulation.broken("a file can be named while it is there", "File $thing") }
+            if got.is_none() { return done(w, "refused: names")? }
+            w.things[thing].name = "${BETTER[name].1}${t.end}"
+            w.things[thing].is_named = true
+            "ok: names"
+        },
+        .Read { thing, name, nonsense, statement } => {
+            let t = w.things[thing].clone()
+            let suggested = if name < BETTER.len() { BETTER[name].0.clone() } else { "" }
+            let about = "Read at ${w.count}x"
+            Reader.say(if nonsense { "I cannot say" } else { "{\"about\":\"$about\",\"facts\":[[\"Total\",${w.count}.50],[\"\",\"nothing\"],\"odd\"],\"text\":\"\",\"name\":${std.json.encode(suggested)}}" })
+            if statement > 0 { simulation.Faults.break_database(statement) }
+            let got: Option<()> = try files.describe_again(t.id)
+            let did_break = simulation.Faults.settle()
+            // It is no real PDF.
+            let can = !t.is_gone && !t.is_lost && t.end != ".pdf" && (!nonsense || t.about.is_empty())
+            if got.is_some() != can && !did_break { fail simulation.broken("a file that is there and has text can be read", "File $thing") }
+            if got.is_none() { return done(w, "refused: reads")? }
+            w.things[thing].text = t.body.trim()
+            w.things[thing].about = if nonsense { "" } else { about }
+            w.things[thing].total = if nonsense { "" } else { "${w.count}.50" }
+            // The owner's name stays, and so does the agent's own.
+            if !nonsense && !suggested.is_empty() && !t.is_named && t.source == files.YOU { w.things[thing].name = "${BETTER[name].1}${t.end}" }
+            "ok: reads"
         },
         .Copy { times, change } => {
             let before = Shelf.keys()
@@ -288,10 +384,13 @@ priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, native.Ar
             let t = w.things[thing].clone()
             let found = files.find(t.id) catch { _ => fail unexpected("Cannot look for a file") }
             if found.is_some() == t.is_gone { fail simulation.broken("a deleted file cannot be found", "File $thing") }
-            let hits = db.files.search(db.files.Search { words: "${t.name} ${if t.message > 0 && !t.is_gone { "thing$thing" } else { "" }}", limit: 200 }) catch { _ => fail unexpected("Cannot search") }
-            let is_hit = false
-            for f in hits { is_hit = is_hit || f.id == t.id }
-            if is_hit == t.is_gone { fail simulation.broken("a file is found by its name and the words around it", "File $thing, ${std.json.encode(t.name)}") }
+            for is_deleted in [false, true] {
+                let words = "${t.name} ${t.original} ${t.about} ${t.text} ${if t.message > 0 { "thing$thing" } else { "" }}"
+                let hits = db.files.search(db.files.Search { words, is_deleted, limit: 200 }) catch { _ => fail unexpected("Cannot search") }
+                let is_hit = false
+                for f in hits { is_hit = is_hit || f.id == t.id }
+                if is_hit != (is_deleted == t.is_gone && !t.is_forgotten) { fail simulation.broken("a file is found by its names, what is in it and the words around it", "File $thing, ${std.json.encode(t.name)}") }
+            }
             if t.is_gone { "refused: finds a file" } else { "ok: finds a file" }
         },
     }
@@ -314,7 +413,7 @@ priv fn done(w: World, outcome: str) -> str needs { sql.Db, shared.Settings, She
     outcome.clone()
 }
 
-pub fn play(run: simulation.Run, root: str) -> simulation.Diary needs { sql.Db, native.Assets, native.Archives, native.Crypto, native.Http, native.Images, secrets.Keyring, shared.Changes, shared.Settings, messenger.Chores, messenger.Presence, simulation.Faults, simulation.Time, Shelf, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+pub fn play(run: simulation.Run, root: str) -> simulation.Diary needs { sql.Db, llm.Language, Reader, native.Assets, native.Archives, native.Crypto, native.Http, native.Images, secrets.Keyring, shared.Changes, shared.Settings, messenger.Chores, messenger.Presence, simulation.Faults, simulation.Time, Shelf, std.sys.Clock, std.sys.Fs, std.sys.Random } {
     let diary = simulation.Diary { run }
     let r = std.rand.seeded(run.seed)
     let w = World {}

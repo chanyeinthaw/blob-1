@@ -280,7 +280,7 @@ priv fn notify_message(p: std.json.Value) -> str needs { native.Archives, std.sy
     let shown = if heading.is_empty() { body } else if body.is_empty() { heading } else { "**$heading**\n$body" }
     if !shown.is_empty() || !kept.is_empty() {
         let mention = std.json.decode<Vec<str>>(shared.field(p, "mention").encode()) ?? []
-        Peers.copy_notification(id, shown, mention, small_enough(paths))
+        Peers.copy_notification(id, shown, mention, small_enough(paths)?)
     }
     "Notified m$id"
 }
@@ -443,4 +443,4 @@ pub fn finish_inbox() needs { sql.Db, shared.Changes, std.sys.Clock } fails { sq
 
 /// The files another messenger takes. The notification is in the app with all of them, so one that is too large there is
 /// left out.
-priv fn small_enough(paths: Vec<str>) -> str needs { shared.Settings, std.sys.Fs } { encode_files(read_files(paths) catch { shared.Problem { .. } => [] }) }
+priv fn small_enough(paths: Vec<str>) -> str needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error } { encode_files(read_files(paths) catch { shared.Problem { .. } => [], e => fail e }) }

@@ -1,8 +1,8 @@
 /// The owner's files. What is in them is on disk, and copied to the backup storage.
 namespace db.files
 
-/// `source` is `you` or `agent`. `copy_key` is sealed, and encrypts the copy. A deleted one stays, so that its id is not
-/// used again and its copy can be deleted too.
+/// `source` is `you` or `agent`. `copy_key` is sealed, and encrypts the copy. A deleted one keeps what is known of it. One
+/// without a name was deleted with all of that, and stays only so that its id is not used again and its copy goes too.
 @derive(sql.Row)
 pub struct File {
     pub id: str
@@ -19,6 +19,10 @@ pub struct File {
     pub about: str
     /// A JSON list of `[name, value]`.
     pub facts: str
+    /// The name it came with, which is also its name on disk.
+    pub original: str
+    /// 1 when the owner gave it its name.
+    pub is_named: i64
 }
 
 /// Where a file came up. `kind` is `message`, `inbox` or `task`.
@@ -29,12 +33,12 @@ pub struct Use { pub kind: str, pub r#ref: str, pub at: i64, pub title: str, pub
 pub struct Link { pub id: str, pub file: str, pub created_at: i64 }
 
 /// What to look for. Empty and `None` fields do not narrow it.
-pub struct Search { pub words: str = "", pub source: str = "", pub is_public: bool = false, pub limit: i64 = 60 }
+pub struct Search { pub words: str = "", pub source: str = "", pub is_public: bool = false, pub is_deleted: bool = false, pub limit: i64 = 60 }
 
-priv fn all() -> sql.Query { sql"select id,name,mime,size,hash,source,created_at,copy_key,copied_at,deleted_at,read_at,about,facts from files" }
+priv fn all() -> sql.Query { sql"select id,name,mime,size,hash,source,created_at,copy_key,copied_at,deleted_at,read_at,about,facts,original,is_named from files" }
 
 pub fn add(f: File) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"insert into files values(${f.id},${f.name},${f.mime},${f.size},${f.hash},${f.source},${f.created_at},${f.copy_key},${f.copied_at},${f.deleted_at},${f.read_at},${f.about},${f.facts})".exec()?
+    let _ = sql"insert into files(id,name,mime,size,hash,source,created_at,copy_key,copied_at,deleted_at,read_at,about,facts,original,is_named) values(${f.id},${f.name},${f.mime},${f.size},${f.hash},${f.source},${f.created_at},${f.copy_key},${f.copied_at},${f.deleted_at},${f.read_at},${f.about},${f.facts},${f.original},${f.is_named})".exec()?
 }
 
 /// Also a deleted one.
@@ -43,29 +47,47 @@ pub fn get(id: str) -> Option<File> needs { sql.Db } fails { sql.Error } { sql"$
 /// The file whose id starts with these 16 letters, which is how messages name images.
 pub fn by_start(start: str) -> Option<File> needs { sql.Db } fails { sql.Error } { sql"${all()} where substr(id,1,16)=$start limit 1".query_opt<File>()? }
 
-/// One that is there already with the same name and content.
+/// One that is there already with the same content, and has this name or came with it.
 pub fn same(name: str, hash: str) -> Option<File> needs { sql.Db } fails { sql.Error } {
-    sql"${all()} where hash=$hash and name=$name and deleted_at is null limit 1".query_opt<File>()?
+    sql"${all()} where hash=$hash and (name=$name or original=$name) and deleted_at is null limit 1".query_opt<File>()?
 }
 
-/// Newest first. Every word has to be in the name, the description, the facts or a message it came with.
+/// Newest first. Every word has to be in one of its names, the description, the facts, its text or a message it came with.
 pub fn search(q: Search) -> Vec<File> needs { sql.Db } fails { sql.Error } {
-    let query = sql"${all()} f where deleted_at is null and (${q.source}='' or source=${q.source}) and (${if q.is_public { 0i64 } else { 1i64 }}=1 or exists(select 1 from file_links l where l.file=f.id))"
+    let query = sql"${all()} f where ${if q.is_deleted { sql"deleted_at is not null and name<>''" } else { sql"deleted_at is null" }} and (${q.source}='' or source=${q.source}) and (${if q.is_public { 0i64 } else { 1i64 }}=1 or exists(select 1 from file_links l where l.file=f.id))"
     for word in q.words.trim().split(" ") {
         if word.is_empty() { continue }
         let like = "%${word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%"
-        query = sql"$query and (name like $like escape '\\' or about like $like escape '\\' or facts like $like escape '\\' or exists(select 1 from file_uses u join web_messages m on u.kind='message' and m.id=cast(u.ref as integer) where u.file=f.id and m.text like $like escape '\\'))"
+        query = sql"$query and (name like $like escape '\\' or original like $like escape '\\' or text like $like escape '\\' or about like $like escape '\\' or facts like $like escape '\\' or exists(select 1 from file_uses u join web_messages m on u.kind='message' and m.id=cast(u.ref as integer) where u.file=f.id and m.text like $like escape '\\'))"
     }
     sql"$query order by created_at desc,rowid desc limit ${q.limit}".query_as<File>()?
 }
 
+/// Keeps what is known of the file.
 pub fn delete(id: str, now: i64) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update files set deleted_at=$now,about='',facts='[]' where id=$id".exec()?
+    let _ = sql"update files set deleted_at=$now where id=$id".exec()?
     let _ = sql"delete from file_links where file=$id".exec()?
 }
 
-pub fn describe(id: str, about: str, facts: str, now: i64) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update files set about=$about,facts=$facts,read_at=$now where id=$id and deleted_at is null".exec()?
+/// Deletes a file, or one that is deleted already, with all that is known of it.
+pub fn forget(id: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    delete(id, now)?
+    let _ = sql"update files set name='',original='',about='',facts='[]',text='' where id=$id".exec()?
+    let _ = sql"delete from file_uses where file=$id".exec()?
+}
+
+/// What was read in a file. `facts` is as in `File`.
+pub struct Reading { pub about: str = "", pub facts: str = "[]", pub text: str = "" }
+
+pub fn describe(id: str, r: Reading, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update files set about=${r.about},facts=${r.facts},text=${r.text},read_at=$now where id=$id and deleted_at is null".exec()?
+}
+
+/// The text in a file, or "". Only this reads it, because it can be long.
+pub fn text(id: str) -> str needs { sql.Db } fails { sql.Error } { sql"select text from files where id=$id".scalar_opt<str>()? ?? "" }
+
+pub fn rename(id: str, name: str, is_named: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update files set name=$name,is_named=${if is_named { 1i64 } else { 0i64 }} where id=$id".exec()?
 }
 
 /// Files the agent has not read yet, newest first.
