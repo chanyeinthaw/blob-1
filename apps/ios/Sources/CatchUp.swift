@@ -117,7 +117,7 @@ struct CatchUpList: View {
             opened = []
             isLoaded = false
         }
-        .task(id: Wanted(revision: server.revision, channel: channel)) { await refresh() }
+        .task(id: Wanted(revision: server.revision("catchup"), channel: channel)) { await refresh() }
         .sheet(item: $brief) { brief in BriefSheet(brief: brief, told: overview?.told ?? 0) { markRead(upTo: brief.upToId) } }
         .alert("Ask about \(asked?.channel ?? "")", isPresented: .init { asked != nil } set: { if !$0 { asked = nil } }, presenting: asked) { item in
             TextField("Question", text: $question)

@@ -162,10 +162,14 @@ pub fn chat_dropped(mut s: App) {
 }
 
 pub fn chat_open(mut s: App) needs { Rust } {
-    history(mut s)
+    chat_refresh(mut s)
     // For the header's model picker.
     net_call(mut s.net, .Models, "models.get", "", "{}")
     cards_load(mut s)
+}
+
+pub fn chat_refresh(mut s: App) needs { Rust } {
+    history(mut s)
     if s.chat.open.thread != 0 { thread_page(mut s) }
 }
 
@@ -245,7 +249,7 @@ pub fn chat_reply(mut s: App, reply: Reply) needs { Rust } {
             return
         }
         scroll_newest(mut s, thread)
-        return chat_open(mut s)
+        return chat_refresh(mut s)
     }
     if !(reply.method == "chat.history" || reply.method == "chat.thread") { return }
     if !reply.ok {

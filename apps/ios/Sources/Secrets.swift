@@ -97,33 +97,33 @@ struct OwnerPills: View {
                 .scrollIndicators(.hidden).scrollClipDisabled()
             }
         }
-        .task(id: server.revision) { await load() }
+        .task(id: server.revision("secrets")) { await loadCards() }
+        .task(id: server.revision("browser")) { await loadBrowser() }
+        .task(id: server.revision("machines")) { await loadMachines() }
         .sheet(item: $ask) { item in
             AskSheet(ask: item, values: .init { typed[item.id] ?? [:] } set: { typed[item.id] = $0 }) {
                 typed[item.id] = nil
-                await load()
+                await loadCards()
             }
         }
-        .sheet(item: $share) { ShareSheet(share: $0, done: load) }
-        .sheet(item: $machine) { ConnectSheet(ask: $0, done: load) }
-        .fullScreenCover(item: $page) { BrowserScreen(ask: $0, done: load) }
+        .sheet(item: $share) { ShareSheet(share: $0, done: loadCards) }
+        .sheet(item: $machine) { ConnectSheet(ask: $0, done: loadMachines) }
+        .fullScreenCover(item: $page) { BrowserScreen(ask: $0, done: loadBrowser) }
     }
 
-    private func load() async {
-        // A server from before this call has none to show.
-        if let fresh = try? await server.call("secrets.cards", as: Cards.self) { cards = fresh }
-        if let fresh = try? await server.call("browser.asks", as: BrowserAsks.self) { browser = fresh }
-        if let fresh = try? await server.call("machines.list", as: MachinePage.self) { machines = fresh.asks }
-    }
+    // A server from before one of these calls has none to show.
+    private func loadCards() async { if let fresh = try? await server.call("secrets.cards", as: Cards.self) { cards = fresh } }
+    private func loadBrowser() async { if let fresh = try? await server.call("browser.asks", as: BrowserAsks.self) { browser = fresh } }
+    private func loadMachines() async { if let fresh = try? await server.call("machines.list", as: MachinePage.self) { machines = fresh.asks } }
 
     private func answer(_ ask: BrowserAsk, _ yes: Bool) async {
         try? await server.run("browser.answer", JSON.object(["id": .text(ask.id), "yes": .flag(yes)]))
-        await load()
+        await loadBrowser()
     }
 
     private func dismiss(_ item: SecretShare) async {
         try? await server.run("secrets.dismiss", JSON.object(["id": .text(item.id)]))
-        await load()
+        await loadCards()
     }
 }
 

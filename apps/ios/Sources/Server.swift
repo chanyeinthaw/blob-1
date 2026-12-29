@@ -56,8 +56,10 @@ final class Server {
     private(set) var isConnected = false
     /// Whether the last try to connect failed, so what is shown is what was kept.
     private(set) var isOffline = false
-    /// Goes up whenever something on the server may have changed, so pages know to fetch again.
-    private(set) var revision = 0
+    /// How often the connection was opened, after which anything may have changed.
+    private var connections = 0
+    /// How often the server said that a topic changed.
+    private var changes: [String: Int] = [:]
     private(set) var address = UserDefaults.standard.string(forKey: "server") ?? ""
 
     @ObservationIgnored private var token: String?
@@ -243,6 +245,7 @@ final class Server {
     private struct Head: Decodable {
         var id: String?
         var type: String?
+        var topic: String?
         var ok: Bool?
         var error: String?
     }
@@ -347,6 +350,10 @@ final class Server {
         return next
     }
 
+    /// Goes up whenever one of these topics may have changed, so pages know to fetch again.
+    func revision(_ topics: String...) -> Int { revision(topics) }
+    func revision(_ topics: [String]) -> Int { topics.reduce(connections) { $0 + changes[$1, default: 0] } }
+
     private func connect() {
         guard socket == nil, isActive, phase == .signedIn, let next = webSocket("/ws?changes=1") else { return failOpening() }
         next.delegate = Opened { [weak self] in Task { @MainActor in self?.didOpen(next) } }
@@ -363,7 +370,7 @@ final class Server {
         activeSentAt = .distantPast
         opening.forEach { $0.resume() }
         opening = []
-        revision += 1
+        connections += 1
         // Someone who has the app open is there, also while they only read or wait.
         Task {
             while socket === current {
@@ -380,7 +387,7 @@ final class Server {
             let data = Data(text.utf8)
             guard let head = try? JSONDecoder().decode(Head.self, from: data) else { continue }
             if head.type == "changed" {
-                revision += 1
+                changes[head.topic ?? "", default: 0] += 1
             } else if let id = head.id {
                 settle(id, head.ok == true ? .success(data) : .failure(ServerError(message: head.error ?? "Something went wrong")))
             }

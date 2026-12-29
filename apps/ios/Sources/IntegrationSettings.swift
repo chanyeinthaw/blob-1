@@ -478,7 +478,7 @@ struct SecretSettings: View {
                 }
             }
         }
-        .task(id: server.revision) { await loadLinks() }
+        .task(id: server.revision("secrets")) { await loadLinks() }
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { (name, value, isAdding) = ("", "", true) } } }
         .confirmationDialog("Delete \(name)?", isPresented: $isAsking, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { Task { await data.run(server, "secrets.remove", ["name": .text(name)]) } }

@@ -131,7 +131,7 @@ struct FilesPlace: View {
                 ToolbarItem(placement: .primaryAction) { AttachMenu(isSmall: false, add: upload) { Label("Upload", systemImage: "plus") } }
             }
         }
-        .task(id: Wanted(revision: server.revision, words: words, filter: filter, limit: limit)) {
+        .task(id: Wanted(revision: server.revision("files"), words: words, filter: filter, limit: limit)) {
             if !words.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
             if !Task.isCancelled { await load() }
         }
@@ -234,7 +234,7 @@ struct FileScreen: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { if data.value != nil { Composer(chat: chat, prompt: "Ask about this file") {} } }
         }
-        .task(id: server.revision) { await data.refresh(server) }
+        .task(id: server.revision("files")) { await data.refresh(server) }
         .onChange(of: chat.sending) { _, now in
             guard now == nil, chat.problem.isEmpty else { return }
             close()

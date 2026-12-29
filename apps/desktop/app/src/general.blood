@@ -123,7 +123,7 @@ priv const TIMEOUTS: [u64; 4] = [60, 120, 300, 600]
 
 priv const RANGE_DAYS: [u64; 3] = [1, 7, 30]
 
-priv fn fetch_usage(mut s: App) needs { Rust } {
+pub fn fetch_usage(mut s: App) needs { Rust } {
     net_call(mut s.net, .General, "usage.get", "", "{\"days\":${s.general.days}}")
 }
 

@@ -46,7 +46,7 @@ struct ModelPill: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction(named: "Choose model") { isChoosing = true }
         }
-        .task(id: server.revision) { await data.refresh(server) }
+        .task(id: server.revision("models")) { await data.refresh(server) }
         .sheet(isPresented: $isChoosing) { ModelSheet(data: data) }
     }
 

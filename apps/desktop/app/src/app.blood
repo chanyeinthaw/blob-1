@@ -323,6 +323,33 @@ pub fn open_page(mut s: App) needs { Rust } {
     }
 }
 
+/// Fetches again what the page shows of `topic`, which changed on the server.
+fn page_changed(mut s: App, topic: str) needs { Rust } {
+    match (s.page, topic) {
+        (.Chat, "chat") => chat_refresh(mut s),
+        (.Chat, "secrets" | "browser" | "machines") => cards_load(mut s),
+        (.Inbox, "inbox" | "chat") => inbox_open(mut s),
+        (.Inbox, "catchup") => catchup_open(mut s),
+        (.Schedules, "schedule") => schedules_open(mut s),
+        (.Library, "files") => library_open(mut s),
+        (.Machines, "machines" | "chat") => machines_open(mut s),
+        (.ThisMac, "chat") => local_open(mut s),
+        (.General, "usage") => fetch_usage(mut s),
+        (.General, "models" | "push" | "files" | "schedule") => general_open(mut s),
+        (.Models, "models") => models_open(mut s),
+        (.Skills, "skills") => skills_open(mut s),
+        (.Attention, "attention") => attention_open(mut s),
+        (.Browser, "browser") => browser_open(mut s),
+        (.Discord, "discord" | "secrets") => discord_open(mut s),
+        (.Slack, "slack") => slack_open(mut s),
+        (.Webhooks, "webhooks") => webhooks_open(mut s),
+        (.Mcp, "mcp") => mcp_open(mut s),
+        (.Secrets, "secrets") => secrets_open(mut s),
+        (.Backups, "backups") => backups_open(mut s),
+        _ => (),
+    }
+}
+
 /// Hands a reply to whoever asked.
 fn route_reply(mut s: App, reply: Reply) needs { Rust, std.sys.Fs, std.sys.Stdio, ui.desktop.DesktopSys } {
     // These say themselves why something failed, or ask again soon.
@@ -453,6 +480,7 @@ fn session_answer(mut s: App, step: str, result: HttpResult) needs { Rust, std.s
         remember(s)
         s.auth = .SignedOut
         forget_pages(mut s)
+        pictures_forget(s)
         return
     }
     if step == "state" { s.protocol = body.protocol }
@@ -575,8 +603,8 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
             .Changed { topic } => {
                 if !(s.auth is .SignedIn) { continue }
                 if topic == "models" { net_call(mut s.net, .Models, "models.get", "", "{}") }
-                open_page(mut s)
-                check_unread(mut s)
+                if topic == "chat" || topic == "inbox" { check_unread(mut s) }
+                page_changed(mut s, topic)
             },
             .Callback { ok, body } => gpt_returned(mut s, ok, body),
             .Session { step, result } => {
@@ -1239,6 +1267,7 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
             auto = false
             submit(mut s)
         }
+        pictures_load(mut s)
         // Doing one may ask for more, which waits for the next turn.
         for ask in std.mem.replace<Vec<Ask>>(mut s.asks, []) { if !scroller.takes(mut r, ask) { do_ask(mut s, mut r, mut typist, mut driver, ask) } }
         preview_tidy(mut s)

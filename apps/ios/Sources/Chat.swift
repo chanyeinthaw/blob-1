@@ -25,7 +25,7 @@ struct ChatPlace: View {
                     case .search: SearchList()
                     }
                 }
-                .task(id: main.isLoaded ? server.revision : -1) { if server.isConnected { await main.keepThreads(server) } }
+                .task(id: main.isLoaded ? server.revision("chat") : -1) { if server.isConnected { await main.keepThreads(server) } }
         }
     }
 }
@@ -97,7 +97,7 @@ struct ConversationView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: server.revision) {
+        .task(id: server.revision("chat")) {
             await chat.refresh(server)
             await seen()
         }

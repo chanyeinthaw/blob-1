@@ -93,7 +93,7 @@ struct MachinesPlace: View {
                 ToolbarItem(placement: .primaryAction) { Button("Connect a Machine", systemImage: "plus") { isConnecting = true } }
             }
         }
-        .task(id: server.revision) { await load() }
+        .task(id: server.revision("machines")) { await load() }
         .sheet(isPresented: $isConnecting) { ConnectSheet(ask: nil, done: load) }
         .sheet(item: $open) { MachineSheet(place: $0, done: load) }
     }
@@ -237,7 +237,7 @@ struct ConnectSheet: View {
         }
         .presentationDetents([.medium, .large])
         .task { await start() }
-        .task(id: server.revision) { await look() }
+        .task(id: server.revision("machines")) { await look() }
         .task(id: made?.expiresAt) {
             guard let made else { return }
             try? await Task.sleep(for: .seconds(max(0, made.expiresAt - Date.now.timeIntervalSince1970)))

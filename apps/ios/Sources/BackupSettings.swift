@@ -96,7 +96,7 @@ struct BackupSettings: View {
             }
         }
         .task { await list() }
-        .task(id: server.revision) { await copying.refresh(server) }
+        .task(id: server.revision("backups")) { await copying.refresh(server) }
         .sheet(item: $secured) { SecurityForm(isKey: $0 == .key) }
     }
 

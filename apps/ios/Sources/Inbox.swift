@@ -36,11 +36,11 @@ struct InboxPlace: View {
             .safeAreaBar(edge: .top) { tabs }
             .toolbar { MenuButton() }
             .navigationDestination(for: Int.self) { InboxDetail(id: $0).id($0) }
-            .task(id: Wanted(revision: server.revision, status: status, query: query)) {
+            .task(id: Wanted(revision: server.revision("inbox"), status: status, query: query)) {
                 if !query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
                 if !Task.isCancelled { await refresh() }
             }
-            .task(id: server.revision) {
+            .task(id: server.revision("catchup")) {
                 if overview == nil { overview = server.kept("catchup-overview") }
                 if let got = try? await server.call("catchup.overview", as: CatchUpOverview.self, keep: "catchup-overview") { overview = got }
             }
@@ -231,7 +231,7 @@ struct InboxDetail: View {
                 }
             }
         }
-        .task(id: server.revision) { await refresh() }
+        .task(id: server.revision("inbox", "chat")) { await refresh() }
         .task { try? await server.run("inbox.seen", IdRequest(id: id)) }
     }
 

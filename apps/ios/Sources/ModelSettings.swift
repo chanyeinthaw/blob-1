@@ -139,7 +139,7 @@ struct ModelSettings: View {
                 Button("Add Provider", systemImage: "plus") { isAdding = true }
             }
         }
-        .task(id: server.revision) { await providers.refresh(server) }
+        .task(id: server.revision("models")) { await providers.refresh(server) }
         .sheet(isPresented: $isAdding) {
             NewProvider {
                 await data.refresh(server)

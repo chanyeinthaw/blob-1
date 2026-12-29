@@ -19,7 +19,7 @@ struct SetupGate: View {
                 Shell()
             }
         }
-        .task(id: server.revision) {
+        .task(id: server.revision("models")) {
             guard server.isConnected, let models = try? await server.call("models.get", as: Models.self) else { return }
             needsSetup = models.main == nil
         }
@@ -63,12 +63,13 @@ struct Shell: View {
         }
         .sensoryFeedback(.impact(weight: .light), trigger: navigator.showsMenu)
         .onChange(of: navigator.showsMenu) { _, shows in if shows { endEditing() } }
-        .task(id: server.revision) {
-            guard server.isConnected else { return }
-            await badges.refresh(server)
-            // So that these can be read offline before they were ever opened.
-            _ = try? await server.call("inbox.list", InboxRequest(status: "open"), as: InboxPage.self, keep: "inbox-open")
-            _ = try? await server.call("schedules.get", as: ScheduleState.self, keep: "schedules")
+        .task(id: server.revision("chat", "inbox")) { if server.isConnected { await badges.refresh(server) } }
+        // So that these can be read offline before they were ever opened.
+        .task(id: server.revision("inbox")) {
+            if server.isConnected { _ = try? await server.call("inbox.list", InboxRequest(status: "open"), as: InboxPage.self, keep: "inbox-open") }
+        }
+        .task(id: server.revision("schedule")) {
+            if server.isConnected { _ = try? await server.call("schedules.get", as: ScheduleState.self, keep: "schedules") }
         }
         .sheet(isPresented: $navigator.showsSettings) { SettingsSheet() }
     }

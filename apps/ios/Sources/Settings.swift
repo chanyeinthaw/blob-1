@@ -32,6 +32,18 @@ final class Loaded<Value: Decodable> {
     private(set) var isBusy = false
     var problem = ""
 
+    /// What the server calls what this shows when that changes.
+    var topics: [String] {
+        let part = String(method.prefix { $0 != "." })
+        return switch part {
+        case "providers": ["models"]
+        case "general": ["models", "schedule"]
+        case "discord": ["discord", "secrets"]
+        case "schedules": ["schedule"]
+        default: [part]
+        }
+    }
+
     /// The name its reply is kept under, for reading offline.
     private let keep: String?
 
@@ -84,7 +96,7 @@ struct SettingsForm<Value: Decodable, Content: View>: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { if data.isBusy { ToolbarItem(placement: .topBarTrailing) { ProgressView() } } }
             .refreshable { await data.refresh(server) }
-            .task(id: server.revision) { if !data.isBusy { await data.refresh(server) } }
+            .task(id: server.revision(data.topics)) { if !data.isBusy { await data.refresh(server) } }
             .alert("Something went wrong", isPresented: .init { !data.problem.isEmpty } set: { if !$0 { data.problem = "" } }) {
                 Button("OK") {}
             } message: {

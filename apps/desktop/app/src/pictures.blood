@@ -1,4 +1,4 @@
-/// Pictures from the server: fetched once, decoded here, and uploaded to the window.
+/// Pictures from the server: fetched once and kept on this computer, decoded here, and uploaded to the window.
 namespace app
 
 /// A picture by its server path. `id` is none until it is uploaded.
@@ -8,27 +8,68 @@ pub struct Picture {
     pub w: f32 = 0.0
     pub h: f32 = 0.0
     pub failed: bool = false
+    /// Whether it was looked for yet.
+    priv asked: bool = false
 }
 
 const PICTURE_LIMITS: image.Caps = image.Caps { max_pixels: 67108864, max_chunks: 1048576 }
 /// The longest side a picture is kept at: enough for the enlarged view on a dense screen.
 const PICTURE_SIDE: u32 = 1600
 
-/// Starts fetching `path` unless it is here or on its way.
-pub fn want_picture(mut s: App, path: str) needs { Rust } {
+/// Has `path` loaded on the next turn unless it is here or on its way.
+pub fn want_picture(mut s: App, path: str) {
     for p in s.pictures { if p.path == path { return } }
     s.pictures.push(Picture { path: path.clone() })
-    let _ = net_http(mut s.net, "GET", path, "", std.bytes.of_str(""), .Http { what: "picture", ctx: path.clone() })
 }
+
+/// Loads what is wanted: from this computer when it was fetched before, else from the server.
+pub fn pictures_load(mut s: App) needs { Rust, std.sys.Fs } {
+    for i in 0..s.pictures.len() {
+        if s.pictures[i].asked { continue }
+        s.pictures[i].asked = true
+        let path = s.pictures[i].path.clone()
+        if kept_at(s, path) is .Some(file) && (try std.sys.Fs.read(file)) is .Ok(data) { picture_here(mut s, path, data.view_of()); continue }
+        let _ = net_http(mut s.net, "GET", path, "", std.bytes.of_str(""), .Http { what: "picture", ctx: path.clone() })
+    }
+}
+
+/// How many pictures are kept, and how large one may be.
+const MOST_KEPT: u64 = 200
+const LARGEST_KEPT: u64 = 2_097_152
+
+priv fn kept_folder(s: App) -> str { "${s.home}/pictures" }
+
+/// Where a picture of the owner's is kept. Those never change, unlike others from the server.
+priv fn kept_at(s: App, path: str) -> Option<str> {
+    let id = path.strip_prefix("/api/images/") catch { std.NotFound { .. } => return .None }
+    if id.is_empty() || id.starts_with(".") || id.contains("/") { .None } else { .Some("${kept_folder(s)}/$id") }
+}
+
+/// Starts over once there are too many. One that cannot be kept is fetched again.
+priv fn keep_picture(s: App, path: str, data: [u8]) needs { std.sys.Fs } {
+    let .Some(file) = kept_at(s, path) else { return }
+    if data.len() > LARGEST_KEPT { return }
+    if (std.sys.Fs.list(kept_folder(s)) ?? []).len() >= MOST_KEPT { pictures_forget(s) }
+    std.sys.Fs.make_dir_all(kept_folder(s)) ?? ()
+    std.sys.Fs.write("$file.part", data.to_vec()) ?? ()
+    std.sys.Fs.rename("$file.part", file) ?? ()
+}
+
+pub fn pictures_forget(s: App) needs { std.sys.Fs } { std.sys.Fs.remove_tree(kept_folder(s)) ?? () }
 
 priv fn failed(mut s: App, path: str) {
     for i in 0..s.pictures.len() { if s.pictures[i].path == path { s.pictures[i].failed = true } }
 }
 
-/// Decodes a fetched picture and asks the window to upload it.
-pub fn picture_http(mut s: App, path: str, result: HttpResult) {
+pub fn picture_http(mut s: App, path: str, result: HttpResult) needs { std.sys.Fs } {
     if result.status != 200 { return failed(mut s, path) }
-    let decoded = try { image.decode(result.body.view_of(), PICTURE_LIMITS)? } catch { _ => return failed(mut s, path) }
+    keep_picture(s, path, result.body.view_of())
+    picture_here(mut s, path, result.body.view_of())
+}
+
+/// Decodes a picture and asks the window to upload it.
+priv fn picture_here(mut s: App, path: str, data: [u8]) {
+    let decoded = try { image.decode(data, PICTURE_LIMITS)? } catch { _ => return failed(mut s, path) }
     let longest = if decoded.w > decoded.h { decoded.w } else { decoded.h }
     let small = if longest <= PICTURE_SIDE { move decoded } else {
         let w = (decoded.w.to_u64() * PICTURE_SIDE.to_u64() / longest.to_u64()).to_u32()
