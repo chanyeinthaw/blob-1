@@ -12,7 +12,7 @@ pub struct Library {
     pub list: Vec<files.Shown> = []
     pub has_more: bool = false
     pub words: str = ""
-    /// 0 all, 1 from the owner, 2 from the agent, 3 public, 4 deleted.
+    /// 0 all, 1 from the owner, 2 from the agent, 3 public.
     pub filter: u64 = 0
     pub limit: u64 = 60
     /// The file chosen, or "" for the first.
@@ -55,7 +55,7 @@ priv fn library_key(s: App) -> str { "${s.library.filter} ${s.library.limit} ${s
 
 pub fn library_open(mut s: App) needs { Rust } {
     let source = match s.library.filter { 1 => ",\"source\":\"you\"", 2 => ",\"source\":\"agent\"", _ => "" }
-    net_call(mut s.net, .Library, "files.list", library_key(s), "{\"words\":${std.json.encode(s.library.words.trim())}$source,\"isPublic\":${s.library.filter == 3},\"isDeleted\":${s.library.filter == 4},\"limit\":${s.library.limit}}")
+    net_call(mut s.net, .Library, "files.list", library_key(s), "{\"words\":${std.json.encode(s.library.words.trim())}$source,\"isPublic\":${s.library.filter == 3},\"withRemoved\":true,\"limit\":${s.library.limit}}")
     library_detail(mut s)
 }
 
@@ -88,7 +88,7 @@ pub fn library_uploaded(mut s: App, id: str) needs { Rust } {
 priv fn library_change(mut s: App, method: str, more: str) needs { Rust } {
     s.library.busy = true
     s.library.asking = .Nothing
-    net_call(mut s.net, .Library, method, "", "{\"id\":${std.json.encode(library_shown(s))}$more}")
+    net_call(mut s.net, .Library, method, if more.contains("\"keepDetails\":false") { "forget" } else { "" }, "{\"id\":${std.json.encode(library_shown(s))}$more}")
 }
 
 pub fn library_update(mut s: App, m: LibraryMsg, mut cmds: ui.Cmds<Msg>) needs { Rust } {
@@ -207,7 +207,7 @@ pub fn library_reply(mut s: App, reply: Reply) needs { Rust } {
         _ => {
             s.library.busy = false
             if !reply.ok { return notify(mut s, reply.body) }
-            if reply.method == "files.delete" { library_select(mut s, "") }
+            if reply.ctx == "forget" { library_select(mut s, "") }
             // Where the link is.
             if reply.method == "files.publish" { s.library.is_about = true }
             library_open(mut s)
@@ -225,10 +225,10 @@ priv fn day_label(s: App, secs: i64) -> str {
     if t.days == today.days { "Today" } else if t.days == today.days - 1 { "Yesterday" } else if t.year == today.year { short_date(t) } else { full_date(t) }
 }
 
-/// `Deleted today`, or with the date.
-priv fn deleted_label(s: App, at: i64) -> str {
+/// `File removed today`, or with the date.
+priv fn removed_label(s: App, at: i64) -> str {
     let day = day_label(s, at)
-    "Deleted ${if day == "Today" || day == "Yesterday" { std.text.lower(day) } else { day }}"
+    "File removed ${if day == "Today" || day == "Yesterday" { std.text.lower(day) } else { day }}"
 }
 
 priv fn source_label(f: files.Shown) -> str { if f.source == "agent" { "Agent" } else { "You" } }
@@ -262,7 +262,7 @@ priv fn library_dialog(s: App, mut v: ui.View<Msg>, d: files.Detail) {
         .Publish => ("Make a public link to $name?", "Anyone who has the link can open the file.", "Make link"),
         .Forget => ("Delete everything about $name?", "What the agent knows about it is deleted, too.", "Delete everything"),
         .Rename => ("Rename file", "", "Rename"),
-        .Delete | .Nothing => ("Delete $name?", if is_unknown { "The agent knows nothing about this file, so almost nothing will be left of it. Its backup copy is deleted, too." } else { "What the agent knows about it stays, unless you delete everything. Its backup copy is deleted, too." }, "Delete file"),
+        .Delete | .Nothing => ("Delete $name?", if is_unknown { "Its backup copy is deleted, too." } else { "You can remove only the file and keep what the agent knows about it. Its backup copy goes either way." }, if is_unknown { "Delete" } else { "Remove file" }),
     }
     let close: Msg = .Library { m: .Ask { what: .Nothing } }
     v.key(.Escape, ui.Mods {}, close.clone())
@@ -273,9 +273,9 @@ priv fn library_dialog(s: App, mut v: ui.View<Msg>, d: files.Detail) {
         } else { paragraph(mut v, "detail", detail, 13.0, SANS, MUTED_FOREGROUND) }
         v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
             button(mut v, "cancel", "Cancel", 0, .Ghost, true, close.clone())
-            if s.library.asking == .Delete { button(mut v, "forget", "Delete everything", 0, .Outline, true, .Library { m: .Forget }) }
+            if s.library.asking == .Delete && !is_unknown { button(mut v, "forget", "Delete everything", 0, .Outline, true, .Library { m: .Forget }) }
             let deletes = s.library.asking == .Delete || s.library.asking == .Forget
-            button(mut v, "confirm", yes, 0, if deletes { .Danger } else { .Primary }, s.library.asking != .Rename || !s.library.name.trim().is_empty(), .Library { m: .Confirm })
+            button(mut v, "confirm", yes, 0, if deletes { .Danger } else { .Primary }, s.library.asking != .Rename || !s.library.name.trim().is_empty(), .Library { m: if is_unknown && s.library.asking == .Delete { .Forget } else { .Confirm } })
         }
     }
 }
@@ -283,7 +283,7 @@ priv fn library_dialog(s: App, mut v: ui.View<Msg>, d: files.Detail) {
 priv fn library_side(s: App, mut v: ui.View<Msg>, is_empty: bool) {
     v.col("top", ui.Box { w: .Fill, gap: 8.0, pad: pad(10.0, 10.0, 10.0, 6.0) }) { mut v =>
         input(mut v, "words", "Search", s.library.words, .Fill, false, |move t| .Library { m: .Words { text: t.clone() } })
-        let names: [str; 5] = ["All", "You", "Agent", "Public", "Deleted"]
+        let names: [str; 4] = ["All", "You", "Agent", "Public"]
         tabs(mut v, "filter", names, s.library.filter, |i| .Library { m: .Filter { index: i } })
     }
     if !s.library.error.is_empty() {
@@ -298,7 +298,7 @@ priv fn library_side(s: App, mut v: ui.View<Msg>, is_empty: bool) {
         }
     } else if s.library.list.is_empty() {
         let is_narrowed = !s.library.words.trim().is_empty()
-        empty_pane(mut v, I_SEARCH, if s.library.filter == 3 && !is_narrowed { "No public files" } else if s.library.filter == 4 && !is_narrowed { "No deleted files" } else { "No files found" })
+        empty_pane(mut v, I_SEARCH, if s.library.filter == 3 && !is_narrowed { "No public files" } else { "No files found" })
     } else {
         scroll_barred(mut v, "files", ui.Box { w: .Fill, h: .Fill }, 3.0) { mut v =>
             v.col("rows", ui.Box { w: .Fill, gap: 2.0, pad: pad(8.0, 0.0, 8.0, 8.0) }) { mut v =>
@@ -321,13 +321,25 @@ priv fn library_row(s: App, mut v: ui.View<Msg>, f: files.Shown, i: u64) {
     let st = v.style(ui.Style { radius: 8.0, bg: if is_active { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
     v.row_at("file", i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 44.0 }, gap: 10.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
         v.on_click(.Library { m: .Select { id: f.id.clone() } })
-        file_tile(mut v, f.name, 28.0)
+        if f.deleted_at.is_some() { gone_tile(mut v, f.name) } else { file_tile(mut v, f.name, 28.0) }
         v.col("words", ui.Box { w: .Fill }) { mut v =>
             line_fill(mut v, "name", f.name, 13.0, MEDIUM, FOREGROUND, 18.0)
-            line_fill(mut v, "about", "${source_label(f)} · ${match f.deleted_at { .Some(at) => deleted_label(s, at), .None => bytes_text(f.size.to_u64()) }}", 11.0, SANS, MUTED_FOREGROUND, 15.0)
+            if f.deleted_at.is_none() { return line_fill(mut v, "about", "${source_label(f)} · ${bytes_text(f.size.to_u64())}", 11.0, SANS, MUTED_FOREGROUND, 15.0) }
+            v.row("about", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, gap: 6.0, align: .Center }) { mut v =>
+                line(mut v, "from", source_label(f), 11.0, SANS, MUTED_FOREGROUND, 15.0)
+                let badge = v.style(ui.Style { radius: 5.0, bg: .Some(rgb(MUTED)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+                v.row("badge", ui.Box { style: badge, w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, pad: pad_xy(5.0, 0.0) }) { mut v => line(mut v, "t", "File removed", 10.5, SANS, MUTED_FOREGROUND, 14.0) }
+            }
         }
         if f.is_public { icon(mut v, "public", I_GLOBE, 13.0, MUTED_FOREGROUND) }
     }
+}
+
+/// The tile of a file that is gone, without its colour.
+priv fn gone_tile(mut v: ui.View<Msg>, name: str) {
+    let (glyph, _) = file_look(name)
+    let st = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(MUTED)) })
+    v.row("tile", ui.Box { style: st, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", glyph, 15.0, MUTED_FOREGROUND) }
 }
 
 priv fn file_tile(mut v: ui.View<Msg>, name: str, side: f32) {
@@ -347,7 +359,7 @@ priv fn library_known(s: App, mut v: ui.View<Msg>, width: f32) {
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, gap: 4.0, align: .Center, pad: pad(20.0, 0.0, 12.0, 0.0) }) { mut v =>
         v.col("who", ui.Box { w: .Fill, pad: pad(0.0, 0.0, 12.0, 0.0) }) { mut v =>
             line_fill(mut v, "name", f.name, 13.5, SEMIBOLD, FOREGROUND, 20.0)
-            line_fill(mut v, "meta", "${bytes_text(f.size.to_u64())} · ${source_label(f)} · ${day_label(s, f.created_at)}${if f.is_copied { " · Backed up" } else { "" }}${match f.deleted_at { .Some(at) => " · ${deleted_label(s, at)}", .None => "" }}", 11.5, SANS, MUTED_FOREGROUND, 17.0)
+            line_fill(mut v, "meta", "${bytes_text(f.size.to_u64())} · ${source_label(f)} · ${day_label(s, f.created_at)}${if f.is_copied { " · Backed up" } else { "" }}${match f.deleted_at { .Some(at) => " · ${removed_label(s, at)}", .None => "" }}", 11.5, SANS, MUTED_FOREGROUND, 17.0)
         }
         if is_deleted { return button(mut v, "forget", "Delete everything", 0, .Outline, !s.library.busy, .Library { m: .Ask { what: .Forget } }) }
         let names: [str; 2] = ["Preview", "About"]

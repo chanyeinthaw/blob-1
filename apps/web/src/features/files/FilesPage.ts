@@ -69,7 +69,7 @@ import { uploadFile } from './upload'
 
 const PAGE_SIZE = 60
 
-const FilesFilter = Schema.Literals(['all', 'you', 'agent', 'public', 'deleted'])
+const FilesFilter = Schema.Literals(['all', 'you', 'agent', 'public'])
 type FilesFilter = typeof FilesFilter.Type
 
 /** What shows of a file: itself, or what the agent knows about it. */
@@ -81,7 +81,6 @@ const FILTERS: ReadonlyArray<{ readonly id: FilesFilter; readonly label: string 
   { id: 'you', label: 'You' },
   { id: 'agent', label: 'Agent' },
   { id: 'public', label: 'Public' },
-  { id: 'deleted', label: 'Deleted' },
 ]
 
 /** One file on its way to the server. */
@@ -185,7 +184,7 @@ export class ChangeFile extends Command.Service<ChangeFile>()('files/Change', {
           : Effect.asVoid(api.request(`files.${action}`, { id }))
         return change.pipe(
           Effect.match({
-            onSuccess: () => FilesMessage.ChangeDone({ error: null, deleted: deletes }),
+            onSuccess: () => FilesMessage.ChangeDone({ error: null, deleted: action === 'forget' }),
             onFailure: err =>
               FilesMessage.ChangeDone({ error: formatApiError(err), deleted: false }),
           }),
@@ -260,10 +259,10 @@ function dayLabel(ts: number): string {
   })
 }
 
-/** `Deleted today`, or with the date. */
-function deletedLabel(ts: number): string {
+/** `File removed today`, or with the date. */
+function removedLabel(ts: number): string {
   const day = dayLabel(ts)
-  return `Deleted ${day === 'Today' || day === 'Yesterday' ? day.toLowerCase() : day}`
+  return `File removed ${day === 'Today' || day === 'Yesterday' ? day.toLowerCase() : day}`
 }
 
 const sourceLabel = (file: StoredFile) => (file.source === 'agent' ? 'Agent' : 'You')
@@ -275,7 +274,15 @@ function thumbnail(h: H, file: StoredFile) {
         .attrs({ src: previewUrl(file.id), alt: '', loading: 'lazy', draggable: 'false' })
         .class(cn(box, 'border border-border object-cover'))
     : h.span
-        .class(cn(box, 'grid place-items-center', fileTint(file.name)))
+        .class(
+          cn(
+            box,
+            'grid place-items-center',
+            file.deletedAt === null
+              ? fileTint(file.name)
+              : 'bg-muted text-muted-foreground grayscale',
+          ),
+        )
         .children(fileIcon(h, file.name, 'size-5 md:size-4'))
 }
 
@@ -300,11 +307,20 @@ function listRow(h: H, file: StoredFile, active: boolean) {
         .children(
           h.span.class('truncate text-[16px] font-medium md:text-[13px]').children(file.name),
           h.span
-            .class('truncate text-[13px] text-muted-foreground md:text-[11px]')
+            .class(
+              'flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground md:text-[11px]',
+            )
             .children(
               file.deletedAt === null
                 ? `${sourceLabel(file)} · ${formatBytes(file.size)}`
-                : `${sourceLabel(file)} · ${deletedLabel(file.deletedAt)}`,
+                : sourceLabel(file),
+              file.deletedAt === null
+                ? null
+                : h.span
+                    .class(
+                      'shrink-0 rounded-[5px] border border-border bg-secondary px-1.5 text-[12px] md:text-[10.5px]',
+                    )
+                    .children('File removed'),
             ),
         ),
       file.isPublic
@@ -333,7 +349,7 @@ function searchField(h: H, value: string) {
 function filterTabs(h: H, filter: FilesFilter) {
   return h.div
     .attrs({ role: 'tablist', 'aria-label': 'Files' })
-    .class('grid grid-cols-5 gap-0.5 rounded-[10px] bg-secondary p-0.5 md:rounded-[7px]')
+    .class('grid grid-cols-4 gap-0.5 rounded-[10px] bg-secondary p-0.5 md:rounded-[7px]')
     .children(
       FILTERS.map(({ id, label }) =>
         h.button
@@ -460,7 +476,7 @@ const FILE_TABS = [
   ['about', 'About'],
 ] as const
 
-/** Whether next to nothing is left of the file once it is deleted. */
+/** Whether nothing is known of the file, so that there is nothing to keep without it. */
 const isUnknown = ({ file, facts, hasText }: FileDetail) =>
   file.about === '' && facts.length === 0 && !hasText
 
@@ -540,10 +556,10 @@ function fileActions(
       props: {
         title: `Delete ${file.name}?`,
         detail: isUnknown(detail)
-          ? 'The agent knows nothing about this file, so almost nothing will be left of it. Its backup copy is deleted, too.'
-          : 'What the agent knows about it stays, unless you delete everything. Its backup copy is deleted, too.',
-        confirmLabel: 'Delete file',
-        otherLabel: 'Delete everything',
+          ? 'Its backup copy is deleted, too.'
+          : 'You can remove only the file and keep what the agent knows about it. Its backup copy goes either way.',
+        confirmLabel: isUnknown(detail) ? 'Delete' : 'Remove file',
+        otherLabel: isUnknown(detail) ? undefined : 'Delete everything',
         triggerAriaLabel: `Delete ${file.name}`,
         triggerVariant: 'ghost',
         triggerSize: 'icon',
@@ -554,7 +570,8 @@ function fileActions(
         disabled: model.busy,
       },
       onEmit: {
-        Confirmed: ({ other }) => FilesMessage.Changed({ action: other ? 'forget' : 'delete' }),
+        Confirmed: ({ other }) =>
+          FilesMessage.Changed({ action: other || isUnknown(detail) ? 'forget' : 'delete' }),
       },
     }),
   )
@@ -710,7 +727,7 @@ function fileDetail(h: H, detail: FileDetail, model: DetailModel) {
     sourceLabel(file),
     dayLabel(file.createdAt),
     ...(file.isCopied ? ['Backed up'] : []),
-    ...(file.deletedAt === null ? [] : [deletedLabel(file.deletedAt)]),
+    ...(file.deletedAt === null ? [] : [removedLabel(file.deletedAt)]),
   ]
   return h.div.class('relative flex min-h-0 flex-1 flex-col').children(
     h.div
@@ -787,7 +804,7 @@ function renameDialog(h: H, model: DetailModel) {
   })
 }
 
-/** Whether there are no files at all, leaving out deleted ones. */
+/** Whether there are no files at all. */
 const isBlank = (
   page: FilesPagePayload | undefined,
   narrowed: { readonly words: string; readonly filter: FilesFilter },
@@ -822,8 +839,8 @@ function fileList(
     return h.p
       .class('px-2 py-6 text-center text-[15px] text-muted-foreground md:text-[13px]')
       .children(
-        narrowed.words === '' && (narrowed.filter === 'public' || narrowed.filter === 'deleted')
-          ? `No ${narrowed.filter} files`
+        narrowed.words === '' && narrowed.filter === 'public'
+          ? 'No public files'
           : 'No files found',
       )
   }
@@ -933,7 +950,7 @@ export const FilesPage = Html.component({
         words: words.trim(),
         source: filter === 'you' || filter === 'agent' ? filter : undefined,
         isPublic: filter === 'public',
-        isDeleted: filter === 'deleted',
+        withRemoved: true,
         limit,
       }),
       debounce: '150 millis',

@@ -249,13 +249,13 @@ priv fn call_machines(name: str, p: std.json.Value) -> str needs { sql.Db, harne
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-priv struct FileSearch { priv words: Option<str>, priv source: Option<str>, priv is_public: Option<bool>, priv is_deleted: Option<bool>, priv limit: Option<i64> }
+priv struct FileSearch { priv words: Option<str>, priv source: Option<str>, priv is_public: Option<bool>, priv with_removed: Option<bool>, priv limit: Option<i64> }
 
 priv fn call_files(name: str, p: std.json.Value) -> str needs { sql.Db, llm.Language, native.Images, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     match name {
         "files.list" => {
             let q = read<FileSearch>(p)?
-            return std.json.encode(files.list(db.files.Search { words: q.words ?? "", source: q.source ?? "", is_public: q.is_public ?? false, is_deleted: q.is_deleted ?? false, limit: q.limit ?? 60 })?)
+            return std.json.encode(files.list(db.files.Search { words: q.words ?? "", source: q.source ?? "", is_public: q.is_public ?? false, with_removed: q.with_removed ?? false, limit: q.limit ?? 60 })?)
         },
         "files.get" => return std.json.encode(files.detail(text(p, "id")?)?),
         "files.reading" => return "{\"enabled\":${db.settings.reads_files()?}}",

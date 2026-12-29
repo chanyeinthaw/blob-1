@@ -65,7 +65,7 @@ pub fn run_tool(args: str) -> str needs { sql.Db, native.Archives, native.Crypto
     let p = std.json.Value.parse(args) catch { _ => fail shared.problem("Invalid arguments") }
     match shared.text_field(p, "action") {
         "find" => {
-            let all = db.files.search(db.files.Search { words: shared.text_field(p, "query"), source: shared.text_field(p, "from"), is_deleted: shared.field(p, "deleted").as_bool() ?? false, limit: std.num.clamp(shared.int_field(p, "limit", 20), 1i64, 50i64) })?
+            let all = db.files.search(db.files.Search { words: shared.text_field(p, "query"), source: shared.text_field(p, "from"), with_removed: true, limit: std.num.clamp(shared.int_field(p, "limit", 20), 1i64, 50i64) })?
             std.json.encode([found(f) for f in all])
         },
         "show" => {

@@ -265,7 +265,7 @@
     },
     {
       "name": "files",
-      "description": "The owner's files: what they sent and what you made for them. find searches names, contents and the messages files came with, newest first. show tells all that is known of one file: facts, such as each item and amount of a receipt, its text, where it was used and its path. The owner may delete a file and keep what is known of it. Such a file has the date it was deleted and no path: it cannot be opened or sent, but its facts and text can still be used. find leaves them out unless deleted is true, so look there too when something is missing or you add things up. save keeps a workspace file among them. delete removes a file and keeps what is known of it, or removes that too with everything, only on a request from the Blob-1 app.",
+      "description": "The owner's files: what they sent and what you made for them. find searches names, contents and the messages files came with, newest first. show tells all that is known of one file: facts, such as each item and amount of a receipt, its text, where it was used and its path. The owner may delete a file and keep what is known of it. Such a file has the date it was deleted and no path: it cannot be opened or sent, but its facts and text can still be used. find has them, too. save keeps a workspace file among them. delete removes a file and keeps what is known of it, or removes that too with everything, only on a request from the Blob-1 app.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -304,17 +304,6 @@
               }
             ],
             "description": "\"you\" for files the owner sent, \"agent\" for yours (find)"
-          },
-          "deleted": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Look among deleted files instead (find)"
           },
           "limit": {
             "anyOf": [
@@ -770,7 +759,7 @@
     },
     {
       "name": "files",
-      "description": "The owner's files: what they sent and what you made for them. find searches names, contents and the messages files came with, newest first. show tells all that is known of one file: facts, such as each item and amount of a receipt, its text, where it was used and its path. The owner may delete a file and keep what is known of it. Such a file has the date it was deleted and no path: it cannot be opened or sent, but its facts and text can still be used. find leaves them out unless deleted is true, so look there too when something is missing or you add things up. save keeps a workspace file among them. delete removes a file and keeps what is known of it, or removes that too with everything, only on a request from the Blob-1 app.",
+      "description": "The owner's files: what they sent and what you made for them. find searches names, contents and the messages files came with, newest first. show tells all that is known of one file: facts, such as each item and amount of a receipt, its text, where it was used and its path. The owner may delete a file and keep what is known of it. Such a file has the date it was deleted and no path: it cannot be opened or sent, but its facts and text can still be used. find has them, too. save keeps a workspace file among them. delete removes a file and keeps what is known of it, or removes that too with everything, only on a request from the Blob-1 app.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -809,17 +798,6 @@
               }
             ],
             "description": "\"you\" for files the owner sent, \"agent\" for yours (find)"
-          },
-          "deleted": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Look among deleted files instead (find)"
           },
           "limit": {
             "anyOf": [

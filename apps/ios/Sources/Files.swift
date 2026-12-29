@@ -19,11 +19,11 @@ struct StoredFile: Decodable, Identifiable, Hashable {
     var date: Date { Date(timeIntervalSince1970: createdAt) }
     var from: String { source == "agent" ? "Agent" : "You" }
     var isDeleted: Bool { deletedAt != nil }
-    /// `Deleted today`, or with the date.
-    var deleted: String? {
+    /// `File removed today`, or with the date.
+    var removed: String? {
         guard let deletedAt else { return nil }
         let day = dayName(Date(timeIntervalSince1970: deletedAt))
-        return "Deleted \(["Today", "Yesterday"].contains(day) ? day.lowercased() : day)"
+        return "File removed \(["Today", "Yesterday"].contains(day) ? day.lowercased() : day)"
     }
     var amount: String { size.formatted(.byteCount(style: .file)) }
 }
@@ -52,7 +52,7 @@ private struct FileDetail: Decodable {
     var url: String?
     var hasText: Bool?
 
-    /// Whether next to nothing is left of the file once it is deleted.
+    /// Whether nothing is known of the file, so that there is nothing to keep without it.
     var isUnknown: Bool { file.about.isEmpty && facts.isEmpty && hasText != true }
 }
 
@@ -74,6 +74,7 @@ private struct FileIcon: View {
             if isImage(file.id), !file.isDeleted { Picture(id: file.id) } else {
                 FileSymbol(name: file.name).font(.system(size: side * 0.45))
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(fileLook(file.name).ink.opacity(0.12))
+                    .saturation(file.isDeleted ? 0 : 1)
             }
         }
         .frame(width: side, height: side)
@@ -83,7 +84,7 @@ private struct FileIcon: View {
 
 /// Everything the owner sent and the agent made, newest first.
 struct FilesPlace: View {
-    private enum Filter: String, CaseIterable { case all = "All", you = "You", agent = "Agent", shared = "Public", deleted = "Deleted" }
+    private enum Filter: String, CaseIterable { case all = "All", you = "You", agent = "Agent", shared = "Public" }
 
     private struct Wanted: Hashable {
         let revision: Int
@@ -162,7 +163,7 @@ struct FilesPlace: View {
         if !isLoaded {
             Waiting(problem: problem)
         } else if files.isEmpty {
-            if !words.isEmpty { ContentUnavailableView.search(text: words) } else if filter == .shared { ContentUnavailableView("No Public Files", systemImage: "globe") } else if filter == .deleted { ContentUnavailableView("No Deleted Files", systemImage: "trash") } else {
+            if !words.isEmpty { ContentUnavailableView.search(text: words) } else if filter == .shared { ContentUnavailableView("No Public Files", systemImage: "globe") } else {
                 ContentUnavailableView {
                     Label("No Files Yet", systemImage: "folder")
                 } actions: {
@@ -177,7 +178,11 @@ struct FilesPlace: View {
             FileIcon(file: file, side: 38)
             VStack(alignment: .leading, spacing: 3) {
                 Text(file.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                Text("\(file.from) · \(file.deleted ?? file.amount)").font(.footnote).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(file.isDeleted ? file.from : "\(file.from) · \(file.amount)")
+                    if file.isDeleted { Text("File removed").font(.caption2).padding(.horizontal, 6).padding(.vertical, 1).background(.quaternary, in: .rect(cornerRadius: 5)) }
+                }
+                .font(.footnote).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             if file.isPublic { Image(systemName: "globe").font(.footnote).foregroundStyle(.secondary).accessibilityLabel("Public") }
@@ -189,7 +194,7 @@ struct FilesPlace: View {
     private func load() async {
         let isWhole = words.isEmpty && filter == .all
         if !isLoaded, isWhole, let kept = server.kept("files", as: FileList.self) { show(kept) }
-        var request: [String: JSON] = ["words": .text(words), "limit": .number(limit), "isPublic": .flag(filter == .shared), "isDeleted": .flag(filter == .deleted)]
+        var request: [String: JSON] = ["words": .text(words), "limit": .number(limit), "isPublic": .flag(filter == .shared), "withRemoved": true]
         if filter == .you || filter == .agent { request["source"] = .text(filter == .you ? "you" : "agent") }
         do {
             let list = try await server.call("files.list", JSON.object(request), as: FileList.self, keep: isWhole && limit == 60 ? "files" : nil)
@@ -311,7 +316,7 @@ private struct AboutFile: View {
                 FileIcon(file: file, side: 52)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(file.name).fontWeight(.semibold)
-                    Text(([file.amount, file.from, dayName(file.date)] + (file.isCopied ? ["Backed up"] : []) + [file.deleted].compactMap(\.self)).joined(separator: " · "))
+                    Text(([file.amount, file.from, dayName(file.date)] + (file.isCopied ? ["Backed up"] : []) + [file.removed].compactMap(\.self)).joined(separator: " · "))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -331,12 +336,12 @@ private struct AboutFile: View {
             } else {
                 Button("Delete", role: .destructive) { isDeleting = true }
                     .confirmationDialog("Delete \(file.name)?", isPresented: $isDeleting, titleVisibility: .visible) {
-                        Button("Delete File", role: .destructive) { Task { await delete(keepsDetails: true) } }
-                        Button("Delete Everything", role: .destructive) { Task { await delete(keepsDetails: false) } }
+                        if !detail.isUnknown { Button("Remove File", role: .destructive) { Task { await delete(keepsDetails: true) } } }
+                        Button(detail.isUnknown ? "Delete" : "Delete Everything", role: .destructive) { Task { await delete(keepsDetails: false) } }
                     } message: {
                         Text(detail.isUnknown
-                            ? "The agent knows nothing about this file, so almost nothing will be left of it. Its backup copy is deleted, too."
-                            : "What the agent knows about it stays, unless you delete everything. Its backup copy is deleted, too.")
+                            ? "Its backup copy is deleted, too."
+                            : "You can remove only the file and keep what the agent knows about it. Its backup copy goes either way.")
                     }
             }
         }
@@ -391,7 +396,7 @@ private struct AboutFile: View {
     private func delete(keepsDetails: Bool) async {
         do {
             try await server.run("files.delete", JSON.object(["id": .text(id), "keepDetails": .flag(keepsDetails)]))
-            leave()
+            if keepsDetails { await data.refresh(server) } else { leave() }
         } catch { data.problem = error.localizedDescription }
     }
 }

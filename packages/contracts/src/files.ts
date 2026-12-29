@@ -61,13 +61,13 @@ export type UploadStep = typeof UploadStep.Type
 const One = Schema.Struct({ id: WebAttachmentId })
 
 export const fileRequests = {
-  /** Newest first. Deleted ones only when asked for. */
+  /** Newest first. `withRemoved` adds those of which only what is known is left. */
   'files.list': {
     request: Schema.Struct({
       words: Schema.optional(Schema.String),
       source: Schema.optional(Schema.Literals(['you', 'agent'])),
       isPublic: Schema.optional(Schema.Boolean),
-      isDeleted: Schema.optional(Schema.Boolean),
+      withRemoved: Schema.optional(Schema.Boolean),
       limit: Schema.optional(Schema.Int),
     }),
     reply: FilesPage,

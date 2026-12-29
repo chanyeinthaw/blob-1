@@ -173,11 +173,11 @@ priv fn check(w: World) needs { sql.Db, shared.Settings, Shelf, std.sys.Fs } fai
     }
     let listed = files.list(db.files.Search { limit: 200 }) catch { _ => fail unexpected("Cannot list the files") }
     if listed.files.len() != live { fail simulation.broken("every file is listed once", "$live are there, and ${listed.files.len()} are listed") }
-    let deleted = files.list(db.files.Search { is_deleted: true, limit: 200 }) catch { _ => fail unexpected("Cannot list the deleted files") }
+    let with_removed = files.list(db.files.Search { with_removed: true, limit: 200 }) catch { _ => fail unexpected("Cannot list the removed files") }
+    let removed = [f.clone() for f in with_removed.files if f.deleted_at.is_some()]
     let kept: u64 = 0
     for t in w.things { if t.is_gone && !t.is_forgotten { kept += 1 } }
-    if deleted.files.len() != kept { fail simulation.broken("a deleted file is listed among those while something is known of it", "$kept are, and ${deleted.files.len()} are listed") }
-    for f in deleted.files { if f.deleted_at.is_none() { fail simulation.broken("a deleted file has the time of that", f.id) } }
+    if removed.len() != kept || with_removed.files.len() != live + kept { fail simulation.broken("a removed file is listed among the others while something is known of it", "$live and $kept are, and ${with_removed.files.len()} are listed, ${removed.len()} of them removed") }
 }
 
 /// What is known of a file stays through deleting it, and goes when all of it is to.
@@ -384,12 +384,12 @@ priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, llm.Langu
             let t = w.things[thing].clone()
             let found = files.find(t.id) catch { _ => fail unexpected("Cannot look for a file") }
             if found.is_some() == t.is_gone { fail simulation.broken("a deleted file cannot be found", "File $thing") }
-            for is_deleted in [false, true] {
+            for with_removed in [false, true] {
                 let words = "${t.name} ${t.original} ${t.about} ${t.text} ${if t.message > 0 { "thing$thing" } else { "" }}"
-                let hits = db.files.search(db.files.Search { words, is_deleted, limit: 200 }) catch { _ => fail unexpected("Cannot search") }
+                let hits = db.files.search(db.files.Search { words, with_removed, limit: 200 }) catch { _ => fail unexpected("Cannot search") }
                 let is_hit = false
                 for f in hits { is_hit = is_hit || f.id == t.id }
-                if is_hit != (is_deleted == t.is_gone && !t.is_forgotten) { fail simulation.broken("a file is found by its names, what is in it and the words around it", "File $thing, ${std.json.encode(t.name)}") }
+                if is_hit != (!t.is_forgotten && (with_removed || !t.is_gone)) { fail simulation.broken("a file is found by its names, what is in it and the words around it", "File $thing, ${std.json.encode(t.name)}") }
             }
             if t.is_gone { "refused: finds a file" } else { "ok: finds a file" }
         },

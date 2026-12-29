@@ -32,8 +32,8 @@ pub struct Use { pub kind: str, pub r#ref: str, pub at: i64, pub title: str, pub
 @derive(sql.Row)
 pub struct Link { pub id: str, pub file: str, pub created_at: i64 }
 
-/// What to look for. Empty and `None` fields do not narrow it.
-pub struct Search { pub words: str = "", pub source: str = "", pub is_public: bool = false, pub is_deleted: bool = false, pub limit: i64 = 60 }
+/// What to look for. Empty fields do not narrow it. `with_removed` adds those of which only what is known is left.
+pub struct Search { pub words: str = "", pub source: str = "", pub is_public: bool = false, pub with_removed: bool = false, pub limit: i64 = 60 }
 
 priv fn all() -> sql.Query { sql"select id,name,mime,size,hash,source,created_at,copy_key,copied_at,deleted_at,read_at,about,facts,original,is_named from files" }
 
@@ -54,7 +54,7 @@ pub fn same(name: str, hash: str) -> Option<File> needs { sql.Db } fails { sql.E
 
 /// Newest first. Every word has to be in one of its names, the description, the facts, its text or a message it came with.
 pub fn search(q: Search) -> Vec<File> needs { sql.Db } fails { sql.Error } {
-    let query = sql"${all()} f where ${if q.is_deleted { sql"deleted_at is not null and name<>''" } else { sql"deleted_at is null" }} and (${q.source}='' or source=${q.source}) and (${if q.is_public { 0i64 } else { 1i64 }}=1 or exists(select 1 from file_links l where l.file=f.id))"
+    let query = sql"${all()} f where ${if q.with_removed { sql"name<>''" } else { sql"deleted_at is null" }} and (${q.source}='' or source=${q.source}) and (${if q.is_public { 0i64 } else { 1i64 }}=1 or exists(select 1 from file_links l where l.file=f.id))"
     for word in q.words.trim().split(" ") {
         if word.is_empty() { continue }
         let like = "%${word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%"
