@@ -110,6 +110,7 @@ jobs:
         run: |
           mkdir dist
           mv blob-1-*.tar.gz dist/
+          cp apps/web/public/extension.zip "dist/blob-1-extension-$BLOB_1_VERSION.zip"
           (cd dist && sha256sum * > ../SHA256SUMS && mv ../SHA256SUMS .)
           case "$TAG" in
             v*-latest.*) flags=(--prerelease --latest=false) ;;

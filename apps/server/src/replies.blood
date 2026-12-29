@@ -4,7 +4,7 @@ namespace server
 
 /// Raise this in `packages/contracts/src/protocol.ts` and `apps/ios/Sources/Server.swift` too, when a call or its
 /// reply changes so that an older app or server could not go on. They then ask for an update first.
-pub const PROTOCOL: i64 = 3
+pub const PROTOCOL: i64 = 4
 
 /// A page of the server's browser that a screen can show, by the id it asks for.
 @derive(std.Json)

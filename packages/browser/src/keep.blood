@@ -16,11 +16,12 @@ pub struct Ear {
     priv sessions: Map<str, str>
 }
 
-/// Starts a profile's Chrome, whose pages from now on run `script` before their own scripts.
-pub fn listen(name: str, script: str) -> Ear needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } {
+/// Starts a profile's Chrome, whose pages from now on run `script` before their own scripts, and `background.js` before that.
+pub fn listen(name: str, script: str) -> Ear needs { native.Assets, State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } {
+    let first = native.Assets.text("background.js") catch { e => fail shared.problem(e.message) }
     let e = engine_of("$KEPT$name")?
     let link = native.Links.open("ws://127.0.0.1:${e.port}${e.path}") catch { _ => fail shared.problem("The browser is gone") }
-    let ear = Ear { link, script: script.clone(), sessions: Map.new() }
+    let ear = Ear { link, script: "$first\n$script", sessions: Map.new() }
     // A new page waits until it has the script.
     ear.order("", "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}")
     ear

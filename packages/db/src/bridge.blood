@@ -1,5 +1,8 @@
-/// Accounts of messengers that Blob-1 reads signed in as the owner.
+/// Accounts of messengers that Blob-1 reads signed in as the owner, and the owner's browsers that read some of them.
 namespace db.bridge
+
+@derive(sql.Row)
+pub struct Browser { pub id: str, pub name: str, pub created_at: i64 }
 
 /// An account of a service, such as a Slack workspace. `me` is the owner there, as JSON.
 @derive(sql.Row)
@@ -14,6 +17,28 @@ pub struct Account {
     /// When its last message came, in seconds, or 0.
     pub last_at: i64
 }
+
+pub fn browsers() -> Vec<Browser> needs { sql.Db } fails { sql.Error } { sql"select id,name,created_at from bridge_browsers order by created_at".query_as<Browser>()? }
+
+/// The browser a token belongs to.
+pub fn owner(token_hash: Vec<u8>) -> Option<Browser> needs { sql.Db } fails { sql.Error } {
+    sql"select id,name,created_at from bridge_browsers where token_hash=$token_hash".query_opt<Browser>()?
+}
+
+pub fn add_browser(b: Browser, token_hash: Vec<u8>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into bridge_browsers values(${b.id},${b.name},$token_hash,${b.created_at})".exec()?
+}
+
+/// Returns whether there was one.
+pub fn remove_browser(id: str) -> bool needs { sql.Db } fails { sql.Error } { sql"delete from bridge_browsers where id=$id".exec()? > 0 }
+
+pub fn put_code(hash: Vec<u8>, expires: i64, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from bridge_codes where expires_at<=$now".exec()?
+    let _ = sql"insert into bridge_codes values($hash,$expires)".exec()?
+}
+
+/// Uses up a code. Returns whether it was good.
+pub fn take_code(hash: Vec<u8>, now: i64) -> bool needs { sql.Db } fails { sql.Error } { sql"delete from bridge_codes where code_hash=$hash and expires_at>$now".exec()? > 0 }
 
 pub fn accounts() -> Vec<Account> needs { sql.Db } fails { sql.Error } { sql"select id,service,name,url,me,config,last_at from bridge_accounts order by name,id".query_as<Account>()? }
 

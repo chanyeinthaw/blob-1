@@ -22,13 +22,14 @@ priv fn page_url(a: Account) -> str { "https://app.slack.com/client/${a.id[a.ser
 /// Whose the page is on which the owner signs in.
 priv fn sign_in_page(service: str) -> str { "sign-in:$service" }
 
-/// `live`, `signed-out` or `connecting`.
-priv fn status_of(id: str) -> str needs { State, std.sys.Clock } {
-    let h = State.health(id)
-    if h.is_out { "signed-out" } else if h.alive > 0 && now_ms() - h.alive < ALIVE_MS { "live" } else { "connecting" }
+/// `live`, `signed-out`, `connecting`, or `closed` when it has no tab in the owner's browser.
+priv fn status_of(a: Account) -> str needs { State, std.sys.Clock } {
+    let h = State.health(a.id)
+    if h.is_out { "signed-out" } else if h.alive > 0 && now_ms() - h.alive < ALIVE_MS { "live" } else if a.config.via.is_empty() || std.slice.any(State.lines(), { l => l.browser == a.config.via && l.open.contains(a.id) }) { "connecting" } else { "closed" }
 }
 
-priv fn added(service: str) -> Vec<Account> needs { State } { [a.clone() for a in State.accounts() if a.service == service && a.config.on] }
+/// The accounts that the server's browser reads.
+priv fn added(service: str) -> Vec<Account> needs { State } { [a.clone() for a in State.accounts() if a.service == service && a.config.on && a.config.via.is_empty()] }
 
 priv fn is_needed(s: Service) -> bool needs { State } { !added(s.id).is_empty() || State.sign_in().is_some() }
 
@@ -36,30 +37,39 @@ priv fn is_needed(s: Service) -> bool needs { State } { !added(s.id).is_empty() 
 
 priv fn is_plain(id: str) -> bool { !id.is_empty() && id.len() <= 100 && !id.contains(" ") && !id.contains(":") }
 
-/// Notes an account's name, and who the owner is there. One that is new waits to be chosen.
-priv fn note_account(service: str, team: Team, me: Option<contracts.Person>) needs { sql.Db, State, shared.Changes, std.sys.Clock } fails { sql.Error } {
+/// Notes an account's name, and who the owner is there. One that is new waits to be chosen. `via` is the browser that says so.
+priv fn note_account(service: str, via: str, team: Team, me: Option<contracts.Person>) needs { sql.Db, State, native.Server, shared.Changes, std.sys.Clock } fails { sql.Error } {
     if !is_plain(team.id) { return }
     let id = "$service:${team.id}"
     let old = State.account(id)
-    let next = match old {
-        .Some(a) => Account { name: shared.clip_bytes(team.name, 120), url: team.url.clone(), me: me.clone() ?? a.me.clone(), ..a.clone() },
-        .None => Account { id: id.clone(), service: service.clone(), name: shared.clip_bytes(team.name, 120), url: team.url.clone(), me: me.clone() ?? contracts.Person { id: "", name: "" }, config: Config {} },
+    let config = match old { .Some(a) => a.config.clone(), .None => Config {} }
+    if config.on && config.via != via {
+        // Another of the owner's browsers takes over from one that is gone, but nothing takes over from the server's.
+        if via.is_empty() || config.via.is_empty() || std.slice.any(State.lines(), { l => l.browser == config.via }) { return }
     }
-    if old is .Some(a) && a.name == next.name && a.url == next.url && a.me == next.me { return }
-    db.bridge.put_account(db.bridge.Account { id, service: next.service.clone(), name: next.name.clone(), url: next.url.clone(), me: std.json.encode(next.me), config: std.json.encode(next.config), last_at: 0 }, shared.now())?
+    let has_moved = config.via != via
+    config.via = via.clone()
+    let next = match old {
+        .Some(a) => Account { name: shared.clip_bytes(team.name, 120), url: team.url.clone(), me: me.clone() ?? a.me.clone(), config, ..a.clone() },
+        .None => Account { id: id.clone(), service: service.clone(), name: shared.clip_bytes(team.name, 120), url: team.url.clone(), me: me.clone() ?? contracts.Person { id: "", name: "" }, config },
+    }
+    if old is .Some(a) && a.name == next.name && a.url == next.url && a.me == next.me && !has_moved { return }
+    db.bridge.put_account(db.bridge.Account { id: id.clone(), service: next.service.clone(), name: next.name.clone(), url: next.url.clone(), me: std.json.encode(next.me), config: std.json.encode(next.config), last_at: 0 }, shared.now())?
+    if has_moved { db.bridge.set_config(id, std.json.encode(next.config))? }
     State.put(next)
+    if has_moved && next.config.on { tell_lines() }
     shared.Changes.publish("bridges")
 }
 
-/// Takes in every workspace the browser is signed in to. Those that are not anymore cannot be chosen either.
-priv fn take_found(service: str, found: Vec<Team>) needs { sql.Db, State, shared.Changes, std.sys.Clock } fails { sql.Error } {
+/// Takes in every workspace that a browser is signed in to. Those that are not anymore cannot be chosen either.
+priv fn take_found(service: str, via: str, found: Vec<Team>) needs { native.Server, sql.Db, State, shared.Changes, std.sys.Clock } fails { sql.Error } {
     for a in State.accounts() {
-        if a.service != service || a.config.on || std.slice.any(found, { t => "$service:${t.id}" == a.id }) { continue }
+        if a.service != service || a.config.on || a.config.via != via || std.slice.any(found, { t => "$service:${t.id}" == a.id }) { continue }
         db.bridge.remove_account(a.id)?
         State.remove(a.id)
         shared.Changes.publish("bridges")
     }
-    for t in found { note_account(service, t, .None)? }
+    for t in found { note_account(service, via, t, .None)? }
 }
 
 /// The owner has signed in, so their page can go, and those that were signed out open again.
@@ -74,7 +84,7 @@ priv fn signed_in(s: Service) needs { State, browser.State, native.Links, shared
 
 /// Opens those that were signed out again, since their profile has a new sign-in.
 pub fn try_again() needs { State, browser.State, native.Links, shared.Changes, std.sys.Clock } {
-    for a in State.accounts() { if State.health(a.id).is_out { reopen(a.id) } }
+    for a in State.accounts() { if a.config.via.is_empty() && State.health(a.id).is_out { reopen(a.id) } }
     shared.Changes.publish("bridges")
 }
 
@@ -86,18 +96,19 @@ priv fn reopen(id: str) needs { State, browser.State, native.Links, std.sys.Cloc
 
 /// Notes that a page hears its service.
 priv fn note_alive(id: str) needs { State, shared.Changes, std.sys.Clock } {
-    let was = status_of(id)
+    let .Some(a) = State.account(id) else { return }
+    let was = status_of(a)
     State.set_health(id, Health { alive: now_ms(), tries: 0, is_out: false, ..State.health(id) })
     if was != "live" { shared.Changes.publish("bridges") }
 }
 
 /// Takes in what the page of `owner` said.
-priv fn take(s: Service, owner: str, f: Frame) needs { sql.Db, State, browser.State, native.Links, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error } {
+priv fn take(s: Service, owner: str, f: Frame) needs { native.Server, sql.Db, State, browser.State, native.Links, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error } {
     let is_sign_in = owner == sign_in_page(s.id)
     let id = "${s.id}:${f.account}"
     match f.kind {
-        "found" => return take_found(s.id, f.found)?,
-        "account" => return note_account(s.id, Team { id: f.account.clone(), name: f.name.clone(), url: f.url.clone() }, f.me)?,
+        "found" => return take_found(s.id, "", f.found)?,
+        "account" => return note_account(s.id, "", Team { id: f.account.clone(), name: f.name.clone(), url: f.url.clone() }, f.me)?,
         "alive" => if is_sign_in { return signed_in(s) } else { return note_alive(id) },
         "signed-out" => {
             if is_sign_in || State.health(owner).is_out { return }
@@ -108,7 +119,11 @@ priv fn take(s: Service, owner: str, f: Frame) needs { sql.Db, State, browser.St
         _ => (),
     }
     // The page of one account may know of others, which have their own.
-    if owner != id { return }
+    if owner == id { learn(id, f) }
+}
+
+/// Takes in what a page said of its account.
+priv fn learn(id: str, f: Frame) needs { sql.Db, State, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     match f.kind {
         "rooms" => State.set_rooms(id, f.rooms),
         "room" => if f.room is .Some(r) { if f.gone { State.remove_room(id, r.id) } else { State.put_room(id, r) } },
@@ -123,7 +138,7 @@ priv fn take(s: Service, owner: str, f: Frame) needs { sql.Db, State, browser.St
 }
 
 /// Hears a service's pages until cancelled, while there is something to hear.
-priv fn hear(s: Service) needs { sql.Db, State, browser.State, native.Links, native.Process, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+priv fn hear(s: Service) needs { native.Server, sql.Db, State, browser.State, native.Links, native.Process, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let script = native.Assets.text(s.script) catch { e => return shared.Log.error("Cannot read ${s.name}: ${e.message}") }
     let trouble = ""
     loop {

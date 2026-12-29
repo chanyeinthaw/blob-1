@@ -79,11 +79,25 @@ type H = Html.H<typeof WorkspaceMessage.Type>
 
 const changed = (change: typeof Change.Type) => WorkspaceMessage.Changed({ change })
 
-const STATUS = {
-  live: { dot: 'bg-ok', label: (me: string) => `Signed in as ${me}` },
-  connecting: { dot: 'bg-ring', label: () => 'Reconnecting…' },
-  'signed-out': { dot: 'bg-destructive', label: () => 'Signed out' },
-} satisfies Record<BridgeAccount['status'], { dot: string; label: (me: string) => string }>
+const DOTS = {
+  live: 'bg-ok',
+  connecting: 'bg-ring',
+  closed: 'bg-ring',
+  'signed-out': 'bg-destructive',
+} satisfies Record<BridgeAccount['status'], string>
+
+function statusLabel({ status, browser, me }: BridgeAccount) {
+  switch (status) {
+    case 'live':
+      return browser === null ? `Signed in as ${me}` : `${browser} · ${me}`
+    case 'connecting':
+      return 'Reconnecting…'
+    case 'closed':
+      return `Slack is closed in ${browser}`
+    case 'signed-out':
+      return browser === null ? 'Signed out' : `Signed out in ${browser}`
+  }
+}
 
 function levelRow(
   h: H,
@@ -122,7 +136,8 @@ function details(h: H, account: BridgeAccount, busy: boolean) {
       .class(buttonClass({ variant: 'outline', size: 'sm' }))
       .on('click', changed({ kind, id: account.id }))
       .children(label)
-  const isOut = account.status === 'signed-out'
+  // Only the page on the server is Blob-1's to open.
+  const isHere = account.browser === null && account.status !== 'signed-out'
   return h.div.class('divide-y divide-border/70 border-t border-border bg-muted/40').children(
     h.div.children(
       levelRow(h, account, {
@@ -141,8 +156,8 @@ function details(h: H, account: BridgeAccount, busy: boolean) {
       ),
     ),
     h.div.class('flex flex-wrap items-center gap-2 px-4 py-3').children(
-      isOut ? null : action('Open', 'open'),
-      isOut ? null : action('Reload', 'reload'),
+      isHere ? action('Open', 'open') : null,
+      isHere ? action('Reload', 'reload') : null,
       ConfirmDialog(h, {
         key: `remove-${account.id}`,
         props: {
@@ -184,7 +199,6 @@ export const SignedInWorkspace = Html.component({
   },
   view: (h, { page, busy, error }) => {
     const { account, open } = h.props
-    const status = STATUS[account.status]
     return h.li.children(
       h.div.class('flex min-h-14 items-center gap-3 py-2 pr-4 pl-2').children(
         h.button
@@ -211,12 +225,12 @@ export const SignedInWorkspace = Html.component({
                   .children(
                     h.span
                       .attrs({ 'aria-hidden': 'true' })
-                      .class(cn('size-1.5 shrink-0 rounded-full', status.dot)),
-                    h.span.class('truncate').children(status.label(account.me)),
+                      .class(cn('size-1.5 shrink-0 rounded-full', DOTS[account.status])),
+                    h.span.class('truncate').children(statusLabel(account)),
                   ),
               ),
           ),
-        account.status === 'signed-out'
+        account.browser === null && account.status === 'signed-out'
           ? h.button
               .attrs({ type: 'button' })
               .class(buttonClass({ size: 'sm' }))

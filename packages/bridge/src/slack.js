@@ -1,24 +1,11 @@
-// Runs in Slack's own page before Slack's scripts, in the browser on the server. It hears Slack's socket and
-// reads names out of the answers Slack gets, and tells `wire.blood` of them with `blobTell`. It keeps small, so
-// that Slack runs as it does for anyone, and never passes on the sign-in token.
+// Runs in Slack's own page before Slack's scripts, in the browser on the server and in the owner's own, where
+// `apps/extension` puts it. It hears Slack's socket and reads names out of the answers Slack gets, and tells
+// `wire.blood` of them with `blobTell`. It keeps small, so that Slack runs as it does for anyone, and never
+// passes on the sign-in token.
 if (window.top === window && /(^|\.)slack\.com$/.test(location.hostname)) {
   const send = window.blobTell
   delete window.blobTell
   const tell = frame => send(JSON.stringify(frame))
-
-  // Chrome without a window takes every page for the one in front, and Slack would mark what comes as read. So
-  // this is a tab in the background, except while the owner looks at it, which `view.blood` tells.
-  const isWatched = () => sessionStorage.getItem('blobWatched') === '1'
-  document.hasFocus = isWatched
-  Object.defineProperty(document, 'hidden', { get: () => !isWatched() })
-  Object.defineProperty(document, 'visibilityState', {
-    get: () => (isWatched() ? 'visible' : 'hidden'),
-  })
-  window.addEventListener('blob-watch', ({ detail }) => {
-    sessionStorage.setItem('blobWatched', detail)
-    document.dispatchEvent(new Event('visibilitychange'))
-    window.dispatchEvent(new Event(isWatched() ? 'focus' : 'blur'))
-  })
 
   /** Slack's socket hears something every few seconds. */
   const ALIVE_EVERY = 15_000
@@ -252,6 +239,9 @@ if (window.top === window && /(^|\.)slack\.com$/.test(location.hostname)) {
 
   // ---- What the page hears ----
 
+  /** When each workspace was last said to be alive. */
+  const toldAt = new Map()
+
   const NativeSocket = window.WebSocket
   window.WebSocket = class WebSocket extends NativeSocket {
     constructor(address, protocols) {
@@ -259,13 +249,12 @@ if (window.top === window && /(^|\.)slack\.com$/.test(location.hostname)) {
       const url = new URL(this.url)
       if (!/^wss-[a-z-]+\.slack\.com$/.test(url.hostname)) return
       const account = /^([TE][A-Z0-9]+)/.exec(url.searchParams.get('gateway_server') ?? '')?.[1]
-      let toldAt = 0
       this.addEventListener('message', ({ data }) => {
         const id = account ?? shownTeam()
         if (!id || typeof data !== 'string') return
         readEvent(id, JSON.parse(data))
-        if (Date.now() - toldAt < ALIVE_EVERY) return
-        toldAt = Date.now()
+        if (Date.now() - (toldAt.get(id) ?? 0) < ALIVE_EVERY) return
+        toldAt.set(id, Date.now())
         // Signing in ends with this, and the page with it.
         tellWorkspaces()
         tell({ type: 'alive', account: id })
@@ -330,7 +319,28 @@ if (window.top === window && /(^|\.)slack\.com$/.test(location.hostname)) {
   if (location.hostname === 'app.slack.com') setInterval(tellWorkspaces, 2000)
 
   const isClient = () => location.hostname === 'app.slack.com' && shownTeam() !== undefined
-  if (/^(\/intl\/[a-z-]+)?\/(workspace-)?(signin|get-started|ssb\/signin)/.test(location.pathname))
+  let isOut = false
+  const tellOut = () => {
+    isOut = true
     tell({ type: 'signed-out' })
-  else setTimeout(() => isClient() || tell({ type: 'signed-out' }), CLIENT_WITHIN)
+  }
+  if (/^(\/intl\/[a-z-]+)?\/(workspace-)?(signin|get-started|ssb\/signin)/.test(location.pathname))
+    tellOut()
+  else setTimeout(() => isClient() || tellOut(), CLIENT_WITHIN)
+
+  // Somebody new listens, who knows nothing of what was said before.
+  window.addEventListener('blob-retell', () => {
+    told = ''
+    toldAt.clear()
+    tellWorkspaces()
+    if (isOut) tell({ type: 'signed-out' })
+    for (const [account, team] of known) {
+      if (!team.name || !team.me) continue
+      tell({ type: 'account', account, name: team.name, url: team.url, me: team.me })
+      const people = [...team.people.values()]
+      for (let at = 0; at < people.length; at += PEOPLE_AT_ONCE)
+        tell({ type: 'people', account, people: people.slice(at, at + PEOPLE_AT_ONCE) })
+      tell({ type: 'rooms', account, rooms: [...team.rooms.keys()].map(id => shown(team, id)) })
+    }
+  })
 }

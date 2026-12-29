@@ -26,11 +26,12 @@ priv fn save(a: Account, config: Config) needs { sql.Db, State } fails { sql.Err
 }
 
 /// Adds accounts that a page found.
-pub fn add(ids: Vec<str>) needs { sql.Db, State } fails { sql.Error, shared.Problem } {
+pub fn add(ids: Vec<str>) needs { native.Server, sql.Db, State } fails { sql.Error, shared.Problem } {
     for id in ids {
         let a = known(id)?
         save(a, Config { on: true, ..a.config.clone() })?
     }
+    tell_lines()
 }
 
 pub fn set_level(id: str, channel: Option<str>, level: Option<str>) needs { sql.Db, State } fails { sql.Error, shared.Problem } {
@@ -40,19 +41,20 @@ pub fn set_level(id: str, channel: Option<str>, level: Option<str>) needs { sql.
     save(a, Config { level: match level { .Some(l) => l.clone(), .None => "store" }, ..a.config.clone() })?
 }
 
-/// Forgets an account. The last one of a service takes the sign-ins with it.
-pub fn remove(id: str) needs { sql.Db, State, browser.State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+/// Forgets an account. The last one of a browser takes its sign-ins with it, or its pairing.
+pub fn remove(id: str) needs { native.Server, sql.Db, State, browser.State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let a = known(id)?
     db.bridge.remove_account(id)?
     State.remove(id)
-    browser.ended(id)
-    if !added(a.service).is_empty() { return }
+    let via = a.config.via
+    if via.is_empty() { browser.ended(id) } else { tell_lines() }
+    if std.slice.any(State.accounts(), { o => o.service == a.service && o.config.on && o.config.via == via }) { return }
     for other in State.accounts() {
-        if other.service != a.service { continue }
+        if other.service != a.service || other.config.via != via { continue }
         db.bridge.remove_account(other.id)?
         State.remove(other.id)
     }
-    browser.forget_kept(a.service)?
+    if via.is_empty() { browser.forget_kept(a.service)? } else { unpair(via)? }
 }
 
 @derive(std.Json)
@@ -66,7 +68,9 @@ pub struct ShownAccount {
     pub service: str
     pub name: str
     pub me: str
-    /// `live`, `signed-out` or `connecting`.
+    /// The name of the owner's browser that reads it, or none for the server's.
+    pub browser: Option<str>
+    /// `live`, `signed-out`, `connecting`, or `closed` when it has no tab in the owner's browser.
     pub status: str
     pub level: str
     pub direct_level: Option<str>
@@ -75,9 +79,9 @@ pub struct ShownAccount {
     pub channels: Vec<ShownRoom>
 }
 
-/// An account that the browser is signed in to and that the owner has not added.
+/// An account that a browser is signed in to and that the owner has not added. `own` is whether it is the owner's browser.
 @derive(std.Json)
-pub struct Found { pub id: str, pub service: str, pub name: str }
+pub struct Found { pub id: str, pub service: str, pub name: str, pub own: bool }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -86,9 +90,17 @@ pub struct Status {
     pub found: Vec<Found>
     /// Whether the server has a browser to sign in with.
     pub has_browser: bool
+    /// The owner's browsers that are connected.
+    pub browsers: Vec<str>
 }
 
-pub fn status() -> Status needs { State, shared.Settings, std.sys.Clock, std.sys.Fs } {
+priv fn browser_name(all: Vec<db.bridge.Browser>, id: str) -> Option<str> {
+    for b in all { if b.id == id { return .Some(b.name.clone()) } }
+    if id.is_empty() { .None } else { .Some("your browser") }
+}
+
+pub fn status() -> Status needs { sql.Db, State, shared.Settings, std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    let names = db.bridge.browsers()?
     let all = State.accounts()
     all.sort_by { a, b => a.name.cmp(b.name) }
     let accounts: Vec<ShownAccount> = []
@@ -96,7 +108,7 @@ pub fn status() -> Status needs { State, shared.Settings, std.sys.Clock, std.sys
         if !a.config.on { continue }
         let rooms = [ShownRoom { id: r.id.clone(), name: r.name.clone() } for r in State.rooms(a.id) if !r.direct]
         rooms.sort_by { x, y => x.name.cmp(y.name) }
-        accounts.push(ShownAccount { id: a.id.clone(), service: a.service.clone(), name: a.name.clone(), me: a.me.name.clone(), status: status_of(a.id), level: a.config.level.clone(), direct_level: attention.find_level(a.config.channels, attention.DIRECT), channel_levels: [l.clone() for l in a.config.channels if l.id != attention.DIRECT], channels: rooms })
+        accounts.push(ShownAccount { id: a.id.clone(), service: a.service.clone(), name: a.name.clone(), me: a.me.name.clone(), browser: browser_name(names, a.config.via), status: status_of(a), level: a.config.level.clone(), direct_level: attention.find_level(a.config.channels, attention.DIRECT), channel_levels: [l.clone() for l in a.config.channels if l.id != attention.DIRECT], channels: rooms })
     }
-    Status { accounts, found: [Found { id: a.id.clone(), service: a.service.clone(), name: a.name.clone() } for a in all if !a.config.on], has_browser: !browser.version().is_empty() }
+    Status { accounts, found: [Found { id: a.id.clone(), service: a.service.clone(), name: a.name.clone(), own: !a.config.via.is_empty() } for a in all if !a.config.on], has_browser: !browser.version().is_empty(), browsers: [l.name.clone() for l in State.lines()] }
 }

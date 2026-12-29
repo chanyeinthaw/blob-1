@@ -10,7 +10,10 @@ export const BridgeAccount = Schema.Struct({
   name: Schema.String,
   /** The owner's name there. */
   me: Schema.String,
-  status: Schema.Literals(['live', 'signed-out', 'connecting']),
+  /** The name of the owner's browser that reads it, or null for the server's. */
+  browser: Schema.NullOr(Schema.String),
+  /** `closed` when it has no tab in the owner's browser. */
+  status: Schema.Literals(['live', 'signed-out', 'connecting', 'closed']),
   level: WatchLevel,
   directLevel: Schema.NullOr(WatchLevel),
   /** A channel that is not listed follows its account. */
@@ -22,12 +25,19 @@ export type BridgeAccount = typeof BridgeAccount.Type
 
 export const BridgesStatus = Schema.Struct({
   accounts: Schema.Array(BridgeAccount),
-  /** Those that are signed in and not added. */
+  /** Those that are signed in and not added. `own` is whether that is in the owner's browser. */
   found: Schema.Array(
-    Schema.Struct({ id: Schema.String, service: Schema.String, name: Schema.String }),
+    Schema.Struct({
+      id: Schema.String,
+      service: Schema.String,
+      name: Schema.String,
+      own: Schema.Boolean,
+    }),
   ),
   /** Whether the server has a browser to sign in with. */
   hasBrowser: Schema.Boolean,
+  /** The owner's browsers that are connected. */
+  browsers: Schema.Array(Schema.String),
 })
 export type BridgesStatus = typeof BridgesStatus.Type
 
@@ -42,6 +52,11 @@ export const bridgeRequests = {
   'bridges.status': { request: EmptyPayload, reply: BridgesStatus },
   /** The page to sign in on. It ends by itself once the owner is in, and what it found is in `found`. */
   'bridges.signIn': { request: Schema.Struct({ service: Schema.String }), reply: OpenedPage },
+  /** A code that pairs one of the owner's browsers. The link for it is `<server>/pair#<code>`. */
+  'bridges.startCode': {
+    request: EmptyPayload,
+    reply: Schema.Struct({ code: Schema.String, expiresAt: Schema.Finite }),
+  },
   'bridges.add': { request: Schema.Struct({ ids: Schema.Array(Schema.String) }), reply: OkReply },
   'bridges.setLevel': {
     request: Schema.Struct({

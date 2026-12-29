@@ -11,6 +11,8 @@ struct SignedIn: Decodable {
         let id: String
         let name: String
         let me: String
+        /// The owner's browser that reads it, or none for the server's.
+        var browser: String?
         let status: String
         let level: String
         var directLevel: String?
@@ -20,8 +22,9 @@ struct SignedIn: Decodable {
         var isOut: Bool { status == "signed-out" }
         var statusText: String {
             switch status {
-            case "live": "Signed in as \(me)"
-            case "signed-out": "Signed out"
+            case "live": browser.map { "\($0) · \(me)" } ?? "Signed in as \(me)"
+            case "closed": "Slack is closed in \(browser ?? "your browser")"
+            case "signed-out": browser.map { "Signed out in \($0)" } ?? "Signed out"
             default: "Reconnecting…"
             }
         }
@@ -31,6 +34,8 @@ struct SignedIn: Decodable {
     struct Found: Decodable, Identifiable {
         let id: String
         let name: String
+        /// Whether it is in the owner's browser, which is added on a computer.
+        let own: Bool
     }
 
     let accounts: [Account]
@@ -58,7 +63,7 @@ struct ConnectWorkspace: View {
     @State private var off: Set<String> = []
     @State private var problem = ""
 
-    private var found: [SignedIn.Found] { data.value?.found ?? [] }
+    private var found: [SignedIn.Found] { data.value?.found.filter { !$0.own } ?? [] }
 
     var body: some View {
         NavigationStack {
@@ -91,11 +96,11 @@ struct ConnectWorkspace: View {
         Section {
             if data.value?.hasBrowser == false {
                 Button { act { try await server.run("browser.install", JSON.object([:])) } } label: {
-                    way("Sign in", browser.value?.install.progress ?? "Installs a browser first, \(browser.value?.size ?? "")")
+                    way("Sign in on the server", browser.value?.install.progress ?? "Installs a browser first, \(browser.value?.size ?? "")")
                 }
                 .disabled(browser.value?.install.progress != nil)
             } else {
-                Button { if found.isEmpty { signIn() } else { isPicking = true } } label: { way("Sign in", "Reads everything you can. Cannot reply.") }
+                Button { if found.isEmpty { signIn() } else { isPicking = true } } label: { way("Sign in on the server", "Reads all the time. Cannot reply.") }
             }
             Button { chooseApp() } label: { way("Install a Slack app", "Reads channels. Replies as a bot.") }
         }
@@ -172,7 +177,9 @@ struct SignedInSettings: View {
     @ViewBuilder private func sections(_ account: SignedIn.Account) -> some View {
         Section {
             LabeledContent("Status", value: account.statusText)
-            if account.isOut {
+            if account.browser != nil {
+                // It is the owner's own browser.
+            } else if account.isOut {
                 Button("Sign In") { show("bridges.signIn", ["service": "slack"]) }
             } else {
                 Button("Open") { show("bridges.open", ["id": .text(id)]) }

@@ -1,0 +1,18 @@
+{
+  "name": "@blob-1/extension",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.ts",
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "dependencies": {
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "catalog:",
+    "@types/chrome": "catalog:",
+    "@types/node": "catalog:",
+    "vite": "catalog:"
+  }
+}

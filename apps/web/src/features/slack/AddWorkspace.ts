@@ -5,7 +5,7 @@ import { Command, UiSchema, type View } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
-import { ChevronRightIcon, DownloadIcon, XIcon } from '~/components/icons'
+import { CheckIcon, ChevronRightIcon, CopyIcon, DownloadIcon, XIcon } from '~/components/icons'
 import { EmptyLine, FieldError, focusRingClassName } from '~/components/layout/Page'
 import { Switch } from '~/components/ui/Switch'
 import { buttonClass, dialogBackdropClass, dialogViewportClass } from '~/components/ui/styles'
@@ -18,6 +18,11 @@ import { cn } from '~/lib/utils'
 const AddMessage = UiSchema.TaggedEnum({
   ChoseSignIn: {},
   ChoseApp: {},
+  ChoseBrowser: {},
+  StartedPairing: {},
+  GotCode: { code: Schema.String, expiresAt: Schema.Finite },
+  ClickedCopy: {},
+  Copied: { ok: Schema.Boolean },
   StartedSignIn: {},
   ClickedInstall: {},
   Opened: { page: Schema.String },
@@ -49,6 +54,31 @@ export class StartSignIn extends Command.Service<StartSignIn>()('slack/StartSign
     }),
   )
 }
+
+export class StartPairing extends Command.Service<StartPairing>()('slack/StartPairing', {
+  success: AddMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      return () =>
+        api.request('bridges.startCode', {}).pipe(
+          Effect.match({
+            onSuccess: made => AddMessage.GotCode(made),
+            onFailure: err => AddMessage.Failed({ error: formatApiError(err) }),
+          }),
+        )
+    }),
+  )
+}
+
+const CopyLink = Command.make('slack/CopyLink', { args: { link: Schema.String } }, ({ link }) =>
+  Effect.isSuccess(Effect.tryPromise(() => navigator.clipboard.writeText(link))).pipe(
+    Effect.map(ok => AddMessage.Copied({ ok })),
+  ),
+)
+
+const linkOf = (code: string) => `${window.location.origin}/pair#${code}`
 
 export class ClosePage extends Command.Service<ClosePage>()('slack/ClosePage', {
   args: { page: Schema.String },
@@ -158,22 +188,77 @@ function browserStep(h: H, install: string, busy: boolean) {
     )
 }
 
+interface Pairing {
+  readonly code: string | null
+  readonly expiresAt: number
+  readonly copied: boolean
+  readonly busy: boolean
+}
+
+function pairStep(h: H, { code, expiresAt, copied, busy }: Pairing) {
+  const row = (label: string, control: Content) =>
+    h.div
+      .key(label)
+      .class('flex min-h-8 items-center justify-between gap-3 text-[15px] md:text-[13px]')
+      .children(h.span.children(label), control)
+  const until = new Date(expiresAt * 1000).toLocaleTimeString([], { timeStyle: 'short' })
+  return h.div.class('flex flex-col gap-3').children(
+    row(
+      '1. Install the extension',
+      h.a
+        .attrs({ href: '/extension.zip', download: 'blob-1-extension.zip' })
+        .class(buttonClass({ variant: 'outline', size: 'sm' }))
+        .children(DownloadIcon(h, { className: 'size-3.5' }), 'Download'),
+    ),
+    row(
+      '2. Paste this link into it',
+      h.button
+        .attrs({ type: 'button' })
+        .disabled(code === null)
+        .class(buttonClass({ size: 'sm' }))
+        .on('click', AddMessage.ClickedCopy())
+        .children(
+          (copied ? CheckIcon : CopyIcon)(h, { className: 'size-3.5' }),
+          copied ? 'Copied' : 'Copy',
+        ),
+    ),
+    code === null
+      ? h.div.attrs({ 'aria-hidden': 'true' }).class('h-[42px] rounded-[8px] bg-muted')
+      : h.code
+          .class(
+            'rounded-[8px] bg-muted p-2.5 font-mono text-[13px] [overflow-wrap:anywhere] select-all md:text-xs',
+          )
+          .children(linkOf(code)),
+    h.div.class('flex min-h-8 items-center justify-between gap-3').children(
+      h.span
+        .class('text-[13px] text-muted-foreground tabular-nums md:text-xs')
+        .children(code === null ? '' : `Works once, until ${until}`),
+      h.button
+        .attrs({ type: 'button' })
+        .disabled(busy)
+        .class(buttonClass({ variant: 'ghost', size: 'sm' }))
+        .on('click', AddMessage.StartedPairing())
+        .children('New Link'),
+    ),
+  )
+}
+
 function pickStep(
   h: H,
   found: BridgesStatus['found'],
-  state: Readonly<{ off: ReadonlyArray<string>; busy: boolean }>,
+  state: Readonly<{ off: ReadonlyArray<string>; busy: boolean; own: boolean }>,
 ) {
-  const { off, busy } = state
+  const { off, busy, own } = state
   const another = h.button
     .key('another')
     .attrs({ type: 'button' })
     .disabled(busy)
     .class(cn(buttonClass({ variant: 'ghost' }), 'mr-auto'))
-    .on('click', AddMessage.StartedSignIn())
-    .children('Sign In to Another')
+    .on('click', own ? AddMessage.StartedPairing() : AddMessage.StartedSignIn())
+    .children(own ? 'Another Browser' : 'Sign In to Another')
   return h.div.class('flex flex-col gap-4').children(
     found.length === 0
-      ? EmptyLine(h, 'No more workspaces.')
+      ? EmptyLine(h, own ? 'Open Slack in your browser.' : 'No more workspaces.')
       : h.ul.class('divide-y divide-border/70 rounded-[10px] border border-border').children(
           found.map(({ id, name }) =>
             h.li
@@ -201,12 +286,26 @@ function pickStep(
   )
 }
 
+const TITLES = {
+  way: 'Add a Slack workspace',
+  'sign-in': 'Sign in to Slack',
+  pair: 'Use your browser',
+  pick: 'Choose workspaces',
+} as const
+
 /** Adds a Slack workspace, or with `again` only signs in to those that signed the owner out. */
 export const AddWorkspace = Html.component({
   name: 'AddWorkspace',
   props: Schema.Struct({ again: Schema.Boolean }),
   model: Schema.Struct({
-    step: Schema.Literals(['way', 'sign-in', 'pick']),
+    step: Schema.Literals(['way', 'sign-in', 'pair', 'pick']),
+    /** Whether it is about the owner's browser, and not the one on the server. */
+    own: Schema.Boolean,
+    /** How many browsers there were before pairing one. */
+    before: Schema.Int,
+    code: Schema.NullOr(Schema.String),
+    expiresAt: Schema.Finite,
+    copied: Schema.Boolean,
     page: Schema.NullOr(Schema.String),
     /** The found ones that are not to be added. */
     off: Schema.Array(Schema.String),
@@ -221,7 +320,16 @@ export const AddWorkspace = Html.component({
   },
 }).make({
   init: $ => {
-    const start = { page: null, off: [], error: null } as const
+    const start = {
+      own: false,
+      before: 0,
+      code: null,
+      expiresAt: 0,
+      copied: false,
+      page: null,
+      off: [],
+      error: null,
+    } as const
     return $.props.again
       ? $.set({ ...start, step: 'sign-in', busy: true }).run(StartSignIn.make())
       : $.set({ ...start, step: 'way', busy: false })
@@ -229,11 +337,29 @@ export const AddWorkspace = Html.component({
   update: {
     ChoseSignIn: $ => {
       const status = queryValue($.queries.bridges)
-      if ((status?.found.length ?? 0) > 0) return $.evolve({ step: 'pick' })
+      if (status?.found.some(({ own }) => !own)) return $.evolve({ step: 'pick' })
       if (status?.hasBrowser === false) return $.evolve({ step: 'sign-in' })
       return $.evolve({ step: 'sign-in', busy: true, error: null }).run(StartSignIn.make())
     },
     ChoseApp: $ => $.emit(AddEvents.ChoseApp()),
+    ChoseBrowser: $ =>
+      (queryValue($.queries.bridges)?.browsers.length ?? 0) > 0
+        ? $.evolve({ step: 'pick', own: true })
+        : $.evolve({ step: 'pair', own: true, before: 0 }).run(StartPairing.make()),
+    StartedPairing: $ =>
+      $.evolve({
+        step: 'pair',
+        before: queryValue($.queries.bridges)?.browsers.length ?? 0,
+        code: null,
+        copied: false,
+        busy: true,
+        error: null,
+      }).run(StartPairing.make()),
+    GotCode: ($, { code, expiresAt }) => $.evolve({ code, expiresAt, busy: false }),
+    ClickedCopy: $ =>
+      $.model.code === null ? $.model : $.run(CopyLink.make({ link: linkOf($.model.code) })),
+    Copied: ($, { ok }) =>
+      ok ? $.evolve({ copied: true, error: null }) : $.evolve({ error: 'Could not copy' }),
     StartedSignIn: $ => $.evolve({ busy: true, error: null }).run(StartSignIn.make()),
     ClickedInstall: $ => $.evolve({ busy: true, error: null }).run(InstallForSlack.make()),
     Opened: ($, { page }) => $.evolve({ page, busy: false }),
@@ -251,7 +377,8 @@ export const AddWorkspace = Html.component({
           : [...$.model.off, id],
       }),
     ClickedAdd: $ => {
-      const found = queryValue($.queries.bridges)?.found ?? []
+      const all = queryValue($.queries.bridges)?.found ?? []
+      const found = all.filter(({ own }) => own === $.model.own)
       const ids = found.map(({ id }) => id).filter(id => !$.model.off.includes(id))
       return $.evolve({ busy: true, error: null }).run(AddSignedIn.make({ ids }))
     },
@@ -263,22 +390,32 @@ export const AddWorkspace = Html.component({
   view: (h, model) => {
     const status = queryValue(h.queries.bridges)
     const asks = queryValue(h.queries.asks)
-    const { step, page, busy } = model
+    const { page, busy, own } = model
+    const isPaired = (status?.browsers.length ?? 0) > model.before
+    const step = model.step === 'pair' && isPaired ? 'pick' : model.step
+    const found = status?.found.filter(one => one.own === own) ?? []
     const progress = asks === undefined ? null : progressOf(asks.install)
     const error = model.error ?? (asks?.install.stage === 'failed' ? asks.install.error : null)
-    const title =
-      step === 'way'
-        ? 'Add a Slack workspace'
-        : step === 'pick'
-          ? 'Choose workspaces'
-          : 'Sign in to Slack'
+    const title = TITLES[step]
     const body = () => {
-      if (step === 'pick') return pickStep(h, status?.found ?? [], model)
+      if (step === 'pick') return pickStep(h, found, model)
+      if (step === 'pair') return pairStep(h, model)
       if (step === 'way')
         return h.div
           .class('divide-y divide-border/70 rounded-[10px] border border-border')
           .children(
-            way(h, 'Sign in', 'Reads everything you can. Cannot reply.', AddMessage.ChoseSignIn()),
+            way(
+              h,
+              'Use your browser',
+              'Reads while your browser is open. Cannot reply.',
+              AddMessage.ChoseBrowser(),
+            ),
+            way(
+              h,
+              'Sign in on the server',
+              'Reads all the time. Cannot reply.',
+              AddMessage.ChoseSignIn(),
+            ),
             way(
               h,
               'Install a Slack app',

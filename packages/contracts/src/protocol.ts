@@ -22,7 +22,7 @@ import { updateRequests } from './updates.ts'
  * What the server and its apps speak. The server says its number in `/api/session`, and an app that has another asks
  * for an update. Keep it equal to `PROTOCOL` in `apps/server/src/replies.blood`, where it says when to raise it.
  */
-export const PROTOCOL = 3
+export const PROTOCOL = 4
 
 export { OkReply, EmptyPayload } from './shared.ts'
 export { Instructions, GeneralPayload } from './general.ts'

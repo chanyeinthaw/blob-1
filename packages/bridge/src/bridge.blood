@@ -165,13 +165,15 @@ priv fn take_message(id: str, m: Message) needs { sql.Db, State, attention.Batch
 priv fn watch() needs { sql.Db, State, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, shared.Log, std.sys.Clock, std.sys.Fs } {
     for a in State.accounts() {
         if !a.config.on { continue }
-        let status = status_of(a.id)
-        if status == "live" { State.set_outage(a.id, .None); continue }
+        let status = status_of(a)
+        // A computer that is off or a closed tab is no fault.
+        if status == "live" || status == "closed" { State.set_outage(a.id, .None); continue }
         let .Some(o) = State.outage(a.id) else { State.set_outage(a.id, .Some(Outage { since: now_ms(), is_told: false })); continue }
         if o.is_told || now_ms() - o.since < QUIET_MS { continue }
         State.set_outage(a.id, .Some(Outage { is_told: true, ..o }))
         let name = slack().name
-        let why = if browser.version().is_empty() { "The browser that reads it is not installed." } else if status == "signed-out" { "$name signed you out. Sign in again under Settings → $name." } else { "$name cannot be reached. Blob-1 keeps trying." }
+        let own = !a.config.via.is_empty()
+        let why = if own && status == "signed-out" { "$name signed you out in your browser." } else if own { "$name is open in your browser, but nothing comes through. Load it again." } else if browser.version().is_empty() { "The browser that reads it is not installed." } else if status == "signed-out" { "$name signed you out. Sign in again under Settings → $name." } else { "$name cannot be reached. Blob-1 keeps trying." }
         let _ = messenger.web_message(messenger.NewWebMessage { text: why, title: .Some("${a.name} stopped"), is_home: true }) catch {
             shared.Problem { message, .. } => { shared.Log.error("Cannot tell that ${a.name} stopped: $message"); continue },
             e => { shared.Log.error("Cannot tell that ${a.name} stopped: $e"); continue },
@@ -179,28 +181,45 @@ priv fn watch() needs { sql.Db, State, native.Crypto, secrets.Keyring, shared.Se
     }
 }
 
+/// Takes what the owner's browsers say, one after another, until cancelled.
+priv fn run_lines(path: str) needs { native.Ffi, State, native.Server, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        provide { native.Sqlite(path, false) } {
+            loop {
+                if State.take() is .Some(said) { take_line(said); continue }
+                std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => return }
+            }
+        }
+    } catch { e => shared.Log.error("The bridges cannot open the database: $e") }
+}
+
 /// Hears pages with a database of its own.
-priv fn run_hearing(path: str) needs { native.Ffi, State, browser.State, native.Links, native.Process, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+priv fn run_hearing(path: str) needs { native.Server, native.Ffi, State, browser.State, native.Links, native.Process, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     try { provide { native.Sqlite(path, false) } { hear(slack()) } } catch { e => shared.Log.error("The bridges cannot open the database: $e") }
 }
 
 /// Reads for the owner until cancelled. `path` is the database.
-pub fn run(path: str) needs { native.Ffi, State, browser.State, native.Links, native.Process, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, messenger.Presence, messenger.Chores, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+pub fn run(path: str) needs { native.Server, native.Ffi, State, browser.State, native.Links, native.Process, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, messenger.Presence, messenger.Chores, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     try {
         provide { native.Sqlite(path, false) } {
             load() catch {
                 shared.Problem { message, .. } => shared.Log.error("Cannot read the bridges: $message"),
                 e => shared.Log.error("Cannot read the bridges: $e"),
             }
+            // A browser may have come back before these were known.
+            tell_lines()
             shared.Changes.publish("bridges")
             scope {
                 let hearing: std.tasks.Task<(), std.tasks.NoError> = fork { run_hearing(path) }
+                let lines: std.tasks.Task<(), std.tasks.NoError> = fork { run_lines(path) }
                 loop {
                     std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => break }
+                    drop_strangers()
                     tend(slack())
                     watch()
                 }
                 std.tasks.Task.cancel(move hearing)
+                std.tasks.Task.cancel(move lines)
             }
         }
     } catch { e => shared.Log.error("The bridges cannot open the database: $e") }

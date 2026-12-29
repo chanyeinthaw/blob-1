@@ -1,4 +1,5 @@
-/// What `slack.js` says from Slack's page, each frame one JSON object with a `type`.
+/// What `slack.js` says from Slack's page, each frame one JSON object with a `type`, and how the owner's own browser
+/// passes it on. `apps/extension/src/wire.ts` has the second part, too.
 namespace bridge
 
 @derive(std.Json)
@@ -54,3 +55,32 @@ priv struct Frame {
     priv people: Vec<contracts.Person> = []
     priv message: Option<Message> = .None
 }
+
+// ---- The owner's browser ----
+
+/// Raise it here and in the extension when something below changes. They then ask for an update.
+priv const LINE_PROTOCOL: i64 = 1
+
+@derive(std.Json)
+priv struct LineFrame {
+    @std.Json(rename: "type") priv kind: str
+    priv protocol: i64 = 0
+    /// `pair`: a code, and what the browser calls itself.
+    priv code: str = ""
+    priv name: str = ""
+    /// `hello`: what pairing gave.
+    priv token: str = ""
+    /// `page`: what a page said, counted from 1 on each socket, since several workers take them in. A message has a number, and is answered with `ack` once it is safe.
+    priv i: i64 = 0
+    priv n: i64 = 0
+    priv page: Option<Frame> = .None
+    /// `open`: the workspaces that have a tab now. It comes often, which also keeps the line open.
+    priv open: Vec<str> = []
+}
+
+priv fn paired(token: str) -> str { "{\"type\":\"paired\",\"token\":${std.json.encode(token)}}" }
+/// `why` is `code`, `token` or `protocol`.
+priv fn refused(why: str) -> str { "{\"type\":\"refused\",\"reason\":\"$why\"}" }
+priv fn ack(n: i64) -> str { "{\"type\":\"ack\",\"n\":$n}" }
+/// Which workspaces this browser reads for Blob-1. It passes on nothing of others but their names.
+priv fn reading(on: Vec<str>) -> str { "{\"type\":\"reading\",\"on\":${std.json.encode(on)}}" }

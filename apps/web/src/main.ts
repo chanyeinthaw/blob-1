@@ -61,7 +61,13 @@ import {
 } from '~/features/session/SignInScreen'
 import { FinishChatGpt, StartChatGpt } from '~/features/setup/ChatGptSignIn'
 import { ChangeRole, ConnectProvider } from '~/features/setup/SetupPage'
-import { AddSignedIn, ClosePage, InstallForSlack, StartSignIn } from '~/features/slack/AddWorkspace'
+import {
+  AddSignedIn,
+  ClosePage,
+  InstallForSlack,
+  StartPairing,
+  StartSignIn,
+} from '~/features/slack/AddWorkspace'
 import { ChangeSignedIn } from '~/features/slack/SignedInWorkspace'
 import {
   ChangeSlack,
@@ -177,6 +183,7 @@ const AllCommandsLayer = Layer.mergeAll(
   AddSignedIn.layer,
   ClosePage.layer,
   InstallForSlack.layer,
+  StartPairing.layer,
   StartSignIn.layer,
   ChangeSignedIn.layer,
   ChangeWebhook.layer,

@@ -123,7 +123,7 @@ priv fn public_feature(q: native.WebRequest, path: str) -> native.Answer needs {
 /// A page for the owner's screen.
 priv fn opened(ask: str) -> str { std.json.encode(OpenedPage { page: ask.clone() }) }
 
-priv fn call_features(name: str, p: std.json.Value) -> str needs { native.Process, browser.State, native.Links, std.sys.Fs, shared.Changes, sql.Db, native.Crypto, native.Http, native.Variables, discord.State, slack.State, bridge.State, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_features(name: str, p: std.json.Value) -> str needs { native.Server, native.Process, browser.State, native.Links, std.sys.Fs, shared.Changes, sql.Db, native.Crypto, native.Http, native.Variables, discord.State, slack.State, bridge.State, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "discord.status" => std.json.encode(discord.status(shared.field(p, "refresh").as_bool() ?? false)?),
         "discord.link" => match discord.linked(text(p, "guildId")?, text(p, "channelId")?) { .Some(l) => std.json.encode(l), .None => "{}" },
@@ -173,13 +173,14 @@ priv fn call_features(name: str, p: std.json.Value) -> str needs { native.Proces
             slack.set_level(text(p, "id")?, text(p, "channelId")?, opt_text(p, "level")?)?
             OK
         },
-        "bridges.status" => std.json.encode(bridge.status()),
+        "bridges.status" => std.json.encode(bridge.status()?),
         "bridges.signIn" => opened(bridge.sign_in(text(p, "service")?)?),
         "bridges.open" => opened(bridge.open(text(p, "id")?)?),
         "bridges.reload" => {
             bridge.reload(text(p, "id")?)?
             OK
         },
+        "bridges.startCode" => std.json.encode(bridge.make_code()?),
         "bridges.add" => {
             bridge.add(texts(p, "ids")?)?
             OK

@@ -222,6 +222,15 @@ CREATE TABLE IF NOT EXISTS machines (
     seen_at INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS bridge_browsers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    token_hash BLOB NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS bridge_codes (code_hash BLOB PRIMARY KEY, expires_at INTEGER NOT NULL) STRICT;
+
 CREATE TABLE IF NOT EXISTS bridge_accounts (
     id TEXT PRIMARY KEY,
     service TEXT NOT NULL,

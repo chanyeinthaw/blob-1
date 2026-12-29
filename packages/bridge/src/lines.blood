@@ -1,0 +1,108 @@
+/// The owner's own browsers, whose extension passes on what `slack.js` says there: pairing one, its socket and its words.
+namespace bridge
+
+priv const CODE_SECONDS: i64 = 600
+/// How long a socket may take to say who it is.
+priv const GREETING_MS: i64 = 10_000
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Code { pub code: str, pub expires_at: i64 }
+
+/// A code that pairs one browser.
+pub fn make_code() -> Code needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    let code = shared.spoken_code()?
+    let now = shared.now()
+    db.bridge.put_code(shared.sha(shared.bytes(code)), now + CODE_SECONDS, now)?
+    Code { code, expires_at: now + CODE_SECONDS }
+}
+
+/// Lets a socket in, which then has to pair or say who it is. A browser's sockets cannot send a header with a token.
+pub fn open_line(socket: u64) needs { State, std.sys.Clock } fails { shared.Problem } {
+    if !State.open(socket, now_ms()) { fail shared.Problem { message: "Too many browsers are connecting", status: 429 } }
+}
+
+pub fn is_line(socket: u64) -> bool needs { State } { State.line(socket).is_some() }
+
+/// The accounts that a browser reads.
+priv fn read_by(browser: str) -> Vec<Account> needs { State } { [a.clone() for a in State.accounts() if a.config.on && a.config.via == browser] }
+
+pub fn close_line(socket: u64) needs { State, shared.Changes } {
+    let .Some(l) = State.close(socket) else { return }
+    if l.browser.is_empty() { return }
+    for a in read_by(l.browser) { State.set_health(a.id, Health {}) }
+    shared.Changes.publish("bridges")
+}
+
+priv fn drop_strangers() needs { State, native.Server, std.sys.Clock } { for socket in State.strangers(now_ms() - GREETING_MS) { native.Server.close(socket, 1008) } }
+
+priv fn turn_away(socket: u64, why: str) needs { native.Server } {
+    native.Server.send(socket, refused(why))
+    native.Server.close(socket, 1008)
+}
+
+/// Tells every browser what it reads now.
+priv fn tell_lines() needs { State, native.Server } { for l in State.lines() { native.Server.send(l.socket, reading([a.id.clone() for a in read_by(l.browser)])) } }
+
+/// Ends a browser's access.
+priv fn unpair(id: str) needs { sql.Db, State, native.Server } fails { sql.Error } {
+    let _ = db.bridge.remove_browser(id)?
+    for l in State.lines() { if l.browser == id { turn_away(l.socket, "token") } }
+}
+
+/// Takes in what the extension says. Only `run_lines` acts on it, because web workers would do so in any order.
+pub fn hear_line(socket: u64, text: str) needs { sql.Db, State, native.Server, shared.Changes, shared.Log, std.sys.Clock, std.sys.Random } {
+    let .Some(line) = State.line(socket) else { return }
+    let frame = std.json.decode<LineFrame>(text) catch { std.json.Bad { .. } => return native.Server.close(socket, 1002) }
+    if line.browser.is_empty() {
+        return greet(socket, frame) catch {
+            shared.Problem { message, .. } => shared.Log.warn("Bridge: $message"),
+            e => shared.Log.error("Bridge: database error: $e"),
+        }
+    }
+    if frame.kind == "open" { if State.set_open(socket, frame.open) { shared.Changes.publish("bridges") } } else { State.push(Said { socket, browser: line.browser.clone(), frame }) }
+}
+
+priv fn greet(socket: u64, f: LineFrame) needs { sql.Db, State, native.Server, shared.Changes, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    if f.kind != "pair" && f.kind != "hello" { return native.Server.close(socket, 1008) }
+    if f.protocol != LINE_PROTOCOL { return turn_away(socket, "protocol") }
+    let now = shared.now()
+    let browser: Option<db.bridge.Browser> = .None
+    if f.kind == "pair" {
+        if !db.bridge.take_code(shared.sha(shared.bytes(std.text.upper(f.code.trim()))), now)? { return turn_away(socket, "code") }
+        let token = shared.token()?
+        let name = shared.clip_bytes(f.name.trim(), 60)
+        let b = db.bridge.Browser { id: shared.token()?[0..16].clone(), name: if name.is_empty() { "Browser" } else { name }, created_at: now }
+        db.bridge.add_browser(b, shared.sha(shared.bytes(token)))?
+        native.Server.send(socket, paired(token))
+        browser = .Some(b)
+    } else { browser = db.bridge.owner(shared.sha(shared.bytes(f.token)))? }
+    let .Some(b) = browser else { return turn_away(socket, "token") }
+    if State.login(socket, b.id, b.name) is .Some(old) { native.Server.close(old, 1000) }
+    native.Server.send(socket, reading([a.id.clone() for a in read_by(b.id)]))
+    shared.Changes.publish("bridges")
+}
+
+/// Acts on what a page in the owner's browser said.
+priv fn take_line(said: Said) needs { sql.Db, State, native.Server, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(f) = said.frame.page else { return }
+    take_own(slack(), said.browser, f) catch { e => shared.Log.error("Slack: database error: $e") }
+    // Only now, so that what a restart cuts off is sent again.
+    if said.frame.n > 0 { native.Server.send(said.socket, ack(said.frame.n)) }
+}
+
+priv fn take_own(s: Service, browser: str, f: Frame) needs { sql.Db, State, native.Server, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } fails { sql.Error } {
+    let id = "${s.id}:${f.account}"
+    match f.kind {
+        "found" => return take_found(s.id, browser, f.found)?,
+        "account" => return note_account(s.id, browser, Team { id: f.account.clone(), name: f.name.clone(), url: f.url.clone() }, f.me)?,
+        "signed-out" => {
+            // The page does not say of which, and one that still hears is not.
+            for a in read_by(browser) { if status_of(a) != "live" { State.set_health(a.id, Health { is_out: true }) } }
+            return shared.Changes.publish("bridges")
+        },
+        _ => (),
+    }
+    if !std.slice.any(read_by(browser), { a => a.id == id }) { return }
+    if f.kind == "alive" { note_alive(id) } else { learn(id, f) }
+}

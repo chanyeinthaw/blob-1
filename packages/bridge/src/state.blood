@@ -11,6 +11,8 @@ priv const MOST_NAMES: u64 = 20000
 priv struct Config {
     /// Whether the owner added it. Others are only there to choose from.
     priv on: bool = false
+    /// The id of the owner's browser that reads it, or "" for the one on the server.
+    priv via: str = ""
     /// `wake`, `store` or `ignore`.
     priv level: str = "store"
     /// Rooms that differ. `attention.DIRECT` stands for all direct chats.
@@ -39,11 +41,32 @@ priv struct Health {
 }
 /// The owner signs in to a service. `ask` is what their screen shows.
 priv struct SignIn { priv service: str, priv ask: str }
+/// The socket of an owner's browser. `browser` is empty until it said who it is.
+priv struct Line { priv socket: u64, priv browser: str = "", priv name: str = "", priv since: i64, priv open: Vec<str> = [], priv next: i64 = 1, priv early: Vec<Said> = [] }
+/// Something such a browser said, which waits for its turn.
+priv struct Said { priv socket: u64, priv browser: str, priv frame: LineFrame }
 /// Since when nothing comes from an account, and whether the owner was told.
 @derive(Copy)
 priv struct Outage { priv since: i64, priv is_told: bool }
 
 pub shareable service State {
+    /// Notes a socket that has yet to say who it is. False when too many wait.
+    fn open(socket: u64, now: i64) -> bool
+    fn line(socket: u64) -> Option<Line>
+    /// The socket is this browser's from now on. Returns the one it had before.
+    fn login(socket: u64, browser: str, name: str) -> Option<u64>
+    /// Forgets a socket, and returns what it was.
+    fn close(socket: u64) -> Option<Line>
+    /// Sockets that have not said who they are since `before`.
+    fn strangers(before: i64) -> Vec<u64>
+    /// Every browser that is connected.
+    fn lines() -> Vec<Line>
+    /// Notes which workspaces have a tab. False when nothing changed.
+    fn set_open(socket: u64, open: Vec<str>) -> bool
+    /// Keeps what browsers say, in the order they said it, for one worker.
+    fn push(said: Said)
+    fn take() -> Option<Said>
+
     /// Whether somebody hears a service's pages.
     fn is_heard(service: str) -> bool
     fn set_heard(service: str, on: bool)
@@ -75,6 +98,8 @@ pub shareable service State {
 }
 
 priv struct Memory {
+    priv lines: Vec<Line>
+    priv said: Vec<Said>
     priv heard: Vec<str>
     priv sign_in: Option<SignIn>
     priv accounts: Vec<Account>
@@ -89,7 +114,75 @@ priv struct Memory {
 }
 
 pub layer State.Live: State {
-    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory { heard: [], sign_in: .None, accounts: [], health: Map.new(), outages: Map.new(), rooms: Map.new(), people: Map.new(), recent: Map.new(), order: [], claims: [] })
+    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory { lines: [], said: [], heard: [], sign_in: .None, accounts: [], health: Map.new(), outages: Map.new(), rooms: Map.new(), people: Map.new(), recent: Map.new(), order: [], claims: [] })
+
+    fn open(socket: u64, now: i64) -> bool {
+        held.with { m =>
+            let waiting: u64 = 0
+            for l in m.lines { if l.browser.is_empty() { waiting += 1 } }
+            if waiting >= 32 { return false }
+            m.lines.push(Line { socket, since: now })
+            true
+        }
+    }
+    fn line(socket: u64) -> Option<Line> {
+        held.with { m =>
+            for l in m.lines { if l.socket == socket { return Option.Some(l.clone()) } }
+            Option<Line>.None
+        }
+    }
+    fn login(socket: u64, browser: str, name: str) -> Option<u64> {
+        held.with { m =>
+            let old: Option<u64> = .None
+            for l in m.lines { if l.browser == browser && l.socket != socket { old = .Some(l.socket) } }
+            if old is .Some(gone) { m.lines.retain { l => l.socket != gone } }
+            for l in mut m.lines { if l.socket == socket { l.browser = browser.clone(); l.name = name.clone() } }
+            old
+        }
+    }
+    fn close(socket: u64) -> Option<Line> {
+        held.with { m =>
+            let found: Option<Line> = .None
+            for l in m.lines { if l.socket == socket { found = .Some(l.clone()) } }
+            m.lines.retain { l => l.socket != socket }
+            found
+        }
+    }
+    fn strangers(before: i64) -> Vec<u64> { held.with { m => [l.socket for l in m.lines if l.browser.is_empty() && l.since < before] } }
+    fn lines() -> Vec<Line> { held.with { m => [l.clone() for l in m.lines if !l.browser.is_empty()] } }
+    fn set_open(socket: u64, open: Vec<str>) -> bool {
+        held.with { m =>
+            for l in mut m.lines {
+                if l.socket != socket || l.open == open { continue }
+                l.open = open.clone()
+                return true
+            }
+            false
+        }
+    }
+    fn push(said: Said) {
+        held.with { m =>
+            for i in 0..m.lines.len() {
+                if m.lines[i].socket != said.socket { continue }
+                m.lines[i].early.push(said.clone())
+                loop {
+                    let next = m.lines[i].next
+                    let found: Option<Said> = .None
+                    for e in m.lines[i].early { if e.frame.i == next { found = .Some(e.clone()) } }
+                    let .Some(due) = found else { break }
+                    m.said.push(due)
+                    m.lines[i].early.retain { e => e.frame.i > next }
+                    m.lines[i].next += 1
+                }
+            }
+        }
+    }
+    fn take() -> Option<Said> {
+        held.with { m =>
+            if m.said.is_empty() { return Option<Said>.None }
+            Option.Some(m.said.remove(0) catch { std.NotFound { .. } => return Option<Said>.None })
+        }
+    }
 
     fn is_heard(service: str) -> bool { held.with { m => m.heard.contains(service) } }
     fn set_heard(service: str, on: bool) {
