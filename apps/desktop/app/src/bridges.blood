@@ -252,11 +252,11 @@ priv fn way(mut v: ui.View<Msg>, key: str, title: str, note: str, move msg: Msg)
 priv fn ways(mut v: ui.View<Msg>) {
     let lined = v.style(ui.Style { radius: 10.0, border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true })
     v.col("ways", ui.Box { style: lined, w: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v =>
-        way(mut v, "browser", "Use your browser", "Reads while your browser is open. Cannot reply.", .Bridges { m: .ChooseBrowser })
+        way(mut v, "browser", "Browser extension", "Reads as you, while Slack is open in your browser", .Bridges { m: .ChooseBrowser })
         divider(mut v, "line")
-        way(mut v, "sign-in", "Sign in on the server", "Reads all the time. Cannot reply.", .Bridges { m: .ChooseSignIn })
+        way(mut v, "sign-in", "Blob-1’s browser", "Reads as you, all the time", .Bridges { m: .ChooseSignIn })
         divider(mut v, "line2")
-        way(mut v, "app", "Install a Slack app", "Reads channels. Replies as a bot.", .Bridges { m: .ChooseApp })
+        way(mut v, "app", "Slack app", "Reads your channels and replies as a bot", .Bridges { m: .ChooseApp })
     }
 }
 
@@ -343,7 +343,7 @@ pub fn bridges_dialogs(s: App, mut v: ui.View<Msg>) {
         }
         return
     }
-    let title = match s.bridges.step { .Way => "Add a Slack workspace", .Pick => "Choose workspaces", .Pair => "Use your browser", _ => "Sign in to Slack" }
+    let title = match s.bridges.step { .Way => "Connect Slack", .Pick => "Choose workspaces", .Pair => "Set up the extension", _ => "Sign in to Slack" }
     modal(mut v, title, 420.0, close.clone()) { mut v =>
         let problem = if s.bridges.error.is_empty() && s.browser.install.stage == "failed" { s.browser.install.error.clone() } else { s.bridges.error.clone() }
         if !problem.is_empty() { paragraph(mut v, "error", problem, 12.5, SANS, DESTRUCTIVE) }

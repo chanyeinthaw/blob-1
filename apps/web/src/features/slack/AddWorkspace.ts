@@ -287,9 +287,9 @@ function pickStep(
 }
 
 const TITLES = {
-  way: 'Add a Slack workspace',
+  way: 'Connect Slack',
   'sign-in': 'Sign in to Slack',
-  pair: 'Use your browser',
+  pair: 'Set up the extension',
   pick: 'Choose workspaces',
 } as const
 
@@ -406,22 +406,12 @@ export const AddWorkspace = Html.component({
           .children(
             way(
               h,
-              'Use your browser',
-              'Reads while your browser is open. Cannot reply.',
+              'Browser extension',
+              'Reads as you, while Slack is open in your browser',
               AddMessage.ChoseBrowser(),
             ),
-            way(
-              h,
-              'Sign in on the server',
-              'Reads all the time. Cannot reply.',
-              AddMessage.ChoseSignIn(),
-            ),
-            way(
-              h,
-              'Install a Slack app',
-              'Reads channels. Replies as a bot.',
-              AddMessage.ChoseApp(),
-            ),
+            way(h, 'Blob-1’s browser', 'Reads as you, all the time', AddMessage.ChoseSignIn()),
+            way(h, 'Slack app', 'Reads your channels and replies as a bot', AddMessage.ChoseApp()),
           )
       if (status?.hasBrowser === false)
         return foot(

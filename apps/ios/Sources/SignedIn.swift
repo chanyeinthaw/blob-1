@@ -72,7 +72,7 @@ struct ConnectWorkspace: View {
                 if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
             }
             .disabled(isBusy)
-            .navigationTitle(isPicking ? "Choose Workspaces" : "Add Workspace")
+            .navigationTitle(isPicking ? "Choose Workspaces" : "Connect Slack")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { dismiss() } }
@@ -96,13 +96,13 @@ struct ConnectWorkspace: View {
         Section {
             if data.value?.hasBrowser == false {
                 Button { act { try await server.run("browser.install", JSON.object([:])) } } label: {
-                    way("Sign in on the server", browser.value?.install.progress ?? "Installs a browser first, \(browser.value?.size ?? "")")
+                    way("Blob-1’s browser", browser.value?.install.progress ?? "Installs a browser first, \(browser.value?.size ?? "")")
                 }
                 .disabled(browser.value?.install.progress != nil)
             } else {
-                Button { if found.isEmpty { signIn() } else { isPicking = true } } label: { way("Sign in on the server", "Reads all the time. Cannot reply.") }
+                Button { if found.isEmpty { signIn() } else { isPicking = true } } label: { way("Blob-1’s browser", "Reads as you, all the time") }
             }
-            Button { chooseApp() } label: { way("Install a Slack app", "Reads channels. Replies as a bot.") }
+            Button { chooseApp() } label: { way("Slack app", "Reads your channels and replies as a bot") }
         }
     }
 
