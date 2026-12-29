@@ -265,7 +265,7 @@ priv fn tell_renamed() needs { shared.Changes } {
     shared.Changes.publish("inbox")
 }
 
-// ---- Smaller copies of images, for models ----
+// ---- Copies of images in another size, for models ----
 
 /// The longest side a model needs to see.
 priv const LONGEST: i64 = 1568
@@ -275,7 +275,7 @@ priv const MOST_PIXELS: i64 = 67_108_864
 
 priv fn small_path(f: db.files.File) -> str needs { shared.Settings } { "${shared.Settings.data_dir()}/cache/images/${f.id}.jpg" }
 
-/// An image as a model gets it. A large one is made smaller once, and that is kept beside the files.
+/// An image as a model gets it. One that is too large or small is made again once, and that is kept beside the files.
 pub fn for_model(f: db.files.File) -> db.sessions.Image needs { native.Images, shared.Settings, std.sys.Fs } fails { shared.Problem } {
     let bad = shared.problem("Image unavailable")
     let small = small_path(f)
@@ -283,8 +283,15 @@ pub fn for_model(f: db.files.File) -> db.sessions.Image needs { native.Images, s
     let data = std.sys.Fs.read(path_of(f)) catch { _ => fail bad }
     let info = native.Images.probe(data) catch { _ => fail bad }
     if info.width * info.height > MOST_PIXELS { fail shared.problem("Images can have at most 67 megapixels") }
-    if info.width <= LONGEST && info.height <= LONGEST && f.size <= LARGE_FILE { return db.sessions.Image { mime: f.mime.clone(), data } }
-    let made = native.Images.shrink(data, LONGEST.to_u32()) catch { _ => fail shared.problem("Could not resize image") }
+    let side = std.num.max(info.width, info.height)
+    // Models misread small writing, so a small picture grows, but not so far that nothing but blur is added.
+    let wanted = std.num.min(LONGEST, side * 2)
+    if side == wanted && f.size <= LARGE_FILE { return db.sessions.Image { mime: f.mime.clone(), data } }
+    let made = native.Images.fit(data, wanted.to_u32()) catch { _ => {
+        // A moving picture may only be good as it is.
+        if side <= LONGEST && f.size <= LARGE_FILE { return db.sessions.Image { mime: f.mime.clone(), data } }
+        fail shared.problem("Could not resize image")
+    } }
     std.sys.Fs.make_dir_all(std.path.parent(small) ?? "/") ?? ()
     // It can be made again.
     write_private(small, made) ?? ()

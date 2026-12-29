@@ -10,8 +10,8 @@ pub struct ImageInfo {
 
 pub shareable service Images {
     fn probe(data: Vec<u8>) -> ImageInfo fails { Failure }
-    /// A JPEG at most `longest` pixels wide and high.
-    fn shrink(data: Vec<u8>, longest: u32) -> Vec<u8> fails { Failure }
+    /// A JPEG whose longer side has `longest` pixels, upright.
+    fn fit(data: Vec<u8>, longest: u32) -> Vec<u8> fails { Failure }
 }
 
 pub layer Images.Live: Images {
@@ -20,7 +20,7 @@ pub layer Images.Live: Images {
         let format = match h.format { .Jpeg => "jpeg", .Png => "png", .Webp => "webp", _ => "gif" }
         ImageInfo { format, width: h.w.to_i64(), height: h.h.to_i64() }
     }
-    fn shrink(data: Vec<u8>, longest: u32) -> Vec<u8> fails { Failure } {
+    fn fit(data: Vec<u8>, longest: u32) -> Vec<u8> fails { Failure } {
         let h = read_header(data)?
         try {
             let side = std.num.max(h.w, h.h)
@@ -29,8 +29,8 @@ pub layer Images.Live: Images {
             while scale > 1 && side / 16 * scale >= longest { scale /= 2 }
             let full = if h.format == .Jpeg { open_jpeg(data, scale)? } else { image.decode(data, IMAGE_CAPS)? }
             let now = std.num.max(full.w, full.h)
-            let small = if now <= longest { move full } else { image.resample(full, scaled(full.w, longest, now), scaled(full.h, longest, now), .Lanczos)? }
-            image.jpeg_encode(turn_upright(move small, orientation(data, h.format)), 85)?
+            let fitted = if now == longest { move full } else { image.resample(full, scaled(full.w, longest, now), scaled(full.h, longest, now), .Lanczos)? }
+            image.jpeg_encode(turn_upright(move fitted, orientation(data, h.format)), 85)?
         } catch { _ => fail bad_image() }
     }
 }
