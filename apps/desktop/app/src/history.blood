@@ -1,0 +1,117 @@
+/// Where the owner has been, for the arrows in the title strip and ⌘[ and ⌘]. Nothing has to report a step: after
+/// each message the place that shows is compared with the last one.
+namespace app
+
+/// A page and what is open on it.
+@derive(Eq)
+pub struct Place {
+    priv page: Page
+    /// A thread, a file, an inbox entry, a machine, or a channel of Catch Up. "" for none.
+    priv item: str = ""
+    priv is_caught: bool = false
+}
+
+pub struct History {
+    priv places: Vec<Place> = []
+    /// Which of them shows.
+    priv at: u64 = 0
+}
+
+priv const MOST_PLACES: u64 = 100
+
+priv fn place_of(s: App) -> Place {
+    match s.page {
+        .Chat => Place { page: .Chat, item: if s.chat.open.thread == 0 { "" } else { "${s.chat.open.thread}" } },
+        .Inbox => if s.inbox.filter == 3 { Place { page: .Inbox, item: s.catchup.channel.clone(), is_caught: true } } else { Place { page: .Inbox, item: if s.inbox.selected == 0 { "" } else { "${s.inbox.selected}" } } },
+        .Library => Place { page: .Library, item: s.library.selected.clone() },
+        .Machines => Place { page: .Machines, item: s.machines.selected.clone() },
+        page => Place { page },
+    }
+}
+
+/// Whether there is somewhere to go, `by` one step back or forward, and nothing lies over the page.
+pub fn can_step(s: App, by: i64) -> bool {
+    let to = s.history.at.to_i64() + by
+    to >= 0 && to < s.history.places.len().to_i64() && s.hand.ask.is_empty() && s.viewer.list.is_empty() && !dialog_open(s)
+}
+
+/// Notes the place that shows. What changed without the owner, such as a file getting its full id, is no step.
+pub fn history_note(mut s: App, by_owner: bool) {
+    if !(s.auth is .SignedIn) { return }
+    let now = place_of(s)
+    if s.history.places.is_empty() {
+        s.history.places.push(now)
+        return
+    }
+    let last = s.history.places[s.history.at].clone()
+    if last == now { return }
+    if !by_owner && last.page == now.page {
+        s.history.places[s.history.at] = now
+        return
+    }
+    let kept = s.history.places.slice(0, s.history.at + 1)
+    kept.push(now)
+    if kept.len() > MOST_PLACES { kept = kept.slice(1, kept.len()) }
+    s.history.at = kept.len() - 1
+    s.history.places = kept
+}
+
+/// Forgets a file that is gone, so that no step leads to it.
+pub fn history_drop_file(mut s: App, id: str) {
+    let kept: Vec<Place> = []
+    let at: u64 = 0
+    for i in 0..s.history.places.len() {
+        let p = s.history.places[i].clone()
+        let is_gone = p.page == .Library && p.item == id && i != s.history.at
+        // Two of the same in a row would be a step that does nothing.
+        if is_gone || !kept.is_empty() && kept[kept.len() - 1] == p {
+            if i == s.history.at && !kept.is_empty() { at = kept.len() - 1 }
+            continue
+        }
+        kept.push(p)
+        if i <= s.history.at { at = kept.len() - 1 }
+    }
+    s.history.places = kept
+    s.history.at = at
+}
+
+pub fn history_go(mut s: App, by: i64) needs { Rust } {
+    if !can_step(s, by) { return }
+    s.history.at = (s.history.at.to_i64() + by).to_u64()
+    let to = s.history.places[s.history.at].clone()
+    leave_page(mut s)
+    s.page = to.page
+    match to.page {
+        .Library => library_go(mut s, to.item),
+        .Machines => machines_go(mut s, to.item),
+        .Inbox => {
+            if to.is_caught {
+                s.inbox.filter = 3
+                if s.catchup.channel != to.item { catchup_update(mut s, .Channel { id: to.item.clone() }) }
+            } else {
+                if s.inbox.filter == 3 { s.inbox.filter = 0 }
+                inbox_go(mut s, std.num.parse_i64(to.item) ?? 0)
+            }
+        },
+        .Chat => if to.item.is_empty() { close_thread(mut s) } else { chat_show_thread(mut s, std.num.parse_i64(to.item) ?? 0) },
+        _ => (),
+    }
+    open_page(mut s)
+    // As it really is now, so that this is not taken for another step.
+    s.history.places[s.history.at] = place_of(s)
+}
+
+priv fn arrow(s: App, mut v: ui.View<Msg>, key: str, code: u32, by: i64) {
+    if can_step(s, by) { return icon_button(mut v, key, code, 24.0, MUTED_FOREGROUND, .History { by }) }
+    v.row(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", code, 14.0, INPUT) }
+}
+
+/// How much room the arrows take before the mark.
+pub const ARROWS: f32 = 54.0
+
+pub fn arrows(s: App, mut v: ui.View<Msg>) {
+    v.row("arrows", ui.Box { w: .Fixed { pt: ARROWS }, align: .Center }) { mut v =>
+        arrow(s, mut v, "back", I_CHEVRON_LEFT, -1)
+        arrow(s, mut v, "forward", I_CHEVRON_RIGHT, 1)
+    }
+}

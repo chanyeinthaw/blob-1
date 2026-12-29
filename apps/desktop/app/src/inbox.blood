@@ -256,6 +256,9 @@ pub fn inbox_show(mut s: App, id: i64) needs { Rust } {
     ib_select_entry(mut s, id)
 }
 
+/// Shows an entry, or none for 0, as `history.blood` goes there.
+pub fn inbox_go(mut s: App, id: i64) needs { Rust } { ib_select_entry(mut s, id) }
+
 priv fn ib_select_entry(mut s: App, id: i64) needs { Rust } {
     s.inbox.selected = id
     s.inbox.follow_up = ""

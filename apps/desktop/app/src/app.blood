@@ -202,6 +202,7 @@ pub struct App {
     /// Whether the chat, and the open thread, are scrolled away from their newest message.
     pub away_main: bool = false
     pub away_thread: bool = false
+    pub history: History = History {}
     pub chat: Chat = Chat {}
     pub inbox: Inbox = Inbox {}
     pub catchup: CatchUp = CatchUp {}
@@ -231,6 +232,8 @@ pub enum Msg {
     Tick,
     Waited,
     Go { page: Page },
+    /// One step back, or forward, through where the owner has been.
+    History { by: i64 },
     Ignore,
     OpenUrl { url: str },
     Copy { text: str },
@@ -521,6 +524,7 @@ fn still_signed_in(mut s: App, result: HttpResult) needs { Rust } {
 /// Drops what was read from the server, so the next person to sign in sees none of it.
 pub fn forget_pages(mut s: App) {
     s.page = .Chat
+    s.history = History {}
     s.chat = Chat {}
     s.inbox = Inbox {}
     s.catchup = CatchUp {}
@@ -649,7 +653,24 @@ fn events(mut s: App) needs { ui.desktop.DesktopSys, Rust, std.sys.Fs, std.sys.S
     }
 }
 
+/// Leaves what only belongs to the page that shows.
+pub fn leave_page(mut s: App) {
+    s.chat.over_link = false
+    s.chat.lit_link = ""
+    s.tasks.open = false
+    s.search.open = false
+    close_menus(mut s)
+    s.schedules.placed = false
+}
+
 fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.DesktopSys, Rust, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if msg is .History { by } { return history_go(mut s, by) }
+    let by_owner = !(msg is .Tick | .Waited | .Bell | .Ignore | .Resized)
+    obey(mut s, msg, mut cmds)
+    history_note(mut s, by_owner)
+}
+
+fn obey(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.DesktopSys, Rust, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     s.now = std.sys.Clock.wall().ns / 1_000_000_000
     if !(msg is .Tick | .Waited | .Bell | .Ignore | .Resized) { still_here(mut s) }
     match move msg {
@@ -666,17 +687,12 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
         },
         .Go { page } => {
             if s.page != page {
-                s.chat.over_link = false
-                s.chat.lit_link = ""
-                s.tasks.open = false
-                s.search.open = false
-                close_menus(mut s)
-                s.schedules.placed = false
+                leave_page(mut s)
                 s.page = page
                 if s.auth is .SignedIn { open_page(mut s) }
             }
         },
-        .Ignore => (),
+        .Ignore | .History { .. } => (),
         .OpenUrl { url } => s.asks.push(.OpenUrl { url: url.clone() }),
         .Copy { text } => {
             s.asks.push(.Copy { text: text.clone() })
@@ -691,7 +707,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.
             // A press leaves the text where it is: what was pressed is in view. A drag on past the edge moves it.
             if (!caret.dragging || s.caret.dragging) && !caret.blurred { s.show_caret = 2 }
             s.caret = caret.clone()
-            for m in then { update(mut s, m.clone(), mut cmds) }
+            for m in then { obey(mut s, m.clone(), mut cmds) }
             mention_follow(mut s)
         },
         .Corner { key, y, height, step } => corner_moved(mut s, key, y, height, step),
@@ -1017,13 +1033,19 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         }
         let shell = s.auth is .SignedIn && s.local.step is .Off && !s.setup.open
         if shell && title_bar() > 0.0 {
-            v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: pad(if s.full_screen { 13.0 } else { 88.0 }, 8.0, 0.0, 0.0) }) { mut v =>
-                v.row("name", ui.Box { gap: if s.full_screen { 22.0 } else { 21.0 }, align: .Center }) { mut v =>
+            v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: pad(if s.full_screen { 13.0 } else { 88.0 }, 7.0, 0.0, 0.0) }) { mut v =>
+                v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    // The gap after them is part of their room.
+                    v.row("steps", ui.Box { w: .Fixed { pt: ARROWS - 8.0 } }) { mut v => arrows(s, mut v) }
                     logo(s, mut v, 22.0)
                     // The settings list has no heading of its own, which leaves the mark looking lost.
                     if is_settings(s.page) { line(mut v, "title", "Settings", 13.0, SEMIBOLD, FOREGROUND, 20.0) }
                 }
             }
+        }
+        if shell {
+            v.key(.Char { ch: '[' }, ui.Mods { cmd: true }, .History { by: -1 })
+            v.key(.Char { ch: ']' }, ui.Mods { cmd: true }, .History { by: 1 })
         }
         if shell && s.server_menu {
             v.col("server-over", ui.Box { w: .Hug, h: .Fill, justify: .End, pad: pad(48.0, 0.0, 0.0, 8.0) }) { mut v => server_popup(s, mut v) }

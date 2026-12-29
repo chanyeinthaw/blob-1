@@ -76,6 +76,9 @@ priv fn library_select(mut s: App, id: str) needs { Rust } {
     library_detail(mut s)
 }
 
+/// Shows `id`, or the first file for "", as `history.blood` goes there.
+pub fn library_go(mut s: App, id: str) needs { Rust } { if s.library.selected != id { library_select(mut s, id) } }
+
 /// A file was uploaded on the page.
 pub fn library_uploaded(mut s: App, id: str) needs { Rust } {
     s.library.filter = 0
@@ -207,7 +210,7 @@ pub fn library_reply(mut s: App, reply: Reply) needs { Rust } {
         _ => {
             s.library.busy = false
             if !reply.ok { return notify(mut s, reply.body) }
-            if reply.ctx == "forget" { library_select(mut s, "") }
+            if reply.ctx == "forget" { history_drop_file(mut s, s.library.selected); library_select(mut s, "") }
             // Where the link is.
             if reply.method == "files.publish" { s.library.is_about = true }
             library_open(mut s)

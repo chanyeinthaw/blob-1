@@ -4,6 +4,7 @@ namespace app
 
 pub fn tooltip_for(msg: Msg) -> str {
     match msg {
+        .History { by } => if by < 0 { "Back" } else { "Forward" },
         .Chat { m: .Reply { .. } } => "Reply",
         .Chat { m: .OpenThread { .. } } => "Reply in thread",
         .Chat { m: .CloseThread } => "Close thread",

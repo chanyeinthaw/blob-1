@@ -61,6 +61,9 @@ priv fn select_machine(mut s: App, name: str) needs { Rust } {
     machine_tasks_refresh(mut s)
 }
 
+/// Shows a machine, or the server for "", as `history.blood` goes there.
+pub fn machines_go(mut s: App, name: str) needs { Rust } { if name != s.machines.selected { select_machine(mut s, name) } }
+
 pub fn machines_update(mut s: App, m: MachinesMsg) needs { Rust } {
     match m {
         .Connect { ask, reason } => {

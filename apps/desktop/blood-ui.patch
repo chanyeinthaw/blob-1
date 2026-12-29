@@ -1415,7 +1415,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
                  .mods = translate_mods(e.modifierFlags) | (button << UI_BUTTON_SHIFT),
                  .a = (int32_t)lround(pt.x * inv_ui * 16.0),
                  .b = (int32_t)lround(pt.y * inv_ui * 16.0),
-@@ -1475,11 +1538,14 @@
+@@ -1475,14 +1538,24 @@
      }
  }
  - (void)mouseDown:(NSEvent *)e {
@@ -1430,6 +1430,16 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      [super rightMouseDown:e];
  }
  - (void)otherMouseDown:(NSEvent *)e {
++    // The buttons at a mouse's side go back and forward, as Cmd-[ and Cmd-] do.
++    if (e.buttonNumber == 3 || e.buttonNumber == 4) {
++        BORROW_SHELL(s, self.shellHandle);
++        int32_t key = e.buttonNumber == 3 ? '[' : ']';
++        if (s && !s->is_panel) inbox_push(s, (HostEvent){ .kind = 7u, .mods = UI_MOD_CMD, .a = key, .t_ns = shell_now_ns(s) });
++        return;
++    }
+     if (e.buttonNumber == 2) [self pushNonPanelMouseDown:e button:UI_BUTTON_MIDDLE];
+     [super otherMouseDown:e];
+ }
 @@ -1968,6 +2034,230 @@
                withReplyEvent:(NSAppleEventDescriptor *)replyEvent;
  @end
