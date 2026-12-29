@@ -1,44 +1,45 @@
-/// The Bridges settings page: the accounts that a browser reads for Blob-1, how each is watched, and pairing a browser, as
-/// `apps/web/src/features/bridges` draws them.
+/// The workspaces that Blob-1 reads signed in as the owner, in the Slack page's list, and adding one, as
+/// `AddWorkspace.ts` and `SignedInWorkspace.ts` do on the web.
 namespace app
 
-/// Pairing a browser, until one has.
-priv struct Pairing {
-    open: bool = false
-    code: str = ""
-    expires_at: i64 = 0
-    /// The browsers there were before.
-    known: Vec<str> = []
-    error: str = ""
-}
-
-/// What to confirm.
-pub enum Parting { Nothing, Account { id: str, name: str }, Browser { id: str, name: str } }
+/// `Again` signs in to what signed the owner out, and adds nothing.
+pub enum AddStep { Closed, Way, SignIn, Again, Pick }
 
 pub struct Bridges {
-    priv loaded: bool = false
-    priv status: bridge.Status = bridge.Status { accounts: [], browsers: [] }
-    /// The account whose settings are shown.
+    pub loaded: bool = false
+    pub status: bridge.Status = bridge.Status { accounts: [], found: [], has_browser: true }
+    pub step: AddStep = .Closed
+    /// The found ones that are not to be added.
+    priv off: Vec<str> = []
+    /// The workspace whose settings are shown.
     priv shown: str = ""
-    /// The open dropdown: "level", `c` with a channel's id, or "".
-    priv menu: str = ""
-    pub pairing: Pairing = Pairing {}
-    pub parting: Parting = .Nothing
+    /// The open dropdown: `w` with an account's id, `c` with a channel's, or "".
+    pub menu: str = ""
+    /// The one to remove, once confirmed.
+    priv removing: str = ""
     priv busy: bool = false
-    priv error: str = ""
+    pub error: str = ""
 }
 
 pub enum BridgesMsg {
-    Open { which: str },
+    Menu { which: str },
     CloseMenus,
     Show { id: str },
-    Switch { id: str, on: bool },
-    /// `channel` is "" for the account itself, and `level` is "" to follow it.
+    /// `channel` is "" for the workspace itself, and `level` is "" to follow it.
     Level { id: str, channel: str, level: str },
-    Pair,
-    ClosePair,
-    Part { with: Parting },
-    Confirm,
+    Add,
+    ChooseSignIn,
+    ChooseApp,
+    SignIn,
+    SignInAgain,
+    Install,
+    Toggle { id: str },
+    AddChosen,
+    Close,
+    Open { id: str },
+    Reload { id: str },
+    AskRemove { id: str },
+    Remove,
 }
 
 pub fn bridges_open(mut s: App) needs { Rust } { net_call(mut s.net, .Bridges, "bridges.status", "", "{}") }
@@ -49,86 +50,101 @@ priv fn bridges_change(mut s: App, method: str, payload: str) needs { Rust } {
     net_call(mut s.net, .Bridges, method, "", payload)
 }
 
+priv fn by_id(id: str) -> str { "{\"id\":${std.json.encode(id)}}" }
+
+pub fn bridges_dialog(s: App) -> bool { !(s.bridges.step is .Closed) || !s.bridges.removing.is_empty() }
+
+pub fn bridges_close_dialogs(mut s: App) {
+    s.bridges.step = .Closed
+    s.bridges.removing = ""
+    s.bridges.off = []
+    s.bridges.error = ""
+}
+
+priv fn start_sign_in(mut s: App) needs { Rust } { bridges_change(mut s, "bridges.signIn", "{\"service\":\"slack\"}") }
+
+/// The page has ended by itself, because the owner is signed in.
+pub fn bridges_page_ended(mut s: App) needs { Rust } {
+    s.bridges.step = if s.bridges.step is .SignIn { .Pick } else { .Closed }
+    bridges_open(mut s)
+}
+
+/// The owner closed it.
+pub fn bridges_page_closed(mut s: App) { s.bridges.step = if s.bridges.step is .SignIn { .Way } else { .Closed } }
+
 pub fn bridges_update(mut s: App, m: BridgesMsg) needs { Rust } {
-    if !(m is .Open { .. }) { s.bridges.menu = "" }
+    if !(m is .Menu { .. }) { s.bridges.menu = "" }
     match m {
-        .Open { which } => s.bridges.menu = if s.bridges.menu == which { "" } else { which.clone() },
+        .Menu { which } => s.bridges.menu = if s.bridges.menu == which { "" } else { which.clone() },
         .CloseMenus => (),
         .Show { id } => s.bridges.shown = if s.bridges.shown == id { "" } else { id.clone() },
-        .Switch { id, on } => bridges_change(mut s, "bridges.switch", "{\"id\":${std.json.encode(id)},\"on\":$on}"),
         .Level { id, channel, level } => bridges_change(mut s, "bridges.setLevel", "{\"id\":${std.json.encode(id)},\"channelId\":${text_or_null(channel)},\"level\":${text_or_null(level)}}"),
-        .Pair => {
-            s.bridges.pairing = Pairing { open: true, known: [b.id.clone() for b in s.bridges.status.browsers] }
-            net_call(mut s.net, .Bridges, "bridges.startCode", "", "{}")
+        .Add => {
+            bridges_close_dialogs(mut s)
+            s.bridges.step = .Way
         },
-        .ClosePair => s.bridges.pairing = Pairing {},
-        .Part { with } => s.bridges.parting = with.clone(),
-        .Confirm => {
-            match s.bridges.parting.clone() {
-                .Nothing => (),
-                .Account { id, .. } => bridges_change(mut s, "bridges.remove", "{\"id\":${std.json.encode(id)}}"),
-                .Browser { id, .. } => bridges_change(mut s, "bridges.unpair", "{\"id\":${std.json.encode(id)}}"),
-            }
-            s.bridges.parting = .Nothing
+        .ChooseSignIn => {
+            if !s.bridges.status.found.is_empty() { return s.bridges.step = .Pick }
+            s.bridges.step = .SignIn
+            if s.bridges.status.has_browser { start_sign_in(mut s) } else { browser_asks(mut s) }
+        },
+        .ChooseApp => {
+            bridges_close_dialogs(mut s)
+            slack_update(mut s, .Add)
+        },
+        .SignIn => {
+            if s.bridges.step is .Pick { s.bridges.step = .SignIn }
+            start_sign_in(mut s)
+        },
+        .SignInAgain => {
+            s.bridges.step = .Again
+            if s.bridges.status.has_browser { start_sign_in(mut s) } else { browser_asks(mut s) }
+        },
+        .Install => bridges_change(mut s, "browser.install", "{}"),
+        .Toggle { id } => {
+            let kept = [o.clone() for o in s.bridges.off if o != id]
+            if kept.len() == s.bridges.off.len() { kept.push(id.clone()) }
+            s.bridges.off = kept
+        },
+        .AddChosen => {
+            let ids = [f.id.clone() for f in s.bridges.status.found if !s.bridges.off.contains(f.id)]
+            if !ids.is_empty() { bridges_change(mut s, "bridges.add", "{\"ids\":${std.json.encode(ids)}}") }
+        },
+        .Close => bridges_close_dialogs(mut s),
+        .Open { id } => bridges_change(mut s, "bridges.open", by_id(id)),
+        .Reload { id } => bridges_change(mut s, "bridges.reload", by_id(id)),
+        .AskRemove { id } => s.bridges.removing = id.clone(),
+        .Remove => {
+            bridges_change(mut s, "bridges.remove", by_id(s.bridges.removing))
+            s.bridges.removing = ""
         },
     }
 }
 
-pub fn bridges_close_dialogs(mut s: App) {
-    s.bridges.pairing = Pairing {}
-    s.bridges.parting = .Nothing
-}
-
 pub fn bridges_reply(mut s: App, reply: Reply) needs { Rust } {
+    if reply.method != "bridges.status" { s.bridges.busy = false }
+    if !reply.ok { return s.bridges.error = reply.body.clone() }
     match reply.method {
-        "bridges.startCode" => {
-            if !s.bridges.pairing.open { return }
-            if !reply.ok { return s.bridges.pairing.error = reply.body.clone() }
-            let .Some(made) = read<bridge.Code>(mut s, reply) else { return }
-            s.bridges.pairing.code = made.code.clone()
-            s.bridges.pairing.expires_at = made.expires_at
-        },
         "bridges.status" => {
-            s.bridges.busy = false
-            if !reply.ok { return s.bridges.error = reply.body.clone() }
             let .Some(status) = read<bridge.Status>(mut s, reply) else { return }
             s.bridges.status = status
             s.bridges.loaded = true
         },
-        _ => {
-            s.bridges.busy = false
-            if !reply.ok { return s.bridges.error = reply.body.clone() }
+        "bridges.signIn" | "bridges.open" => {
+            let .Some(opened) = read<server.OpenedPage>(mut s, reply) else { return }
+            // The dialog was closed meanwhile.
+            if reply.method == "bridges.signIn" && s.bridges.step is .Closed { return }
+            handoff_open_kept(mut s, opened.page, "slack.com")
+        },
+        "bridges.add" => {
+            bridges_close_dialogs(mut s)
             bridges_open(mut s)
         },
+        _ => bridges_open(mut s),
     }
 }
 
-priv fn service_name(id: str) -> str { if id == "slack" { "Slack" } else { id.clone() } }
-
-/// The dot's color and the words for how an account is.
-priv fn bridge_state(a: bridge.ShownAccount) -> (u32, str) {
-    if !a.on { return (RING, "Off") }
-    match a.status {
-        "live" => (OK, "Live"),
-        "signed-out" => (DESTRUCTIVE, "Signed out"),
-        "no-tab" => (DESTRUCTIVE, "No open tab"),
-        "silent" => (DESTRUCTIVE, "Hears nothing"),
-        _ => (DESTRUCTIVE, "Browser offline"),
-    }
-}
-
-priv fn name_lines(mut v: ui.View<Msg>, name: str, color: u32, about: str) {
-    v.col("words", ui.Box { w: .Fill }) { mut v =>
-        line_fill(mut v, "l", name, 13.0, MEDIUM, FOREGROUND, 18.0)
-        v.row("status", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-            let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(color)) })
-            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
-            line_fill(mut v, "l", about, 12.0, SANS, MUTED_FOREGROUND, 17.0)
-        }
-    }
-}
-
-priv fn bridge_level(s: App, mut v: ui.View<Msg>, at: u64, a: bridge.ShownAccount, channel: str, label: str, own: str) {
+priv fn signed_in_level(s: App, mut v: ui.View<Msg>, at: u64, a: bridge.ShownAccount, channel: str, label: str, own: str) {
     let labels: [str; 4] = ["Default (${LEVEL_LABELS[level_index(a.level)]})", "Wake & store", "Store only", "Ignore"]
     let key = "c$channel"
     let id = a.id.clone()
@@ -136,151 +152,143 @@ priv fn bridge_level(s: App, mut v: ui.View<Msg>, at: u64, a: bridge.ShownAccoun
         divider(mut v, "line")
         v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad(32.0, 0.0, 16.0, 0.0) }) { mut v =>
             line_fill(mut v, "l", label, 13.0, SANS, FOREGROUND, 20.0)
-            select(s, mut v, "level", labels, if own.is_empty() { 0 } else { level_index(own) + 1 }, 192.0, s.bridges.menu == key, .Bridges { m: .Open { which: key.clone() } }, |k| .Bridges { m: .Level { id: id.clone(), channel: channel.clone(), level: if k == 0 { "" } else { LEVELS[k - 1].clone() } } })
+            select(s, mut v, "level", labels, if own.is_empty() { 0 } else { level_index(own) + 1 }, 192.0, s.bridges.menu == key, .Bridges { m: .Menu { which: key.clone() } }, |k| .Bridges { m: .Level { id: id.clone(), channel: channel.clone(), level: if k == 0 { "" } else { LEVELS[k - 1].clone() } } })
         }
     }
 }
 
-priv fn bridge_details(s: App, mut v: ui.View<Msg>, a: bridge.ShownAccount) {
+priv fn signed_in_details(s: App, mut v: ui.View<Msg>, a: bridge.ShownAccount) {
     let id = a.id.clone()
-    divider(mut v, "d1")
-    let you = option_row(mut v, "you", "You")
-    line(mut v, "name", a.me, 13.0, SANS, MUTED_FOREGROUND, 20.0)
-    v.end(move you)
-    divider(mut v, "d2")
-    let level = option_row(mut v, "messages", "Messages")
-    select(s, mut v, "level", LEVEL_LABELS, level_index(a.level), 192.0, s.bridges.menu == "level", .Bridges { m: .Open { which: "level" } }, |i| .Bridges { m: .Level { id: id.clone(), channel: "", level: LEVELS[i].clone() } })
-    v.end(move level)
-    bridge_level(s, mut v, 0, a, attention.DIRECT, "Direct messages", a.direct_level.clone() ?? "")
-    for i in 0..a.channels.len() { bridge_level(s, mut v, i + 1, a, a.channels[i].id, a.channels[i].name, level_in(a.channel_levels, a.channels[i].id)) }
-    divider(mut v, "d3")
-    v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v => button(mut v, "remove", "Remove Account", 0, .Danger, !s.bridges.busy, .Bridges { m: .Part { with: .Account { id: id.clone(), name: a.name.clone() } } }) }
+    let ready = !s.bridges.busy
+    signed_in_level(s, mut v, 0, a, attention.DIRECT, "Direct messages", a.direct_level.clone() ?? "")
+    for i in 0..a.channels.len() { signed_in_level(s, mut v, i + 1, a, a.channels[i].id, a.channels[i].name, level_in(a.channel_levels, a.channels[i].id)) }
+    divider(mut v, "foot-line")
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, gap: 8.0, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v =>
+        if a.status != "signed-out" {
+            button(mut v, "open", "Open", 0, .Outline, ready, .Bridges { m: .Open { id: id.clone() } })
+            button(mut v, "reload", "Reload", 0, .Outline, ready, .Bridges { m: .Reload { id: id.clone() } })
+        }
+        button(mut v, "remove", "Remove Workspace", 0, .Danger, ready, .Bridges { m: .AskRemove { id: id.clone() } })
+    }
 }
 
-priv fn account_row(s: App, mut v: ui.View<Msg>, a: bridge.ShownAccount) {
+pub fn signed_in_row(s: App, mut v: ui.View<Msg>, a: bridge.ShownAccount) {
     let is_shown = s.bridges.shown == a.id
-    let (color, about) = bridge_state(a)
-    v.row("account", ui.Box { w: .Fill, h: .Fixed { pt: 54.0 }, gap: 8.0, align: .Center, pad: pad(12.0, 0.0, 16.0, 0.0) }) { mut v =>
+    let (color, label) = match a.status {
+        "live" => (OK, "Signed in as ${a.me}"),
+        "signed-out" => (DESTRUCTIVE, "Signed out"),
+        _ => (RING, "Reconnecting…"),
+    }
+    v.row("workspace", ui.Box { w: .Fill, h: .Fixed { pt: 54.0 }, gap: 8.0, align: .Center, pad: pad(12.0, 0.0, 16.0, 0.0) }) { mut v =>
         v.row("name", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
             v.on_click(.Bridges { m: .Show { id: a.id.clone() } })
             icon(mut v, "i", if is_shown { I_CHEVRON_DOWN } else { I_CHEVRON_RIGHT }, 13.0, MUTED_FOREGROUND)
-            name_lines(mut v, a.name, color, "${service_name(a.service)} · $about")
+            v.col("words", ui.Box { w: .Fill }) { mut v =>
+                line_fill(mut v, "l", a.name, 13.0, MEDIUM, FOREGROUND, 18.0)
+                v.row("status", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(color)) })
+                    v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                    line_fill(mut v, "l", label, 12.0, SANS, MUTED_FOREGROUND, 17.0)
+                }
+            }
         }
-        toggle(mut v, "on", a.on, if s.bridges.busy { .Ignore } else { .Bridges { m: .Switch { id: a.id.clone(), on: !a.on } } })
-    }
-    if is_shown { bridge_details(s, mut v, a) }
-}
-
-priv fn browser_row(s: App, mut v: ui.View<Msg>, b: bridge.ShownBrowser) {
-    v.row("browser", ui.Box { w: .Fill, h: .Fixed { pt: 54.0 }, gap: 8.0, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v =>
-        name_lines(mut v, b.name, if b.online { OK } else { RING }, if b.online { "Connected" } else { "Offline" })
-        button(mut v, "unpair", "Unpair", 0, .Outline, !s.bridges.busy, .Bridges { m: .Part { with: .Browser { id: b.id.clone(), name: b.name.clone() } } })
-    }
-}
-
-/// The browser that was paired since the popup opened.
-priv fn paired_name(s: App) -> str {
-    if s.bridges.pairing.code.is_empty() { return "" }
-    for b in s.bridges.status.browsers { if !s.bridges.pairing.known.contains(b.id) { return b.name.clone() } }
-    ""
-}
-
-priv fn pair_form(s: App, mut v: ui.View<Msg>) {
-    let p = s.bridges.pairing.clone()
-    let link = "${s.net.server}/pair#${p.code}"
-    let zip = "${s.net.server}/extension.zip"
-    let is_old = !p.code.is_empty() && s.now >= p.expires_at
-    v.row("get", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
-        line_fill(mut v, "l", "1. Install the extension", 13.0, SANS, FOREGROUND, 20.0)
-        button(mut v, "download", "Download", I_DOWNLOAD, .Outline, true, .OpenUrl { url: zip.clone() })
-    }
-    v.row("paste", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
-        line_fill(mut v, "l", "2. Paste this link into it", 13.0, SANS, FOREGROUND, 20.0)
-        if is_old || !p.error.is_empty() {
-            button(mut v, "again", "New Link", 0, .Primary, true, .Bridges { m: .Pair })
+        let key = "w${a.id}"
+        if a.status == "signed-out" {
+            button(mut v, "sign-in", "Sign In", 0, .Primary, !s.bridges.busy, .Bridges { m: .SignInAgain })
         } else {
-            button(mut v, "copy", "Copy", I_COPY, .Primary, !p.code.is_empty(), .Copy { text: link.clone() })
+            select(s, mut v, "level", LEVEL_LABELS, level_index(a.level), 192.0, s.bridges.menu == key, .Bridges { m: .Menu { which: key.clone() } }, |i| .Bridges { m: .Level { id: a.id.clone(), channel: "", level: LEVELS[i].clone() } })
         }
     }
-    let well = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(MUTED)) })
-    if p.code.is_empty() {
-        v.rect("well", ui.Box { style: well, w: .Fill, h: .Fixed { pt: 34.0 } })
+    if is_shown { signed_in_details(s, mut v, a) }
+}
+
+// ---- Adding one ----
+
+priv fn way(mut v: ui.View<Msg>, key: str, title: str, note: str, move msg: Msg) {
+    let st = v.style(ui.Style { hover_bg: .Some(rgb(ACCENT)) })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 54.0 }, gap: 8.0, align: .Center, pad: pad_xy(14.0, 0.0) }) { mut v =>
+        v.on_click(msg)
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            line_fill(mut v, "l", title, 13.0, MEDIUM, FOREGROUND, 18.0)
+            line_fill(mut v, "n", note, 12.0, SANS, MUTED_FOREGROUND, 17.0)
+        }
+        icon(mut v, "i", I_CHEVRON_RIGHT, 13.0, MUTED_FOREGROUND)
+    }
+}
+
+priv fn ways(mut v: ui.View<Msg>) {
+    let lined = v.style(ui.Style { radius: 10.0, border: .Some(rgb(BORDER)), border_w: 1.0, clip_children: true })
+    v.col("ways", ui.Box { style: lined, w: .Fill, pad: pad_xy(1.0, 1.0) }) { mut v =>
+        way(mut v, "sign-in", "Sign in", "Reads everything you can. Cannot reply.", .Bridges { m: .ChooseSignIn })
+        divider(mut v, "line")
+        way(mut v, "app", "Install a Slack app", "Reads channels. Replies as a bot.", .Bridges { m: .ChooseApp })
+    }
+}
+
+priv fn sign_in_step(s: App, mut v: ui.View<Msg>) {
+    let progress = install_progress(s.browser.install)
+    v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+        button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Bridges { m: .Close })
+        if s.bridges.status.has_browser {
+            button(mut v, "go", if s.bridges.busy { "Opening…" } else { "Sign In" }, 0, .Primary, !s.bridges.busy, .Bridges { m: .SignIn })
+        } else {
+            button(mut v, "install", if progress.is_empty() { "Install Browser, ${s.browser.size}" } else { progress }, I_DOWNLOAD, .Primary, progress.is_empty() && !s.bridges.busy, .Bridges { m: .Install })
+        }
+    }
+}
+
+priv fn pick_step(s: App, mut v: ui.View<Msg>) {
+    let found = s.bridges.status.found
+    let chosen: u64 = 0
+    if found.is_empty() {
+        line_fill(mut v, "none", "No more workspaces.", 13.0, SANS, MUTED_FOREGROUND, 20.0)
     } else {
-        v.row("well", ui.Box { style: well, w: .Fill, pad: pad_xy(10.0, 8.0) }) { mut v => paragraph(mut v, "link", link, 12.0, MONO, if is_old { SUBTLE } else { FOREGROUND }) }
-    }
-    if !p.error.is_empty() { line_fill(mut v, "error", p.error, 12.0, SANS, DESTRUCTIVE, 18.0) }
-    v.row("foot", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-        let left = std.num.max(p.expires_at - s.now, 0i64)
-        if !p.code.is_empty() { line(mut v, "left", if is_old { "This link is too old" } else { "Waiting for it · ${left / 60}:${two((left % 60).to_u64())}" }, 12.0, SANS, MUTED_FOREGROUND, 18.0) }
-        grow(mut v, "grow")
-        button(mut v, "cancel", "Cancel", 0, .Ghost, true, .Bridges { m: .ClosePair })
-    }
-}
-
-priv fn pair_button(mut v: ui.View<Msg>) { button(mut v, "pair", "Pair a Browser", 0, .Primary, true, .Bridges { m: .Pair }) }
-
-priv fn bridge_lists(s: App, mut v: ui.View<Msg>) {
-    let accounts = s.bridges.status.accounts
-    let browsers = s.bridges.status.browsers
-    if accounts.is_empty() && browsers.is_empty() { return empty_section(mut v, I_PUZZLE, "No browsers yet", { mut v => pair_button(mut v) }) }
-    section(mut v, "accounts", "Accounts", { mut v => () }) { mut v =>
-        if accounts.is_empty() {
-            empty_section(mut v, I_HASH, "No accounts yet", { mut v => button(mut v, "open", "Open Slack", 0, .Primary, true, .OpenUrl { url: "https://app.slack.com/client" }) })
-        } else {
-            general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
-                for i in 0..accounts.len() {
-                    if i > 0 { divider(mut v, "line$i") }
-                    v.col_ix(i, ui.Box { w: .Fill }) { mut v => account_row(s, mut v, accounts[i]) }
-                }
-            }
-        }
-    }
-    section(mut v, "browsers", "Browsers", { mut v => pair_button(mut v) }) { mut v =>
-        general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
-            for i in 0..browsers.len() {
+        let lined = v.style(ui.Style { radius: 10.0, border: .Some(rgb(BORDER)), border_w: 1.0 })
+        v.col("found", ui.Box { style: lined, w: .Fill }) { mut v =>
+            for i in 0..found.len() {
+                let f = found[i].clone()
+                let is_on = !s.bridges.off.contains(f.id)
+                if is_on { chosen += 1 }
                 if i > 0 { divider(mut v, "line$i") }
-                v.col_ix(i, ui.Box { w: .Fill }) { mut v => browser_row(s, mut v, browsers[i]) }
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: pad_xy(14.0, 0.0) }) { mut v =>
+                    line_fill(mut v, "l", f.name, 13.0, SANS, FOREGROUND, 20.0)
+                    toggle(mut v, "on", is_on, .Bridges { m: .Toggle { id: f.id.clone() } })
+                }
             }
         }
     }
+    v.row("foot", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        button(mut v, "another", if s.bridges.busy { "Opening…" } else { "Sign In to Another" }, 0, .Ghost, !s.bridges.busy, .Bridges { m: .SignIn })
+        grow(mut v, "grow")
+        button(mut v, "add", "Add", 0, .Primary, chosen > 0 && !s.bridges.busy, .Bridges { m: .AddChosen })
+    }
 }
 
-pub fn bridges_draw(s: App, mut v: ui.View<Msg>) {
-    v.stack("bridges", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            settings_page(mut v, "Bridges", 688.0, { mut v => () }) { mut v =>
-                if !s.bridges.error.is_empty() { line_fill(mut v, "error", s.bridges.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
-                if s.bridges.loaded { bridge_lists(s, mut v) } else if s.bridges.error.is_empty() { settings_skeleton(s, mut v) }
+pub fn bridges_dialogs(s: App, mut v: ui.View<Msg>) {
+    if !bridges_dialog(s) { return }
+    let close: Msg = .Bridges { m: .Close }
+    // The page lies over the dialog and takes the keys.
+    if s.hand.ask.is_empty() { v.key(.Escape, ui.Mods {}, close.clone()) }
+    if !s.bridges.removing.is_empty() {
+        let name = ""
+        for a in s.bridges.status.accounts { if a.id == s.bridges.removing { name = a.name.clone() } }
+        modal(mut v, "Remove $name?", 420.0, close.clone()) { mut v =>
+            line_fill(mut v, "detail", "Blob-1 no longer reads it. What it stored stays in Catch Up.", 13.0, SANS, MUTED_FOREGROUND, 20.0)
+            v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                button(mut v, "cancel", "Cancel", 0, .Ghost, true, close.clone())
+                button(mut v, "confirm", "Remove", 0, .Danger, true, .Bridges { m: .Remove })
             }
         }
-        close_on_outside(mut v, !s.bridges.menu.is_empty(), .Bridges { m: .CloseMenus })
-        if !s.bridges.menu.is_empty() { v.key(.Escape, ui.Mods {}, .Bridges { m: .CloseMenus }) }
-        if s.bridges.pairing.open {
-            let name = paired_name(s)
-            v.key(.Escape, ui.Mods {}, .Bridges { m: .ClosePair })
-            modal(mut v, if name.is_empty() { "Pair a browser" } else { "$name is paired" }, 460.0, .Bridges { m: .ClosePair }) { mut v =>
-                if name.is_empty() {
-                    pair_form(s, mut v)
-                } else {
-                    v.row("foot", ui.Box { w: .Fill, justify: .End }) { mut v => button(mut v, "done", "Done", 0, .Primary, true, .Bridges { m: .ClosePair }) }
-                }
-            }
-        }
-        let (title, detail, verb) = match s.bridges.parting {
-            .Nothing => ("", "", ""),
-            .Account { name, .. } => ("Remove $name?", "What Blob-1 stored of it stays in Catch Up.", "Remove"),
-            .Browser { name, .. } => ("Unpair $name?", "Blob-1 hears nothing more from it.", "Unpair"),
-        }
-        if !title.is_empty() {
-            let close: Msg = .Bridges { m: .Part { with: .Nothing } }
-            v.key(.Escape, ui.Mods {}, close.clone())
-            modal(mut v, title, 420.0, close.clone()) { mut v =>
-                line_fill(mut v, "detail", detail, 13.0, SANS, MUTED_FOREGROUND, 20.0)
-                v.row("foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
-                    button(mut v, "cancel", "Cancel", 0, .Ghost, true, close.clone())
-                    button(mut v, "confirm", verb, 0, .Danger, true, .Bridges { m: .Confirm })
-                }
-            }
+        return
+    }
+    let title = match s.bridges.step { .Way => "Add a Slack workspace", .Pick => "Choose workspaces", _ => "Sign in to Slack" }
+    modal(mut v, title, 420.0, close.clone()) { mut v =>
+        let problem = if s.bridges.error.is_empty() && s.browser.install.stage == "failed" { s.browser.install.error.clone() } else { s.bridges.error.clone() }
+        if !problem.is_empty() { paragraph(mut v, "error", problem, 12.5, SANS, DESTRUCTIVE) }
+        match s.bridges.step {
+            .Way => ways(mut v),
+            .Pick => pick_step(s, mut v),
+            _ => sign_in_step(s, mut v),
         }
     }
 }

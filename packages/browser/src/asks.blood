@@ -20,17 +20,19 @@ pub struct Asks { pub asks: Vec<Waiting>, pub install: Progress, pub size: str }
 pub fn asks() -> Asks needs { State } {
     let i = State.install()
     Asks {
-        asks: [Waiting { id: a.id.clone(), kind: a.kind.clone(), title: a.title.clone(), host: a.host.clone(), expires_at: a.expires_at } for a in State.asks()],
+        asks: [Waiting { id: a.id.clone(), kind: a.kind.clone(), title: a.title.clone(), host: a.host.clone(), expires_at: a.expires_at } for a in State.asks() if a.kind != "page"],
         install: Progress { stage: i.stage.clone(), done: i.done, total: i.total, error: i.error.clone() },
         size: SIZE.clone(),
     }
 }
 
 /// The owner's answer: yes to install or when they are done, no to neither.
-pub fn answer(id: str, is_yes: bool) needs { State, shared.Changes } fails { shared.Problem } {
+pub fn answer(id: str, is_yes: bool) needs { State, native.Links, shared.Changes } fails { shared.Problem } {
     let found = State.ask(id)
     if !State.answer(id, if is_yes { .Yes } else { .No }) { fail shared.problem("This is over already") }
     if found is .Some(a) && a.kind == "install" && is_yes { start_install() }
+    // Nobody waits for one of these, so its screen ends here.
+    if found is .Some(a) && a.kind == "page" && State.view_of(id) is .Some(v) && v.link > 0 { native.Links.close(v.link, 1000) }
     shared.Changes.publish("browser")
 }
 

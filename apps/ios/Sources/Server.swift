@@ -45,7 +45,7 @@ private nonisolated final class Opened: NSObject, URLSessionWebSocketDelegate {
 @MainActor @Observable
 final class Server {
     /// What this app speaks. Keep it equal to `PROTOCOL` in `apps/server/src/replies.blood`.
-    private static let speaks = 2
+    private static let speaks = 3
     /// What the server spoke when it was last asked, or 0 for one from before there was a number.
     private var serverSpeaks = 0
     var isOlderThanServer: Bool { Self.speaks < serverSpeaks }

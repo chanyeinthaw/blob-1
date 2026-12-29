@@ -152,7 +152,17 @@ export interface Screen {
 /** Shows the page of `ask` in `node` until `close`. */
 export function openScreen(
   node: HTMLElement,
-  { ask, title, host }: { readonly ask: string; readonly title: string; readonly host: string },
+  {
+    ask,
+    title,
+    host,
+    isKept,
+  }: {
+    readonly ask: string
+    readonly title: string
+    readonly host: string
+    readonly isKept: boolean
+  },
   tell: (event: ScreenEvent) => void,
 ): Screen {
   const isPhone = window.matchMedia('(pointer: coarse)').matches
@@ -449,7 +459,8 @@ export function openScreen(
     }
     row('Page size', setWide, isWide ? 'Desktop' : 'Phone')
     row('Keyboard', () => openKeyboard(fields.find(f => f.focus)))
-    row('Dismiss', () => tell({ _tag: 'Answered', yes: false }), '', 'text-destructive')
+    if (!isKept)
+      row('Dismiss', () => tell({ _tag: 'Answered', yes: false }), '', 'text-destructive')
     const shade = el('div', 'absolute inset-0 z-10')
     shade.addEventListener('click', closeOver)
     over.replaceChildren(shade, menu)

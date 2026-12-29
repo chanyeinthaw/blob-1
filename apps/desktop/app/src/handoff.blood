@@ -15,6 +15,8 @@ pub struct Handoff {
     /// The ask whose page is open, or "".
     pub ask: str = ""
     pub host: str = ""
+    /// Whether it stays open on the server, so that it can only be closed here.
+    pub kept: bool = false
     /// Another screen has the page.
     pub taken: bool = false
     /// Whether the connection was lost, and is to be made again.
@@ -95,6 +97,13 @@ pub fn handoff_open(mut s: App, id: str) needs { Rust } {
     net_page_open(mut s.net, id)
 }
 
+/// Shows a page that the server keeps open.
+pub fn handoff_open_kept(mut s: App, id: str, host: str) needs { Rust } {
+    handoff_open(mut s, id)
+    s.hand.kept = true
+    s.hand.host = host.clone()
+}
+
 /// Puts the page away. It stays the owner's until it is answered.
 pub fn handoff_close(mut s: App) needs { Rust } {
     s.hand = Handoff { image: s.hand.image, density: s.hand.density }
@@ -163,7 +172,11 @@ pub fn handoff_heard(mut s: App, text: str) needs { Rust } {
             s.hand.dialog = .None
             net_page_close(mut s.net)
         },
-        "ended" => handoff_close(mut s),
+        "ended" => {
+            let was_kept = s.hand.kept
+            handoff_close(mut s)
+            if was_kept { bridges_page_ended(mut s) }
+        },
         _ => (),
     }
 }
@@ -336,7 +349,13 @@ pub fn handoff_update(mut s: App, m: HandoffMsg) needs { Rust, std.sys.Clock } {
     match m {
         .Open { id } => handoff_open(mut s, id),
         .Minimize => handoff_close(mut s),
-        .Answer { yes } => browser_answer(mut s, s.hand.ask.clone(), yes),
+        .Answer { yes } => {
+            browser_answer(mut s, s.hand.ask.clone(), yes)
+            if s.hand.kept {
+                handoff_close(mut s)
+                bridges_page_closed(mut s)
+            }
+        },
         .Go { to } => tell(mut s, "\"t\":\"go\",\"to\":\"$to\""),
         .Input { event } => page_input(mut s, event),
         .Pick { at } => {
@@ -346,7 +365,7 @@ pub fn handoff_update(mut s: App, m: HandoffMsg) needs { Rust, std.sys.Clock } {
         .CloseList => s.hand.list = .None,
         .Draft { text } => s.hand.draft = text.clone(),
         .Reply { ok } => reply(mut s, ok),
-        .TakeOver => handoff_open(mut s, s.hand.ask.clone()),
+        .TakeOver => { if s.hand.kept { handoff_open_kept(mut s, s.hand.ask.clone(), s.hand.host.clone()) } else { handoff_open(mut s, s.hand.ask.clone()) } },
         .Scroll => send_scroll(mut s),
         .Retry => {
             s.hand.lost = false
@@ -396,6 +415,7 @@ priv fn page_bar(s: App, mut v: ui.View<Msg>, host: str) {
             line(mut v, "t", host, 12.0, SANS, MUTED_FOREGROUND, 18.0)
         }
         if !s.browser.error.is_empty() { line(mut v, "error", preview(s.browser.error, 60), 12.0, SANS, DESTRUCTIVE, 18.0) }
+        if s.hand.kept { return button(mut v, "close", "Close", 0, .Outline, !s.browser.busy, hand_msg(.Answer { yes: true })) }
         button(mut v, "dismiss", "Dismiss", 0, .Ghost, !s.browser.busy, hand_msg(.Answer { yes: false }))
         icon_button(mut v, "minimize", I_CHEVRON_DOWN, 28.0, MUTED_FOREGROUND, hand_msg(.Minimize))
         button(mut v, "done", "Done", 0, .Primary, !s.browser.busy, hand_msg(.Answer { yes: true }))

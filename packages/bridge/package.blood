@@ -1,10 +1,11 @@
-/// Bridges: a browser extension that passes on what other messengers show there, read as the owner.
+/// Bridges: messengers whose own pages the server's browser keeps open, read signed in as the owner.
 Package {
     name: "bridge"
     src: "src"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     ffi: Ffi { symbols: ["blob_*"] }
     deps: [
+        Dep { name: "browser", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "contracts" }
         Dep { name: "llm", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "messenger", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }

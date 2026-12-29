@@ -41,14 +41,26 @@ struct Slack: Decodable {
 struct SlackSettings: View {
     @Environment(Server.self) private var server
     @State private var data = Loaded<Slack>("slack.status")
+    @State private var signedIn = Loaded<SignedIn>("bridges.status")
+    @State private var isChoosing = false
     @State private var isAdding = false
 
     var body: some View {
         SettingsForm(title: "Slack", data: data) { slack in
-            if slack.workspaces.isEmpty {
-                EmptySection(title: "No Workspaces Yet", icon: "number") { Button("Add Workspace") { isAdding = true } }
+            if slack.workspaces.isEmpty, signedIn.value?.accounts.isEmpty == true {
+                EmptySection(title: "No Workspaces Yet", icon: "number") { Button("Add Workspace") { isChoosing = true } }
             } else {
                 Section("Workspaces") {
+                    ForEach(signedIn.value?.accounts ?? []) { account in
+                        NavigationLink { SignedInSettings(id: account.id, data: signedIn) } label: {
+                            LabeledContent {
+                                Text(WatchLevel.label(account.level))
+                            } label: {
+                                Text(account.name)
+                                Text(account.statusText).foregroundStyle(account.isOut ? Color.red : Color.secondary)
+                            }
+                        }
+                    }
                     ForEach(slack.workspaces) { workspace in
                         NavigationLink { WorkspaceSettings(id: workspace.id, data: data) } label: {
                             LabeledContent {
@@ -59,10 +71,19 @@ struct SlackSettings: View {
                             }
                         }
                     }
-                    Button("Add Workspace", systemImage: "plus") { isAdding = true }
+                    Button("Add Workspace", systemImage: "plus") { isChoosing = true }
                 }
+            }
+            if !slack.workspaces.isEmpty {
                 ReplyChoices(answer: slack.answer, reply: slack.reply) { patch in await data.run(server, "slack.set", patch) }
                 Section { Button("Refresh Channels and People", systemImage: "arrow.clockwise") { Task { await data.run(server, "slack.status", ["refresh": true], within: 60) } } }
+            }
+        }
+        .task(id: server.revision(signedIn.topics)) { await signedIn.refresh(server) }
+        .sheet(isPresented: $isChoosing) {
+            ConnectWorkspace(data: signedIn) {
+                isChoosing = false
+                isAdding = true
             }
         }
         .sheet(isPresented: $isAdding) { AddWorkspace(data: data) }

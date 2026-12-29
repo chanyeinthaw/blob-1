@@ -1,13 +1,13 @@
-/// What becomes of the messages that browsers pass on, and what the rest of Blob-1 asks of these messengers.
+/// Messengers that Blob-1 reads signed in as the owner: what becomes of their messages, and what the rest of Blob-1 asks of them.
 namespace bridge
 
-/// How long nothing may come from an account before the owner hears of it. A tab that is loaded again takes less.
+/// How long nothing may come from an account before the owner hears of it. A page that opens again takes less.
 priv const QUIET_MS: i64 = 300_000
 
 /// Instructions for the memory harness.
-pub const PROMPT: str = "# Bridges
+pub const PROMPT: str = "# Signed in as the owner
 
-A messenger such as `bridge:slack:T0123` is an account of the owner's that Blob-1 reads through their browser, as them. You see what they see, private chats included, and you cannot write there: notify the owner instead. Messages they write there are to other people, never to you.
+A messenger such as `bridge:slack:T0123` is an account of the owner's that Blob-1 reads signed in as them. You see what they see, private chats included, and you cannot write there: notify the owner instead. Messages they write there are to other people, never to you.
 
 It is monitored like other messengers: important activity wakes you as a `channel_inbox` event, and the rest goes to the owner's Catch Up. You can only look up what came since Blob-1 started."
 
@@ -18,9 +18,9 @@ priv fn account_of(messenger: str) -> str { if is_bridge(messenger) { messenger[
 pub fn is_bridge(messenger: str) -> bool { messenger.starts_with("bridge:") }
 
 /// The accounts Blob-1 reads, as messengers.
-pub fn ids() -> Vec<str> needs { State } { [messenger_of(id) for id in ids_read()] }
+pub fn ids() -> Vec<str> needs { State } { [messenger_of(a.id) for a in State.accounts() if a.config.on] }
 
-pub fn is_on() -> bool needs { State } { !ids_read().is_empty() }
+pub fn is_on() -> bool needs { State } { !ids().is_empty() }
 
 pub fn origins(messenger: str) -> Vec<str> needs { State } {
     let .Some(a) = State.account(account_of(messenger)) else { return [] }
@@ -151,80 +151,56 @@ priv fn arrival_of(a: Account, m: Message) -> attention.Arrival {
     }
 }
 
-/// Passes on what one account said, in order.
-priv fn take_messages(f: Frame) needs { sql.Db, State, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
-    let .Some(a) = State.account(f.account) else { return }
-    if !a.config.on { return }
-    for m in f.messages {
-        if m.id.is_empty() || m.room.id.is_empty() || m.author.id.is_empty() || m.text.trim().is_empty() && m.files.is_empty() { continue }
-        if State.name(a.id, m.author.id).is_none() && m.author.name != m.author.id { State.learn(a.id, [m.author.clone()]) }
-        let arrival = arrival_of(a, m)
-        if State.record(a.id, m.room.id, arrival.message) { attention.receive(arrival) }
-    }
-    db.bridge.set_last(a.id, shared.now()) catch { e => shared.Log.warn("Cannot note a bridge's time: $e") }
-}
-
-/// Acts on the next thing a browser said. False when nothing waits.
-priv fn take_next() -> bool needs { sql.Db, State, native.Server, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
-    let .Some(s) = State.take() else { return false }
-    if s.frame.kind == "messages" {
-        take_messages(s.frame)
-        // Only now, so that what a restart cuts off is sent again.
-        native.Server.send(s.socket, ack(s.frame.seq))
-        return true
-    }
-    learn(s.socket, s.frame) catch {
-        shared.Problem { message, .. } => shared.Log.warn("Bridge: $message"),
-        e => shared.Log.error("Bridge: database error: $e"),
-    }
-    true
-}
-
-/// Why nothing comes, for the owner.
-priv fn reason(service: str, status: str, browser: str) -> str {
-    let name = if service == "slack" { "Slack" } else { service.clone() }
-    match status {
-        "signed-out" => "$name signed you out in $browser.",
-        "no-tab" => "$name is not open in $browser.",
-        "silent" => "$name is open in $browser, but the extension sees nothing. It may need an update.",
-        _ => "The browser that reads it is not connected.",
-    }
+/// Passes on what somebody wrote.
+priv fn take_message(id: str, m: Message) needs { sql.Db, State, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(a) = State.account(id) else { return }
+    if !a.config.on || m.text.trim().is_empty() && m.files.is_empty() { return }
+    if State.name(id, m.author.id).is_none() && m.author.name != m.author.id { State.learn(id, [m.author.clone()]) }
+    let arrival = arrival_of(a, m)
+    if State.record(id, m.room.id, arrival.message) { attention.receive(arrival) }
+    db.bridge.set_last(id, shared.now()) catch { e => shared.Log.warn("Cannot note a bridge's time: $e") }
 }
 
 /// Tells the owner once of each account that has been quiet too long: with that messenger muted, they would not notice.
-pub fn watch() needs { sql.Db, State, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, shared.Log, std.sys.Clock } {
+priv fn watch() needs { sql.Db, State, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, messenger.Presence, messenger.Chores, shared.Log, std.sys.Clock, std.sys.Fs } {
     for a in State.accounts() {
         if !a.config.on { continue }
-        let (status, browser) = State.status(a.id)
+        let status = status_of(a.id)
         if status == "live" { State.set_outage(a.id, .None); continue }
         let .Some(o) = State.outage(a.id) else { State.set_outage(a.id, .Some(Outage { since: now_ms(), is_told: false })); continue }
         if o.is_told || now_ms() - o.since < QUIET_MS { continue }
         State.set_outage(a.id, .Some(Outage { is_told: true, ..o }))
-        let _ = messenger.web_message(messenger.NewWebMessage { text: reason(a.service, status, browser), title: .Some("${a.name} stopped"), is_home: true }) catch {
+        let name = slack().name
+        let why = if browser.version().is_empty() { "The browser that reads it is not installed." } else if status == "signed-out" { "$name signed you out. Sign in again under Settings → $name." } else { "$name cannot be reached. Blob-1 keeps trying." }
+        let _ = messenger.web_message(messenger.NewWebMessage { text: why, title: .Some("${a.name} stopped"), is_home: true }) catch {
             shared.Problem { message, .. } => { shared.Log.error("Cannot tell that ${a.name} stopped: $message"); continue },
             e => { shared.Log.error("Cannot tell that ${a.name} stopped: $e"); continue },
         }
     }
 }
 
-/// Handles messages and outages until cancelled. `path` is the database.
-pub fn run(path: str) needs { native.Ffi, State, native.Server, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, messenger.Presence, messenger.Chores, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+/// Hears pages with a database of its own.
+priv fn run_hearing(path: str) needs { native.Ffi, State, browser.State, native.Links, native.Process, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    try { provide { native.Sqlite(path, false) } { hear(slack()) } } catch { e => shared.Log.error("The bridges cannot open the database: $e") }
+}
+
+/// Reads for the owner until cancelled. `path` is the database.
+pub fn run(path: str) needs { native.Ffi, State, browser.State, native.Links, native.Process, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, messenger.Presence, messenger.Chores, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     try {
         provide { native.Sqlite(path, false) } {
             load() catch {
                 shared.Problem { message, .. } => shared.Log.error("Cannot read the bridges: $message"),
                 e => shared.Log.error("Cannot read the bridges: $e"),
             }
-            tell_all()
-            let checked: i64 = 0
-            loop {
-                if take_next() { continue }
-                if now_ms() - checked >= 1000 {
-                    checked = now_ms()
-                    for socket in State.strangers(now_ms() - GREETING_MS) { native.Server.close(socket, 1008) }
+            shared.Changes.publish("bridges")
+            scope {
+                let hearing: std.tasks.Task<(), std.tasks.NoError> = fork { run_hearing(path) }
+                loop {
+                    std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => break }
+                    tend(slack())
                     watch()
                 }
-                std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => return }
+                std.tasks.Task.cancel(move hearing)
             }
         }
     } catch { e => shared.Log.error("The bridges cannot open the database: $e") }

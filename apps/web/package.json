@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev",
-    "build": "pnpm --filter @blob-1/extension build && vp build",
+    "build": "vp build",
     "preview": "vp preview",
     "typecheck": "effect-tsgo tsrs --noEmit"
   },

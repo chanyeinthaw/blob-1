@@ -372,7 +372,7 @@ export class BridgesQuery extends Query.Service<BridgesQuery>()('blob1/bridges.s
   staleTime: STALE_TIME,
   idleTimeToLive: IDLE_TTL,
   persist: true,
-  reactivityKeys: () => ['bridges', 'resync'],
+  reactivityKeys: () => ['bridges', 'browser', 'resync'],
 }) {
   static readonly layer = this.toLayer(apiLayerFor('bridges.status'))
 }

@@ -1,9 +1,5 @@
-/// What the extension and Blob-1 say to each other, each frame one JSON object with a `type`. `packages/contracts/src/bridge.ts`
-/// has the same. Unknown types are ignored, so that one side can be newer.
+/// What `slack.js` says from Slack's page, each frame one JSON object with a `type`.
 namespace bridge
-
-/// Raise it when a frame changes for those already out there.
-pub const PROTOCOL: i64 = 1
 
 @derive(std.Json)
 priv struct Room {
@@ -11,11 +7,11 @@ priv struct Room {
     /// As it should show, such as `#general`.
     priv name: str
     /// A private chat of the owner's with one person.
-    priv direct: bool = false
+    priv direct: bool
 }
 
 @derive(std.Json)
-priv struct File { priv name: str, priv mime: Option<str> = .None, priv size: Option<i64> = .None, priv url: str = "" }
+priv struct File { priv name: str, priv mime: Option<str> = .None, priv size: Option<i64> = .None, priv url: str }
 
 /// Its text names people as `<@id>` and channels as `<#id>`, whose names may be learned later.
 @derive(std.Json)
@@ -30,43 +26,31 @@ priv struct Message {
     priv at: str
     priv url: str
     /// It mentions the owner, answers them or is private.
-    priv to_me: bool = false
-    priv files: Vec<File> = []
+    priv to_me: bool
+    priv files: Vec<File>
 }
 
-/// An account that the browser is signed in to, or was. `status` is `live`, `signed-out`, `no-tab` or `silent`.
+/// A workspace that the browser is signed in to.
 @derive(std.Json)
-priv struct Reported { priv id: str, priv service: str, priv name: str, priv url: str, priv me: contracts.Person, priv status: str }
+priv struct Team { priv id: str, priv name: str, priv url: str }
 
 @derive(std.Json)
 priv struct Frame {
-    @std.Json(rename: "type") priv kind: str = ""
-    priv protocol: i64 = 0
-    /// `pair`: a code, and what the browser calls itself.
-    priv code: str = ""
-    priv name: str = ""
-    /// `hello`: what pairing gave.
-    priv token: str = ""
-    /// `accounts`: all of them.
-    priv accounts: Vec<Reported> = []
-    /// The account that the rest is about.
+    /// `alive` while the page hears its service, and `signed-out` when it asks to sign in.
+    @std.Json(rename: "type") priv kind: str
+    /// What the service calls the account that the rest is about.
     priv account: str = ""
+    /// `found`: every workspace that is signed in.
+    priv found: Vec<Team> = []
+    /// `account`: how it is called, and who the owner is there.
+    priv name: str = ""
+    priv url: str = ""
+    priv me: Option<contracts.Person> = .None
     /// `rooms`: all of them. `room`: one that is new, or has another name, or with `gone` is there no more.
     priv rooms: Vec<Room> = []
     priv room: Option<Room> = .None
     priv gone: bool = false
     /// `people`: names that were learned.
     priv people: Vec<contracts.Person> = []
-    /// `messages`: oldest first, and answered with an `ack` of its number.
-    priv seq: i64 = 0
-    priv messages: Vec<Message> = []
-    /// `set`: whether Blob-1 reads the account.
-    priv on: bool = false
+    priv message: Option<Message> = .None
 }
-
-priv fn paired(token: str) -> str { "{\"type\":\"paired\",\"token\":${std.json.encode(token)}}" }
-/// `why` is `code`, `token` or `protocol`.
-priv fn refused(why: str) -> str { "{\"type\":\"refused\",\"reason\":\"$why\"}" }
-priv fn ack(seq: i64) -> str { "{\"type\":\"ack\",\"seq\":$seq}" }
-/// Which accounts Blob-1 reads. The extension sends nothing of the others.
-priv fn reading(on: Vec<str>) -> str { "{\"type\":\"reading\",\"on\":${std.json.encode(on)}}" }

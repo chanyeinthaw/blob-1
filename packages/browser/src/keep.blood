@@ -1,0 +1,110 @@
+/// Pages that Blob-1 keeps open for itself, such as a messenger it reads as the owner. They are in profiles of
+/// their own, which tasks cannot name, and a script in each says what it hears with `blobTell`.
+namespace browser
+
+/// What the names of these profiles start with.
+priv const KEPT: str = "kept:"
+/// How long a page waits for a screen of the owner's, in seconds.
+priv const SHOWN_FOR: i64 = 600
+
+/// All pages of a profile, heard over one socket.
+pub struct Ear {
+    priv link: u64
+    priv script: str
+    priv next: i64 = 1
+    /// Which page speaks in which session.
+    priv sessions: Map<str, str>
+}
+
+/// Starts a profile's Chrome, whose pages from now on run `script` before their own scripts.
+pub fn listen(name: str, script: str) -> Ear needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } {
+    let e = engine_of("$KEPT$name")?
+    let link = native.Links.open("ws://127.0.0.1:${e.port}${e.path}") catch { _ => fail shared.problem("The browser is gone") }
+    let ear = Ear { link, script: script.clone(), sessions: Map.new() }
+    // A new page waits until it has the script.
+    ear.order("", "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}")
+    ear
+}
+
+pub fn Ear.close(mut ear: Ear) needs { native.Links } { native.Links.close(ear.link, 1000) }
+
+priv fn Ear.order(mut ear: Ear, session: str, method: str, params: str) needs { native.Links } {
+    let whose = if session.is_empty() { "" } else { ",\"sessionId\":\"$session\"" }
+    // When Chrome is gone, `hear` notices.
+    native.Links.send(ear.link, "{\"id\":${ear.next},\"method\":\"$method\",\"params\":$params$whose}") ?? ()
+    ear.next += 1
+}
+
+/// Waits for what a page says, and returns whose page it is. None once Chrome is gone.
+pub fn Ear.hear(mut ear: Ear) -> Option<(str, str)> needs { State, native.Links } {
+    loop {
+        let .Text { text } = (native.Links.read(ear.link) catch { native.Failure { .. } => return .None }) else { return .None }
+        let m = std.json.Value.parse(text) catch { std.json.Bad { .. } => continue }
+        let p = shared.field(m, "params")
+        match shared.text_field(m, "method") {
+            "Target.attachedToTarget" => {
+                let session = shared.text_field(p, "sessionId")
+                let about = shared.field(p, "targetInfo")
+                if shared.text_field(about, "type") == "page" {
+                    ear.sessions.insert(session.clone(), shared.text_field(about, "targetId"))
+                    ear.order(session, "Page.enable", "{}")
+                    ear.order(session, "Runtime.enable", "{}")
+                    ear.order(session, "Runtime.addBinding", "{\"name\":\"blobTell\"}")
+                    ear.order(session, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${std.json.encode(ear.script)}}")
+                }
+                ear.order(session, "Runtime.runIfWaitingForDebugger", "{}")
+            },
+            "Target.detachedFromTarget" => { let _ = ear.sessions.remove(shared.text_field(p, "sessionId")) },
+            "Runtime.bindingCalled" => {
+                let .Some(target) = ear.sessions.get_view(shared.text_field(m, "sessionId")) else { continue }
+                for t in State.tabs() { if t.target == target { return .Some((t.task.clone(), shared.text_field(p, "payload"))) } }
+            },
+            "Page.javascriptDialogOpening" => {
+                // A page stops until somebody answers, which is the owner while they look at it.
+                let session = shared.text_field(m, "sessionId")
+                let target = ear.sessions.get_cloned(session) ?? ""
+                if !std.slice.any(State.tabs(), { t => t.target == target && is_watched(t.task) }) { ear.order(session, "Page.handleJavaScriptDialog", "{\"accept\":true}") }
+            },
+            _ => (),
+        }
+    }
+}
+
+/// Opens a page for `owner` in a profile that somebody listens to.
+pub fn keep_page(name: str, owner: str, url: str) needs { State, native.Links, std.sys.Clock } fails { shared.Problem } {
+    let .Some(e) = State.engine("$KEPT$name") else { fail shared.problem("The browser is not running") }
+    let target = shared.text_field(ask_engine(e, "Target.createTarget", "{\"url\":${std.json.encode(url)}}")?, "targetId")
+    State.put_tab(Tab { id: "t${State.next()}", target, profile: e.profile.clone(), task: owner.clone() })
+}
+
+/// Whose pages a profile has. `ended` closes one.
+pub fn kept_pages(name: str) -> Vec<str> needs { State } { [t.task.clone() for t in State.tabs() if t.profile == "$KEPT$name"] }
+
+/// Lets the owner into a page. A screen opens it with the id this returns.
+pub fn show_kept(owner: str, title: str) -> str needs { State, std.sys.Clock, std.sys.Random } fails { shared.Problem } {
+    for a in State.asks() { if a.kind == "page" && a.task == owner { return a.id.clone() } }
+    for t in State.tabs() {
+        if t.task != owner { continue }
+        let id = shared.token()?[0..16].clone()
+        State.put_ask(Ask { id: id.clone(), kind: "page", title: title.clone(), host: "", tab: t.id.clone(), task: owner.clone(), expires_at: shared.now() + SHOWN_FOR })
+        return id
+    }
+    fail shared.problem("The page is not open yet. Try again in a moment")
+}
+
+/// Whether the owner still has a page that `show_kept` let them into.
+pub fn is_shown(ask: str) -> bool needs { State } { State.ask(ask) is .Some(a) && a.answer == .Waiting }
+
+/// Whether a screen shows one of `owner`'s pages now.
+pub fn is_watched(owner: str) -> bool needs { State } { std.slice.any(State.asks(), { a => a.task == owner && State.view_of(a.id).is_some() }) }
+
+/// Takes a page back from the owner, whose sign-in there must outlive a crash of the server.
+pub fn take_back(name: str, ask: str) needs { State, native.Links, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs } {
+    let profile = "$KEPT$name"
+    if State.engine(profile) is .Some(e) { save_session(e, folder_of(profile)) catch { shared.Problem { message, .. } => shared.Log.warn("Cannot keep the browser's session: $message") } }
+    let _ = State.answer(ask, .Yes)
+    if State.view_of(ask) is .Some(v) && v.link > 0 { native.Links.close(v.link, 1000) }
+}
+
+/// Forgets a profile with its sign-ins.
+pub fn forget_kept(name: str) needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } { clear_folder("$KEPT$name")? }

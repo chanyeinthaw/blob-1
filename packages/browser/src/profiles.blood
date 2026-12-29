@@ -37,16 +37,20 @@ pub fn add_profile(name: str) needs { sql.Db, std.sys.Clock } fails { sql.Error,
     if plain.is_empty() || plain.len() > 60 { fail shared.problem("Supply a name of up to 60 characters") }
     let wanted = std.text.lower(plain)
     let taken = shared.problem("There is a profile with this name already")
-    if wanted == DEFAULT { fail taken }
+    if wanted == DEFAULT || wanted.starts_with(KEPT) { fail taken }
     for p in db.browser.profiles()? { if std.text.lower(p.name) == wanted { fail taken } }
     db.browser.add_profile(plain, shared.now())?
 }
 
 /// Forgets everything a profile holds: sign-ins, cookies and history.
 pub fn clear_profile(name: str) needs { sql.Db, State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
-    let profile = find_profile(name)?
+    clear_folder(find_profile(name)?)?
+}
+
+priv fn clear_folder(profile: str) needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } {
     stop_engine(profile)
     let folder = folder_of(profile)
+    std.sys.Fs.remove("$folder.log") ?? ()
     if !(std.sys.Fs.exists(folder) ?? true) { return }
     std.sys.Fs.remove_tree(folder) catch {
         e => fail shared.problem("The profile cannot be cleared: ${shared.io_reason(e)}"),

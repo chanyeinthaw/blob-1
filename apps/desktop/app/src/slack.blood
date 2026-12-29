@@ -296,21 +296,25 @@ priv fn slack_add_form(s: App, mut v: ui.View<Msg>) {
 
 pub fn slack_draw(s: App, mut v: ui.View<Msg>) {
     let all = s.slack.status.workspaces
+    let signed = s.bridges.status.accounts
+    let is_loaded = s.slack.loaded && s.bridges.loaded
+    let is_empty = all.is_empty() && signed.is_empty()
     v.stack("slack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            settings_page(mut v, "Slack", 688.0, { mut v => if s.slack.loaded { icon_button(mut v, "refresh", I_REFRESH, 26.0, MUTED_FOREGROUND, .Slack { m: .Refresh }) } }) { mut v =>
+            settings_page(mut v, "Slack", 688.0, { mut v => if is_loaded { icon_button(mut v, "refresh", I_REFRESH, 26.0, MUTED_FOREGROUND, .Slack { m: .Refresh }) } }) { mut v =>
                 if !s.slack.error.is_empty() && !s.slack.adding { line_fill(mut v, "error", s.slack.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
-                if !s.slack.loaded {
-                    if s.slack.error.is_empty() { settings_skeleton(s, mut v) }
+                if !s.bridges.error.is_empty() && !bridges_dialog(s) { line_fill(mut v, "signed-error", s.bridges.error, 12.5, SANS, DESTRUCTIVE, 18.0) }
+                if !is_loaded {
+                    if s.slack.error.is_empty() && s.bridges.error.is_empty() { settings_skeleton(s, mut v) }
                 } else {
-                    section(mut v, "workspaces", "Workspaces", { mut v => if !all.is_empty() { button(mut v, "add", "Add Workspace", 0, .Primary, !s.slack.busy, .Slack { m: .Add }) } }) { mut v =>
-                        if all.is_empty() {
-                            empty_section(mut v, I_HASH, "No workspaces yet", { mut v => button(mut v, "add", "Add Workspace", 0, .Primary, !s.slack.busy, .Slack { m: .Add }) })
+                    section(mut v, "workspaces", "Workspaces", { mut v => if !is_empty { button(mut v, "add", "Add Workspace", 0, .Primary, true, .Bridges { m: .Add }) } }) { mut v =>
+                        if is_empty {
+                            empty_section(mut v, I_HASH, "No workspaces yet", { mut v => button(mut v, "add", "Add Workspace", 0, .Primary, true, .Bridges { m: .Add }) })
                         } else {
                             general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
-                                for i in 0..all.len() {
+                                for i in 0..signed.len() + all.len() {
                                     if i > 0 { divider(mut v, "line$i") }
-                                    v.col_ix(i, ui.Box { w: .Fill }) { mut v => workspace_row(s, mut v, all[i]) }
+                                    v.col_ix(i, ui.Box { w: .Fill }) { mut v => if i < signed.len() { signed_in_row(s, mut v, signed[i]) } else { workspace_row(s, mut v, all[i - signed.len()]) } }
                                 }
                             }
                         }
@@ -322,7 +326,10 @@ pub fn slack_draw(s: App, mut v: ui.View<Msg>) {
             }
         }
         close_on_outside(mut v, !s.slack.open.is_empty(), .Slack { m: .CloseMenus })
+        close_on_outside(mut v, !s.bridges.menu.is_empty(), .Bridges { m: .CloseMenus })
+        if !s.bridges.menu.is_empty() { v.key(.Escape, ui.Mods {}, .Bridges { m: .CloseMenus }) }
         if !s.slack.open.is_empty() { v.key(.Escape, ui.Mods {}, .Slack { m: .CloseMenus }) }
+        bridges_dialogs(s, mut v)
         if s.slack.adding {
             v.key(.Escape, ui.Mods {}, .Slack { m: .CloseAdd })
             modal(mut v, "Add a Slack workspace", 480.0, .Slack { m: .CloseAdd }) { mut v => slack_add_form(s, mut v) }

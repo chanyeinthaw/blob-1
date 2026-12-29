@@ -106,7 +106,9 @@ priv fn start_engine(profile: str) -> Engine needs { State, native.Links, native
     // Pages are drawn twice as sharp, because Chrome cannot send the owner anything sharper than it draws.
     let args: Vec<str> = ["-c", "log=$1; shift; exec \"$@\" >\"$log\" 2>&1", "sh", log.clone(), program(release),
         "--remote-debugging-port=0", "--user-data-dir=$folder", "--user-agent=${user_agent(release)}", "--window-size=1280,900", "--force-device-scale-factor=2",
-        "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--use-mock-keychain", "--disable-breakpad"]
+        "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--use-mock-keychain", "--disable-breakpad",
+        // Without what pages write to their console, which would fill the disk.
+        "--log-level=2"]
     let process = native.Process.start(native.Spawn { program: "/bin/sh", args, cwd: folder.clone() }) catch { e => fail shared.problem("The browser did not start: ${e.message}") }
     for _ in 0..400 {
         if address(folder) is .Some((port, path)) {

@@ -18,6 +18,7 @@ fn asset(name: &str) -> Option<&'static [u8]> {
         "codemode.js" => include_bytes!("../../packages/harness/src/prompts/codemode.js"),
         "tools.json" => include_bytes!("../../packages/harness/tools.json"),
         "features.json" => include_bytes!("../../apps/server/features.json"),
+        "slack.js" => include_bytes!("../../packages/bridge/src/slack.js"),
         "page.js" => include_bytes!("../../packages/browser/src/page.js"),
         "install.sh" => include_bytes!("../../scripts/install.sh"),
         "update-app.sh" => include_bytes!("../../scripts/update-app.sh"),

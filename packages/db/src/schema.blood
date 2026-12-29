@@ -87,7 +87,7 @@ priv fn upgrade(tables: Set<str>) needs { sql.Db } fails { sql.Error } {
             "drop table attention_summary",
         ])?
     }
-    run_all(["drop table if exists home", "drop table if exists homes"])?
+    run_all(["drop table if exists home", "drop table if exists homes", "drop table if exists bridge_browsers", "drop table if exists bridge_codes"])?
     if !tables.contains("model_enabled") {
         run_all(["insert or ignore into model_enabled(provider,model) select refs.provider,refs.model from (select default_provider provider,default_model model from settings union select compaction_provider,compaction_model from settings union select default_provider,default_model from bot_models union select compaction_provider,compaction_model from bot_models union select utility_provider,utility_model from bot_models union select decision_provider,decision_model from bot_models) refs join models m on m.provider=refs.provider and m.id=refs.model"])?
     }

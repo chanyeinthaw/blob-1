@@ -28,8 +28,6 @@ import {
   WriteBrief,
 } from '~/features/inbox/CatchUpPage'
 import { ChangeAttention } from '~/features/attention/AttentionPage'
-import { ChangeBridges, RetryBridges } from '~/features/bridges/BridgesPage'
-import { StartBridgeCode } from '~/features/bridges/PairBrowser'
 import { ChangeDiscord, RefreshDiscord } from '~/features/discord/DiscordPage'
 import { MutateGeneral } from '~/features/general/GeneralPage'
 import {
@@ -63,6 +61,8 @@ import {
 } from '~/features/session/SignInScreen'
 import { FinishChatGpt, StartChatGpt } from '~/features/setup/ChatGptSignIn'
 import { ChangeRole, ConnectProvider } from '~/features/setup/SetupPage'
+import { AddSignedIn, ClosePage, InstallForSlack, StartSignIn } from '~/features/slack/AddWorkspace'
+import { ChangeSignedIn } from '~/features/slack/SignedInWorkspace'
 import {
   ChangeSlack,
   CopySlackRequest,
@@ -174,9 +174,11 @@ const AllCommandsLayer = Layer.mergeAll(
   RefreshSlack.layer,
   PrepareSlack.layer,
   CopySlackRequest.layer,
-  ChangeBridges.layer,
-  RetryBridges.layer,
-  StartBridgeCode.layer,
+  AddSignedIn.layer,
+  ClosePage.layer,
+  InstallForSlack.layer,
+  StartSignIn.layer,
+  ChangeSignedIn.layer,
   ChangeWebhook.layer,
   CopyWebhookUrl.layer,
   RunScheduleAction.layer,

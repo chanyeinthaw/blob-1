@@ -4,7 +4,11 @@ namespace server
 
 /// Raise this in `packages/contracts/src/protocol.ts` and `apps/ios/Sources/Server.swift` too, when a call or its
 /// reply changes so that an older app or server could not go on. They then ask for an update first.
-pub const PROTOCOL: i64 = 2
+pub const PROTOCOL: i64 = 3
+
+/// A page of the server's browser that a screen can show, by the id it asks for.
+@derive(std.Json)
+pub struct OpenedPage { pub page: str }
 
 /// The main chat, or a thread with its `starter`, and what the agent is doing.
 @derive(std.Json)

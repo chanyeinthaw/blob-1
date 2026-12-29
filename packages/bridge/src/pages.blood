@@ -1,0 +1,205 @@
+/// Keeping a page open for each account that the owner added, signing in, and what the pages say.
+namespace bridge
+
+/// A page that has heard its service this recently is live.
+priv const ALIVE_MS: i64 = 60_000
+/// How long a page may hear nothing before it is opened again. It doubles each time, up to the longest.
+priv const PATIENCE_MS: i64 = 90_000
+priv const LONGEST_MS: i64 = 900_000
+/// How long to wait before trying again to start the browser.
+priv const RETRY_MS: i64 = 10_000
+/// How long signing in waits for the browser to start.
+priv const START_MS: i64 = 30_000
+
+/// A messenger that a page can read. Its script is in `src` and in `native/src/assets.rs`.
+priv struct Service { priv id: str, priv name: str, priv script: str, priv sign_in: str }
+
+/// There is one so far. Another also needs `run` to look after it.
+priv fn slack() -> Service { Service { id: "slack", name: "Slack", script: "slack.js", sign_in: "https://slack.com/signin" } }
+
+priv fn page_url(a: Account) -> str { "https://app.slack.com/client/${a.id[a.service.len() + 1..]}" }
+
+/// Whose the page is on which the owner signs in.
+priv fn sign_in_page(service: str) -> str { "sign-in:$service" }
+
+/// `live`, `signed-out` or `connecting`.
+priv fn status_of(id: str) -> str needs { State, std.sys.Clock } {
+    let h = State.health(id)
+    if h.is_out { "signed-out" } else if h.alive > 0 && now_ms() - h.alive < ALIVE_MS { "live" } else { "connecting" }
+}
+
+priv fn added(service: str) -> Vec<Account> needs { State } { [a.clone() for a in State.accounts() if a.service == service && a.config.on] }
+
+priv fn is_needed(s: Service) -> bool needs { State } { !added(s.id).is_empty() || State.sign_in().is_some() }
+
+// ---- What pages say ----
+
+priv fn is_plain(id: str) -> bool { !id.is_empty() && id.len() <= 100 && !id.contains(" ") && !id.contains(":") }
+
+/// Notes an account's name, and who the owner is there. One that is new waits to be chosen.
+priv fn note_account(service: str, team: Team, me: Option<contracts.Person>) needs { sql.Db, State, shared.Changes, std.sys.Clock } fails { sql.Error } {
+    if !is_plain(team.id) { return }
+    let id = "$service:${team.id}"
+    let old = State.account(id)
+    let next = match old {
+        .Some(a) => Account { name: shared.clip_bytes(team.name, 120), url: team.url.clone(), me: me.clone() ?? a.me.clone(), ..a.clone() },
+        .None => Account { id: id.clone(), service: service.clone(), name: shared.clip_bytes(team.name, 120), url: team.url.clone(), me: me.clone() ?? contracts.Person { id: "", name: "" }, config: Config {} },
+    }
+    if old is .Some(a) && a.name == next.name && a.url == next.url && a.me == next.me { return }
+    db.bridge.put_account(db.bridge.Account { id, service: next.service.clone(), name: next.name.clone(), url: next.url.clone(), me: std.json.encode(next.me), config: std.json.encode(next.config), last_at: 0 }, shared.now())?
+    State.put(next)
+    shared.Changes.publish("bridges")
+}
+
+/// Takes in every workspace the browser is signed in to. Those that are not anymore cannot be chosen either.
+priv fn take_found(service: str, found: Vec<Team>) needs { sql.Db, State, shared.Changes, std.sys.Clock } fails { sql.Error } {
+    for a in State.accounts() {
+        if a.service != service || a.config.on || std.slice.any(found, { t => "$service:${t.id}" == a.id }) { continue }
+        db.bridge.remove_account(a.id)?
+        State.remove(a.id)
+        shared.Changes.publish("bridges")
+    }
+    for t in found { note_account(service, t, .None)? }
+}
+
+/// The owner has signed in, so their page can go, and those that were signed out open again.
+priv fn signed_in(s: Service) needs { State, browser.State, native.Links, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs } {
+    let .Some(now) = State.sign_in() else { return }
+    if now.service != s.id { return }
+    browser.take_back(s.id, now.ask)
+    State.set_sign_in(.None)
+    browser.ended(sign_in_page(s.id))
+    for a in added(s.id) { if State.health(a.id).is_out { reopen(a.id) } }
+    shared.Changes.publish("bridges")
+}
+
+/// Closes a page, and `tend` opens it anew when an account still needs it.
+priv fn reopen(id: str) needs { State, browser.State, native.Links, std.sys.Clock } {
+    browser.ended(id)
+    State.set_health(id, Health {})
+}
+
+/// Notes that a page hears its service.
+priv fn note_alive(id: str) needs { State, shared.Changes, std.sys.Clock } {
+    let was = status_of(id)
+    State.set_health(id, Health { alive: now_ms(), tries: 0, is_out: false, ..State.health(id) })
+    if was != "live" { shared.Changes.publish("bridges") }
+}
+
+/// Takes in what the page of `owner` said.
+priv fn take(s: Service, owner: str, f: Frame) needs { sql.Db, State, browser.State, native.Links, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error } {
+    let is_sign_in = owner == sign_in_page(s.id)
+    let id = "${s.id}:${f.account}"
+    match f.kind {
+        "found" => return take_found(s.id, f.found)?,
+        "account" => return note_account(s.id, Team { id: f.account.clone(), name: f.name.clone(), url: f.url.clone() }, f.me)?,
+        "alive" => if is_sign_in { return signed_in(s) } else { return note_alive(id) },
+        "signed-out" => {
+            if is_sign_in || State.health(owner).is_out { return }
+            State.set_health(owner, Health { is_out: true })
+            browser.ended(owner)
+            return shared.Changes.publish("bridges")
+        },
+        _ => (),
+    }
+    // The page of one account may know of others, which have their own.
+    if owner != id { return }
+    match f.kind {
+        "rooms" => State.set_rooms(id, f.rooms),
+        "room" => if f.room is .Some(r) { if f.gone { State.remove_room(id, r.id) } else { State.put_room(id, r) } },
+        "people" => return State.learn(id, f.people),
+        "message" => {
+            if f.message is .Some(m) { take_message(id, m) }
+            return
+        },
+        _ => return,
+    }
+    shared.Changes.publish("bridges")
+}
+
+/// Hears a service's pages until cancelled, while there is something to hear.
+priv fn hear(s: Service) needs { sql.Db, State, browser.State, native.Links, native.Process, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let script = native.Assets.text(s.script) catch { e => return shared.Log.error("Cannot read ${s.name}: ${e.message}") }
+    let trouble = ""
+    loop {
+        std.tasks.sleep(std.time.millis(200)) catch { std.tasks.Cancelled { .. } => return }
+        if !is_needed(s) { continue }
+        let ear = browser.listen(s.id, script) catch { shared.Problem { message, .. } => {
+            if message != trouble { shared.Log.warn("Cannot open ${s.name}: $message") }
+            trouble = message
+            std.tasks.sleep(std.time.millis(RETRY_MS)) catch { std.tasks.Cancelled { .. } => return }
+            continue
+        } }
+        trouble = ""
+        State.set_heard(s.id, true)
+        loop {
+            let .Some((owner, text)) = ear.hear() else { break }
+            let frame = std.json.decode<Frame>(text) catch { std.json.Bad { .. } => { shared.Log.warn("A page of ${s.name} said something unknown"); continue } }
+            take(s, owner, frame) catch { e => shared.Log.error("${s.name}: database error: $e") }
+        }
+        State.set_heard(s.id, false)
+        ear.close()
+        for owner in browser.kept_pages(s.id) { reopen(owner) }
+        shared.Changes.publish("bridges")
+    }
+}
+
+/// Opens the pages that are missing and those that hear nothing, and closes what nobody needs.
+priv fn tend(s: Service) needs { State, browser.State, native.Links, shared.Changes, shared.Log, std.sys.Clock } {
+    if State.sign_in() is .Some(now) && !now.ask.is_empty() && !browser.is_shown(now.ask) {
+        State.set_sign_in(.None)
+        browser.ended(sign_in_page(s.id))
+    }
+    if !State.is_heard(s.id) { return }
+    let open = browser.kept_pages(s.id)
+    let all = added(s.id)
+    for owner in open { if owner != sign_in_page(s.id) && !std.slice.any(all, { a => a.id == owner }) { browser.ended(owner) } }
+    for a in all {
+        let h = State.health(a.id)
+        if h.is_out { continue }
+        if open.contains(a.id) {
+            let patience = std.num.min(PATIENCE_MS << std.num.min(h.tries, 5i64), LONGEST_MS)
+            if browser.is_watched(a.id) || now_ms() - std.num.max(h.alive, h.opened) < patience { continue }
+            shared.Log.info("${s.name}: ${a.name} hears nothing, so it opens again")
+            browser.ended(a.id)
+        }
+        State.set_health(a.id, Health { opened: now_ms(), tries: if h.opened > 0 { h.tries + 1 } else { 0 }, ..h })
+        browser.keep_page(s.id, a.id, page_url(a)) catch { shared.Problem { message, .. } => shared.Log.warn("Cannot open ${a.name}: $message") }
+        shared.Changes.publish("bridges")
+    }
+}
+
+// ---- What the owner does ----
+
+/// Opens the page on which the owner signs in, and returns what their screen asks for.
+pub fn sign_in(service: str) -> str needs { State, browser.State, native.Links, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { shared.Problem } {
+    let s = slack()
+    if service != s.id { fail shared.problem("Unknown service") }
+    if browser.version().is_empty() { fail shared.problem("The browser is not installed") }
+    if State.sign_in() is .Some(old) && browser.is_shown(old.ask) { return old.ask }
+    // From now on the browser is needed, and `hear` starts it.
+    State.set_sign_in(.Some(SignIn { service: service.clone(), ask: "" }))
+    try {
+        let until = now_ms() + START_MS
+        while !State.is_heard(s.id) {
+            if now_ms() > until { fail shared.problem("The browser did not start") }
+            std.tasks.sleep(std.time.millis(100)) catch { _ => fail shared.problem("Cancelled") }
+        }
+        browser.keep_page(s.id, sign_in_page(s.id), s.sign_in)?
+        let ask = browser.show_kept(sign_in_page(s.id), "Sign in to ${s.name}")?
+        State.set_sign_in(.Some(SignIn { service: service.clone(), ask: ask.clone() }))
+        ask
+    } catch { shared.Problem { message, status } => {
+        State.set_sign_in(.None)
+        browser.ended(sign_in_page(s.id))
+        fail shared.Problem { message, status }
+    } }
+}
+
+/// Lets the owner into the page of an account.
+pub fn open(id: str) -> str needs { State, browser.State, std.sys.Clock, std.sys.Random } fails { shared.Problem } { browser.show_kept(id, known(id)?.name)? }
+
+pub fn reload(id: str) needs { State, browser.State, native.Links, shared.Changes, std.sys.Clock } fails { shared.Problem } {
+    reopen(known(id)?.id)
+    shared.Changes.publish("bridges")
+}

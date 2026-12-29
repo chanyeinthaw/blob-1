@@ -30,7 +30,7 @@ pub enum Answer { Waiting, Yes, No, Late, Closed }
 /// Something that waits for the owner: whether to install the browser, or a page to finish something on.
 pub struct Ask {
     pub id: str
-    /// `install` or `handoff`.
+    /// `install`, `handoff`, or `page` for one that Blob-1 keeps open, which only Settings shows.
     pub kind: str
     pub title: str
     pub host: str

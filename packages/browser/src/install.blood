@@ -71,7 +71,7 @@ priv fn download(url: str, to: str, is_quiet: bool) needs { State, native.Http, 
 }
 
 /// Gets the newest version. A quiet one shows no progress.
-priv fn fetch_browser(is_quiet: bool) needs { State, native.Archives, native.Http, native.Process, shared.Changes, shared.Settings, std.sys.Fs } fails { shared.Problem } {
+priv fn fetch_browser(is_quiet: bool) needs { std.tasks.Tasks, std.sys.Clock, native.Links, State, native.Archives, native.Http, native.Process, shared.Changes, shared.Settings, std.sys.Fs } fails { shared.Problem } {
     let (fresh, url) = newest()?
     let old: str = version()
     if fresh == old && (std.sys.Fs.exists(program(fresh)) ?? false) { return }
@@ -85,6 +85,8 @@ priv fn fetch_browser(is_quiet: bool) needs { State, native.Archives, native.Htt
     std.sys.Fs.remove_tree(folder) ?? ()
     native.Archives.unzip(zip, folder) catch { e => fail shared.problem("The browser cannot be unpacked: ${e.message}") }
     std.sys.write_text("${home()}/version", fresh) catch { _ => fail full }
+    // Those that Blob-1 keeps open start again with the new one.
+    for e in State.engines() { if e.profile.starts_with(KEPT) { stop_engine(e.profile) } }
     if !old.is_empty() && old != fresh { std.sys.Fs.remove_tree("${home()}/chrome-$old") ?? () }
 }
 
@@ -92,7 +94,7 @@ priv fn fetch_browser(is_quiet: bool) needs { State, native.Archives, native.Htt
 pub fn start_install() needs { State, shared.Changes } { if State.begin_install() { shared.Changes.publish("browser") } }
 
 /// Installs what `start_install` asked for, and once a day a newer version, until cancelled.
-priv fn run_installs() needs { State, native.Archives, native.Http, native.Process, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+priv fn run_installs() needs { native.Links, State, native.Archives, native.Http, native.Process, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let checked = shared.now()
     loop {
         std.tasks.sleep(std.time.millis(300)) catch { std.tasks.Cancelled { .. } => return }
@@ -103,7 +105,7 @@ priv fn run_installs() needs { State, native.Archives, native.Http, native.Proce
                 end = Install { stage: "failed", error: message }
             } }
             show_install(end)
-        } else if shared.now() - checked > 86400 && State.engines().is_empty() && !version().is_empty() {
+        } else if shared.now() - checked > 86400 && !std.slice.any(State.engines(), { e => !e.profile.starts_with(KEPT) }) && !std.slice.any(State.asks(), { a => a.kind == "page" }) && !version().is_empty() {
             checked = shared.now()
             fetch_browser(true) catch { shared.Problem { message, .. } => shared.Log.warn("Cannot update the browser: $message") }
         }

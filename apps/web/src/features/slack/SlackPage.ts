@@ -1,5 +1,6 @@
 import { Api, type ApiError } from '@blob-1/client/api'
 import {
+  type BridgesStatus,
   type RequestPayload,
   SlackApp,
   type SlackStatus,
@@ -37,9 +38,12 @@ import { Picker, type PickerOption } from '~/components/Picker'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass, inputClass } from '~/components/ui/styles'
-import { SlackQuery, queryErrorMessage, queryValue } from '~/lib/queries'
+import { BridgesQuery, SlackQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
+
+import { AddWorkspace } from './AddWorkspace'
+import { SignedInWorkspace } from './SignedInWorkspace'
 
 const COPY_OFF = 'off'
 
@@ -62,6 +66,8 @@ const SlackMessage = UiSchema.TaggedEnum({
   RefreshRequested: {},
   Changed: { change: Change },
   Done: { error: Schema.NullOr(Schema.String), added: Schema.Boolean },
+  AskedHow: { signIn: Schema.Boolean },
+  ClosedHow: {},
   StartedAdding: { asOwner: Schema.Boolean },
   Prepared: { app: SlackApp },
   StoppedAdding: {},
@@ -108,7 +114,7 @@ export class ChangeSlack extends Command.Service<ChangeSlack>()('slack/Change', 
 /** Reads people and channels again. */
 export class RefreshSlack extends Command.Service<RefreshSlack>()('slack/Refresh', {
   success: SlackMessage,
-  invalidates: () => [SlackQuery],
+  invalidates: () => [SlackQuery, BridgesQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -587,6 +593,7 @@ function workspaceItem(
 function workspacesSection(
   h: H,
   status: SlackStatus,
+  accounts: BridgesStatus['accounts'],
   model: {
     readonly busy: boolean
     readonly adding: Adding | null
@@ -594,22 +601,33 @@ function workspacesSection(
   },
 ) {
   const { adding, busy } = model
+  const isEmpty = status.workspaces.length + accounts.length === 0
   const add = h.button
     .attrs({ type: 'button' })
     .class(buttonClass({ size: 'xs' }))
-    .on('click', SlackMessage.StartedAdding({ asOwner: true }))
+    .on('click', SlackMessage.AskedHow({ signIn: false }))
     .children('Add Workspace')
   return Section(
     h,
     'Workspaces',
     h.div.children(
       adding === null ? null : addingCard(h, adding, busy),
-      status.workspaces.length === 0
+      isEmpty
         ? adding === null
           ? EmptyState(h, { icon: HashIcon, text: 'No workspaces yet', action: add })
           : null
         : h.ul.class(optionListClass).children(
-            status.workspaces.map(workspace =>
+            ...accounts.map(account =>
+              SignedInWorkspace(h, {
+                key: account.id,
+                props: { account, open: model.openWorkspace === account.id },
+                onEmit: {
+                  Toggled: () => SlackMessage.ToggledWorkspace({ id: account.id }),
+                  SignIn: () => SlackMessage.AskedHow({ signIn: true }),
+                },
+              }),
+            ),
+            ...status.workspaces.map(workspace =>
               workspaceItem(h, workspace, {
                 open: model.openWorkspace === workspace.id,
                 busy,
@@ -618,10 +636,13 @@ function workspacesSection(
           ),
     ),
     {
-      action: adding === null && status.workspaces.length > 0 ? add : undefined,
+      action: adding === null && !isEmpty ? add : undefined,
     },
   )
 }
+
+const loadProblem = <A>(result: AsyncResult.AsyncResult<A, ApiError>) =>
+  AsyncResult.isFailure(result) ? queryErrorMessage(result, 'Failed to load Slack') : null
 
 export const SlackPage = Html.component({
   name: 'SlackPage',
@@ -630,22 +651,31 @@ export const SlackPage = Html.component({
     error: Schema.NullOr(Schema.String),
     adding: Schema.NullOr(Adding),
     openWorkspace: Schema.NullOr(Schema.String),
+    /** The dialog that asks how to connect, or signs in again. */
+    asking: Schema.NullOr(Schema.Literals(['how', 'sign-in'])),
   }),
   message: SlackMessage,
-  queries: { slack: { query: SlackQuery, args: () => ({}) } },
+  queries: {
+    slack: { query: SlackQuery, args: () => ({}) },
+    bridges: { query: BridgesQuery, args: () => ({}) },
+  },
 }).make({
-  init: () => ({ busy: false, error: null, adding: null, openWorkspace: null }),
+  init: () => ({ busy: false, error: null, adding: null, openWorkspace: null, asking: null }),
   update: {
     RefreshRequested: $ => $.evolve({ busy: true, error: null }).run(RefreshSlack.make()),
     Changed: ($, { change }) =>
       $.evolve({ busy: true, error: null }).run(ChangeSlack.make({ change })),
     Done: ($, { error, added }) =>
       $.evolve({ busy: false, error, adding: added ? null : $.model.adding }),
+    AskedHow: ($, { signIn }) => $.evolve({ asking: signIn ? 'sign-in' : 'how', error: null }),
+    ClosedHow: $ => $.evolve({ asking: null }),
     StartedAdding: ($, { asOwner }) => {
       const typed = $.model.adding ?? { botToken: '', userToken: '', secret: '', asksAdmin: false }
-      return $.evolve({ error: null, adding: { ...typed, asOwner, app: null, copied: false } }).run(
-        PrepareSlack.make({ asOwner }),
-      )
+      return $.evolve({
+        asking: null,
+        error: null,
+        adding: { ...typed, asOwner, app: null, copied: false },
+      }).run(PrepareSlack.make({ asOwner }))
     },
     Prepared: ($, { app }) =>
       $.model.adding === null ? $.model : $.evolve({ adding: { ...$.model.adding, app } }),
@@ -681,12 +711,17 @@ export const SlackPage = Html.component({
       $.evolve({ openWorkspace: $.model.openWorkspace === id ? null : id }),
   },
   view: (h, model) => {
-    const result = h.queries.slack
-    const status = queryValue(result)
-    if (status === undefined) {
-      if (!AsyncResult.isFailure(result)) return Page(h, { title: 'Slack' }, SettingsSkeleton(h))
-      const message = queryErrorMessage(result, 'Failed to load Slack')
-      return Page(h, { title: 'Slack' }, PageError(h, message, SlackMessage.RefreshRequested()))
+    const status = queryValue(h.queries.slack)
+    const bridges = queryValue(h.queries.bridges)
+    if (status === undefined || bridges === undefined) {
+      const problem = loadProblem(h.queries.slack) ?? loadProblem(h.queries.bridges)
+      return Page(
+        h,
+        { title: 'Slack' },
+        problem === null
+          ? SettingsSkeleton(h)
+          : PageError(h, problem, SlackMessage.RefreshRequested()),
+      )
     }
     const actions = TipButton(h, {
       key: 'refresh-slack',
@@ -703,13 +738,23 @@ export const SlackPage = Html.component({
     return Page(
       h,
       { title: 'Slack', actions },
-      h.div
-        .class('contents')
-        .children(
-          model.error === null ? null : h.div.class('mb-4').children(FieldError(h, model.error)),
-          workspacesSection(h, status, model),
-          repliesSection(h, { status, disabled: model.busy, change: setOptions }),
-        ),
+      h.div.class('contents').children(
+        model.error === null ? null : h.div.class('mb-4').children(FieldError(h, model.error)),
+        workspacesSection(h, status, bridges.accounts, model),
+        status.workspaces.length === 0
+          ? null
+          : repliesSection(h, { status, disabled: model.busy, change: setOptions }),
+        model.asking === null
+          ? null
+          : AddWorkspace(h, {
+              key: `add-${model.asking}`,
+              props: { again: model.asking === 'sign-in' },
+              onEmit: {
+                Closed: () => SlackMessage.ClosedHow(),
+                ChoseApp: () => SlackMessage.StartedAdding({ asOwner: true }),
+              },
+            }),
+      ),
     )
   },
 })

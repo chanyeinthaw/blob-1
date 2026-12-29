@@ -77,6 +77,8 @@ struct BrowserPills: View {
 /// A page the agent handed over, on the whole screen.
 struct BrowserScreen: View {
     let ask: BrowserAsk
+    /// Whether it stays open on the server, so that it can only be closed here.
+    var isKept = false
     let done: () async -> Void
     @Environment(Server.self) private var server
     @Environment(\.dismiss) private var close
@@ -128,7 +130,7 @@ struct BrowserScreen: View {
 
     private func bar(_ glass: Glass) -> some View {
         HStack(spacing: 8) {
-            Button("Minimize", systemImage: "chevron.down") { close() }.frame(width: 48, height: 48).contentShape(.circle).glassEffect(glass, in: .circle)
+            Button("Minimize", systemImage: "chevron.down") { if isKept { send(true) } else { close() } }.frame(width: 48, height: 48).contentShape(.circle).glassEffect(glass, in: .circle)
             Menu {
                 Button("Back", systemImage: "chevron.left") { link.send("go", ["to": "back"]) }
                 Button("Reload", systemImage: "arrow.clockwise") { link.send("go", ["to": "reload"]) }
@@ -138,7 +140,7 @@ struct BrowserScreen: View {
                 }
                 .pickerStyle(.menu)
                 Button("Keyboard", systemImage: "keyboard") { link.stage.openKeyboard() }
-                Button("Dismiss", systemImage: "xmark", role: .destructive) { send(false) }
+                if !isKept { Button("Dismiss", systemImage: "xmark", role: .destructive) { send(false) } }
             } label: {
                 VStack(spacing: 0) {
                     Text(ask.title).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -151,8 +153,10 @@ struct BrowserScreen: View {
                 .foregroundStyle(link.mode == .pad ? AnyShapeStyle(.brand) : AnyShapeStyle(.primary))
                 .frame(width: 48, height: 48).contentShape(.circle).glassEffect(glass, in: .circle)
                 .accessibilityAddTraits(link.mode == .pad ? .isSelected : [])
-            Button("Done", systemImage: "checkmark") { send(true) }
-                .foregroundStyle(.white).frame(width: 48, height: 48).background(.brand, in: .circle).contentShape(.circle)
+            if !isKept {
+                Button("Done", systemImage: "checkmark") { send(true) }
+                    .foregroundStyle(.white).frame(width: 48, height: 48).background(.brand, in: .circle).contentShape(.circle)
+            }
         }
         .labelStyle(.iconOnly).font(.headline).foregroundStyle(Color.primary).buttonStyle(.plain)
     }

@@ -15,7 +15,7 @@ priv fn now_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_0
 pub fn open_view(socket: u64, ask: str) needs { State } fails { shared.Problem } {
     let gone = shared.Problem { message: "This is over already", status: 404 }
     let .Some(a) = State.ask(ask) else { fail gone }
-    if a.kind != "handoff" || a.answer != .Waiting { fail gone }
+    if a.kind == "install" || a.answer != .Waiting { fail gone }
     State.put_view(View { socket, ask: ask.clone() })
 }
 
@@ -189,6 +189,10 @@ priv fn watch_page(v: View, t: Tab, e: Engine, script: str) -> Option<Tab> needs
     } }
     defer native.Links.close(link, 1000)
     State.set_link(v.socket, link)
+    // Only while the owner looks at it is it a page in front.
+    let is_kept = t.profile.starts_with(KEPT)
+    if is_kept { watched(link, true) }
+    defer { if is_kept { watched(link, false) } }
     // It may have ended before there was a socket to close.
     let .Some(now) = State.view(v.socket) else { return .None }
     if !is_wanted(v) { return .None }
@@ -217,6 +221,8 @@ priv fn watch_page(v: View, t: Tab, e: Engine, script: str) -> Option<Tab> needs
         }
     }
 }
+
+priv fn watched(link: u64, on: bool) needs { native.Links } { native.Links.send(link, command(0, "Runtime.evaluate", "{\"expression\":\"dispatchEvent(new CustomEvent('blob-watch', { detail: '${if on { 1u64 } else { 0u64 }}' }))\"}")) ?? () }
 
 priv fn tap(link: u64, at: std.json.Value) needs { native.Links } {
     let where = "\"x\":${number(at, "x")},\"y\":${number(at, "y")}"

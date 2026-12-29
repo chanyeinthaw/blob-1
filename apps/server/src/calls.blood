@@ -12,6 +12,10 @@ priv fn text(p: std.json.Value, key: str) -> str fails { shared.Problem } {
     v
 }
 
+priv fn texts(p: std.json.Value, key: str) -> Vec<str> fails { shared.Problem } {
+    std.json.decode<Vec<str>>(shared.field(p, key).encode()) catch { std.json.Bad { .. } => fail shared.problem("Supply $key") }
+}
+
 priv fn flag(p: std.json.Value, key: str) -> bool fails { shared.Problem } {
     let .Some(v) = shared.field(p, key).as_bool() else { fail shared.problem("Invalid arguments: expected true or false in \"$key\"") }
     v

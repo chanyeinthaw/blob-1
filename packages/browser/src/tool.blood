@@ -222,6 +222,7 @@ pub fn run_tool(args: str, task: str) -> environment.Shown needs { sql.Db, State
 /// Closes sockets that wait too long and Chromes that nobody uses.
 pub fn tend_once() needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let now = shared.now()
+    for a in State.asks() { if a.kind == "page" && now >= a.expires_at && State.view_of(a.id).is_none() { let _ = State.answer(a.id, .Late) } }
     State.sweep_asks()
     for link in State.overdue(now) { native.Links.close(link, 1000) }
     for e in State.engines() {

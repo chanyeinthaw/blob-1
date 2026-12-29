@@ -1,35 +1,20 @@
 import { Api } from '@blob-1/client/api'
 import type { BrowserAsk, BrowserAsks, BrowserInstall } from '@blob-1/contracts'
-import { Effect, Queue, Schema, Stream } from 'effect'
-import { Command, Mount, UiSchema } from 'effect/ui'
+import { Effect, Schema } from 'effect'
+import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import {
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronLeftIcon,
-  DownloadIcon,
-  GlobeIcon,
-  LockIcon,
-  RotateCwIcon,
-  XIcon,
-} from '~/components/icons'
+import { CheckIcon, DownloadIcon, GlobeIcon, XIcon } from '~/components/icons'
 import { focusRingClassName } from '~/components/layout/Page'
-import { buttonClass } from '~/components/ui/styles'
 import { BrowserAsksQuery, queryValue } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
 import { cn } from '~/lib/utils'
 
-import { openScreen, type ScreenEvent } from './screen'
-
-const Order = Schema.Struct({ to: Schema.Literals(['back', 'reload']), seq: Schema.Int })
+import { PageScreen } from './PageScreen'
 
 const CardsMessage = UiSchema.TaggedEnum({
   Opened: { id: Schema.String },
-  Minimized: {},
-  Ordered: { to: Schema.Literals(['back', 'reload']) },
-  Moved: { host: Schema.String },
-  Ended: {},
+  Closed: {},
   Clicked: { id: Schema.String, yes: Schema.Boolean },
   Answered: {},
   Failed: { error: Schema.String },
@@ -54,94 +39,21 @@ export class AnswerBrowser extends Command.Service<AnswerBrowser>()('browser/Ans
   )
 }
 
-/** What happens on the page is the page's, so the app behind it must not hear of it. */
-const keep = (event: Event) => event.stopPropagation()
-
-/** Shows a page in the element, over everything else and only as high as a phone's keyboard leaves. */
-const AttachScreen = Mount.makeStream(
-  'AttachScreen',
-  {
-    args: {
-      ask: Schema.String,
-      title: Schema.String,
-      host: Schema.String,
-      order: Schema.NullOr(Order),
-    },
-  },
-  (node: HTMLDivElement, initial, changes) =>
-    Stream.callback<ScreenEvent>(
-      Effect.fnUntraced(function* (queue) {
-        const cover = node.closest<HTMLElement>('[popover]')
-        const viewport = window.visualViewport
-        const fit = () => {
-          if (cover === null || viewport === null) return
-          cover.style.height = `${viewport.height}px`
-          cover.style.top = `${viewport.offsetTop}px`
-        }
-        const screen = yield* Effect.acquireRelease(
-          Effect.sync(() => {
-            cover?.showPopover()
-            for (const name of ['touchstart', 'touchmove', 'touchend', 'pointerdown'] as const)
-              cover?.addEventListener(name, keep, { passive: true })
-            fit()
-            viewport?.addEventListener('resize', fit)
-            viewport?.addEventListener('scroll', fit)
-            return openScreen(node, initial, event => Queue.offerUnsafe(queue, event))
-          }),
-          opened =>
-            Effect.sync(() => {
-              viewport?.removeEventListener('resize', fit)
-              viewport?.removeEventListener('scroll', fit)
-              opened.close()
-            }),
-        )
-        let seq = initial.order?.seq ?? 0
-        yield* Stream.runForEach(changes, ({ order }) =>
-          Effect.sync(() => {
-            if (order === null || order.seq === seq) return
-            seq = order.seq
-            screen.go(order.to)
-          }),
-        ).pipe(Effect.forkScoped)
-      }),
-    ),
-)
-
-const mapScreenEvent =
-  (id: string) =>
-  (event: ScreenEvent): typeof CardsMessage.Type => {
-    switch (event._tag) {
-      case 'Moved':
-        return CardsMessage.Moved({ host: event.host })
-      case 'Ended':
-        return CardsMessage.Ended()
-      case 'Minimized':
-        return CardsMessage.Minimized()
-      case 'Answered':
-        return CardsMessage.Clicked({ id, yes: event.yes })
-    }
-  }
-
 /** What the browser needs from the owner, over the composer: a yes to install it, or a hand on a page. */
 export const BrowserCards = Html.component({
   name: 'BrowserCards',
   model: Schema.Struct({
     open: Schema.NullOr(Schema.String),
-    host: Schema.String,
-    order: Schema.NullOr(Order),
     busy: Schema.Boolean,
     error: Schema.NullOr(Schema.String),
   }),
   message: CardsMessage,
   queries: { asks: { query: BrowserAsksQuery, args: () => ({}) } },
 }).make({
-  init: () => ({ open: null, host: '', order: null, busy: false, error: null }),
+  init: () => ({ open: null, busy: false, error: null }),
   update: {
-    Opened: ($, { id }) => $.evolve({ open: id, host: '', order: null, error: null }),
-    Minimized: $ => $.evolve({ open: null }),
-    Ordered: ($, { to }) => $.evolve({ order: { to, seq: ($.model.order?.seq ?? 0) + 1 } }),
-    Moved: ($, { host }) => $.evolve({ host }),
-    Ended: $ => $.evolve({ open: null }),
+    Opened: ($, { id }) => $.evolve({ open: id, error: null }),
+    Closed: $ => $.evolve({ open: null }),
     Clicked: ($, args) =>
       $.model.busy ? $.model : $.evolve({ busy: true, error: null }).run(AnswerBrowser.make(args)),
     Answered: $ => $.evolve({ busy: false, open: null }),
@@ -174,7 +86,24 @@ export const BrowserCards = Html.component({
             .attrs({ role: 'alert' })
             .class('self-center text-[13px] text-destructive md:text-xs')
             .children(model.error),
-      open === undefined ? null : pageCover(h, open, model),
+      open === undefined
+        ? null
+        : PageScreen(h, {
+            key: `page-${open.id}`,
+            props: {
+              id: open.id,
+              title: open.title,
+              host: open.host,
+              isKept: false,
+              busy: model.busy,
+              error: model.error,
+            },
+            onEmit: {
+              Minimized: () => CardsMessage.Closed(),
+              Ended: () => CardsMessage.Closed(),
+              Answered: ({ yes }) => CardsMessage.Clicked({ id: open.id, yes }),
+            },
+          }),
     )
   },
 })
@@ -231,88 +160,5 @@ function installPill(h: H, ask: BrowserAsk, size: string, busy: boolean) {
       h.span.class('truncate').children(ask.title),
       h.span.class('shrink-0 text-muted-foreground').children(size),
       h.span.class('inline-flex items-center gap-0.5').children(choice(true), choice(false)),
-    )
-}
-
-interface CoverState {
-  readonly host: string
-  readonly order: typeof Order.Type | null
-  readonly busy: boolean
-  readonly error: string | null
-}
-
-function pageCover(h: H, ask: BrowserAsk, state: CoverState) {
-  const host = state.host || ask.host
-  const iconButton = (label: string, icon: typeof XIcon, message: typeof CardsMessage.Type) =>
-    h.button
-      .attrs({ type: 'button', 'aria-label': label })
-      .class(buttonClass({ variant: 'ghost', size: 'icon' }))
-      .on('click', message)
-      .children(icon(h, { className: 'size-5 md:size-4' }))
-  const dismiss = CardsMessage.Clicked({ id: ask.id, yes: false })
-  const address = h.span
-    .class('flex min-w-0 items-center justify-center gap-1 text-muted-foreground')
-    .children(
-      LockIcon(h, { className: 'size-2.5 shrink-0' }),
-      h.span.class('truncate').children(host),
-    )
-  return h.div
-    .key(`page-${ask.id}`)
-    .attrs({ popover: 'manual', role: 'dialog', 'aria-label': ask.title })
-    .class(
-      'pointer-events-auto fixed inset-x-0 top-0 m-0 h-dvh max-h-none w-full max-w-none border-0 bg-black/25 p-0 text-foreground md:p-6',
-    )
-    .children(
-      h.div
-        .class(
-          'relative flex size-full flex-col overflow-hidden bg-card pointer-coarse:pt-[env(safe-area-inset-top)] md:rounded-[12px] md:shadow-[var(--shadow-popover)]',
-        )
-        .children(
-          h.div
-            .class(
-              // A phone has a bar of its own, over the page.
-              'flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5 pointer-coarse:hidden',
-            )
-            .children(
-              iconButton('Back', ChevronLeftIcon, CardsMessage.Ordered({ to: 'back' })),
-              iconButton('Reload', RotateCwIcon, CardsMessage.Ordered({ to: 'reload' })),
-              h.div
-                .class('mx-1 h-7 min-w-0 flex-1 rounded-[7px] bg-muted px-2 text-xs leading-7')
-                .children(address),
-              state.error === null
-                ? null
-                : h.span
-                    .attrs({ role: 'alert' })
-                    .class('truncate text-xs text-destructive')
-                    .children(state.error),
-              h.button
-                .attrs({ type: 'button' })
-                .disabled(state.busy)
-                .class(buttonClass({ variant: 'ghost' }))
-                .on('click', dismiss)
-                .children('Dismiss'),
-              iconButton('Minimize', ChevronDownIcon, CardsMessage.Minimized()),
-              h.button
-                .attrs({ type: 'button' })
-                .disabled(state.busy)
-                .class(buttonClass())
-                .on('click', CardsMessage.Clicked({ id: ask.id, yes: true }))
-                .children('Done'),
-            ),
-          state.error === null
-            ? null
-            : h.p
-                .attrs({ role: 'alert' })
-                .class('px-4 py-2 text-center text-[13px] text-destructive pointer-fine:hidden')
-                .children(state.error),
-          h.div.class('relative flex min-h-0 flex-1 flex-col').onMount(
-            AttachScreen({
-              ask: ask.id,
-              title: ask.title,
-              host: ask.host,
-              order: state.order,
-            }).pipe(Mount.map(mapScreenEvent(ask.id))),
-          ),
-        ),
     )
 }

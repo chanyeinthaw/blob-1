@@ -26,7 +26,6 @@ pub enum Page {
     Browser,
     Discord,
     Slack,
-    Bridges,
     Webhooks,
     Mcp,
     Secrets,
@@ -48,7 +47,6 @@ pub fn page_name(p: Page) -> str {
         .Browser => "browser",
         .Discord => "discord",
         .Slack => "slack",
-        .Bridges => "bridges",
         .Webhooks => "webhooks",
         .Mcp => "mcp",
         .Secrets => "secrets",
@@ -70,7 +68,6 @@ fn page_named(name: str) -> Page {
         "browser" => .Browser,
         "discord" => .Discord,
         "slack" => .Slack,
-        "bridges" => .Bridges,
         "webhooks" => .Webhooks,
         "mcp" => .Mcp,
         "secrets" => .Secrets,
@@ -320,8 +317,10 @@ pub fn open_page(mut s: App) needs { Rust } {
         .Attention => attention_open(mut s),
         .Browser => browser_open(mut s),
         .Discord => discord_open(mut s),
-        .Slack => slack_open(mut s),
-        .Bridges => bridges_open(mut s),
+        .Slack => {
+            slack_open(mut s)
+            bridges_open(mut s)
+        },
         .Webhooks => webhooks_open(mut s),
         .Mcp => mcp_open(mut s),
         .Secrets => secrets_open(mut s),
@@ -348,7 +347,11 @@ fn page_changed(mut s: App, topic: str) needs { Rust } {
         (.Browser, "browser") => browser_open(mut s),
         (.Discord, "discord" | "secrets") => discord_open(mut s),
         (.Slack, "slack") => slack_open(mut s),
-        (.Bridges, "bridges") => bridges_open(mut s),
+        (.Slack, "bridges") => bridges_open(mut s),
+        (.Slack, "browser") => {
+            bridges_open(mut s)
+            browser_asks(mut s)
+        },
         (.Webhooks, "webhooks") => webhooks_open(mut s),
         (.Mcp, "mcp") => mcp_open(mut s),
         (.Secrets, "secrets") => secrets_open(mut s),
@@ -888,7 +891,6 @@ fn settings_nav(s: App, mut v: ui.View<Msg>) {
         v.row("group", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .End, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", "Integrations", 12.0, MEDIUM, MUTED_FOREGROUND, 24.0) }
         settings_item(mut v, s.page, .Discord, I_CHAT, "Discord")
         settings_item(mut v, s.page, .Slack, I_HASH, "Slack")
-        settings_item(mut v, s.page, .Bridges, I_PUZZLE, "Bridges")
         settings_item(mut v, s.page, .Webhooks, I_SEND, "Webhooks")
         settings_item(mut v, s.page, .Mcp, I_PLUG, "MCP")
         settings_item(mut v, s.page, .Secrets, I_KEY_ROUND, "Secrets")
@@ -1001,7 +1003,6 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                                 .Browser => browser_draw(s, mut v),
                                 .Discord => discord_draw(s, mut v),
                                 .Slack => slack_draw(s, mut v),
-                                .Bridges => bridges_draw(s, mut v),
                                 .Webhooks => webhooks_draw(s, mut v),
                                 .Mcp => mcp_draw(s, mut v),
                                 .Secrets => secrets_draw(s, mut v),
