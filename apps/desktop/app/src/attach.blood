@@ -58,6 +58,9 @@ pub fn is_image_id(id: str) -> bool { id.ends_with(".png") || id.ends_with(".jpe
 /// The files in the composer `what`, less those of a message just sent.
 pub fn attached_in(s: App, what: str) -> Vec<Attached> { [a.clone() for a in s.attaching.list if a.what == what && !a.is_sent] }
 
+/// Whether a field is one that messages are written in.
+pub fn is_composer(field: str) -> bool { field == "chat-main" || field == "chat-thread" || field == "inbox-follow" || field == "library-ask" }
+
 pub fn is_waiting(s: App, what: str) -> bool { s.attaching.waiting.contains(what) }
 
 /// Takes the files out of the composer `what`.
@@ -219,8 +222,7 @@ pub fn mention_follow(mut s: App) needs { Rust } {
     let c = s.caret.clone()
     // A press on one of the files takes the focus from the box first.
     if c.blurred { return }
-    let is_composer = c.field == "chat-main" || c.field == "chat-thread" || c.field == "inbox-follow" || c.field == "library-ask"
-    let start: Option<u64> = if is_composer { mention_start(c) } else { .None }
+    let start: Option<u64> = if is_composer(c.field) { mention_start(c) } else { .None }
     let .Some(from) = start else { return s.attaching.mention = Mention {} }
     let was = s.attaching.mention.clone()
     let is_same = was.what == c.field && was.start == from

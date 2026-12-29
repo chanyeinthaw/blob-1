@@ -60,6 +60,18 @@ pub fn drag_poll(mut s: App) needs { Rust, std.sys.Fs } {
     if n > 0 { drag_report(mut s, std.text.from_utf8_lossy(raw.view_of()[0..n])) }
 }
 
+/// Attaches the files or the picture on the clipboard to the composer being typed in. False when there are none, or
+/// another field has the caret.
+pub fn paste_files(mut s: App) -> bool needs { Rust, std.sys.Fs } {
+    let what = s.caret.field.clone()
+    if !is_composer(what) { return false }
+    let raw: Vec<u8> = Vec.zeroed_u8(65536)
+    let n = Rust.pasted(mut raw.slice_mut(0, 65536))
+    if n == 0 { return false }
+    picked(mut s, what, std.text.from_utf8_lossy(raw.view_of()[0..n]).split("\n"))
+    true
+}
+
 /// Marks the composer's part of the window while files are over it.
 pub fn drag_hint(s: App, mut v: ui.View<Msg>) {
     let .Some(x) = s.dragging else { return }

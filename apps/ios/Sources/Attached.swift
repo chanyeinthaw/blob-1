@@ -34,13 +34,22 @@ final class Attached: Identifiable {
         }
     }
 
-    /// `isSmall` makes it at most 2048 pixels a side, which is all that models look at.
-    init(photo: PhotosPickerItem, isSmall: Bool, _ server: Server) {
+    convenience init(photo: PhotosPickerItem, isSmall: Bool, _ server: Server) {
         let format = photo.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-        name = "Photo \(Date.now.formatted(.iso8601.year().month().day())).\(isSmall ? "jpg" : format)"
+        self.init(picture: "Photo", format, isSmall: isSmall, server) { try await photo.loadTransferable(type: Data.self) }
+    }
+
+    /// A picture from the clipboard.
+    convenience init(pasted: Data, _ server: Server) {
+        self.init(picture: "Image", "jpg", isSmall: true, server) { pasted }
+    }
+
+    /// `isSmall` makes it at most 2048 pixels a side, which is all that models look at.
+    private init(picture kind: String, _ format: String, isSmall: Bool, _ server: Server, load: @escaping () async throws -> Data?) {
+        name = "\(kind) \(Date.now.formatted(.iso8601.year().month().day())).\(isSmall ? "jpg" : format)"
         upload = Task {
-            guard let whole = try await photo.loadTransferable(type: Data.self), let data = isSmall ? await shrunk(whole) : whole else {
-                throw ServerError(message: "That photo could not be read")
+            guard let whole = try await load(), let data = isSmall ? await shrunk(whole) : whole else {
+                throw ServerError(message: "That picture could not be read")
             }
             picture = await UIImage(data: data)?.byPreparingThumbnail(ofSize: CGSize(width: 192, height: 192))
             size = data.count
@@ -88,6 +97,19 @@ private nonisolated func shrunk(_ data: Data) async -> Data? {
     format.opaque = true
     return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.85) { _ in
         image.draw(in: CGRect(origin: .zero, size: size))
+    }
+}
+
+/// A picture on the clipboard, in whatever format it was copied.
+nonisolated struct PastedPicture: Transferable {
+    let data: Data
+    static var transferRepresentation: some TransferRepresentation { DataRepresentation(importedContentType: .image) { PastedPicture(data: $0) } }
+}
+
+extension View {
+    /// Takes pictures pasted into a text field, which iOS 26 has no way to do.
+    @ViewBuilder func onPastedPictures(_ take: @escaping ([PastedPicture]) -> Void) -> some View {
+        if #available(iOS 27, *) { pasteDestination(for: PastedPicture.self, action: take) } else { self }
     }
 }
 

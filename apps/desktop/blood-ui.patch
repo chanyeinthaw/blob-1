@@ -1,6 +1,6 @@
 diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
---- a/pkg/ui/app/runner.blood	2026-12-29 01:10:44.349087039 +0900
-+++ b/pkg/ui/app/runner.blood	2026-12-29 01:10:44.375214081 +0900
+--- a/pkg/ui/app/runner.blood	2026-12-29 11:11:32.138809330 +0900
++++ b/pkg/ui/app/runner.blood	2026-12-29 11:11:32.182420283 +0900
 @@ -2828,3 +2828,75 @@
      }
      0u8
@@ -78,8 +78,8 @@ diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
 +    if at.visible { .Some(at.rect) } else { .None }
 +}
 diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
---- a/pkg/ui/app.blood	2026-12-29 01:10:44.349018211 +0900
-+++ b/pkg/ui/app.blood	2026-12-29 01:10:44.375334259 +0900
+--- a/pkg/ui/app.blood	2026-12-29 11:11:32.138737756 +0900
++++ b/pkg/ui/app.blood	2026-12-29 11:11:32.182558096 +0900
 @@ -180,3 +180,177 @@
  pub fn Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id) {
      c.items.push(ui.Effect<Msg>.Authority { change: ui.engine.AuthorityChange.Retire { id } })
@@ -259,8 +259,8 @@ diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
 +    true
 +}
 diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
---- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-29 01:10:44.352622163 +0900
-+++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-29 01:10:44.375393850 +0900
+--- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-29 11:11:32.145915299 +0900
++++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-29 11:11:32.182628244 +0900
 @@ -77,6 +77,7 @@
  @group(0) @binding(5) var<storage, read> images: array<ImageInst>;
  @group(0) @binding(6) var atlas: texture_2d<f32>;
@@ -284,8 +284,8 @@ diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
      if (in.frac.x > 0.0 || in.frac.y > 0.0) {
          // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
 diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
---- a/pkg/ui/linux/text_linux.c	2026-12-29 01:10:44.352784085 +0900
-+++ b/pkg/ui/linux/text_linux.c	2026-12-29 01:10:44.375477003 +0900
+--- a/pkg/ui/linux/text_linux.c	2026-12-29 11:11:32.147120623 +0900
++++ b/pkg/ui/linux/text_linux.c	2026-12-29 11:11:32.182715121 +0900
 @@ -22,19 +22,13 @@
  #include FT_TRUETYPE_TABLES_H
  #include <hb.h>
@@ -942,7 +942,7 @@ diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
      errno = ENOSYS;
 diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 --- a/pkg/ui/linux/ui_fallback.h	1970-01-01 09:00:00.000000000 +0900
-+++ b/pkg/ui/linux/ui_fallback.h	2026-12-29 01:10:44.375585992 +0900
++++ b/pkg/ui/linux/ui_fallback.h	2026-12-29 11:11:32.182832471 +0900
 @@ -0,0 +1,125 @@
 +// Splits a UTF-8 string into stretches that one font can draw, so each is shaped whole: the
 +// requested face where it covers the text, else the font Fontconfig names for it. Shared by drawing
@@ -1070,8 +1070,8 @@ diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
 +
 +#endif
 diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
---- a/pkg/ui/linux/ui_linux.h	2026-12-29 01:10:44.352959290 +0900
-+++ b/pkg/ui/linux/ui_linux.h	2026-12-29 01:10:44.375635999 +0900
+--- a/pkg/ui/linux/ui_linux.h	2026-12-29 11:11:32.148535829 +0900
++++ b/pkg/ui/linux/ui_linux.h	2026-12-29 11:11:32.182886122 +0900
 @@ -182,6 +182,8 @@
  // The atlas rows written since the last call, [*y0, *y1); false when there are none.
  bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
@@ -1082,8 +1082,8 @@ diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
  // out[0..4] = ascent, descent (positive), leading, cap height in points.
  bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
 diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
---- a/pkg/ui/linux/wgpu_linux.c	2026-12-29 01:10:44.353081422 +0900
-+++ b/pkg/ui/linux/wgpu_linux.c	2026-12-29 01:10:44.375755939 +0900
+--- a/pkg/ui/linux/wgpu_linux.c	2026-12-29 11:11:32.149133452 +0900
++++ b/pkg/ui/linux/wgpu_linux.c	2026-12-29 11:11:32.183027513 +0900
 @@ -115,6 +115,8 @@
      WGPUBuffer          stroke_buf;
      WGPUBuffer          image_buf;
@@ -1263,8 +1263,8 @@ diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
      float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
      if (cacheable) {
 diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
---- a/pkg/ui/mac/metal_mac.m	2026-12-29 01:10:44.353568381 +0900
-+++ b/pkg/ui/mac/metal_mac.m	2026-12-29 01:10:44.408496540 +0900
+--- a/pkg/ui/mac/metal_mac.m	2026-12-29 11:11:32.150535480 +0900
++++ b/pkg/ui/mac/metal_mac.m	2026-12-29 11:11:32.183477688 +0900
 @@ -3784,7 +3784,10 @@
              rclip[0] >= tr->rect[0] - 0.5f &&
              (rclip[0] + rclip[2]) <= (tr->rect[0] + tr->rect[2] + 0.5f);
@@ -1320,8 +1320,8 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
          // A windowed renderer without a drawable layer can never present a frame.
          fprintf(stderr, "ui metal: windowed renderer without a CAMetalLayer\n");
 diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
---- a/pkg/ui/mac/shell_mac.m	2026-12-29 01:10:44.353888799 +0900
-+++ b/pkg/ui/mac/shell_mac.m	2026-12-29 01:10:44.376581554 +0900
+--- a/pkg/ui/mac/shell_mac.m	2026-12-29 11:11:32.151289090 +0900
++++ b/pkg/ui/mac/shell_mac.m	2026-12-29 11:12:09.605028581 +0900
 @@ -22,6 +22,7 @@
  #error "pkg/ui/mac requires -fobjc-arc"
  #endif
@@ -1740,9 +1740,51 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
  
      if (!offscreen_only) set_display_link_active(s, any_active);
  
+@@ -3921,6 +4231,41 @@
+     }
+ }
+ 
++// The files to attach when the clipboard is pasted, one path to a line: those copied in Finder, or a
++// copied picture, which is saved as a PNG first. Nothing when it holds text.
++uint64_t blob_pasted(uint8_t *out, uint64_t cap) {
++    @autoreleasepool {
++        NSPasteboard *pb = NSPasteboard.generalPasteboard;
++        NSMutableArray<NSString *> *paths = [NSMutableArray array];
++        for (NSURL *file in [pb readObjectsForClasses:@[[NSURL class]] options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }])
++            if (file.path) [paths addObject:file.path];
++        if (paths.count == 0) {
++            // A browser puts a picture's address beside it, as text.
++            NSString *text = [pb stringForType:NSPasteboardTypeString];
++            BOOL is_address = [text hasPrefix:@"http"] && [text rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location == NSNotFound;
++            if (text.length > 0 && !is_address) return 0;
++            NSData *png = [pb dataForType:NSPasteboardTypePNG];
++            if (!png) {
++                NSData *tiff = [[NSImage alloc] initWithPasteboard:pb].TIFFRepresentation;
++                if (tiff) png = [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
++            }
++            if (!png) return 0;
++            NSDateFormatter *day = [NSDateFormatter new];
++            day.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
++            day.dateFormat = @"yyyy-MM-dd";
++            NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"blob-1-" stringByAppendingString:NSUUID.UUID.UUIDString]];
++            NSString *path = [folder stringByAppendingPathComponent:[NSString stringWithFormat:@"Image %@.png", [day stringFromDate:NSDate.date]]];
++            if (![NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil]) return 0;
++            if (![png writeToFile:path atomically:YES]) return 0;
++            [paths addObject:path];
++        }
++        NSData *bytes = [[paths componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
++        if (bytes.length > cap) return 0;
++        memcpy(out, bytes.bytes, bytes.length);
++        return bytes.length;
++    }
++}
++
+ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->window) return 0;
 diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
---- a/pkg/ui/slab/field.blood	2026-12-29 01:10:44.355794504 +0900
-+++ b/pkg/ui/slab/field.blood	2026-12-29 01:10:44.376837760 +0900
+--- a/pkg/ui/slab/field.blood	2026-12-29 11:11:32.153762597 +0900
++++ b/pkg/ui/slab/field.blood	2026-12-29 11:11:32.184314581 +0900
 @@ -219,6 +219,15 @@
      shown.field_text.clear()
      shown.field_preedit_node = ui.NO_NODE
@@ -1760,8 +1802,8 @@ diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
 diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
---- a/pkg/ui/step.blood	2026-12-29 01:10:44.356364521 +0900
-+++ b/pkg/ui/step.blood	2026-12-29 01:10:44.377001733 +0900
+--- a/pkg/ui/step.blood	2026-12-29 11:11:32.154326569 +0900
++++ b/pkg/ui/step.blood	2026-12-29 11:11:32.184511520 +0900
 @@ -204,6 +204,17 @@
      priv last_projects_paint: bool = false
      /// `auto_confirm` recorded at the latest full commit.

@@ -83,6 +83,6 @@ We draw the app on Linux only to check it without a screen. `text_linux.c`, `ui_
 
 ## The Mac window
 
-`shell_mac.m` in the patch reports full screen (`blob_fullscreen`), reports dragged files (`blob_dragged`), makes the close button hide the app, and uses the compact title bar, which Blood's `Toolbar.Unified` has no setting for. A right click is released at once (`rightMouseDown:`), because the menu it opens takes the real release.
+`shell_mac.m` in the patch reports full screen (`blob_fullscreen`), reports dragged files (`blob_dragged`), gives the files and pictures on the clipboard (`blob_pasted`), because Blood reads only its text, makes the close button hide the app, and uses the compact title bar, which Blood's `Toolbar.Unified` has no setting for. A right click is released at once (`rightMouseDown:`), because the menu it opens takes the real release.
 
 `metal_mac.m` places the lines of a wrapped paragraph itself, at the height of our own font. CoreText gives a line in a fallback font, such as Chinese, more height, and then leaves out the last line because it no longer fits the box that Blood measured.

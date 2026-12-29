@@ -265,6 +265,7 @@ struct Composer: View {
                     Label("Attach", systemImage: "plus").labelStyle(.iconOnly).font(.title3).frame(width: side, height: side)
                 }
                 TextField(prompt, text: $chat.draft, axis: .vertical).lineLimit(1...8).padding(.vertical, 2).frame(minHeight: side)
+                    .onPastedPictures { chat.attach($0.map { Attached(pasted: $0.data, server) }) }
                 Button("Send", systemImage: "arrow.up") {
                     sent()
                     Task { await chat.send(server) }

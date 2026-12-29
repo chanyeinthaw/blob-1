@@ -1102,7 +1102,7 @@ priv fn do_ask(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, mut typist: T
         },
         .FocusBack => r.focus_on(s.typing_in),
         .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut sh => let _ = sh.clipboard_write(text) } },
-        .Paste => typist.types(clipboard(mut r)),
+        .Paste => { if !paste_files(mut s) { typist.types(clipboard(mut r)) } },
         .PagePaste => handoff_paste(mut s, clipboard(mut r)),
         .OpenUrl { url } => open_url(url),
         .PickFolder => { if pick_folder() is .Some(path) { local_folder(mut s, path) } },

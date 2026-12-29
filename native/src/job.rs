@@ -67,6 +67,13 @@ pub extern "C" fn blob_dragged(_out: *mut u8, _cap: usize) -> u64 {
     0
 }
 
+/// Only on the Mac can files and pictures be pasted.
+#[cfg(not(target_os = "macos"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn blob_pasted(_out: *mut u8, _cap: usize) -> u64 {
+    0
+}
+
 /// Only macOS has a menu bar.
 #[cfg(not(target_os = "macos"))]
 #[unsafe(no_mangle)]
