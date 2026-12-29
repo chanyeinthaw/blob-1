@@ -38,6 +38,9 @@ const Change = Schema.Struct({
   name: Schema.String,
 })
 
+/** The usual profile, and the one that Blob-1 reads Slack in. */
+const STAYS = new Set(['default', 'Slack'])
+
 const BrowserMessage = UiSchema.TaggedEnum({
   RefreshRequested: {},
   OpenedAdd: {},
@@ -167,7 +170,7 @@ export const BrowserPage = Html.component({
               detail: 'It is signed out everywhere, and its history goes.',
               label: 'Clear',
             }),
-            name === 'default'
+            STAYS.has(name)
               ? null
               : confirm('removeProfile', name, {
                   title: `Remove ${name}?`,

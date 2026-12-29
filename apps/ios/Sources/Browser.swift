@@ -240,6 +240,8 @@ struct BrowserStatus: Decodable {
         let isRunning: Bool
         var id: String { name }
         var title: String { name == "default" ? "Default" : name }
+        /// The usual one, and the one that Blob-1 reads Slack in.
+        var stays: Bool { name == "default" || name == "Slack" }
     }
 
     let version: String
@@ -267,7 +269,7 @@ struct BrowserSettings: View {
                     ForEach(status.profiles) { profile in
                         DisclosureGroup {
                             ConfirmButton(label: "Clear", question: "Sign out of everything in \(profile.title)?") { await data.run(server, "browser.clearProfile", ["name": .text(profile.name)]) }
-                            if profile.name != "default" {
+                            if !profile.stays {
                                 ConfirmButton(label: "Remove", question: "Remove \(profile.title) and its sign-ins?") { await data.run(server, "browser.removeProfile", ["name": .text(profile.name)]) }
                             }
                         } label: {

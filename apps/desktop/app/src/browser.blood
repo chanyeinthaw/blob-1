@@ -305,7 +305,8 @@ priv fn profile_row(s: App, mut v: ui.View<Msg>, p: browser.ProfileInfo) {
         if p.is_running { line(mut v, "use", "In use", 12.0, SANS, MUTED_FOREGROUND, 18.0) }
         grow(mut v, "grow")
         button(mut v, "clear", "Clear", 0, .Ghost, !s.browser.busy, .Browser { m: .AskClear { name: p.name.clone() } })
-        if p.name != "default" { button(mut v, "remove", "Remove", 0, .Ghost, !s.browser.busy, .Browser { m: .AskRemove { name: p.name.clone() } }) }
+        // The one that Blob-1 reads Slack in stays, too.
+        if p.name != "default" && p.name != browser.SLACK_PROFILE { button(mut v, "remove", "Remove", 0, .Ghost, !s.browser.busy, .Browser { m: .AskRemove { name: p.name.clone() } }) }
     }
 }
 

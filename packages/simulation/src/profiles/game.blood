@@ -178,8 +178,10 @@ priv fn make(mut w: World, act: Act, root: str) -> str needs { sql.Db, native.Cr
     let listed = [p.name.clone() for p in shown.profiles]
     listed.sort_by { a, b => a.cmp(b) }
     let made = [p.name.clone() for p in w.profiles]
+    // The one that Blob-1 reads Slack in is always there.
+    made.push(browser.SLACK_PROFILE.clone())
     made.sort_by { a, b => a.cmp(b) }
-    if listed != made { fail simulation.broken("the owner sees every profile", "${shown.profiles.len()} are listed, and there are ${w.profiles.len()}") }
+    if listed != made { fail simulation.broken("the owner sees every profile", "${listed.len()} are listed, and there are ${made.len()}") }
     // Nothing of a name may lead out of the browser's folder.
     if std.sys.Fs.exists("$root/out") ?? true { fail simulation.broken("a profile's name is no path", "Something was written outside") }
     if browser.State.engines().len() > w.profiles.len() { fail simulation.broken("a profile has one Chrome", "${browser.State.engines().len()} run") }

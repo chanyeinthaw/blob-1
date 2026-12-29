@@ -208,7 +208,7 @@ priv fn call_features(name: str, p: std.json.Value) -> str needs { native.Proces
     }
 }
 
-priv fn call_browser(name: str, p: std.json.Value) -> str needs { sql.Db, native.Links, native.Process, browser.State, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_browser(name: str, p: std.json.Value) -> str needs { bridge.State, sql.Db, native.Links, native.Process, browser.State, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "browser.status" => return std.json.encode(browser.status()?),
         "browser.asks" => return std.json.encode(browser.asks()),
@@ -218,7 +218,12 @@ priv fn call_browser(name: str, p: std.json.Value) -> str needs { sql.Db, native
         "browser.addProfile" => browser.add_profile(text(p, "name")?)?,
         "browser.clearProfile" => browser.clear_profile(text(p, "name")?)?,
         "browser.removeProfile" => browser.remove_profile(text(p, "name")?)?,
-        "browser.importCookies" => return std.json.encode(Count { count: browser.import_cookies(text(p, "profile")?, shared.field(p, "cookies"))? }),
+        "browser.importCookies" => {
+            let profile = text(p, "profile")?
+            let count = browser.import_cookies(profile, shared.field(p, "cookies"))?
+            if profile == browser.SLACK_PROFILE { bridge.try_again() }
+            return std.json.encode(Count { count })
+        },
         _ => fail unknown(name),
     }
     OK

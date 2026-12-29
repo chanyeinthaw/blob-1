@@ -18,8 +18,17 @@ pub struct Status {
 pub fn status() -> Status needs { sql.Db, State, shared.Settings, std.sys.Fs } fails { sql.Error } {
     let names: Vec<str> = [DEFAULT.clone()]
     for p in db.browser.profiles()? { names.push(p.name.clone()) }
-    Status { version: version(), size: SIZE.clone(), install: asks().install, profiles: [ProfileInfo { name: n.clone(), is_running: State.engine(n).is_some() } for n in names] }
+    let profiles = [ProfileInfo { name: n.clone(), is_running: State.engine(n).is_some() } for n in names]
+    profiles.push(ProfileInfo { name: SLACK_PROFILE.clone(), is_running: State.engine("${KEPT}slack").is_some() })
+    Status { version: version(), size: SIZE.clone(), install: asks().install, profiles }
 }
+
+/// The profile that Blob-1 reads Slack in, as Settings names it, and the site whose cookies it takes.
+pub const SLACK_PROFILE: str = "Slack"
+priv const SLACK_SITE: str = "slack.com"
+
+/// The profile the owner means in Settings, who may also change the one that tasks cannot use.
+priv fn owners_profile(name: str) -> str needs { sql.Db } fails { sql.Error, shared.Problem } { if name == SLACK_PROFILE { "${KEPT}slack" } else { find_profile(name)? } }
 
 /// The profile meant by `name`, whatever its case. An empty name is the usual one.
 priv fn find_profile(name: str) -> str needs { sql.Db } fails { sql.Error, shared.Problem } {
@@ -37,14 +46,14 @@ pub fn add_profile(name: str) needs { sql.Db, std.sys.Clock } fails { sql.Error,
     if plain.is_empty() || plain.len() > 60 { fail shared.problem("Supply a name of up to 60 characters") }
     let wanted = std.text.lower(plain)
     let taken = shared.problem("There is a profile with this name already")
-    if wanted == DEFAULT || wanted.starts_with(KEPT) { fail taken }
+    if wanted == DEFAULT || wanted == std.text.lower(SLACK_PROFILE) || wanted.starts_with(KEPT) { fail taken }
     for p in db.browser.profiles()? { if std.text.lower(p.name) == wanted { fail taken } }
     db.browser.add_profile(plain, shared.now())?
 }
 
 /// Forgets everything a profile holds: sign-ins, cookies and history.
 pub fn clear_profile(name: str) needs { sql.Db, State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
-    clear_folder(find_profile(name)?)?
+    clear_folder(owners_profile(name)?)?
 }
 
 priv fn clear_folder(profile: str) needs { State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } {
@@ -58,6 +67,7 @@ priv fn clear_folder(profile: str) needs { State, native.Links, native.Process, 
 }
 
 pub fn remove_profile(name: str) needs { sql.Db, State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    if name == SLACK_PROFILE { fail shared.problem("This profile stays. It can be cleared") }
     let profile = find_profile(name)?
     if profile == DEFAULT { fail shared.problem("This profile stays. It can be cleared") }
     clear_profile(profile)?
@@ -66,7 +76,7 @@ pub fn remove_profile(name: str) needs { sql.Db, State, native.Links, native.Pro
 
 /// Puts cookies of another browser into a profile. Returns how many Chrome took.
 pub fn import_cookies(name: str, cookies: std.json.Value) -> i64 needs { sql.Db, State, native.Links, native.Process, shared.Settings, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
-    let profile = find_profile(name)?
+    let profile = owners_profile(name)?
     if !cookies.is_array() || cookies.len() == 0 { fail shared.problem("There are no cookies to import") }
     let e = engine_of(profile)?
     let w = open_wire(e, e.path)?
@@ -74,10 +84,13 @@ pub fn import_cookies(name: str, cookies: std.json.Value) -> i64 needs { sql.Db,
     let taken: i64 = 0
     for i in 0..cookies.len() {
         let .Some(c) = cookies.at_view(i) else { break }
+        let domain = shared.text_field(c, "domain")
+        if name == SLACK_PROFILE && domain != SLACK_SITE && !domain.ends_with(".$SLACK_SITE") { continue }
         // One that Chrome refuses must not hold up the rest.
         let _ = w.call("Storage.setCookies", "{\"cookies\":[${cookie_json(c)}]}") catch { shared.Problem { .. } => continue }
         taken += 1
     }
+    if taken == 0 && name == SLACK_PROFILE { fail shared.problem("That browser is not signed in to Slack") }
     save_session(e, folder_of(profile))?
     taken
 }

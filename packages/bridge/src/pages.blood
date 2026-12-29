@@ -69,7 +69,12 @@ priv fn signed_in(s: Service) needs { State, browser.State, native.Links, shared
     browser.take_back(s.id, now.ask)
     State.set_sign_in(.None)
     browser.ended(sign_in_page(s.id))
-    for a in added(s.id) { if State.health(a.id).is_out { reopen(a.id) } }
+    try_again()
+}
+
+/// Opens those that were signed out again, since their profile has a new sign-in.
+pub fn try_again() needs { State, browser.State, native.Links, shared.Changes, std.sys.Clock } {
+    for a in State.accounts() { if State.health(a.id).is_out { reopen(a.id) } }
     shared.Changes.publish("bridges")
 }
 
