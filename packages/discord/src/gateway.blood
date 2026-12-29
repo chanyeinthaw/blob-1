@@ -73,6 +73,12 @@ priv fn dispatch(kind: str, data: str, mut s: Session) needs { State, Work, shar
     handle(kind, data, mut s) catch { e => shared.Log.error("Cannot read a $kind event from Discord: ${e.field ?? "its form"} is not what was expected") }
 }
 
+/// A server or channel is new, renamed or gone, so that lists of them are read again.
+priv fn directory_changed() needs { State, shared.Changes } {
+    State.expire_directory()
+    shared.Changes.publish("discord")
+}
+
 priv fn handle(kind: str, data: str, mut s: Session) needs { State, Work, shared.Changes } fails { std.json.Bad } {
     match kind {
         "READY" => {
@@ -96,11 +102,25 @@ priv fn handle(kind: str, data: str, mut s: Session) needs { State, Work, shared
         },
         "GUILD_CREATE" => {
             let g = std.json.decode<GuildCreate>(data)?
+            if State.guild(g.id).is_none() { directory_changed() }
             if g.name is .Some(name) { State.remember_guild(g.id, name) }
             for c in g.channels.clone() ?? [] { remember(c, .Some(g.id.clone())) }
             for c in g.threads.clone() ?? [] { remember(c, .Some(g.id.clone())) }
         },
-        "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => remember(std.json.decode<Channel>(data)?, .None),
+        "GUILD_DELETE" => if std.json.decode<Gone>(data)?.unavailable != .Some(true) { directory_changed() },
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
+            let c = std.json.decode<Channel>(data)?
+            // An update can also be about its topic or who may see it.
+            let is_same = State.channel(c.id) is .Some(old) && c.name == .Some(old.name.clone())
+            remember(c, .None)
+            if !is_same { directory_changed() }
+        },
+        "CHANNEL_DELETE" => {
+            State.drop_channel(std.json.decode<Gone>(data)?.id)
+            directory_changed()
+        },
+        "THREAD_CREATE" | "THREAD_UPDATE" => remember(std.json.decode<Channel>(data)?, .None),
+        "THREAD_DELETE" => State.drop_channel(std.json.decode<Gone>(data)?.id),
         "THREAD_LIST_SYNC" => {
             let t = std.json.decode<ThreadSync>(data)?
             for c in t.threads { remember(c, t.guild_id) }

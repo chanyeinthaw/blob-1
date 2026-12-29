@@ -106,9 +106,9 @@ priv fn look_around(w: Workspace, mut desk: Desk, now: i64) needs { sql.Db, Stat
         desk.read_at = now + 30_000
         return
     } }
+    shared.Changes.publish("slack")
     if desk.has_recovered { return }
     desk.has_recovered = true
-    shared.Changes.publish("slack")
     recover(w, now / 1000)
 }
 
@@ -141,9 +141,21 @@ priv fn arrival_of(w: Workspace, channel: str, m: Message, is_late: bool) -> att
     }
 }
 
+/// Whether a message says that a channel is new, renamed or gone: in Slack's own words, or by coming from one nobody knew.
+/// Apps from before Blob-1 asked for events about channels only have these.
+priv fn changes_channels(w: Workspace, m: Message) -> bool needs { State } {
+    let channel = or_text(m.channel, "")
+    if channel.starts_with("C") && State.name(w.id, channel).is_none() { return true }
+    let kind = or_text(m.subtype, "")
+    let is_ours = m.user == .Some(w.bot_user.clone()) || m.user.is_some() && m.user == w.config.owner_user_id
+    if (kind == "channel_join" || kind == "group_join" || kind == "channel_leave" || kind == "group_leave") && is_ours { return true }
+    kind.ends_with("_name") || kind.ends_with("_archive") || kind.ends_with("_unarchive")
+}
+
 /// Takes a message. `is_late` is one from a pause.
 priv fn on_message(w: Workspace, m: Message, is_late: bool) needs { sql.Db, State, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     let channel = or_text(m.channel, "")
+    if changes_channels(w, m) { State.mark_stale(w.id) }
     if channel.is_empty() || m.ts.is_empty() || !is_conversation(m) { return }
     learn_names(w, channel, or_text(m.user, ""))
     let is_new = State.record(w.id, channel, shown(w, m))

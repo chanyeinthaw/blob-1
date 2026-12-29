@@ -83,6 +83,10 @@ pub shareable service State {
     fn people(id: str) -> Vec<Person>
     fn channels(id: str) -> Vec<Named>
     fn set_directory(id: str, people: Vec<Person>, channels: Vec<Named>, teams: Vec<Team>)
+    /// Notes that channels are not what the directory says anymore.
+    fn mark_stale(workspace: str)
+    /// Whether they are, once.
+    fn take_stale(workspace: str) -> bool
     /// The teams someone is in.
     fn teams_of(workspace: str, user: str) -> Vec<str>
     /// The name of a user or a channel.
@@ -103,6 +107,7 @@ priv struct Memory {
     priv people: Map<str, Vec<Person>>
     priv channels: Map<str, Vec<Named>>
     priv teams: Map<str, Vec<Team>>
+    priv stale: Set<str>
     priv names: Map<str, str>
     priv recent: Map<str, Vec<contracts.Missed>>
     /// Keys of `recent`, the longest unused first.
@@ -112,7 +117,7 @@ priv struct Memory {
 }
 
 pub layer State.Live: State {
-    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory { options: Options {}, workspaces: [], connections: Map.new(), people: Map.new(), channels: Map.new(), teams: Map.new(), names: Map.new(), recent: Map.new(), order: [], claims: [], events: Map.new() })
+    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory { options: Options {}, workspaces: [], connections: Map.new(), people: Map.new(), channels: Map.new(), teams: Map.new(), stale: Set.new(), names: Map.new(), recent: Map.new(), order: [], claims: [], events: Map.new() })
 
     fn options() -> Options { held.with { m => m.options.clone() } }
     fn set_options(options: Options) { held.with { m => m.options = options.clone() } }
@@ -144,6 +149,8 @@ pub layer State.Live: State {
     fn set_connection(id: str, connection: Connection) { held.with { m => m.connections.insert(id.clone(), connection.clone()) } }
     fn people(id: str) -> Vec<Person> { held.with { m => m.people.get_cloned(id) ?? Vec.new<Person>() } }
     fn channels(id: str) -> Vec<Named> { held.with { m => m.channels.get_cloned(id) ?? Vec.new<Named>() } }
+    fn mark_stale(workspace: str) { held.with { m => { let _ = m.stale.insert(workspace.clone()) } } }
+    fn take_stale(workspace: str) -> bool { held.with { m => m.stale.remove(workspace) } }
     fn teams_of(workspace: str, user: str) -> Vec<str> { held.with { m => [t.id.clone() for t in m.teams.get_cloned(workspace) ?? Vec.new<Team>() if t.users.contains(user)] } }
     fn set_directory(id: str, people: Vec<Person>, channels: Vec<Named>, teams: Vec<Team>) {
         held.with { m =>

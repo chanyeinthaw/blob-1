@@ -104,6 +104,9 @@ pub shareable service State {
     fn owner_roles() -> Vec<str>
     fn directory(now: i64) -> Option<Directory>
     fn set_directory(directory: Directory)
+    /// Has the directory read again when it is needed next. Names stay known.
+    fn expire_directory()
+    fn drop_channel(id: str)
 }
 
 priv fn add_message(mut r: Recent, m: contracts.Missed) {
@@ -241,6 +244,8 @@ pub layer State.Live: State {
         held.with { m => if m.directory is .Some(d) && now - d.at < DIRECTORY_TTL { Option.Some(d.clone()) } else { Option<Directory>.None } }
     }
     fn set_directory(directory: Directory) { held.with { m => m.directory = .Some(directory.clone()) } }
+    fn expire_directory() { held.with { m => if m.directory is .Some(d) { m.directory = .Some(Directory { at: 0, ..d.clone() }) } } }
+    fn drop_channel(id: str) { held.with { m => { let _ = m.channels.remove(id) } } }
 }
 
 priv fn guild_name(id: str) -> str needs { State } { or_text(State.guild(id), id) }

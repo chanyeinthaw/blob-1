@@ -34,7 +34,11 @@ priv fn list_json(items: [str]) -> str { "[${std.text.join([std.json.encode(x) f
 /// Describes the app to create. With `as_owner` it also reads what the owner sees.
 pub fn prepare(as_owner: bool) -> Prepared needs { shared.Settings } {
     let base = public_base()
-    let events = "\"bot_events\":${list_json(["app_mention", "message.channels", "message.groups", "message.im"])}${if as_owner { ",\"user_events\":${list_json(["message.channels", "message.groups"])}" } else { "" }}"
+    let about_channels = ["channel_created", "channel_rename", "channel_archive", "channel_unarchive", "channel_deleted", "channel_left", "group_rename", "group_archive", "group_unarchive", "group_deleted", "group_left"]
+    let bot_events: Vec<str> = ["app_mention", "message.channels", "message.groups", "message.im"]
+    let user_events: Vec<str> = ["message.channels", "message.groups"]
+    for e in about_channels { bot_events.push(e.clone()); user_events.push(e.clone()) }
+    let events = "\"bot_events\":${list_json(bot_events)}${if as_owner { ",\"user_events\":${list_json(user_events)}" } else { "" }}"
     let address = match base { .Some(url) => "\"request_url\":${std.json.encode("$url/e/slack")},", .None => "" }
     let bot = list_json(["app_mentions:read", "channels:history", "channels:read", "chat:write", "files:write", "groups:history", "groups:read", "im:history", "im:read", "im:write", "reactions:write", "usergroups:read", "users:read"])
     let user = if as_owner { ",\"user\":${list_json(["channels:history", "channels:read", "groups:history", "groups:read", "users:read"])}" } else { "" }

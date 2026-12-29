@@ -46,6 +46,10 @@ priv struct Message {
     priv referenced_message: Option<Quoted>
 }
 
+/// What was deleted, or a server that is only out of order for now.
+@derive(std.Json)
+priv struct Gone { priv id: str, priv unavailable: Option<bool> = .None }
+
 @derive(std.Json)
 priv struct Channel {
     priv id: str

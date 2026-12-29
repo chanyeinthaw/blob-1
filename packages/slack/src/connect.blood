@@ -67,9 +67,17 @@ priv fn keep_socket(stamp: i64) needs { State, native.Http, native.Links, native
     }
 }
 
+/// Whether an event is about a channel itself. It has the channel where a message has only an id.
+priv fn is_about_channels(text: str) -> bool {
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return false }
+    let kind = shared.text_field(shared.field(v, "event"), "type")
+    kind.starts_with("channel_") || kind.starts_with("group_")
+}
+
 /// Handles the next event of a workspace. False when none waits.
 priv fn do_event(w: Workspace) -> bool needs { sql.Db, State, attention.Batches, attention.Bursts, attention.Sources, messenger.Inbox, llm.Language, native.Assets, native.Http, native.Variables, native.Crypto, secrets.Keyring, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     let .Some(text) = State.take(w.id) else { return false }
+    if is_about_channels(text) { State.mark_stale(w.id); return true }
     let p = std.json.decode<Payload>(text) catch { std.json.Bad { .. } => { shared.Log.warn("Cannot read an event from Slack"); return true } }
     if p.event is .Some(m) { on_message(w, m, false) }
     true
@@ -89,6 +97,8 @@ priv fn tend(stamp: i64, path: str) needs { native.Ffi, State, attention.Batches
             while is_current(w) {
                 // Its settings may have changed since.
                 let .Some(now_is) = State.workspace(w.id) else { return }
+                // Several channels often change together.
+                if State.take_stale(w.id) { desk.read_at = std.num.min(desk.read_at, now_ms() + 2000) }
                 if now_ms() >= desk.read_at { look_around(now_is, mut desk, now_ms()) }
                 if do_event(now_is) { continue }
                 let now = now_ms()
