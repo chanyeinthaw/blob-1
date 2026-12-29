@@ -351,12 +351,13 @@ pub fn file_cards(mut v: ui.View<Msg>, images: Vec<str>, list: Vec<files.Carried
         for i in 0..list.len() {
             let f = list[i]
             let is_gone = f.deleted ?? false
-            let st = v.style(ui.Style { radius: 8.0, bg: if is_gone { .None } else { .Some(rgb(CARD)) }, border: .Some(rgb(BORDER)), border_w: 1.0, hover_bg: if is_gone { .None } else { .Some(rgb(MUTED)) } })
+            let is_known = f.known ?? false
+            let st = v.style(ui.Style { radius: 8.0, bg: if is_gone { .None } else { .Some(rgb(CARD)) }, border: .Some(rgb(BORDER)), border_w: 1.0, hover_bg: if is_gone && !is_known { .None } else { .Some(rgb(MUTED)) } })
             v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center, pad: pad(12.0, 0.0, if is_gone { 12.0 } else { 5.0 }, 0.0) }) { mut v =>
-                if !is_gone { v.on_click(.View { m: .Open { list: viewable(images, list), id: f.id.clone() } }) }
+                if is_known { v.on_click(.View { m: .Known { id: f.id.clone() } }) } else if !is_gone { v.on_click(.View { m: .Open { list: viewable(images, list), id: f.id.clone() } }) }
                 if is_gone { icon(mut v, "i", I_FILE, 15.0, MUTED_FOREGROUND) } else { file_icon(mut v, f.name, 15.0) }
                 line_fill(mut v, "n", f.name, 13.0, if is_gone { SANS } else { MEDIUM }, if is_gone { MUTED_FOREGROUND } else { FOREGROUND }, 20.0)
-                line(mut v, "s", if is_gone { "Deleted" } else { bytes_text(f.size.to_u64()) }, 11.0, SANS, MUTED_FOREGROUND, 16.0)
+                line(mut v, "s", if is_known { "File removed" } else if is_gone { "Deleted" } else { bytes_text(f.size.to_u64()) }, 11.0, SANS, MUTED_FOREGROUND, 16.0)
                 if !is_gone { icon_button(mut v, "d", I_DOWNLOAD, 26.0, MUTED_FOREGROUND, .Attach { m: .Save { id: f.id.clone(), name: f.name.clone() } }) }
             }
         }

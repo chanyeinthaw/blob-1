@@ -127,6 +127,8 @@ priv fn upgrade(tables: Set<str>) needs { sql.Db } fails { sql.Error } {
         // The first message of a task had all that the agent remembered before its brief.
         run_all(["update messages set content=substr(content,instr(content,'</chat>'||char(10,10)||'Your task:'||char(10,10))+${"</chat>\n\nYour task:\n\n".len()}) where position=0 and role='user' and substr(content,1,6)='<chat>' and instr(content,'</chat>'||char(10,10)||'Your task:'||char(10,10))>0"])?
     }
+    // Messages from before did not note whether something is still known of a deleted file.
+    run_all(["update web_attachments set files=(select json_group_array(case when json_extract(e.value,'$.deleted')=1 and exists(select 1 from files f where f.name<>'' and f.deleted_at is not null and substr(f.id,1,instr(json_extract(e.value,'$.id'),'.')-1)=substr(json_extract(e.value,'$.id'),1,instr(json_extract(e.value,'$.id'),'.')-1)) then json_set(e.value,'$.known',json('true')) else json(e.value) end) from json_each(web_attachments.files) e) where files like '%\"deleted\":true%' and files not like '%\"known\"%'"])?
     if tables.contains("app_kv") { run_all(["drop table app_kv"])? }
     run_all([
         "delete from extensions where kind='ui'",

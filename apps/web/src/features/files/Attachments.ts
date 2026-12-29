@@ -102,19 +102,36 @@ function pictureCard(h: H, file: WebAttachment) {
     )
 }
 
-function fileCard(h: H, file: WebAttachment) {
-  if (isDeleted(file)) {
+/** A file that is gone. While something is known of it, it leads there. */
+function goneCard(h: H, file: WebAttachment) {
+  const isKnown = file.known === true
+  const className =
+    'flex h-11 items-center gap-2.5 rounded-[8px] border border-border px-3 text-muted-foreground md:h-9'
+  const content = [
+    fileIcon(h, file.name, 'size-4 opacity-50 grayscale'),
+    h.span.class('min-w-0 flex-1 truncate text-[13px]').children(file.name),
+    h.span.class('shrink-0 text-[11px]').children(isKnown ? 'File removed' : 'Deleted'),
+  ]
+  if (!isKnown)
     return h.div
       .key(file.id)
-      .class(
-        'flex h-11 items-center gap-2.5 rounded-[8px] border border-border px-3 text-muted-foreground md:h-9',
-      )
-      .children(
-        fileIcon(h, file.name, 'size-4 opacity-50 grayscale'),
-        h.span.class('min-w-0 flex-1 truncate text-[13px]').children(file.name),
-        h.span.class('shrink-0 text-[11px]').children('Deleted'),
-      )
-  }
+      .class(className)
+      .children(...content)
+  return h.a
+    .key(file.id)
+    .attrs({ href: AppRoute.File.href({ params: { id: file.id } }) })
+    .class(
+      cn(
+        className,
+        'transition-colors hover:border-foreground/20 hover:bg-muted/40',
+        focusRingClassName,
+      ),
+    )
+    .children(...content)
+}
+
+function fileCard(h: H, file: WebAttachment) {
+  if (isDeleted(file)) return goneCard(h, file)
   return h.div
     .key(file.id)
     .class(

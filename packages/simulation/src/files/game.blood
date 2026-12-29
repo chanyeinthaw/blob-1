@@ -167,6 +167,7 @@ priv fn check(w: World) needs { sql.Db, shared.Settings, Shelf, std.sys.Fs } fai
             let .Some(m) = (db.files.carrier(t.message) catch { _ => fail unexpected("Cannot read a message") }) else { fail unexpected("A message is gone") }
             let carried = std.json.decode<Vec<files.Carried>>(m.files ?? "[]") ?? []
             if carried.len() != 1 || !carried[0].id.starts_with(t.id) || (carried[0].deleted ?? false) != t.is_gone { fail simulation.broken("a message shows its file, or that it was deleted", "Message ${t.message} of file $i") }
+            if (carried[0].known ?? false) != (t.is_gone && !t.is_forgotten) { fail simulation.broken("a message leads to what is still known of a removed file", "Message ${t.message} of file $i") }
             // The better name could say what was in it.
             if carried[0].name != (if t.is_forgotten { t.original } else { t.name }) { fail simulation.broken("a message has its file's name, and only the first one once all is deleted", "Message ${t.message} of file $i says ${carried[0].name}") }
         }

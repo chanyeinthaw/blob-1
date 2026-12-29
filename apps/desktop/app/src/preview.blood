@@ -28,6 +28,8 @@ pub enum ViewMsg {
     Close,
     /// The same file on the Files page.
     InFiles,
+    /// Shows in Files what is known of a file that was removed.
+    Known { id: str },
 }
 
 /// The web view's slot in the window.
@@ -125,6 +127,11 @@ pub fn viewer_update(mut s: App, m: ViewMsg, mut cmds: ui.Cmds<Msg>) needs { ui.
         .Close => {
             s.viewer = Viewer {}
             preview_tidy(mut s)
+        },
+        .Known { id } => {
+            s.page = .Library
+            open_page(mut s)
+            library_uploaded(mut s, id)
         },
         .InFiles => {
             if n == 0 { return }

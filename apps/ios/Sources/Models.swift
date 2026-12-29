@@ -67,6 +67,8 @@ struct Attachment: Decodable, Hashable, Identifiable {
     let size: Int
     let mime: String
     var deleted: Bool?
+    /// Only the file was removed, and what is known of it can still be read.
+    var known: Bool?
 }
 
 struct InboxItem: Decodable, Identifiable, Hashable {

@@ -17,6 +17,8 @@ export const WebAttachment = Schema.Struct({
   mime: Schema.String,
   /** It was deleted since. */
   deleted: Schema.optional(Schema.Boolean),
+  /** Only the file was removed, and what is known of it can still be read. */
+  known: Schema.optional(Schema.Boolean),
 })
 export type WebAttachment = typeof WebAttachment.Type
 const files = Schema.optional(Schema.Array(WebAttachment))

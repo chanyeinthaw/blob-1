@@ -202,6 +202,7 @@ struct FileCard: View {
     @State private var saving = Saving()
 
     private var isDeleted: Bool { file.deleted == true }
+    private var isKnown: Bool { file.known == true }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -210,7 +211,7 @@ struct FileCard: View {
                     FileSymbol(name: file.name).frame(width: 22).saturation(isDeleted ? 0 : 1)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(file.name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle).foregroundStyle(isDeleted ? .secondary : .primary)
-                        Text(isDeleted ? "Deleted" : saving.problem.isEmpty ? file.size.formatted(.byteCount(style: .file)) : saving.problem).font(.caption).foregroundStyle(.secondary)
+                        Text(isDeleted ? isKnown ? "File removed" : "Deleted" : saving.problem.isEmpty ? file.size.formatted(.byteCount(style: .file)) : saving.problem).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
                 }
@@ -229,7 +230,7 @@ struct FileCard: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: 290)
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
-        .disabled(isDeleted)
+        .disabled(isDeleted && !isKnown)
         .fullScreenCover(item: $opened) { FileScreen(id: $0.id) }
         .sheet(item: Bindable(saving).ready) { SaveSheet(url: $0.url).presentationDetents([.medium, .large]) }
     }

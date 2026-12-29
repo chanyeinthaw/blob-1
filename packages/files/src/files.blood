@@ -12,7 +12,7 @@ priv const LARGEST_IMAGE: u64 = 67_108_864
 
 /// A file as messages carry it. The id ends in the image's format, or in `bin`.
 @derive(std.Json, Eq)
-pub struct Carried { pub id: str, pub name: str, pub size: i64, pub mime: str, @std.Json(omit_empty: true) pub deleted: Option<bool> = .None }
+pub struct Carried { pub id: str, pub name: str, pub size: i64, pub mime: str, @std.Json(omit_empty: true) pub deleted: Option<bool> = .None, @std.Json(omit_empty: true) pub known: Option<bool> = .None }
 
 pub fn folder() -> str needs { shared.Settings } { "${shared.Settings.data_dir()}/files" }
 
@@ -213,7 +213,7 @@ pub fn delete(id: str, everything: bool) needs { sql.Db, shared.Changes, shared.
     let noted = db.files.File { name: if everything { f.original.clone() } else { f.name.clone() }, ..f.clone() }
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
-            for message in db.files.messages(f.id)? { strike(message, noted)? }
+            for message in db.files.messages(f.id)? { strike(message, noted, !everything)? }
             if everything { db.files.forget(f.id, shared.now())? } else { db.files.delete(f.id, shared.now())? }
         }
     }?
@@ -224,16 +224,17 @@ pub fn delete(id: str, everything: bool) needs { sql.Db, shared.Changes, shared.
     shared.Changes.publish("inbox")
 }
 
-/// Leaves a note in place of a file that a message carried.
-priv fn strike(message: i64, f: db.files.File) needs { sql.Db } fails { sql.Error } {
+/// Leaves a note in place of a file that a message carried. `is_known` when what is known of it can still be read.
+priv fn strike(message: i64, f: db.files.File, is_known: bool) needs { sql.Db } fails { sql.Error } {
     let .Some(m) = db.files.carrier(message)? else { return }
     let names = [n.clone() for n in std.json.decode<Vec<str>>(m.names ?? "[]") ?? [] if n != image_name(f)]
     let out: Vec<Carried> = []
     let is_noted = false
+    let known: Option<bool> = if is_known { .Some(true) } else { .None }
     for c in std.json.decode<Vec<Carried>>(m.files ?? "[]") ?? [] {
-        if c.id.starts_with(f.id) { is_noted = true; out.push(Carried { name: f.name.clone(), deleted: .Some(true), ..c.clone() }) } else { out.push(c.clone()) }
+        if c.id.starts_with(f.id) { is_noted = true; out.push(Carried { name: f.name.clone(), deleted: .Some(true), known, ..c.clone() }) } else { out.push(c.clone()) }
     }
-    if !is_noted { out.push(Carried { deleted: .Some(true), ..carried(f) }) }
+    if !is_noted { out.push(Carried { deleted: .Some(true), known, ..carried(f) }) }
     db.files.set_carried(message, names, std.json.encode(out))?
 }
 
