@@ -66,7 +66,8 @@ priv fn spawn_tasks(p: std.json.Value, in_app: bool) -> str needs { shared.Setti
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } {
             for i in 0..ready.len() {
-                db.sessions.create(ready[i].name, ready[i].choice, "$view\n\nYour task:\n\n${specs[i].task}")?
+                db.sessions.create(ready[i].name, ready[i].choice, specs[i].task)?
+                db.sessions.set_view(ready[i].name, view)?
                 db.sessions.start_run(ready[i].name, ready[i].reply)?
                 db.sessions.set_title(ready[i].name, ready[i].title)?
                 if !ready[i].machine.is_empty() { db.sessions.set_machine(ready[i].name, ready[i].machine)? }
@@ -79,7 +80,7 @@ priv fn spawn_tasks(p: std.json.Value, in_app: bool) -> str needs { shared.Setti
     std.text.join([t.name.clone() for t in ready], "\n")
 }
 
-priv fn tell_task(p: std.json.Value, in_app: bool) -> str needs { sql.Db, shared.Changes, Board, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn tell_task(p: std.json.Value, in_app: bool) -> str needs { shared.Log, memory.Memory, sql.Db, shared.Changes, Board, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let name = shared.text_field(p, "task")
     let text = shared.text_field(p, "text")
     let .Some(choice) = db.sessions.choice(name)? else { fail shared.problem("Unknown task") }
@@ -87,8 +88,16 @@ priv fn tell_task(p: std.json.Value, in_app: bool) -> str needs { sql.Db, shared
     if Board.steer(name, in_app) { return "Sent to $name" }
     // One that is just ending starts again once it is off the board.
     while Board.get(name).is_some() { std.tasks.sleep(std.time.millis(10)) catch { _ => fail shared.problem("Cancelled") } }
-    db.sessions.start_run(name, .None)?
-    db.sessions.log_start(name, shared.now())?
+    let view = memory.settle()?
+    sql.tx { tx =>
+        provide { sql.InTx(tx.id()) } {
+            // It ended without what the agent remembered, which has changed since.
+            db.sessions.set_view(name, view)?
+            db.sessions.reset_usage(name)?
+            db.sessions.start_run(name, .None)?
+            db.sessions.log_start(name, shared.now())?
+        }
+    }?
     launch(Running { has_news: true, machine: db.sessions.machine(name)?, ..new_task(name, db.sessions.title(name)?, choice, .None, in_app) })
     "Sent to $name"
 }

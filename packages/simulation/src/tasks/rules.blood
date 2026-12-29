@@ -15,7 +15,12 @@ pub fn check(mut w: World) needs { sql.Db, harness.Board, Script } fails { simul
             let _ = w.due.remove(i) ?? d
         }
         if !w.due.is_empty() { fail simulation.broken("no result is lost", "${w.due[0].task} was ${w.due[0].status}, and nobody heard") }
-        for t in w.tasks { check_transcript(t)? }
+        for t in w.tasks {
+            check_transcript(t)?
+            let start = db.sessions.history(t.name)?[0]
+            // Unless it was summarized since.
+            if start.role == "user" && start.content.starts_with("<chat>") != t.is_queued { fail simulation.broken("only a running task has what the agent remembers", t.name) }
+        }
     } catch {
         simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
         _ => fail simulation.broken("nothing fails unexpectedly", "Cannot read tasks"),

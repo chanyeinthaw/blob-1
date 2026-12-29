@@ -201,12 +201,8 @@ pub struct ShownTask { pub id: str, pub title: str, pub provider: str, pub model
 
 /// The first line of what a task was asked to do, for one started without a title.
 priv fn asked(brief: str) -> str {
-    let last: u64 = 0
-    for part in brief.split("Your task:\n\n") { last = part.len() }
-    let body = ""
-    body.push(brief[brief.len() - last..brief.len()])
     let line = ""
-    for part in body.split("\n") {
+    for part in brief.split("\n") {
         line.push(part)
         break
     }

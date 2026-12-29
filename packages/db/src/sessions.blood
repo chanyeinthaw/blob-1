@@ -41,12 +41,18 @@ priv struct EntryRow {
 @derive(sql.Row)
 priv struct ImageRow { priv position: i64, priv mime: str, priv data: Vec<u8> }
 
-/// Adds a task with its first message. Call it in a transaction.
+/// Adds a task with its first message, which is its brief. Call it in a transaction.
 pub fn create(name: str, choice: Slot, content: str) needs { sql.Db } fails { sql.Error } {
     let session = "task:$name"
     let _ = sql"insert into sessions(id) values($session)".exec()?
     let _ = sql"insert into task_choices values($name,${choice.provider},${choice.model},${choice.reasoning})".exec()?
     let _ = sql"insert into messages(session_id,position,role,content) values($session,0,'user',$content)".exec()?
+}
+
+/// Gives a task what the agent remembers, which its prompt starts with. It is large and the same for many tasks, so only
+/// those that run have it: `end_run` takes it away.
+pub fn set_view(name: str, view: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert or replace into task_views values($name,$view)".exec()?
 }
 
 /// Notes the machine a task works on.
@@ -69,6 +75,7 @@ pub fn start_run(name: str, reply: Option<str>) needs { sql.Db } fails { sql.Err
 
 pub fn end_run(name: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"delete from task_runs where id=$name".exec()?
+    let _ = sql"delete from task_views where id=$name".exec()?
 }
 
 /// Keeps what a task was told until it reads it.
@@ -104,6 +111,7 @@ pub fn history(name: str) -> Vec<Entry> needs { sql.Db } fails { sql.Error, shar
     let rows = sql"select position,role,content,tool_call_id,tool_name from messages where session_id=$session and position>=$first and role!='summary' order by position".query_as<EntryRow>()?
     if rows.is_empty() && out.is_empty() { fail shared.problem("Unknown task $name") }
     let files = sql"select position,mime,data from message_images where session_id=$session and position>=$first order by position,idx".query_as<ImageRow>()?
+    let view = if first == 0 { sql"select view from task_views where id=$name".scalar_opt<str>()? } else { Option<str>.None }
     let index: u64 = 0
     for row in rows {
         let images: Vec<Image> = []
@@ -113,7 +121,7 @@ pub fn history(name: str) -> Vec<Entry> needs { sql.Db } fails { sql.Error, shar
         }
         out.push(Entry {
             role: row.role.clone(),
-            content: row.content.clone(),
+            content: if row.position == 0 && view is .Some(v) { "$v\n\nYour task:\n\n${row.content}" } else { row.content.clone() },
             tool_name: row.tool_name.clone(),
             tool_call_id: row.tool_call_id.clone(),
             images,

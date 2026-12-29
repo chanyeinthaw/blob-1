@@ -46,6 +46,8 @@
 - The Mac app shows pages and PDFs in a web view under its own drawing, which `blood-ui.patch` adds. What has to lie over the page is drawn as an overlay (`ui.Style { overlay: true }`).
 - Backups leave files out, and the pictures in task transcripts (`drop_pictures`). `packages/backup/src/copies.blood` copies each to the backup storage, encrypted, and fetches back one that is missing here. Only deleting a file deletes its copy. "Back up files" turns off copying new ones, and the copies there are stay.
 - Without a main model the apps show only the setup (`setup.blood`, `features/setup`), and phones say to finish it on a computer.
+- A task's prompt starts with all that the agent remembers, which only running tasks have (`task_views`). It is written anew when an ended task goes on. Stored for every task, it was most of the database.
+- The server says which topic changed (`topic_of`, `Changes.publish`), and each app fetches only what it shows of it: `reactivityKeys` on the web, `page_changed` in the Mac app and `server.revision("chat")` on the iPhone. `usage` changes with every model call, so nothing large may follow it.
 - Built-in features (`discord`, `slack`, `webhooks`, `share`, `machine`) plug in through `harness.Features` and `messenger.Peers` in `apps/server/src/features.blood`. Their tools are described in `apps/server/features.json`.
 - Each simulation is a folder in `packages/simulation/src`: `world` works out what should happen without calling the code under test, `moves` chooses, `rules` checks and `game` plays. Shared fakes and faults are in `fakes.blood`. Plant a bug to see a new rule fail before trusting it.
 - Preserve UTF-8 byte accounting in chat memory and UTF-16 token estimates in task checkpoints.

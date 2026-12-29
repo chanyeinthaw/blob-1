@@ -131,6 +131,7 @@ priv fn serve(path: str, address: str, keychain: str) needs { machines.State, sq
         let news: std.tasks.Task<(), std.tasks.NoError> = fork { broadcast() }
         let front: std.tasks.Task<(), std.tasks.NoError> = fork { run_front() }
         let limit: std.tasks.Task<(), std.tasks.NoError> = fork { limit_stopping(10) }
+        let tidy: std.tasks.Task<(), std.tasks.NoError> = fork { tidy_versions() }
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WEB_WORKERS {
             let task: std.tasks.Task<(), std.tasks.NoError> = fork { serve_web(path) }
@@ -144,6 +145,7 @@ priv fn serve(path: str, address: str, keychain: str) needs { machines.State, sq
         std.tasks.Task.cancel(move agent)
         std.tasks.Task.cancel(move front)
         std.tasks.Task.cancel(move limit)
+        std.tasks.Task.cancel(move tidy)
     }
 }
 

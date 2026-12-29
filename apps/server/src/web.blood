@@ -191,12 +191,12 @@ priv fn private_route(q: native.WebRequest, at: Place, session: str) -> native.A
     if path == "/api/images" && q.method == "POST" {
         return native.Answer { headers: [("content-type", "text/plain")], body: shared.bytes(take_image(q.body, param(at.query, "name") ?? "")?) }
     }
-    if path == "/api/images" || path.starts_with("/api/images/") { return if q.method == "GET" { if path.len() > 12 { owned_file(path[12..], "")? } else { empty(404) } } else { empty(405) } }
+    if path == "/api/images" || path.starts_with("/api/images/") { return if q.method == "GET" { if path.len() > 12 { owned_file(path[12..], "", header(q, "if-none-match"))? } else { empty(404) } } else { empty(405) } }
     if path == "/api/files" && q.method == "POST" {
         let piece = files.Piece { upload: param(at.query, "upload") ?? "", name: param(at.query, "name") ?? "", size: whole(at.query, "size")?, at: whole(at.query, "at")? }
         return json_answer(200, std.json.encode(files.receive(piece, q.body)?))
     }
-    if path.starts_with("/api/files/") { return if q.method == "GET" { owned_file(path[11..], at.query)? } else { empty(405) } }
+    if path.starts_with("/api/files/") { return if q.method == "GET" { owned_file(path[11..], at.query, header(q, "if-none-match"))? } else { empty(405) } }
     match path {
         "/api/backup/download" => {
             let made = backup.make()?
@@ -239,22 +239,20 @@ priv fn take_image(data: Vec<u8>, name: str) -> str needs { sql.Db, native.Archi
     files.image_name(files.take_bytes(data, files.New { name: if name.is_empty() { "Image $day.${info.format}" } else { name.clone() }, source: files.YOU, at: shared.now() })?)
 }
 
-/// One of the owner's files. Only what a browser shows safely opens in it, and never with rights of this page.
-priv fn owned_file(id: str, query: str) -> native.Answer needs { sql.Db, shared.Settings } fails { sql.Error } {
+/// One of the owner's files, or nothing when the browser has it already, as `known` says. Only what a browser shows safely opens in it, and never with rights of this page.
+priv fn owned_file(id: str, query: str, known: str) -> native.Answer needs { sql.Db, shared.Settings } fails { sql.Error } {
     let .Some(f) = files.find(id)? else { return empty(404) }
     let opens = files.is_image(f) || (param(query, "open") == .Some("1") && !f.mime.starts_with("text/html") && share.content_type(f.name).is_some())
     let kind = if files.is_image(f) { f.mime.clone() } else if opens { share.content_type(f.name) ?? "" } else { "application/octet-stream" }
     let is_attached = !opens || param(query, "download") == .Some("1")
-    native.Answer {
-        headers: [
-            ("content-type", kind),
-            ("content-disposition", "${if is_attached { "attachment" } else { "inline" }}; filename=\"${share.header_name(f.name)}\"; filename*=UTF-8''${shared.percent_encode(f.name)}"),
-            ("content-security-policy", "default-src 'none'; sandbox"),
-            ("cache-control", "private, no-store"),
-            ("x-content-type-options", "nosniff"),
-        ],
-        file: .Some(files.path_of(f)),
-    }
+    // A file never changes. Browsers still ask each time, so that one that was deleted, or a session that ended, shows nothing.
+    let headers: Vec<(str, str)> = if is_attached { [("cache-control", "private, no-store")] } else { [("cache-control", "private, no-cache"), ("etag", "\"${f.id}\"")] }
+    if !is_attached && known.contains("\"${f.id}\"") { return native.Answer { status: 304, headers } }
+    headers.push(("content-type", kind))
+    headers.push(("content-disposition", "${if is_attached { "attachment" } else { "inline" }}; filename=\"${share.header_name(f.name)}\"; filename*=UTF-8''${shared.percent_encode(f.name)}"))
+    headers.push(("content-security-policy", "default-src 'none'; sandbox"))
+    headers.push(("x-content-type-options", "nosniff"))
+    native.Answer { headers, file: .Some(files.path_of(f)) }
 }
 
 /// The public page behind a one-time link: a form that saves a secret, or a button that reveals one.

@@ -113,6 +113,10 @@ priv fn upgrade(tables: Set<str>) needs { sql.Db } fails { sql.Error } {
     if !names(sql"pragma table_info(secret_shares)")?.contains("sent_to") { run_all(["alter table secret_shares add column sent_to TEXT NOT NULL DEFAULT ''"])? }
     if !names(sql"pragma table_info(models)")?.contains("name") { run_all(["alter table models add column name TEXT"])? }
     if !names(sql"pragma table_info(mcp_servers)")?.contains("codemode") { run_all(["alter table mcp_servers add column codemode INTEGER CHECK (codemode IN (0, 1))"])? }
+    if !tables.contains("task_views") {
+        // The first message of a task had all that the agent remembered before its brief.
+        run_all(["update messages set content=substr(content,instr(content,'</chat>'||char(10,10)||'Your task:'||char(10,10))+${"</chat>\n\nYour task:\n\n".len()}) where position=0 and role='user' and substr(content,1,6)='<chat>' and instr(content,'</chat>'||char(10,10)||'Your task:'||char(10,10))>0"])?
+    }
     if tables.contains("app_kv") { run_all(["drop table app_kv"])? }
     run_all([
         "delete from extensions where kind='ui'",
@@ -149,7 +153,10 @@ priv fn build(schema: str) needs { sql.Db } fails { sql.Error } {
 pub fn init() needs { sql.Db, native.Assets } fails { sql.Error, native.Failure } {
     let schema = native.Assets.text("schema.sql")?
     run_all(["pragma foreign_keys=on", "pragma synchronous=normal"])?
+    let is_older = sql"select count(*) from sqlite_schema where type='table' and name in ('messages','task_views')".scalar<i64>()? == 1
     sql.tx { tx =>
         provide { sql.InTx(tx.id()) } { build(schema)? }
     }?
+    // The file stays as large as it was until it is written anew.
+    if is_older { run_all(["vacuum", "pragma wal_checkpoint(truncate)"])? }
 }

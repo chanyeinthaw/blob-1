@@ -191,6 +191,32 @@ priv fn remove_versions(dir: str, keep: Vec<str>) needs { std.sys.Fs } {
     }
 }
 
+/// How many of the newest versions a server keeps.
+priv const KEPT_VERSIONS: u64 = 3
+
+/// Deletes versions that updates left behind. The launcher may still go back to the one before, so that stays too.
+priv fn tidy_versions() needs { native.Variables, shared.Log, std.sys.Fs } {
+    try {
+        if !updates()?.can_install { return }
+        let dir = runtime_folder()?
+        // Not while another version is on its way.
+        let guard = hold_lock("$dir/update.lock") catch { shared.Problem { .. } => return }
+        defer std.sys.Fs.close_quiet(move guard)
+        if there("$dir/update.json") || there("$dir/staged.json") { return }
+        let state = read_json<LauncherState>("$dir/service-state.json")?
+        let keep: Vec<str> = [shared.VERSION.clone(), state.active_version.clone()]
+        if state.trial is .Some(t) { keep.push(t.version.clone()) }
+        let rest = [e.name.clone() for e in std.sys.Fs.list("$dir/versions") ?? [] if is_release(e.name)]
+        for _ in 0..KEPT_VERSIONS {
+            let newest = ""
+            for v in rest { if newest.is_empty() || is_older_version(newest, v) { newest = v.clone() } }
+            rest.retain { v => v != newest }
+            keep.push(newest)
+        }
+        remove_versions(dir, keep)
+    } catch { e => shared.Log.warn("Cannot tidy up old versions: ${e.message}") }
+}
+
 /// Leaves the server, also when that cannot be reached.
 priv fn run_disconnect(f: Folders) needs { native.Http, native.Process, native.Variables, std.sys.Fs, std.sys.Stdio } fails { shared.Problem } {
     let file = connection_file(f)
