@@ -2,12 +2,12 @@ namespace simulation.files
 
 priv fn play_one(run: simulation.Run) -> simulation.Diary needs { native.Ffi, std.os.Libc, std.sys.Host } fails { sql.Error } {
     let root = "/tmp/blob-1-simulation-files-${run.seed}"
-    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Faults.Live, simulation.KeyBox.Live, simulation.BoxedKeyring, Shelf.Live, ShelfHttp, messenger.Presence.Live, messenger.Chores.Live, native.Archives.Live, native.Crypto.Live, native.Images.Live, shared.Changes.None, shared.Settings.Fixed("$root/data", "$root/work", "$root/skills", .Some("https://blob.test")), native.Assets.Embedded, native.Sqlite(":memory:", false) } {
+    provide { simulation.Time.Live, simulation.SimClock, simulation.SeededRandom(run.seed), simulation.Faults.Live, simulation.KeyBox.Live, simulation.BoxedKeyring, Shelf.Live, ShelfHttp, Reader.Live, ReadingModel, messenger.Presence.Live, messenger.Chores.Live, native.Archives.Live, native.Crypto.Live, native.Images.Live, shared.Changes.None, shared.Settings.Fixed("$root/data", "$root/work", "$root/skills", .Some("https://blob.test")), native.Assets.Embedded, native.Sqlite(":memory:", false) } {
         provide { simulation.FaultyDb, simulation.FaultyFs } { play(run, root) }
     }
 }
 
-test "files: every file stays as it was, and its copy, links and messages follow it" {
+test "files: every file stays as it was, and its name, copy, links and messages follow it" {
     provide { native.Ffi, std.os.Libc, std.sys.Host } {
         let diaries: Vec<simulation.Diary> = []
         for run in simulation.runs(1) { diaries.push(play_one(run)?) }

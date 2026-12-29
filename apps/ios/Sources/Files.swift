@@ -11,9 +11,20 @@ struct StoredFile: Decodable, Identifiable, Hashable {
     let about: String
     let isPublic: Bool
     let isCopied: Bool
+    /// The name it came with, when it has another one now.
+    var original: String?
+    /// Only what is known of a deleted file is left.
+    var deletedAt: Double?
 
     var date: Date { Date(timeIntervalSince1970: createdAt) }
     var from: String { source == "agent" ? "Agent" : "You" }
+    var isDeleted: Bool { deletedAt != nil }
+    /// `Deleted today`, or with the date.
+    var deleted: String? {
+        guard let deletedAt else { return nil }
+        let day = dayName(Date(timeIntervalSince1970: deletedAt))
+        return "Deleted \(["Today", "Yesterday"].contains(day) ? day.lowercased() : day)"
+    }
     var amount: String { size.formatted(.byteCount(style: .file)) }
 }
 
@@ -39,6 +50,10 @@ private struct FileDetail: Decodable {
     let uses: [Use]
     /// The public link, while there is one.
     var url: String?
+    var hasText: Bool?
+
+    /// Whether next to nothing is left of the file once it is deleted.
+    var isUnknown: Bool { file.about.isEmpty && facts.isEmpty && hasText != true }
 }
 
 /// `Today`, `Yesterday` or the date.
@@ -56,7 +71,7 @@ private struct FileIcon: View {
 
     var body: some View {
         Group {
-            if isImage(file.id) { Picture(id: file.id) } else {
+            if isImage(file.id), !file.isDeleted { Picture(id: file.id) } else {
                 FileSymbol(name: file.name).font(.system(size: side * 0.45))
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(fileLook(file.name).ink.opacity(0.12))
             }
@@ -68,7 +83,7 @@ private struct FileIcon: View {
 
 /// Everything the owner sent and the agent made, newest first.
 struct FilesPlace: View {
-    private enum Filter: String, CaseIterable { case all = "All", you = "You", agent = "Agent", shared = "Public" }
+    private enum Filter: String, CaseIterable { case all = "All", you = "You", agent = "Agent", shared = "Public", deleted = "Deleted" }
 
     private struct Wanted: Hashable {
         let revision: Int
@@ -147,7 +162,7 @@ struct FilesPlace: View {
         if !isLoaded {
             Waiting(problem: problem)
         } else if files.isEmpty {
-            if !words.isEmpty { ContentUnavailableView.search(text: words) } else if filter == .shared { ContentUnavailableView("No Public Files", systemImage: "globe") } else {
+            if !words.isEmpty { ContentUnavailableView.search(text: words) } else if filter == .shared { ContentUnavailableView("No Public Files", systemImage: "globe") } else if filter == .deleted { ContentUnavailableView("No Deleted Files", systemImage: "trash") } else {
                 ContentUnavailableView {
                     Label("No Files Yet", systemImage: "folder")
                 } actions: {
@@ -162,7 +177,7 @@ struct FilesPlace: View {
             FileIcon(file: file, side: 38)
             VStack(alignment: .leading, spacing: 3) {
                 Text(file.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                Text("\(file.from) · \(file.amount)").font(.footnote).foregroundStyle(.secondary)
+                Text("\(file.from) · \(file.deleted ?? file.amount)").font(.footnote).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             if file.isPublic { Image(systemName: "globe").font(.footnote).foregroundStyle(.secondary).accessibilityLabel("Public") }
@@ -174,7 +189,7 @@ struct FilesPlace: View {
     private func load() async {
         let isWhole = words.isEmpty && filter == .all
         if !isLoaded, isWhole, let kept = server.kept("files", as: FileList.self) { show(kept) }
-        var request: [String: JSON] = ["words": .text(words), "limit": .number(limit), "isPublic": .flag(filter == .shared)]
+        var request: [String: JSON] = ["words": .text(words), "limit": .number(limit), "isPublic": .flag(filter == .shared), "isDeleted": .flag(filter == .deleted)]
         if filter == .you || filter == .agent { request["source"] = .text(filter == .you ? "you" : "agent") }
         do {
             let list = try await server.call("files.list", JSON.object(request), as: FileList.self, keep: isWhole && limit == 60 ? "files" : nil)
@@ -219,20 +234,20 @@ struct FileScreen: View {
         @Bindable var saving = saving
         NavigationStack {
             Group {
-                if let file = data.value?.file { FilePreview(file: file) } else { Waiting(problem: data.loadProblem) }
+                if let detail = data.value, detail.file.isDeleted { AboutFile(data: data, detail: detail, id: id) { close() } } else if let file = data.value?.file { FilePreview(file: file) } else { Waiting(problem: data.loadProblem) }
             }
             .navigationTitle(data.value?.file.name ?? "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } }
-                if let file = data.value?.file {
+                if let file = data.value?.file, !file.isDeleted {
                     ToolbarItemGroup(placement: .primaryAction) {
                         Button("About", systemImage: "info.circle") { showsAbout = true }
                         Button("Download", systemImage: "arrow.down.circle") { saving.start(file.id, file.name, server) }.disabled(saving.isLoading)
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { if data.value != nil { Composer(chat: chat, prompt: "Ask about this file") {} } }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if let file = data.value?.file, !file.isDeleted { Composer(chat: chat, prompt: "Ask about this file") {} } }
         }
         .task(id: server.revision("files")) { await data.refresh(server) }
         .onChange(of: chat.sending) { _, now in
@@ -240,7 +255,15 @@ struct FileScreen: View {
             close()
             navigator.go(to: .chat)
         }
-        .sheet(isPresented: $showsAbout) { AboutFile(data: data, id: id) { close() } }
+        .sheet(isPresented: $showsAbout) {
+            NavigationStack {
+                Group { if let detail = data.value { AboutFile(data: data, detail: detail, id: id) { close() } } }
+                    .navigationTitle("About")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { showsAbout = false } } }
+            }
+            .presentationDetents([.medium, .large])
+        }
         .sheet(item: $saving.ready) { SaveSheet(url: $0.url).presentationDetents([.medium, .large]) }
         .alert("Something went wrong", isPresented: .init { !trouble.isEmpty } set: { if !$0 { (chat.problem, saving.problem) = ("", "") } }) {
             Button("OK") {}
@@ -255,38 +278,40 @@ struct FileScreen: View {
 /// What the agent knows about a file, its public link and where it came up.
 private struct AboutFile: View {
     let data: Loaded<FileDetail>
+    let detail: FileDetail
     let id: String
     /// Closes the file as well.
     let leave: () -> Void
     @Environment(Server.self) private var server
     @Environment(Navigator.self) private var navigator
-    @Environment(\.dismiss) private var close
     @State private var isPublishing = false
     @State private var isDescribing = false
+    @State private var isDeleting = false
+    @State private var isRenaming = false
+    @State private var name = ""
 
     var body: some View {
-        NavigationStack {
-            List { if let detail = data.value { content(detail) } }
-                .navigationTitle("About")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
-        }
-        .presentationDetents([.medium, .large])
-        .alert("Something went wrong", isPresented: .init { !data.problem.isEmpty } set: { if !$0 { data.problem = "" } }) {
-            Button("OK") {}
-        } message: {
-            Text(data.problem)
-        }
+        List { content }
+            .alert("Rename File", isPresented: $isRenaming) {
+                TextField("Name", text: $name)
+                Button("Cancel", role: .cancel) {}
+                Button("Rename") { Task { await data.run(server, "files.rename", ["id": .text(id), "name": .text(name)]) } }.disabled(name.trimmed.isEmpty)
+            }
+            .alert("Something went wrong", isPresented: .init { !data.problem.isEmpty } set: { if !$0 { data.problem = "" } }) {
+                Button("OK") {}
+            } message: {
+                Text(data.problem)
+            }
     }
 
-    @ViewBuilder private func content(_ detail: FileDetail) -> some View {
+    @ViewBuilder private var content: some View {
         let file = detail.file
         Section {
             HStack(spacing: 14) {
                 FileIcon(file: file, side: 52)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(file.name).fontWeight(.semibold)
-                    Text(([file.amount, file.from, dayName(file.date)] + (file.isCopied ? ["Backed up"] : [])).joined(separator: " · "))
+                    Text(([file.amount, file.from, dayName(file.date)] + (file.isCopied ? ["Backed up"] : []) + [file.deleted].compactMap(\.self)).joined(separator: " · "))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -295,31 +320,53 @@ private struct AboutFile: View {
         Section {
             if !file.about.isEmpty { Text(file.about).textSelection(.enabled) }
             ForEach(Array(detail.facts.enumerated()), id: \.offset) { _, fact in LabeledContent(fact.first ?? "", value: fact.dropFirst().first ?? "") }
-            Button(isDescribing ? "Reading…" : file.about.isEmpty ? "Describe" : "Regenerate", systemImage: "arrow.clockwise") {
-                isDescribing = true
-                Task {
-                    await data.run(server, "files.describe", ["id": .text(id)], within: 180)
-                    isDescribing = false
-                }
-            }
-            .disabled(data.isBusy)
+            if let original = file.original { Text("Uploaded as \(original)").foregroundStyle(.secondary) }
+            if !file.isDeleted { change }
         }
+        if !file.isDeleted { link }
+        if !detail.uses.isEmpty { Section("Used in") { ForEach(detail.uses, content: use) } }
+        Section {
+            if file.isDeleted {
+                ConfirmButton(label: "Delete Everything", question: "Delete everything about \(file.name)? What the agent knows about it is deleted, too.") { await delete(keepsDetails: false) }
+            } else {
+                Button("Delete", role: .destructive) { isDeleting = true }
+                    .confirmationDialog("Delete \(file.name)?", isPresented: $isDeleting, titleVisibility: .visible) {
+                        Button("Delete File", role: .destructive) { Task { await delete(keepsDetails: true) } }
+                        Button("Delete Everything", role: .destructive) { Task { await delete(keepsDetails: false) } }
+                    } message: {
+                        Text(detail.isUnknown
+                            ? "The agent knows nothing about this file, so almost nothing will be left of it. Its backup copy is deleted, too."
+                            : "What the agent knows about it stays, unless you delete everything. Its backup copy is deleted, too.")
+                    }
+            }
+        }
+    }
+
+    @ViewBuilder private var change: some View {
+        Button("Rename", systemImage: "pencil") { (name, isRenaming) = (detail.file.name, true) }.disabled(data.isBusy)
+        Button(isDescribing ? "Reading…" : detail.file.about.isEmpty ? "Describe" : "Regenerate", systemImage: "arrow.clockwise") {
+            isDescribing = true
+            Task {
+                await data.run(server, "files.describe", ["id": .text(id)], within: 180)
+                isDescribing = false
+            }
+        }
+        .disabled(data.isBusy)
+    }
+
+    private var link: some View {
         Section {
             if let url = detail.url {
                 CopyRow(text: url)
                 Button("Remove Public Link", role: .destructive) { Task { await data.run(server, "files.unpublish", ["id": .text(id)]) } }
             } else {
                 Button("Make Public Link", systemImage: "globe") { isPublishing = true }
-                    .confirmationDialog("Make a public link to \(file.name)?", isPresented: $isPublishing, titleVisibility: .visible) {
+                    .confirmationDialog("Make a public link to \(detail.file.name)?", isPresented: $isPublishing, titleVisibility: .visible) {
                         Button("Make Link") { Task { await data.run(server, "files.publish", ["id": .text(id)]) } }
                     } message: { Text("Anyone who has the link can open the file.") }
             }
         }
         .disabled(data.isBusy)
-        if !detail.uses.isEmpty { Section("Used in") { ForEach(detail.uses, content: use) } }
-        Section {
-            ConfirmButton(label: "Delete", question: "Delete \(file.name)? It is also deleted from the chats it is in and from the backup storage.") { await delete() }
-        }
     }
 
     private func use(_ use: FileDetail.Use) -> some View {
@@ -341,9 +388,9 @@ private struct AboutFile: View {
         if use.kind == "inbox" { navigator.go(to: .inbox, inbox: [ref]) } else { navigator.go(to: .chat, chat: [use.threadId.map { .thread($0) } ?? .found(ref)]) }
     }
 
-    private func delete() async {
+    private func delete(keepsDetails: Bool) async {
         do {
-            try await server.run("files.delete", NameRequest(id: id))
+            try await server.run("files.delete", JSON.object(["id": .text(id), "keepDetails": .flag(keepsDetails)]))
             leave()
         } catch { data.problem = error.localizedDescription }
     }

@@ -14,6 +14,10 @@ export const StoredFile = Schema.Struct({
   about: Schema.String,
   isPublic: Schema.Boolean,
   isCopied: Schema.Boolean,
+  /** The name it came with, when it has another one now. */
+  original: Schema.NullOr(Schema.String),
+  /** Only what is known of a deleted file is left. */
+  deletedAt: Schema.NullOr(Schema.Finite),
 })
 export type StoredFile = typeof StoredFile.Type
 
@@ -35,6 +39,8 @@ export const FileDetail = Schema.Struct({
   /** The public link, while there is one. */
   url: Schema.NullOr(Schema.String),
   isRead: Schema.Boolean,
+  /** Whether the text in it is kept. */
+  hasText: Schema.Boolean,
 })
 export type FileDetail = typeof FileDetail.Type
 
@@ -55,12 +61,13 @@ export type UploadStep = typeof UploadStep.Type
 const One = Schema.Struct({ id: WebAttachmentId })
 
 export const fileRequests = {
-  /** Newest first. */
+  /** Newest first. Deleted ones only when asked for. */
   'files.list': {
     request: Schema.Struct({
       words: Schema.optional(Schema.String),
       source: Schema.optional(Schema.Literals(['you', 'agent'])),
       isPublic: Schema.optional(Schema.Boolean),
+      isDeleted: Schema.optional(Schema.Boolean),
       limit: Schema.optional(Schema.Int),
     }),
     reply: FilesPage,
@@ -68,7 +75,16 @@ export const fileRequests = {
   'files.get': { request: One, reply: FileDetail },
   'files.publish': { request: One, reply: Schema.Struct({ url: Schema.String }) },
   'files.unpublish': { request: One, reply: OkReply },
-  'files.delete': { request: One, reply: OkReply },
+  /** The extension stays, whether `name` has it or not. */
+  'files.rename': {
+    request: Schema.Struct({ id: WebAttachmentId, name: Schema.String }),
+    reply: OkReply,
+  },
+  /** Without `keepDetails`, what is known of the file goes too, also that of one deleted before. */
+  'files.delete': {
+    request: Schema.Struct({ id: WebAttachmentId, keepDetails: Schema.Boolean }),
+    reply: OkReply,
+  },
   /** Has the utility model describe the file once more. */
   'files.describe': { request: One, reply: OkReply },
   /** Whether the agent reads new files with the utility model. */

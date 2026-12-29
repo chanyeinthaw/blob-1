@@ -30,6 +30,7 @@ pub fn tooltip_for(msg: Msg) -> str {
         .Library { m: .Unpublish } => "Remove link",
         .Library { m: .Ask { what: .Delete } } => "Delete file",
         .Library { m: .Ask { what: .Publish } } => "Public link",
+        .Library { m: .Ask { what: .Rename } } => "Rename",
         .Attach { m: .Save { .. } } => "Download",
         .View { m: .InFiles } => "Show in Files",
         .PickFiles { .. } => "Attach files",

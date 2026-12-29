@@ -10,6 +10,7 @@ import { HttpClient } from 'effect/http'
 import { AsyncResult } from 'effect/reactivity'
 import { Command, Mount, UiSchema, type View } from 'effect/ui'
 import { Html } from 'effect/ui/html'
+import { Dialog } from 'effect/ui/kit'
 
 import {
   ChevronLeftIcon,
@@ -19,6 +20,7 @@ import {
   InboxIcon,
   ListChecksIcon,
   MessageSquareIcon,
+  PencilIcon,
   RefreshCwIcon,
   SearchIcon,
   UploadIcon,
@@ -34,7 +36,17 @@ import {
 import { LinesSkeleton, ListSkeleton } from '~/components/layout/Skeleton'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { TipButton } from '~/components/ui/TipButton'
-import { buttonClass, toggleGroupClass, toggleItemClass } from '~/components/ui/styles'
+import {
+  buttonClass,
+  dialogBackdropClass,
+  dialogFooterClass,
+  dialogPopupClass,
+  dialogTitleClass,
+  dialogViewportClass,
+  inputClass,
+  toggleGroupClass,
+  toggleItemClass,
+} from '~/components/ui/styles'
 import { AttachDropZone, type DropZoneEvent } from '~/features/webchat/chatMounts'
 import {
   FileQuery,
@@ -57,7 +69,7 @@ import { uploadFile } from './upload'
 
 const PAGE_SIZE = 60
 
-const FilesFilter = Schema.Literals(['all', 'you', 'agent', 'public'])
+const FilesFilter = Schema.Literals(['all', 'you', 'agent', 'public', 'deleted'])
 type FilesFilter = typeof FilesFilter.Type
 
 /** What shows of a file: itself, or what the agent knows about it. */
@@ -69,6 +81,7 @@ const FILTERS: ReadonlyArray<{ readonly id: FilesFilter; readonly label: string 
   { id: 'you', label: 'You' },
   { id: 'agent', label: 'Agent' },
   { id: 'public', label: 'Public' },
+  { id: 'deleted', label: 'Deleted' },
 ]
 
 /** One file on its way to the server. */
@@ -80,6 +93,9 @@ const UploadEvent = UiSchema.TaggedEnum({
 })
 type UploadEvent = typeof UploadEvent.Type
 
+/** `forget` also deletes what is known of the file. */
+const FileAction = Schema.Literals(['publish', 'unpublish', 'delete', 'forget'])
+
 const FilesMessage = UiSchema.TaggedEnum({
   RefreshRequested: {},
   Typed: { value: Schema.String },
@@ -90,7 +106,9 @@ const FilesMessage = UiSchema.TaggedEnum({
   Uploading: { event: UploadEvent },
   ClickedBack: {},
   SelectedChanged: {},
-  Changed: { action: Schema.Literals(['publish', 'unpublish', 'delete']) },
+  Changed: { action: FileAction },
+  Renaming: { name: Schema.NullOr(Schema.String) },
+  Renamed: {},
   ChangeDone: { error: Schema.NullOr(Schema.String), deleted: Schema.Boolean },
   CopiedLink: { url: Schema.String },
   ClickedDescribe: {},
@@ -153,17 +171,42 @@ export class UploadFiles extends Command.Service<UploadFiles>()('files/Upload', 
 }
 
 export class ChangeFile extends Command.Service<ChangeFile>()('files/Change', {
-  args: { id: Schema.String, action: Schema.Literals(['publish', 'unpublish', 'delete']) },
+  args: { id: Schema.String, action: FileAction },
   success: FilesMessage,
   invalidates: () => [FilesQuery, FileQuery],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      return ({ id, action }) =>
-        api.request(`files.${action}`, { id }).pipe(
+      return ({ id, action }) => {
+        const deletes = action === 'delete' || action === 'forget'
+        const change = deletes
+          ? api.request('files.delete', { id, keepDetails: action === 'delete' })
+          : Effect.asVoid(api.request(`files.${action}`, { id }))
+        return change.pipe(
           Effect.match({
-            onSuccess: () => FilesMessage.ChangeDone({ error: null, deleted: action === 'delete' }),
+            onSuccess: () => FilesMessage.ChangeDone({ error: null, deleted: deletes }),
+            onFailure: err =>
+              FilesMessage.ChangeDone({ error: formatApiError(err), deleted: false }),
+          }),
+        )
+      }
+    }),
+  )
+}
+
+export class RenameFile extends Command.Service<RenameFile>()('files/Rename', {
+  args: { id: Schema.String, name: Schema.String },
+  success: FilesMessage,
+  invalidates: () => [FilesQuery, FileQuery],
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      return ({ id, name }) =>
+        api.request('files.rename', { id, name }).pipe(
+          Effect.match({
+            onSuccess: () => FilesMessage.ChangeDone({ error: null, deleted: false }),
             onFailure: err =>
               FilesMessage.ChangeDone({ error: formatApiError(err), deleted: false }),
           }),
@@ -217,11 +260,17 @@ function dayLabel(ts: number): string {
   })
 }
 
+/** `Deleted today`, or with the date. */
+function deletedLabel(ts: number): string {
+  const day = dayLabel(ts)
+  return `Deleted ${day === 'Today' || day === 'Yesterday' ? day.toLowerCase() : day}`
+}
+
 const sourceLabel = (file: StoredFile) => (file.source === 'agent' ? 'Agent' : 'You')
 
 function thumbnail(h: H, file: StoredFile) {
   const box = 'size-9 shrink-0 rounded-[7px] md:size-7'
-  return isImageFile(file)
+  return isImageFile(file) && file.deletedAt === null
     ? h.img
         .attrs({ src: previewUrl(file.id), alt: '', loading: 'lazy', draggable: 'false' })
         .class(cn(box, 'border border-border object-cover'))
@@ -252,7 +301,11 @@ function listRow(h: H, file: StoredFile, active: boolean) {
           h.span.class('truncate text-[16px] font-medium md:text-[13px]').children(file.name),
           h.span
             .class('truncate text-[13px] text-muted-foreground md:text-[11px]')
-            .children(`${sourceLabel(file)} · ${formatBytes(file.size)}`),
+            .children(
+              file.deletedAt === null
+                ? `${sourceLabel(file)} · ${formatBytes(file.size)}`
+                : `${sourceLabel(file)} · ${deletedLabel(file.deletedAt)}`,
+            ),
         ),
       file.isPublic
         ? GlobeIcon(h, { className: 'size-3.5 shrink-0 text-muted-foreground', strokeWidth: 1.75 })
@@ -280,7 +333,7 @@ function searchField(h: H, value: string) {
 function filterTabs(h: H, filter: FilesFilter) {
   return h.div
     .attrs({ role: 'tablist', 'aria-label': 'Files' })
-    .class('grid grid-cols-4 gap-0.5 rounded-[10px] bg-secondary p-0.5 md:rounded-[7px]')
+    .class('grid grid-cols-5 gap-0.5 rounded-[10px] bg-secondary p-0.5 md:rounded-[7px]')
     .children(
       FILTERS.map(({ id, label }) =>
         h.button
@@ -407,12 +460,33 @@ const FILE_TABS = [
   ['about', 'About'],
 ] as const
 
+/** Whether next to nothing is left of the file once it is deleted. */
+const isUnknown = ({ file, facts, hasText }: FileDetail) =>
+  file.about === '' && facts.length === 0 && !hasText
+
+function forgetButton(h: H, file: StoredFile, busy: boolean) {
+  return ConfirmDialog(h, {
+    key: `forget-${file.id}`,
+    props: {
+      title: `Delete everything about ${file.name}?`,
+      detail: 'What the agent knows about it is deleted, too.',
+      confirmLabel: 'Delete everything',
+      triggerLabel: 'Delete everything',
+      triggerVariant: 'outline',
+      triggerSize: 'sm',
+      disabled: busy,
+    },
+    onEmit: { Confirmed: () => FilesMessage.Changed({ action: 'forget' }) },
+  })
+}
+
 function fileActions(
   h: H,
   detail: FileDetail,
   model: { readonly tab: FileTab; readonly busy: boolean },
 ) {
   const { file, url } = detail
+  if (file.deletedAt !== null) return forgetButton(h, file, model.busy)
   return h.div.class('flex shrink-0 items-center gap-0.5').children(
     h.div
       .attrs({ role: 'group', 'aria-label': 'View' })
@@ -435,6 +509,12 @@ function fileActions(
       })
       .class(actionClass)
       .children(DownloadIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 })),
+    h.button
+      .attrs({ type: 'button', 'aria-label': `Rename ${file.name}` })
+      .disabled(model.busy)
+      .class(actionClass)
+      .on('click', FilesMessage.Renaming({ name: file.name }))
+      .children(PencilIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 })),
     url === null
       ? ConfirmDialog(h, {
           key: `publish-${file.id}`,
@@ -459,8 +539,11 @@ function fileActions(
       key: `delete-${file.id}`,
       props: {
         title: `Delete ${file.name}?`,
-        detail: 'It is also deleted from the chats it is in and from the backup storage.',
-        confirmLabel: 'Delete',
+        detail: isUnknown(detail)
+          ? 'The agent knows nothing about this file, so almost nothing will be left of it. Its backup copy is deleted, too.'
+          : 'What the agent knows about it stays, unless you delete everything. Its backup copy is deleted, too.',
+        confirmLabel: 'Delete file',
+        otherLabel: 'Delete everything',
         triggerAriaLabel: `Delete ${file.name}`,
         triggerVariant: 'ghost',
         triggerSize: 'icon',
@@ -470,7 +553,9 @@ function fileActions(
         tooltip: 'Delete',
         disabled: model.busy,
       },
-      onEmit: { Confirmed: () => FilesMessage.Changed({ action: 'delete' }) },
+      onEmit: {
+        Confirmed: ({ other }) => FilesMessage.Changed({ action: other ? 'forget' : 'delete' }),
+      },
     }),
   )
 }
@@ -519,6 +604,8 @@ interface DetailModel {
   readonly asking: boolean
   readonly askError: string | null
   readonly busy: boolean
+  /** The name being typed for the file. */
+  readonly renaming: string | null
   /** The id of the file being described once more. */
   readonly describing: string | null
 }
@@ -580,7 +667,9 @@ function about(h: H, detail: FileDetail, model: DetailModel) {
         .class(
           cn(
             'flex flex-col gap-6 px-4 pt-5 md:px-5',
-            floatingComposerPaddingClass(false, model.attached.length > 0),
+            file.deletedAt === null
+              ? floatingComposerPaddingClass(false, model.attached.length > 0)
+              : 'pb-6',
           ),
         )
         .children(
@@ -601,7 +690,12 @@ function about(h: H, detail: FileDetail, model: DetailModel) {
                     h.dd.key(`value-${i}`).class('break-words').children(value),
                   ]),
                 ),
-          describeButton(h, file, model.describing),
+          file.original === null
+            ? null
+            : h.p
+                .class('text-[15px] break-words text-muted-foreground md:text-[13px]')
+                .children(`Uploaded as ${file.original}`),
+          file.deletedAt === null ? describeButton(h, file, model.describing) : null,
           url === null ? null : publicLink(h, url, model.busy),
           uses.length === 0 ? null : usedIn(h, uses),
         ),
@@ -616,6 +710,7 @@ function fileDetail(h: H, detail: FileDetail, model: DetailModel) {
     sourceLabel(file),
     dayLabel(file.createdAt),
     ...(file.isCopied ? ['Backed up'] : []),
+    ...(file.deletedAt === null ? [] : [deletedLabel(file.deletedAt)]),
   ]
   return h.div.class('relative flex min-h-0 flex-1 flex-col').children(
     h.div
@@ -633,15 +728,70 @@ function fileDetail(h: H, detail: FileDetail, model: DetailModel) {
           ),
         fileActions(h, detail, model),
       ),
-    model.tab === 'about'
+    model.tab === 'about' || file.deletedAt !== null
       ? about(h, detail, model)
       : FilePreview(h, {
           key: file.id,
           props: { id: file.id, name: file.name, size: file.size, hasRoom: true },
         }),
-    composer(h, model),
+    file.deletedAt === null ? composer(h, model) : null,
+    renameDialog(h, model),
   )
 }
+
+function renameDialog(h: H, model: DetailModel) {
+  return Dialog(h, {
+    props: { open: model.renaming !== null },
+    onEmit: {
+      RequestedOpen: () => undefined,
+      RequestedClose: () => FilesMessage.Renaming({ name: null }),
+      Settled: () => undefined,
+    },
+    view: dialog =>
+      dialog.portal(h.div)?.children(
+        dialog.backdrop(h.div)?.class(dialogBackdropClass) ?? null,
+        dialog
+          .viewport(h.div)
+          .class(dialogViewportClass)
+          .children(
+            dialog
+              .popup(h.div)
+              .class(dialogPopupClass)
+              .children(
+                dialog.title(h.h2).class(dialogTitleClass).children('Rename file'),
+                h.form
+                  .class('contents')
+                  .on('submit', FilesMessage.Renamed())
+                  .children(
+                    h.input
+                      .attrs({ 'aria-label': 'Name', maxlength: '180' })
+                      .value(model.renaming ?? '')
+                      .class(inputClass())
+                      .on('input', ({ value }) => FilesMessage.Renaming({ name: value })),
+                    h.div.class(dialogFooterClass).children(
+                      h.button
+                        .attrs({ type: 'button' })
+                        .class(buttonClass({ variant: 'outline' }))
+                        .on('click', FilesMessage.Renaming({ name: null }))
+                        .children('Cancel'),
+                      h.button
+                        .attrs({ type: 'submit' })
+                        .disabled((model.renaming ?? '').trim() === '')
+                        .class(buttonClass())
+                        .children('Rename'),
+                    ),
+                  ),
+              ),
+          ),
+      ) ?? h.text(''),
+  })
+}
+
+/** Whether there are no files at all, leaving out deleted ones. */
+const isBlank = (
+  page: FilesPagePayload | undefined,
+  narrowed: { readonly words: string; readonly filter: FilesFilter },
+) => page?.files.length === 0 && narrowed.words.trim() === '' && narrowed.filter === 'all'
 
 /** The files under the search, or why there are none. */
 function fileList(
@@ -649,6 +799,7 @@ function fileList(
   result: AsyncResult.AsyncResult<FilesPagePayload, ApiError>,
   narrowed: { readonly words: string; readonly filter: FilesFilter },
   shownId: string | null,
+  uploading: boolean,
 ) {
   const page = queryValue(result)
   if (page === undefined) {
@@ -661,11 +812,18 @@ function fileList(
       : ListSkeleton(h)
   }
   if (page.files.length === 0) {
+    if (isBlank(page, narrowed)) {
+      return EmptyState(h, {
+        icon: FolderIcon,
+        text: 'No files yet',
+        action: uploadButton(h, uploading),
+      })
+    }
     return h.p
       .class('px-2 py-6 text-center text-[15px] text-muted-foreground md:text-[13px]')
       .children(
-        narrowed.filter === 'public' && narrowed.words === ''
-          ? 'No public files'
+        narrowed.words === '' && (narrowed.filter === 'public' || narrowed.filter === 'deleted')
+          ? `No ${narrowed.filter} files`
           : 'No files found',
       )
   }
@@ -706,7 +864,11 @@ function split(
     readonly files: AsyncResult.AsyncResult<FilesPagePayload, ApiError>
     readonly detail: AsyncResult.AsyncResult<FileDetail, ApiError>
   },
-  model: DetailModel & { readonly words: string; readonly filter: FilesFilter },
+  model: DetailModel & {
+    readonly words: string
+    readonly filter: FilesFilter
+    readonly upload: typeof Upload.Type | null
+  },
   selected: string | null,
 ) {
   const shownId = selected ?? queryValue(queries.files)?.files[0]?.id ?? null
@@ -726,7 +888,7 @@ function split(
             .children(searchField(h, model.words), filterTabs(h, model.filter)),
           h.div
             .class('min-h-0 flex-1 overflow-y-auto px-2 pb-4')
-            .children(fileList(h, queries.files, model, shownId)),
+            .children(fileList(h, queries.files, model, shownId, model.upload !== null)),
         ),
       h.div
         .class(cn('min-w-0 flex-1 flex-col md:flex', selected === null ? 'hidden' : 'flex'))
@@ -759,6 +921,7 @@ export const FilesPage = Html.component({
     asking: Schema.Boolean,
     askError: Schema.NullOr(Schema.String),
     busy: Schema.Boolean,
+    renaming: Schema.NullOr(Schema.String),
     describing: Schema.NullOr(Schema.String),
     error: Schema.NullOr(Schema.String),
   }),
@@ -770,6 +933,7 @@ export const FilesPage = Html.component({
         words: words.trim(),
         source: filter === 'you' || filter === 'agent' ? filter : undefined,
         isPublic: filter === 'public',
+        isDeleted: filter === 'deleted',
         limit,
       }),
       debounce: '150 millis',
@@ -797,6 +961,7 @@ export const FilesPage = Html.component({
     asking: false,
     askError: null,
     busy: false,
+    renaming: null,
     describing: null,
     error: null,
   }),
@@ -825,7 +990,14 @@ export const FilesPage = Html.component({
     },
     ClickedBack: $ => $.run(AppNavigation.Files.push().pipe(Command.asNoop)),
     SelectedChanged: $ =>
-      $.evolve({ question: '', attached: [], mention: null, askError: null, error: null }),
+      $.evolve({
+        question: '',
+        attached: [],
+        mention: null,
+        askError: null,
+        renaming: null,
+        error: null,
+      }),
     Changed: ($, { action }) => {
       const id = queryValue($.queries.detail)?.file.id
       if (id === undefined || $.model.busy) return $.model
@@ -835,6 +1007,16 @@ export const FilesPage = Html.component({
         // Where the link shows.
         tab: tab => (action === 'publish' ? 'about' : tab),
       }).run(ChangeFile.make({ id, action }))
+    },
+    Renaming: ($, { name }) => $.evolve({ renaming: name }),
+    Renamed: $ => {
+      const file = queryValue($.queries.detail)?.file
+      const name = $.model.renaming?.trim() ?? ''
+      if (file === undefined || $.model.busy || name === '') return $.model
+      if (name === file.name) return $.evolve({ renaming: null })
+      return $.evolve({ busy: true, renaming: null, error: null }).run(
+        RenameFile.make({ id: file.id, name }),
+      )
     },
     ChangeDone: ($, { error, deleted }) => {
       const next = $.evolve({ busy: false, error })
@@ -889,16 +1071,10 @@ export const FilesPage = Html.component({
   },
   view: (h, model) => {
     const page = queryValue(h.queries.files)
-    const isEmpty = page?.files.length === 0 && model.words.trim() === '' && model.filter === 'all'
+    const isEmpty = isBlank(page, model)
     const { selected } = h.props
 
-    const body = isEmpty
-      ? EmptyState(h, {
-          icon: FolderIcon,
-          text: 'No files yet',
-          action: uploadButton(h, model.upload !== null),
-        })
-      : split(h, h.queries, model, selected)
+    const body = split(h, h.queries, model, selected)
 
     return Framed(
       h,

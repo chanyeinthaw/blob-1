@@ -219,13 +219,13 @@ priv fn call_machines(name: str, p: std.json.Value) -> str needs { sql.Db, harne
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-priv struct FileSearch { priv words: Option<str>, priv source: Option<str>, priv is_public: Option<bool>, priv limit: Option<i64> }
+priv struct FileSearch { priv words: Option<str>, priv source: Option<str>, priv is_public: Option<bool>, priv is_deleted: Option<bool>, priv limit: Option<i64> }
 
 priv fn call_files(name: str, p: std.json.Value) -> str needs { sql.Db, llm.Language, native.Images, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     match name {
         "files.list" => {
             let q = read<FileSearch>(p)?
-            return std.json.encode(files.list(db.files.Search { words: q.words ?? "", source: q.source ?? "", is_public: q.is_public ?? false, limit: q.limit ?? 60 })?)
+            return std.json.encode(files.list(db.files.Search { words: q.words ?? "", source: q.source ?? "", is_public: q.is_public ?? false, is_deleted: q.is_deleted ?? false, limit: q.limit ?? 60 })?)
         },
         "files.get" => return std.json.encode(files.detail(text(p, "id")?)?),
         "files.reading" => return "{\"enabled\":${db.settings.reads_files()?}}",
@@ -239,7 +239,9 @@ priv fn call_files(name: str, p: std.json.Value) -> str needs { sql.Db, llm.Lang
             let .Some(f) = files.find(text(p, "id")?)? else { fail files.gone() }
             for l in db.files.links(f.id)? { let _ = share.remove(l.id)? }
         },
-        "files.delete" => files.delete(text(p, "id")?)?,
+        "files.rename" => files.rename(text(p, "id")?, text(p, "name")?)?,
+        // An app from before there was a choice does not say, and tells its owner that nothing is left.
+        "files.delete" => files.delete(text(p, "id")?, !(shared.field(p, "keepDetails").as_bool() ?? false))?,
         _ => fail unknown(name),
     }
     OK

@@ -190,7 +190,10 @@ CREATE TABLE IF NOT EXISTS files (
     deleted_at INTEGER,
     read_at INTEGER,
     about TEXT NOT NULL DEFAULT '',
-    facts TEXT NOT NULL DEFAULT '[]'
+    facts TEXT NOT NULL DEFAULT '[]',
+    original TEXT NOT NULL DEFAULT '',
+    is_named INTEGER NOT NULL DEFAULT 0 CHECK (is_named IN (0, 1)),
+    text TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS files_created_idx ON files (created_at DESC);
