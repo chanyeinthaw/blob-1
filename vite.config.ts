@@ -26,13 +26,14 @@ export default defineConfig({
     ignorePatterns: [...ignorePatterns, '*.md'],
   },
   lint: {
-    // `codemode.js` runs on psychoscript, on values that models write. `page.js` runs inside other
+    // `codemode.js` runs on psychoscript, on values that models write. `page.js` and `slack.js` run inside other
     // sites, so its helpers must stay in a scope of their own.
     ignorePatterns: [
       ...ignorePatterns,
       'apps/web/src/components/ui/**',
       'packages/harness/src/prompts/codemode.js',
       'packages/browser/src/page.js',
+      'packages/bridge/src/slack.js',
     ],
     plugins: ['eslint', 'oxc', 'react', 'jsx-a11y', 'unicorn', 'typescript'],
     jsPlugins: [
