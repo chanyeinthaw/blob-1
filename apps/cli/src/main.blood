@@ -1,0 +1,8 @@
+/// The `blob-1` program. All it does is in the `server` package, which the Mac app and the simulations use too, and
+/// Blood lets only a package that no other uses take over the whole machine.
+namespace cli
+
+pub fn main() -> u8 {
+    let args = provide { std.sys.SystemEnv } { std.os.args() }
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, native.Ffi } { server.command(args) }
+}

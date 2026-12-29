@@ -214,8 +214,3 @@ pub fn command(args: Vec<str>) -> u8 needs { native.Ffi, std.os.Libc, std.sys.Ho
     }
     0
 }
-
-pub fn main() -> u8 {
-    let args = provide { std.sys.SystemEnv } { std.os.args() }
-    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, native.Ffi } { command(args) }
-}

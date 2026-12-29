@@ -17,7 +17,7 @@ selection (`--db` absent and `$BLOOD_DB` unset or empty; an existing `.blood/` i
 store-opening verbs except `load` and standalone `--profdata` profiles emit
 `{"ok":false,"error":"no_project","message":"..."}`. The same shape reports `no_store` (a
 read-only command such as `--read-only-store` with no workspace store slot) and workspace-store errors
-`cache_inside_checkout`, `invalid_slot`, `invalid_lock_name`, `unusable_cache`, and `cache_io`.
+`cache_inside_checkout`, `invalid_slot`, `invalid_lock_name`, `not_a_dir`, `unusable_cache`, and `cache_io`.
 Past that, `blood --json build` without `ENTRY` reads the nearest `package.blood` and returns
 `{"ok":false,"error":"..."}` if it is missing, unreadable, malformed, or lacks `entry:`;
 `blood --json load` requires a directory. CLI parse errors and
@@ -34,7 +34,7 @@ Common diagnostics and CLI refusals:
 | Code | Blood says | Fix |
 |---|---|---|
 | `syntax_error` | Blood has no `/*` block comments; write each line as a `//` comment | write `//` lines, or a `///` doc above the definition |
-| `syntax_error` | `` `region` is a keyword; use `r#region` to name it `` | legacy `region` and `recur` remain reserved keywords on `dev` — write `r#region` / `r#recur` for identifiers and field names (declarations, literals, patterns) |
+| `syntax_error` | `` `region` is a keyword; use `r#region` to name it `` | `region`, `recur`, and `test` are reserved keywords; write `r#region`, `r#recur`, or `r#test` for identifiers and field names (declarations, literals, patterns) |
 | `untyped_literal` | a bare literal with no type from its slot, suffix or use | write it (`let x: u64 = 5`, or `5u64`), or make an earlier use state it |
 | `loop_arity_mismatch` | `continue(..)` passes a different number of state values than the loop holds | pass every state variable, in order |
 | `unbound_name`, `dot_call` | `<name> is not bound; did you mean <near>?` | a near name is bound (typo, wrong case, an old name): use it; the hint lists up to three |
@@ -53,7 +53,7 @@ delimiter reported once at its opener). A checker refusal can still report multi
 source locations and optional fixes. A binding whose
 initializer failed keeps its declared type, and `[lower] unsupported construct: callee_facts` means a callee was refused: fix the root fault first, not its echoes. On `std.sys.Stat`,
 `st.len` is a `u64` struct field (read it without parentheses), unlike `.len()` on `str`, `Vec`,
-`Map`, and slices. Default-layer auto-wiring on `needs { ... }` applies only to a non-private, non-generic, parameterless top-level `main` (or `<ns>.main` with an ASCII-lowercase final namespace segment, never `Type.main` or `@export`/`@c_fn`) in a root package, whether or not the manifest's `entry` names it (without a manifest, the ceiling is all host capabilities except `Unsafe`). It covers only non-zero-op services (excluding zero-op non-foreign services such as `std.mem.Arena`) whose default layer is non-generic, stateless, parameterless, infallible, has no self type or `defer`/`errdefer` cleanups, and stays within the ceiling (never `Unsafe`). `test` blocks (and needs-free local-`ffi` `@export`/`@c_fn` roots) wire host layers directly with `provide { ... }`; non-`main` functions are not capability roots, so as helpers they must declare matching `needs { ... }` alongside any host-layer `provide { ... }`, and to build an executable using non-`extern` host services (such as `std.sys.Fs`), call them from an authorized `main` (unwired binary entries may list only `extern service`s in `needs`).
+`Map`, and slices. Default-layer auto-wiring on `needs { ... }` applies only to a non-private, non-generic, parameterless top-level `main` (or `<ns>.main` with an ASCII-lowercase final namespace segment, never `Type.main` or `@export`/`@c_fn`) in a root package, whether or not the manifest's `entry` names it (without a manifest, the ceiling is all host capabilities except `Unsafe`). It covers only non-zero-op services (excluding zero-op non-foreign services such as `std.mem.Arena`) whose default layer is non-generic, stateless, parameterless, infallible, has no self type or `defer`/`errdefer` cleanups, and stays within the ceiling (never `Unsafe`). `test` blocks (and needs-free local-`ffi` `@export`/`@c_fn` roots) wire host layers directly with `provide { ... }`; non-`main` functions are not capability roots, so as helpers they must declare matching `needs { ... }` alongside any host-layer `provide { ... }`, and call them from an authorized `main` (non-`main`/non-root entries forbid `needs`; root `@export` `--emit dylib` roots allow only non-`@indirect` `extern service`s within `ffi`).
 
 ## Runtime traps
 
@@ -121,8 +121,7 @@ A trap can surface through `blood test` as one failed row (`fail 101 blood trap:
   in the Blood compiler repo).
 
 A native `main` may declare `fails { .. }`. On the LLVM backend an uncaught failure prints
-`blood failure: ..` and a trace to stderr, then exits 1. Trace entries can include source
-locations or expression IDs.
+`blood failure: <Type>` to stderr and exits 1.
 
 ## Silent-clone defaults & ownership traps
 

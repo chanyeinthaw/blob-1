@@ -108,7 +108,9 @@ pub fn rgba(c: u32, alpha: f32) -> ui.Color {
     ui.Color.srgb(((c >> 16) & 0xff).to_u8(), ((c >> 8) & 0xff).to_u8(), (c & 0xff).to_u8(), alpha)
 }
 
-pub fn font(size: f32, face: u8) -> ui.Font { ui.Font.sized(size, face) }
+/// The line height is the typeface's own. Said outright, a line that borrows glyphs from a taller font, such as Chinese,
+/// takes no more, and a paragraph fits the box it was measured for.
+pub fn font(size: f32, face: u8) -> ui.Font { ui.Font { line_height: size * (if face == MONO || face == MONO_BOLD { 1.32 } else { 1.21 }), ..ui.Font.sized(size, face) } }
 
 pub fn pad(left: f32, top: f32, right: f32, bottom: f32) -> ui.Insets { ui.Insets { left, top, right, bottom } }
 

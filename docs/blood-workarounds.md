@@ -2,7 +2,7 @@
 
 Code we carry because of a bug or limit in Blood. Check every entry when the compiler version changes, and drop the ones Blood has fixed.
 
-Last checked with Blood 0.0.25.
+Last checked with Blood 0.0.26.
 
 ## Setting a spawned program's working directory
 
@@ -70,19 +70,21 @@ pub fn main() -> u8 {
 
 A `.Git` dependency also cannot carry our patch. `scripts/psychoscript.patch` makes a program that returns a promise wait for it, as the TypeScript version does. To check a newer commit, change `script_rev`, drop the patch, and run a program that ends in `return tools.bash({ command: "echo 1" })`.
 
-## Scrollbars and scroll gestures in the Mac app
+Wrapping the program in an async function on our side would also wait, but then a program without `return` gives nothing. `execute` promises that its last expression is the result.
+
+## Our part of Blood's UI
+
+`scripts/native-app.sh` puts the files in `apps/desktop/ui` into its copy of Blood's UI, then applies `apps/desktop/blood-ui.patch`. New code goes into those files. The patch only holds what has to change inside Blood's own files. Without a display, the app on Linux shows Chinese and emoji as boxes, because Blood has one fallback font there.
+
+### Scrollbars and scroll gestures
 
 - **Added:** with Blood 0.0.22.
 - **Upstream:** [anomalyco/blood#485](https://github.com/anomalyco/blood/issues/485), open when added.
 
-Blood's scroll views have no scrollbar, so `place_thumbs` in `apps/desktop/blood-ui.patch` positions one that `scroll_barred` in `theme.blood` draws, and shows it for a second after a scroll. The patch also keeps one wheel gesture to one scroll view, as browsers do (`wheel_owner`), and scrolls to the text caret (`show_caret`). When Blood has scrollbars, use them and drop `place_thumbs`.
+Blood's scroll views have no scrollbar, so `place_thumbs` in `scene.blood` positions one that `scroll_barred` in `theme.blood` draws, and shows it for a second after a scroll. The patch also keeps one wheel gesture to one scroll view, as browsers do (`wheel_owner`): Blood does so only for the momentum after a gesture. `show_caret` scrolls to the text caret. When Blood has scrollbars, use them and drop `place_thumbs`.
 
-## The Mac app on Linux
+### The Mac window
 
-We draw the app on Linux only to check it without a screen. `text_linux.c`, `ui_fallback.h`, `ui_linux.h`, `wgpu_linux.c` and `shaders.wgsl.inc` in `apps/desktop/blood-ui.patch` are for that: Blood has one fallback font and no colour emoji on Linux.
+`blob_mac.m` reports full screen (`blob_fullscreen`) and dragged files (`blob_dragged`), gives the files and pictures on the clipboard (`blob_pasted`), and has the menu bar icon and the web view. In `shell_mac.m` the patch makes the close button hide the app and uses the compact title bar, which Blood's `Toolbar.Unified` has no setting for. A right click is released at once (`rightMouseDown:`), because the menu it opens takes the real release.
 
-## The Mac window
-
-`shell_mac.m` in the patch reports full screen (`blob_fullscreen`), reports dragged files (`blob_dragged`), gives the files and pictures on the clipboard (`blob_pasted`), because Blood reads only its text, makes the close button hide the app, and uses the compact title bar, which Blood's `Toolbar.Unified` has no setting for. A right click is released at once (`rightMouseDown:`), because the menu it opens takes the real release.
-
-`metal_mac.m` places the lines of a wrapped paragraph itself, at the height of our own font. CoreText gives a line in a fallback font, such as Chinese, more height, and then leaves out the last line because it no longer fits the box that Blood measured.
+In `metal_mac.m` it lets glyphs of a taller fallback font, such as Burmese, reach past their line's box, and keeps two screen buffers instead of three.

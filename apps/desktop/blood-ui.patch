@@ -1,1315 +1,18 @@
-diff -ruN a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
---- a/pkg/ui/app/runner.blood	2026-12-29 11:11:32.138809330 +0900
-+++ b/pkg/ui/app/runner.blood	2026-12-29 11:11:32.182420283 +0900
-@@ -2828,3 +2828,75 @@
-     }
-     0u8
- }
-+
-+/// Scrolls every scroll view in every window to its end, as a chat does for a new message.
-+pub fn Runner.scroll_to_end<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
-+    for i in 0..r.live.len() { r.live[i].session.scene.scroll_to_end() }
-+    r.wake_now()
-+}
-+
-+/// The first window's `Scene.tail_gaps`.
-+pub fn Runner.tail_gaps<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> Vec<f32> {
-+    if r.live.is_empty() { return [] }
-+    r.live[0].session.scene.tail_gaps()
-+}
-+
-+/// The first window's `Scene.focus_last_field`.
-+pub fn Runner.focus_last_field<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
-+    if r.live.is_empty() { return }
-+    r.live[0].session.scene.focus_last_field()
-+    r.wake_now()
-+}
-+
-+/// The first window's `Scene.focus_on`.
-+pub fn Runner.focus_on<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, control: u64) {
-+    if r.live.is_empty() { return }
-+    r.live[0].session.scene.focus_on(control)
-+    r.wake_now()
-+}
-+
-+/// The first window's `Scene.tail_offsets`.
-+pub fn Runner.tail_offsets<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> Vec<f32> {
-+    if r.live.is_empty() { return [] }
-+    r.live[0].session.scene.tail_offsets()
-+}
-+
-+pub fn Runner.scroll_to_gap<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, index: u64, gap: f32) {
-+    if r.live.is_empty() { return }
-+    r.live[0].session.scene.scroll_to_gap(index, gap)
-+    r.wake_now()
-+}
-+
-+pub fn Runner.focused_control<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> (u64, bool) {
-+    if r.live.is_empty() { return (0u64, false) }
-+    r.live[0].session.scene.focused_control()
-+}
-+
-+/// False while there is nothing laid out to scroll yet.
-+pub fn Runner.scroll_tail_to<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, index: u64, offset: f32) -> bool {
-+    if r.live.is_empty() { return false }
-+    let done = r.live[0].session.scene.scroll_tail_to(index, offset)
-+    r.wake_now()
-+    done
-+}
-+
-+/// The first window's `Scene.hold_tails`.
-+pub fn Runner.hold_tails<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, on: bool) {
-+    if r.live.is_empty() { return }
-+    r.live[0].session.scene.hold_tails(on)
-+}
-+
-+/// The first window's `Scene.show_caret`.
-+pub fn Runner.show_caret<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> bool {
-+    if r.live.is_empty() { return false }
-+    let done = r.live[0].session.scene.show_caret()
-+    r.wake_now()
-+    done
-+}
-+
-+/// Where the first window shows the surface `slot`, or none while it does not.
-+pub fn Runner.surface_rect<WinId, Msg>(r: ui.app.Runner<WinId, Msg>, slot: u32) -> Option<ui.Rect> {
-+    if r.live.is_empty() { return .None }
-+    let .Some(at) = r.live[0].session.scene.surface(slot) else { return .None }
-+    if at.visible { .Some(at.rect) } else { .None }
-+}
-diff -ruN a/pkg/ui/app.blood b/pkg/ui/app.blood
---- a/pkg/ui/app.blood	2026-12-29 11:11:32.138737756 +0900
-+++ b/pkg/ui/app.blood	2026-12-29 11:11:32.182558096 +0900
-@@ -180,3 +180,177 @@
- pub fn Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id) {
-     c.items.push(ui.Effect<Msg>.Authority { change: ui.engine.AuthorityChange.Retire { id } })
- }
-+
-+namespace ui
-+
-+/// The laid-out scroll views that ask to be kept at their end (`Style.snap_children` marks them),
-+/// as `(id, how far they can scroll)`, in the order they were declared.
-+priv fn Scene.tails<Msg>(w: ui.Scene<Msg>) -> Vec<(ui.Id, f32)> {
-+    let out: Vec<(ui.Id, f32)> = []
-+    for h in w.slab.out.hits {
-+        if h.kind is .Scroll {
-+            let i = h.node.to_u64()
-+            let slot = w.slab.v.decl.style[i].to_u64()
-+            if !(slot < w.slab.v.decl.styles.len() && w.slab.v.decl.styles[slot].snap_children) { continue }
-+            let height = ui.engine.scroll_viewport_h(w.slab.v.decl, i, w.slab.laid.target[i])
-+            let limit = if height > 0.0 { ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, i, w.slab.laid.target) - height) } else { 0.0 }
-+            out.push((h.id, limit))
-+        }
-+    }
-+    out
-+}
-+
-+/// How far each of those is from its end.
-+pub fn Scene.tail_gaps<Msg>(w: ui.Scene<Msg>) -> Vec<f32> {
-+    let out: Vec<f32> = []
-+    for t in w.tails() {
-+        let (id, limit) = t
-+        out.push(limit - w.eph.scroll_of(id))
-+    }
-+    out
-+}
-+
-+/// Gives the text field declared last the keyboard, as a click on it does.
-+pub fn Scene.focus_last_field<Msg>(mut w: ui.Scene<Msg>) {
-+    let n = w.slab.v.fields.len()
-+    if n == 0 { return }
-+    let id = w.slab.v.fields[n - 1].id
-+    let .Some(pick) = w.control(id) else { return }
-+    let _ = ui.focus_button(mut w.eph, id)
-+    w.eph.focus_owner = .Some(pick.target.owner)
-+    let _ = ui.engine.place_field_focus(mut w, id)
-+    w.pending = w.pending.join(.Paint)
-+}
-+
-+/// Gives a control the keyboard, by the id that `focused_control` told.
-+pub fn Scene.focus_on<Msg>(mut w: ui.Scene<Msg>, control: u64) {
-+    let id = ui.Id { bits: control }
-+    let .Some(pick) = w.control(id) else { return }
-+    let _ = ui.focus_button(mut w.eph, id)
-+    w.eph.focus_owner = .Some(pick.target.owner)
-+    w.pending = w.pending.join(.Paint)
-+}
-+
-+/// How far each of those is from its top.
-+pub fn Scene.tail_offsets<Msg>(w: ui.Scene<Msg>) -> Vec<f32> {
-+    let out: Vec<f32> = []
-+    for t in w.tails() {
-+        let (id, _) = t
-+        out.push(w.eph.scroll_of(id))
-+    }
-+    out
-+}
-+
-+/// Puts the tail view numbered `index` `gap` points short of its end.
-+pub fn Scene.scroll_to_gap<Msg>(mut w: ui.Scene<Msg>, index: u64, gap: f32) {
-+    let tails = w.tails()
-+    if index >= tails.len() { return }
-+    let (id, limit) = tails[index]
-+    let want = ui.nonneg_f32(limit - gap)
-+    if w.eph.scroll_by(id, want - w.eph.scroll_of(id), limit, w.now_ns) { w.pending = w.pending.join(.Paint) }
-+}
-+
-+/// Scrolls every tail view to its end.
-+pub fn Scene.scroll_to_end<Msg>(mut w: ui.Scene<Msg>) {
-+    let n = w.tails().len()
-+    for i in 0..n { w.scroll_to_gap(i, 0.0) }
-+}
-+
-+/// The focused control's id, and whether it is a text field outside any menu. A container marks
-+/// itself as a menu with `Style.skip_text_measure`.
-+pub fn Scene.focused_control<Msg>(w: ui.Scene<Msg>) -> (u64, bool) {
-+    let focus = w.eph.focus
-+    if focus.is_none() { return (0u64, false) }
-+    let .Some(found) = w.slab.v.decl.find(focus) else { return (focus.bits, false) }
-+    let text = false
-+    for f in w.slab.v.fields { if f.id == focus { text = true } }
-+    let node = found
-+    loop {
-+        let i = node.to_u64()
-+        let slot = w.slab.v.decl.style[i].to_u64()
-+        if slot < w.slab.v.decl.styles.len() && w.slab.v.decl.styles[slot].skip_text_measure { text = false }
-+        let up = w.slab.v.decl.parent[i]
-+        if up == ui.NO_NODE { break }
-+        node = up
-+    }
-+    (focus.bits, text)
-+}
-+
-+/// Puts the tail view numbered `index` `offset` points below its top.
-+pub fn Scene.scroll_tail_to<Msg>(mut w: ui.Scene<Msg>, index: u64, offset: f32) -> bool {
-+    let tails = w.tails()
-+    if index >= tails.len() { return false }
-+    let (id, limit) = tails[index]
-+    if !(limit > 0.0) { return false }
-+    let want = std.f32.clamp(offset, 0.0, limit)
-+    if w.eph.scroll_by(id, want - w.eph.scroll_of(id), limit, w.now_ns) { w.pending = w.pending.join(.Paint) }
-+    true
-+}
-+
-+/// How long a scrollbar shows after its view was last scrolled, the last quarter of a second fading.
-+pub const THUMB_NS: u64 = 1_000_000_000
-+
-+/// Puts each scrollbar's thumb where its scroll view is now, so that scrolling only repaints. A thumb is an empty box
-+/// with `Style.skip_text_measure`, declared in a stack right after the scroll view.
-+/// Its own height is the room to leave below it. Only the view `key`, scrolled `age` nanoseconds ago, shows one.
-+pub fn place_thumbs(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemera, key: u64, age: u64, mut shown: ui.engine.Shown) {
-+    let left = if age < THUMB_NS { (THUMB_NS - age).to_f64().to_f32() / 250_000_000.0 } else { 0.0 }
-+    let last = ui.NO_NODE
-+    for i in 0..decl.len() {
-+        if i >= shown.presented.len() || i >= laid.target.len() { break }
-+        if decl.kind[i] is .Scroll { last = i.to_u32() }
-+        let slot = decl.style[i].to_u64()
-+        if last == ui.NO_NODE || decl.kind[i] is .Scroll || !(slot < decl.styles.len() && decl.styles[slot].skip_text_measure) { continue }
-+        let s = last.to_u64()
-+        if decl.parent[i] != decl.parent[s] { continue }
-+        let height = ui.engine.scroll_viewport_h(decl, s, laid.target[s])
-+        let extent = ui.engine.content_h_laid(decl, s, laid.target)
-+        let view = shown.presented[s]
-+        let own = shown.presented[i]
-+        let limit = extent - height
-+        if !(height > 0.0) || !(limit > 0.5) || decl.id[s].bits != key || !(left > 0.0) {
-+            shown.presented[i] = ui.Rect { x: own.x, y: own.y, w: 0.0, h: 0.0 }
-+            continue
-+        }
-+        let track = ui.nonneg_f32(height - 3.0 - own.h)
-+        let size = std.f32.min(std.f32.max(track * height / extent, 24.0), track)
-+        let at = std.f32.clamp(eph.scroll_of(decl.id[s]) / limit, 0.0, 1.0)
-+        shown.presented[i] = ui.Rect { x: view.x + view.w - own.w - 3.0, y: view.y + 3.0 + (track - size) * at, w: own.w, h: size }
-+        shown.alpha[i] = shown.alpha[i] * std.f32.min(left, 1.0)
-+    }
-+}
-+
-+/// Scrolls the view around the text caret, which `Style.snap_children` marks, as little as shows it. False while there
-+/// is no caret laid out.
-+pub fn Scene.show_caret<Msg>(mut w: ui.Scene<Msg>) -> bool {
-+    let caret = ui.NO_NODE
-+    for i in 0..w.slab.v.decl.len() {
-+        if i >= w.slab.laid.target.len() { break }
-+        let slot = w.slab.v.decl.style[i].to_u64()
-+        if !(w.slab.v.decl.kind[i] is .Scroll) && slot < w.slab.v.decl.styles.len() && w.slab.v.decl.styles[slot].snap_children { caret = i.to_u32() }
-+    }
-+    if caret == ui.NO_NODE { return false }
-+    let mark = w.slab.laid.target[caret.to_u64()]
-+    let up = w.slab.v.decl.parent[caret.to_u64()]
-+    while up != ui.NO_NODE {
-+        let i = up.to_u64()
-+        if w.slab.v.decl.kind[i] is .Scroll {
-+            let height = ui.engine.scroll_viewport_h(w.slab.v.decl, i, w.slab.laid.target[i])
-+            let limit = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, i, w.slab.laid.target) - height)
-+            // One that shows all it holds leaves it to the next one around it.
-+            if !(limit > 0.0) { up = w.slab.v.decl.parent[i]; continue }
-+            let id = w.slab.v.decl.id[i]
-+            let from = w.eph.scroll_of(id)
-+            let top = mark.y - w.slab.laid.target[i].y - 10.0
-+            let bottom = top + mark.h + 20.0
-+            let to = if top < from { top } else if bottom > from + height { bottom - height } else { from }
-+            if to != from && w.eph.scroll_by(id, to - from, limit, w.now_ns) {
-+                w.scroll_moved = true
-+                w.pending = w.pending.join(.Paint)
-+            }
-+            return true
-+        }
-+        up = w.slab.v.decl.parent[i]
-+    }
-+    true
-+}
-diff -ruN a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
---- a/pkg/ui/linux/shaders.wgsl.inc	2026-12-29 11:11:32.145915299 +0900
-+++ b/pkg/ui/linux/shaders.wgsl.inc	2026-12-29 11:11:32.182628244 +0900
-@@ -77,6 +77,7 @@
- @group(0) @binding(5) var<storage, read> images: array<ImageInst>;
- @group(0) @binding(6) var atlas: texture_2d<f32>;
- @group(0) @binding(7) var atlas_samp: sampler;
-+@group(0) @binding(9) var color_atlas: texture_2d<f32>;
- @group(1) @binding(0) var image_tex: texture_2d<f32>;
- @group(1) @binding(1) var image_samp: sampler;
- 
-@@ -503,6 +504,13 @@
-             coverage_scale = coverage_scale * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
-         }
-     }
-+    if (in.color.r < 0.0) {
-+        // Emoji: premultiplied colours of their own, faded and clipped like the text around them.
-+        let texel = textureSampleLevel(color_atlas, atlas_samp, in.uv, 0.0);
-+        let shown = texel * (in.color.a * coverage_scale);
-+        if (shown.a <= 0.002) { discard; }
-+        return shown;
-+    }
-     var cov = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r;
-     if (in.frac.x > 0.0 || in.frac.y > 0.0) {
-         // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
-diff -ruN a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
---- a/pkg/ui/linux/text_linux.c	2026-12-29 11:11:32.147120623 +0900
-+++ b/pkg/ui/linux/text_linux.c	2026-12-29 11:11:32.182715121 +0900
-@@ -22,19 +22,13 @@
- #include FT_TRUETYPE_TABLES_H
- #include <hb.h>
- #include <hb-ft.h>
-+#include "ui_fallback.h"
- 
- #define FONT_CACHE   96u
- // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
- #define GLYPH_BITS   14u
- #define GLYPH_CAP    (1u << GLYPH_BITS)
--#define SHAPE_INIT_CAP 4096u
--#define SHAPE_CACHE_SETS       128u
--#define SHAPE_CACHE_WAYS       4u
--#define SHAPE_CACHE_CAP        (SHAPE_CACHE_SETS * SHAPE_CACHE_WAYS)
--#define SHAPE_CACHE_MAX_BYTES  512u
--#define SHAPE_CACHE_MAX_GLYPHS 256u
--_Static_assert((SHAPE_CACHE_SETS & (SHAPE_CACHE_SETS - 1u)) == 0u, "SHAPE_CACHE_SETS must be power of two");
--_Static_assert(SHAPE_CACHE_MAX_GLYPHS <= SHAPE_INIT_CAP, "SHAPE_CACHE_MAX_GLYPHS must fit SHAPE_INIT_CAP");
-+#define SHAPE_CAP    4096u
- #define MAX_LINES    64u
- #define PATH_CAP     1024u
- // Largest glyph that fits an empty atlas with its 1 px border under `shelf + dim + 1 < UI_ATLAS_DIM`,
-@@ -42,8 +36,10 @@
- #define GLYPH_MAX_PX        (UI_ATLAS_DIM - 3u)
- // Above 128 px, keep one raster per glyph instead of four subpixel bins (matches metal_mac.m).
- #define GLYPH_SINGLE_BIN_PX 128u
--// The fallback face takes the slot after the last registrable one.
-+// Fallback fonts take the slots after the last registrable one.
- #define FALLBACK_SLOT UI_FACE_SLOTS
-+// Colour glyphs, emoji, have their own RGBA atlas.
-+#define COLOR_DIM     1024u
- 
- // Where a face slot's glyphs come from: a font file and the face inside it.
- typedef struct {
-@@ -61,6 +57,8 @@
-     float      descent_px;
-     float      line_px;
-     float      cap_px;
-+    // Screen pixels per font pixel: below 1 for a bitmap font, whose one size is scaled down.
-+    float      bitmap_scale;
-     uint64_t   last_use;
-     bool       used;
- } SizedFont;
-@@ -70,55 +68,34 @@
-     uint16_t x, y, w, h;
-     int16_t  bx, by;
-     bool     used;
-+    bool     color;
- } GlyphEntry;
- 
--// One shaped glyph: its id in its face (the fallback face when fb), its advance and offsets in pixels.
-+// One shaped glyph: its id in its face, its advance and offsets in pixels.
- typedef struct {
-     uint32_t gid;
-     uint32_t cluster;
-     float    adv, dx, dy;
--    bool     fb;
-+    int8_t   font; // Into ui_fb_fonts, or UI_FB_PRIMARY.
- } Shaped;
- 
--// One cached shaped run: keyed by (font_key, fb_key, byte_len, bytes[0..byte_len]).
--// `buf` holds a single allocation: `glyph_count` `Shaped` records followed by `byte_len` UTF-8 bytes.
--typedef struct {
--    uint64_t hash;
--    uint64_t last_use;
--    uint32_t font_key;
--    uint32_t fb_key;
--    uint32_t byte_len;
--    uint32_t glyph_count;
--    float    width_px;
--    void    *buf;
--    bool     used;
--} ShapeEntry;
--
--static inline const Shaped *shape_entry_glyphs(const ShapeEntry *e) {
--    return (const Shaped *)e->buf;
--}
--
--static inline const uint8_t *shape_entry_bytes(const ShapeEntry *e) {
--    return (const uint8_t *)e->buf + (size_t)e->glyph_count * sizeof(Shaped);
--}
--
- struct UiText {
-     FT_Library   ft;
-     float        scale;
-     FaceFile     faces[UI_FACE_SLOTS];
--    FaceFile     fallback;
-     SizedFont    fonts[FONT_CACHE];
-     uint64_t     clock;
-     GlyphEntry   glyphs[GLYPH_CAP];
-     uint8_t     *atlas;
-     uint32_t     shelf_x, shelf_y, shelf_h;
-     uint32_t     dirty_y0, dirty_y1;
--    // Set when a glyph did not fit: ui_text_begin_frame starts the atlas over.
-+    uint8_t     *colors;
-+    uint32_t     color_x, color_y, color_h;
-+    uint32_t     color_y0, color_y1;
-+    // Set when a glyph did not fit: the next frame starts the atlas over before it shapes.
-     bool         atlas_full;
-     hb_buffer_t *buf;
--    Shaped      *shaped;
--    uint32_t     shaped_cap;
--    ShapeEntry   shapes[SHAPE_CACHE_CAP];
-+    Shaped       shaped[SHAPE_CAP];
- };
- 
- static float srgb_to_lin(uint8_t c) {
-@@ -174,16 +151,12 @@
-     memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
-     t->shelf_x = 1; t->shelf_y = 1; t->shelf_h = 0;
-     t->dirty_y0 = 0; t->dirty_y1 = UI_ATLAS_DIM;
-+    memset(t->colors, 0, (size_t)COLOR_DIM * COLOR_DIM * 4u);
-+    t->color_x = 1; t->color_y = 1; t->color_h = 0;
-+    t->color_y0 = 0; t->color_y1 = COLOR_DIM;
-     t->atlas_full = false;
- }
- 
--static void forget_shapes(UiText *t) {
--    for (uint32_t i = 0; i < SHAPE_CACHE_CAP; i++) {
--        free(t->shapes[i].buf);
--    }
--    memset(t->shapes, 0, sizeof(t->shapes));
--}
--
- static void drop_font(SizedFont *f) {
-     if (f->hb) hb_font_destroy(f->hb);
-     if (f->ft) FT_Done_Face(f->ft);
-@@ -194,8 +167,9 @@
-     UiText *t = calloc(1, sizeof(UiText));
-     if (!t) return NULL;
-     t->atlas = calloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM, 1);
-+    t->colors = calloc((size_t)COLOR_DIM * COLOR_DIM, 4);
-     t->buf = hb_buffer_create();
--    if (!t->atlas || !hb_buffer_allocation_successful(t->buf) || FT_Init_FreeType(&t->ft) != 0 || !FcInit()) {
-+    if (!t->atlas || !t->colors || !hb_buffer_allocation_successful(t->buf) || FT_Init_FreeType(&t->ft) != 0 || !FcInit()) {
-         ui_text_destroy(t);
-         return NULL;
-     }
-@@ -204,10 +178,6 @@
-     fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_MONO]);
-     fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[UI_FACE_LIGHT]);
-     fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_TABULAR_MONO]);
--    if (!fc_find(FC_FAMILY, "DejaVu Sans", FC_WEIGHT_REGULAR, true, &t->fallback) &&
--        !fc_find(FC_FAMILY, "Noto Sans", FC_WEIGHT_REGULAR, true, &t->fallback)) {
--        t->fallback = t->faces[0];
--    }
-     if (!t->faces[0].set) {
-         fprintf(stderr, "ui text: Fontconfig found no sans-serif face\n");
-         ui_text_destroy(t);
-@@ -224,9 +194,8 @@
-     }
-     if (t->buf) hb_buffer_destroy(t->buf);
-     if (t->ft) FT_Done_FreeType(t->ft);
--    free(t->shaped);
-     free(t->atlas);
--    forget_shapes(t);
-+    free(t->colors);
-     free(t);
- }
- 
-@@ -238,7 +207,6 @@
-         if (t->fonts[i].used) drop_font(&t->fonts[i]);
-     }
-     t->atlas_full = true;
--    forget_shapes(t);
- }
- 
- bool ui_text_begin_frame(UiText *t) {
-@@ -271,7 +239,6 @@
-         if (t->fonts[i].used && (t->fonts[i].key >> 16) == face) drop_font(&t->fonts[i]);
-     }
-     t->atlas_full = true;
--    forget_shapes(t);
-     t->faces[face] = found;
-     return found.set;
- }
-@@ -282,8 +249,12 @@
-     // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
-     if (!t || size_milli == 0u) return NULL;
-     const FaceFile *ff;
--    if (slot == FALLBACK_SLOT) {
--        ff = &t->fallback;
-+    FaceFile fallback;
-+    if (slot >= FALLBACK_SLOT) {
-+        const UiFbFont *fb = &ui_fb_fonts[slot - FALLBACK_SLOT];
-+        snprintf(fallback.path, sizeof(fallback.path), "%s", fb->path);
-+        fallback.index = fb->index;
-+        ff = &fallback;
-     } else {
-         if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) slot = 0;
-         ff = &t->faces[slot];
-@@ -312,9 +283,13 @@
-     if (f->used) drop_font(f);
-     FT_Face face = NULL;
-     if (FT_New_Face(t->ft, ff->path, ff->index, &face) != 0) return NULL;
-+    float bitmap_scale = 1.0f;
-     if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
--        FT_Done_Face(face);
--        return NULL;
-+        if (face->num_fixed_sizes < 1 || FT_Select_Size(face, 0) != 0 || face->size->metrics.y_ppem == 0) {
-+            FT_Done_Face(face);
-+            return NULL;
-+        }
-+        bitmap_scale = (float)px_q4 * 0.25f / (float)face->size->metrics.y_ppem;
-     }
-     hb_font_t *hb = hb_ft_font_create_referenced(face);
-     if (!hb) {
-@@ -326,6 +301,10 @@
-     f->hb = hb;
-     f->ascent_px = (float)face->size->metrics.ascender / 64.0f;
-     f->descent_px = -(float)face->size->metrics.descender / 64.0f;
-+    // Lines are sized by the requested face, but fallback scripts stack higher and hang lower, as
-+    // Burmese does, so every face leaves them room, equally above and below to stay centred.
-+    float extra = fmaxf(0.0f, (float)px_q4 * 0.25f * 0.55f - f->descent_px);
-+    f->ascent_px += extra, f->descent_px += extra;
-     f->line_px = fmaxf((float)face->size->metrics.height / 64.0f, f->ascent_px + f->descent_px);
-     float cap_px = 0.0f;
-     const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
-@@ -343,11 +322,71 @@
-         }
-     }
-     f->cap_px = cap_px > 0.0f ? cap_px : 0.0f;
-+    f->bitmap_scale = bitmap_scale;
-     f->last_use = ++t->clock;
-     f->used = true;
-     return f;
- }
- 
-+static float lin_to_srgb(float l) {
-+    return l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1.0f / 2.4f) - 0.055f;
-+}
-+
-+// Box-filters the loaded colour bitmap (premultiplied sRGB BGRA) down to screen size into the
-+// colour atlas, as premultiplied linear light stored back as sRGB, which the sampler reads.
-+static const GlyphEntry *raster_color(UiText *t, SizedFont *f, GlyphEntry *e, uint64_t key) {
-+    const FT_Bitmap *bm = &f->ft->glyph->bitmap;
-+    float sc = f->bitmap_scale;
-+    uint32_t w = (uint32_t)ceilf((float)bm->width * sc), h = (uint32_t)ceilf((float)bm->rows * sc);
-+    if (w == 0 || h == 0 || w > GLYPH_MAX_PX || h > GLYPH_MAX_PX) {
-+        *e = (GlyphEntry){ .key = key, .used = true };
-+        return e;
-+    }
-+    if (t->color_x + w + 1u >= COLOR_DIM) {
-+        t->color_x = 1u;
-+        t->color_y += t->color_h + 1u;
-+        t->color_h = 0u;
-+    }
-+    if (t->color_y + h + 1u >= COLOR_DIM) {
-+        t->atlas_full = true;
-+        return NULL;
-+    }
-+    uint32_t ax = t->color_x, ay = t->color_y;
-+    for (uint32_t y = 0; y < h; y++) {
-+        uint32_t y0 = (uint32_t)((float)y / sc), y1 = (uint32_t)ceilf((float)(y + 1u) / sc);
-+        for (uint32_t x = 0; x < w; x++) {
-+            uint32_t x0 = (uint32_t)((float)x / sc), x1 = (uint32_t)ceilf((float)(x + 1u) / sc);
-+            float sum[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-+            for (uint32_t j = y0; j < y1 && j < bm->rows; j++) {
-+                const uint8_t *row = bm->buffer + (ptrdiff_t)j * bm->pitch;
-+                for (uint32_t i = x0; i < x1 && i < bm->width; i++) {
-+                    const uint8_t *p = row + 4u * i;
-+                    if (p[3] == 0) continue;
-+                    float a = (float)p[3] / 255.0f;
-+                    for (uint32_t k = 0; k < 3u; k++) sum[k] += srgb_to_lin((uint8_t)fminf(255.0f, (float)p[2u - k] / a + 0.5f)) * a;
-+                    sum[3] += a;
-+                }
-+            }
-+            float n = (float)((y1 - y0) * (x1 - x0));
-+            uint8_t *d = t->colors + ((size_t)(ay + y) * COLOR_DIM + ax + x) * 4u;
-+            for (uint32_t k = 0; k < 3u; k++) d[k] = (uint8_t)(lin_to_srgb(fminf(1.0f, sum[k] / n)) * 255.0f + 0.5f);
-+            d[3] = (uint8_t)(fminf(1.0f, sum[3] / n) * 255.0f + 0.5f);
-+        }
-+    }
-+    t->color_x += w + 1u;
-+    if (h > t->color_h) t->color_h = h;
-+    if (ay < t->color_y0) t->color_y0 = ay;
-+    if (ay + h > t->color_y1) t->color_y1 = ay + h;
-+    *e = (GlyphEntry){
-+        .key = key,
-+        .x = (uint16_t)ax, .y = (uint16_t)ay, .w = (uint16_t)w, .h = (uint16_t)h,
-+        .bx = (int16_t)lrintf((float)f->ft->glyph->bitmap_left * sc),
-+        .by = (int16_t)lrintf((float)f->ft->glyph->bitmap_top * sc),
-+        .used = true, .color = true,
-+    };
-+    return e;
-+}
-+
- static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin) {
-     // slot and size 25 bits | glyph 24 | subpixel bin 2.
-     uint64_t key = ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
-@@ -358,18 +397,19 @@
-         if (!t->glyphs[i].used) { ix = i; break; }
-         if (t->glyphs[i].key == key) return &t->glyphs[i];
-     }
--    // 64 occupied probes is a saturated map, not a missing glyph: start over.
-+    // 64 occupied probes is a saturated map, not a missing glyph: start over on the next frame.
-     if (ix == GLYPH_CAP) { t->atlas_full = true; return NULL; }
-     GlyphEntry *e = &t->glyphs[ix];
- 
-     FT_Vector delta = { (FT_Pos)(subbin * 16u), 0 };
-     FT_Set_Transform(f->ft, NULL, &delta);
--    FT_Error err = FT_Load_Glyph(f->ft, gid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
-+    FT_Error err = FT_Load_Glyph(f->ft, gid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT | FT_LOAD_COLOR);
-     if (!err) err = FT_Render_Glyph(f->ft->glyph, FT_RENDER_MODE_NORMAL);
-     FT_Set_Transform(f->ft, NULL, NULL);
-     const FT_Bitmap *bm = &f->ft->glyph->bitmap;
-     uint32_t gw = err ? 0u : bm->width;
-     uint32_t gh = err ? 0u : bm->rows;
-+    if (!err && bm->pixel_mode == FT_PIXEL_MODE_BGRA && bm->buffer) return raster_color(t, f, e, key);
-     size_t stride = bm->pitch >= 0 ? (size_t)bm->pitch : (size_t)(-(ptrdiff_t)bm->pitch);
-     FT_Int bl = err ? 0 : f->ft->glyph->bitmap_left;
-     FT_Int bt = err ? 0 : f->ft->glyph->bitmap_top;
-@@ -387,7 +427,7 @@
-         sh = 0u;
-     }
-     if (ay + gh + 1u >= UI_ATLAS_DIM) {
--        // Never wipe here: glyphs this frame already placed name these texels.
-+        // Never wipe mid-frame: glyphs this frame already placed name these texels.
-         t->atlas_full = true;
-         return NULL;
-     }
-@@ -411,119 +451,40 @@
-     return e;
- }
- 
--static uint64_t hash_shape_key(uint32_t font_key, uint32_t fb_key, const uint8_t *s, uint32_t len) {
--    uint64_t h = 0xcbf29ce484222325uLL;
--    uint64_t hdr = ((uint64_t)font_key << 32) | (uint64_t)fb_key;
--    for (uint32_t b = 0; b < 8u; b++) {
--        h = (h ^ ((hdr >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
--    }
--    for (uint32_t b = 0; b < 4u; b++) {
--        h = (h ^ (((uint64_t)len >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
--    }
--    for (uint32_t i = 0; i < len; i++) {
--        h = (h ^ (uint64_t)s[i]) * 0x00000100000001b3uLL;
--    }
--    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9uLL;
--    h = (h ^ (h >> 27)) * 0x94d049bb133111ebuLL;
--    return h ^ (h >> 31);
--}
--
--// Grows the reusable shaped-glyph scratch buffer to hold at least 'need' glyphs.
--// On allocation failure or overflow, keeps the existing buffer and returns its capacity.
--static uint32_t ensure_shaped(UiText *t, uint32_t need) {
--    if (need <= t->shaped_cap) return need;
--    if ((size_t)need > SIZE_MAX / sizeof(Shaped)) return t->shaped_cap;
--    uint32_t next = t->shaped_cap ? t->shaped_cap : SHAPE_INIT_CAP;
--    while (next < need) {
--        if (next > UINT32_MAX / 2u) { next = need; break; }
--        next *= 2u;
--    }
--    if ((size_t)next > SIZE_MAX / sizeof(Shaped)) next = need;
--    Shaped *grown = realloc(t->shaped, (size_t)next * sizeof(Shaped));
--    if (!grown) return t->shaped_cap;
--    t->shaped = grown;
--    t->shaped_cap = next;
--    return need;
--}
--
--// Shapes 'len' bytes; a glyph 'f' lacks comes from the fallback face. Answers the glyph count
--// and, through width_px, their whole advance, and returns the glyphs in *out_glyphs.
--static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
--    if (!s || len == 0u) {
--        *width_px = 0.0f;
--        *out_glyphs = t->shaped;
--        return 0u;
--    }
--    uint32_t fb_key = fb ? fb->key : 0u;
--    bool cacheable = len <= SHAPE_CACHE_MAX_BYTES;
--    uint64_t key_hash = 0uLL;
--    ShapeEntry *victim = NULL;
--    if (cacheable) {
--        key_hash = hash_shape_key(f->key, fb_key, s, len);
--        ShapeEntry *set = &t->shapes[(key_hash & (SHAPE_CACHE_SETS - 1u)) * SHAPE_CACHE_WAYS];
--        for (uint32_t way = 0; way < SHAPE_CACHE_WAYS; way++) {
--            if (set[way].used && set[way].hash == key_hash && set[way].font_key == f->key &&
--                set[way].fb_key == fb_key && set[way].byte_len == len &&
--                memcmp(shape_entry_bytes(&set[way]), s, (size_t)len) == 0) {
--                set[way].last_use = ++t->clock;
--                *width_px = set[way].width_px;
--                *out_glyphs = set[way].glyph_count > 0u ? shape_entry_glyphs(&set[way]) : t->shaped;
--                return set[way].glyph_count;
--            }
--            if (!set[way].used) {
--                if (!victim || victim->used) victim = &set[way];
--            } else if (!victim || (victim->used && set[way].last_use < victim->last_use)) {
--                victim = &set[way];
--            }
--        }
--    }
--    hb_buffer_clear_contents(t->buf);
-+// Shapes 'len' bytes into t->shaped, each stretch in the font that covers it. Answers the glyph
-+// count and, through width_px, their whole advance.
-+static uint32_t shape(UiText *t, SizedFont *f, uint16_t size_milli, const uint8_t *s, uint32_t len, float *width_px) {
-     // HarfBuzz's UTF-8 entry points take int lengths; a run longer than int can hold is cut there.
--    int hb_len = len > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)len;
--    hb_buffer_add_utf8(t->buf, (const char *)s, hb_len, 0, hb_len);
--    hb_buffer_guess_segment_properties(t->buf);
--    hb_shape(f->hb, t->buf, NULL, 0);
--    unsigned int count = 0;
--    const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->buf, &count);
--    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
--    uint32_t n = ensure_shaped(t, (uint32_t)count);
-+    if (len > 0x7FFFFFFFu) len = 0x7FFFFFFF;
-+    // Loading a fallback font may evict f from the cache, so hold it by key.
-+    uint32_t primary = f->key >> 16;
-+    uint32_t at = 0, n = 0;
-     float w = 0.0f;
--    for (uint32_t i = 0; i < n; i++) {
--        Shaped g = {
--            .gid = info[i].codepoint, .cluster = info[i].cluster,
--            .adv = (float)pos[i].x_advance / 64.0f,
--            .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
--            .fb = false,
--        };
--        if (g.gid == 0 && fb) {
--            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(s, len, g.cluster));
--            if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
--                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
--            }
--        }
--        t->shaped[i] = g;
--        w += g.adv;
--    }
--    *width_px = w;
--    if (cacheable && victim && count <= SHAPE_CACHE_MAX_GLYPHS && n == count) {
--        size_t glyph_bytes = (size_t)n * sizeof(Shaped);
--        size_t total = glyph_bytes + (size_t)len;
--        void *raw = malloc(total);
--        if (raw) {
--            if (n > 0u) memcpy(raw, t->shaped, glyph_bytes);
--            memcpy((uint8_t *)raw + glyph_bytes, s, (size_t)len);
--            free(victim->buf);
--            *victim = (ShapeEntry){
--                .hash = key_hash, .last_use = ++t->clock,
--                .font_key = f->key, .fb_key = fb_key,
--                .byte_len = len, .glyph_count = n, .width_px = w,
--                .buf = raw, .used = true,
-+    UiFbRun run;
-+    while (n < SHAPE_CAP && ui_fb_run(get_font(t, primary, size_milli)->ft, s, len, &at, &run)) {
-+        SizedFont *font = run.font == UI_FB_PRIMARY ? NULL : get_font(t, FALLBACK_SLOT + (uint32_t)run.font, size_milli);
-+        int8_t used = font ? (int8_t)run.font : (int8_t)UI_FB_PRIMARY;
-+        if (!font) font = get_font(t, primary, size_milli);
-+        hb_buffer_clear_contents(t->buf);
-+        hb_buffer_add_utf8(t->buf, (const char *)s, (int)len, run.start, (int)(run.end - run.start));
-+        hb_buffer_guess_segment_properties(t->buf);
-+        hb_shape(font->hb, t->buf, NULL, 0);
-+        unsigned int count = 0;
-+        const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->buf, &count);
-+        const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
-+        float k = font->bitmap_scale / 64.0f;
-+        for (uint32_t i = 0; i < count && n < SHAPE_CAP; i++) {
-+            Shaped g = {
-+                .gid = info[i].codepoint, .cluster = info[i].cluster,
-+                .adv = (float)pos[i].x_advance * k,
-+                .dx = (float)pos[i].x_offset * k, .dy = (float)pos[i].y_offset * k,
-+                .font = used,
-             };
--            *out_glyphs = n > 0u ? shape_entry_glyphs(victim) : t->shaped;
--            return n;
-+            t->shaped[n++] = g;
-+            w += g.adv;
-         }
-     }
--    *out_glyphs = t->shaped;
-+    *width_px = w;
-     return n;
- }
- 
-@@ -561,6 +522,11 @@
-         g->pos = (blood_f32x2){ g->pos[0] * em->zoom, g->pos[1] * em->zoom_y };
-     }
-     g->color = em->color;
-+    if (e->color) {
-+        // A negative red tells glyph_fs to read the colour atlas; the run keeps only its alpha.
-+        g->color = (blood_f16x4){ (_Float16)-1, (_Float16)0, (_Float16)0, em->color[3] };
-+        inv = 1.0f / (float)COLOR_DIM;
-+    }
-     g->size = (blood_f16x2){ (_Float16)(e->w * em->zoom), (_Float16)(e->h * em->zoom_y) };
-     g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
-     g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * inv), (_Float16)((float)e->h * inv) };
-@@ -568,21 +534,25 @@
- }
- 
- // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
--static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const Shaped *shaped, uint32_t i0, uint32_t i1, float x_px, float base_px) {
-+static void emit_range(UiText *t, Emit *em, uint32_t slot, uint16_t size_milli, uint32_t i0, uint32_t i1, float x_px, float base_px) {
-     float pen = x_px;
-     for (uint32_t i = i0; i < i1; i++) {
--        const Shaped *g = &shaped[i];
--        emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
-+        const Shaped *g = &t->shaped[i];
-+        uint32_t from = g->font == UI_FB_PRIMARY ? slot : FALLBACK_SLOT + (uint32_t)g->font;
-+        SizedFont *f = get_font(t, from, size_milli);
-+        if (f) emit_glyph(t, em, f, g->gid, pen + g->dx, base_px, g->dy);
-         pen += g->adv;
-     }
- }
- 
--static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, const TextRun *tr) {
-+static void emit_line(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, uint32_t len, const TextRun *tr) {
-     float sc = t->scale;
-     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
-     float tw = 0.0f;
--    const Shaped *shaped = NULL;
--    uint32_t n = shape(t, f, fb, s, len, &tw, &shaped);
-+    // Shaping may load fallback fonts, which can evict f: take what's needed from it first.
-+    uint32_t slot = f->key >> 16;
-+    uint32_t n = shape(t, f, tr->size_milli, s, len, &tw);
-+    f = get_font(t, slot, tr->size_milli);
-     uint32_t keep = n;
-     uint32_t ell = 0;
-     if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
-@@ -592,7 +562,7 @@
-         if (ell && FT_Load_Glyph(f->ft, ell, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) ell_adv = (float)f->ft->glyph->advance.x / 64.0f;
-         float w = 0.0f;
-         keep = 0;
--        while (keep < n && w + shaped[keep].adv <= box_w - ell_adv) w += shaped[keep++].adv;
-+        while (keep < n && w + t->shaped[keep].adv <= box_w - ell_adv) w += t->shaped[keep++].adv;
-         tw = w + ell_adv;
-     }
-     float ox = box_x;
-@@ -602,49 +572,51 @@
-     float base = ((tr->align & UI_RUN_TRIM_CAP) != 0u && f->cap_px > 0.0f)
-         ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
-         : (tr->rect[1] * sc + (tr->rect[3] * sc + f->ascent_px - f->descent_px) * 0.5f);
--    emit_range(t, em, f, fb, shaped, 0, keep, ox, base);
-+    emit_range(t, em, slot, tr->size_milli, 0, keep, ox, base);
-+    f = get_font(t, slot, tr->size_milli);
-     if (keep < n && ell) {
-         float pen = ox;
--        for (uint32_t i = 0; i < keep; i++) pen += shaped[i].adv;
-+        for (uint32_t i = 0; i < keep; i++) pen += t->shaped[i].adv;
-         emit_glyph(t, em, f, ell, pen, base, 0.0f);
-     }
- }
- 
- // A run taller than 2.2 lines: each paragraph wrapped greedily at its spaces.
--static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, const TextRun *tr) {
-+static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, uint32_t len, const TextRun *tr) {
-     float sc = t->scale;
-     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
-     float bottom = (tr->rect[1] + tr->rect[3]) * sc;
-     float pitch = f->line_px;
--    float base = tr->rect[1] * sc + pitch - f->descent_px;
-+    float descent = f->descent_px;
-+    uint32_t slot = f->key >> 16;
-+    float base = tr->rect[1] * sc + pitch - descent;
-     uint32_t lines = 0;
-     uint32_t p0 = 0;
-     while (p0 <= len) {
-         uint32_t p1 = p0;
-         while (p1 < len && s[p1] != '\n') p1++;
-         float pw = 0.0f;
--        const Shaped *shaped = NULL;
--        uint32_t n = p1 > p0 ? shape(t, f, fb, s + p0, p1 - p0, &pw, &shaped) : 0u;
-+        uint32_t n = p1 > p0 ? shape(t, get_font(t, slot, tr->size_milli), tr->size_milli, s + p0, p1 - p0, &pw) : 0;
-         uint32_t start = 0;
-         do {
--            if (base + f->descent_px > bottom + 0.5f || lines >= MAX_LINES) return;
-+            if (base + descent > bottom + 0.5f || lines >= MAX_LINES) return;
-             float w = 0.0f;
-             uint32_t i = start, brk = UINT32_MAX;
-             while (i < n) {
--                float a = shaped[i].adv;
--                bool space = s[p0 + shaped[i].cluster] == ' ';
-+                float a = t->shaped[i].adv;
-                 if (w + a > box_w && i > start) {
--                    // HostText.wrap consumes the first space if none in this run fit.
--                    if (space && brk != i - 1u) brk = i;
-+                    uint32_t cut = i;
-+                    while (cut > start && t->shaped[cut].cluster == t->shaped[cut - 1u].cluster) cut--;
-+                    if (cut > start) i = cut;
-                     break;
-                 }
--                if (space) brk = i;
-+                if (s[p0 + t->shaped[i].cluster] == ' ') brk = i;
-                 w += a;
-                 i++;
-             }
-             uint32_t end = i, next = i;
-             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
--            emit_range(t, em, f, fb, shaped, start, end, box_x, base);
-+            emit_range(t, em, slot, tr->size_milli, start, end, box_x, base);
-             lines++;
-             base += pitch;
-             start = next;
-@@ -725,7 +697,6 @@
-         if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
-         // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
-         if (!clips || !clip_count || *clip_count >= clip_cap) continue;
--        SizedFont *fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
-         SizedFont *f = get_font(t, tr->face, tr->size_milli);
-         if (!f) continue;
-         uint32_t slot = (*clip_count)++;
-@@ -755,9 +726,6 @@
-             (_Float16)(srgb_to_lin(tr->rgba[0]) * a), (_Float16)(srgb_to_lin(tr->rgba[1]) * a),
-             (_Float16)(srgb_to_lin(tr->rgba[2]) * a), (_Float16)a,
-         };
--        // Making f may have evicted fb; the fallback is optional, so look it up once more.
--        if (fb && !fb->used) fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
--        if (fb == f) fb = NULL;
-         const uint8_t *s = text_bytes + tr->byte_off;
-         em.zoom = ui_run_scale(tr);
-         em.zoom_y = ui_run_scale_y(tr, em.zoom);
-@@ -770,8 +738,8 @@
-             em.shift_y /= em.zoom_y;
-         }
-         float size_pt = (float)tr->size_milli / 16.0f;
--        if ((tr->align & UI_RUN_TRIM_CAP) == 0u && tr->rect[3] > size_pt * 2.2f) emit_wrapped(t, &em, f, fb, s, tr->byte_len, tr);
--        else emit_line(t, &em, f, fb, s, tr->byte_len, tr);
-+        if ((tr->align & UI_RUN_TRIM_CAP) == 0u && tr->rect[3] > size_pt * 2.2f) emit_wrapped(t, &em, f, s, tr->byte_len, tr);
-+        else emit_line(t, &em, f, s, tr->byte_len, tr);
-     }
-     return em.n - start;
- }
-@@ -785,6 +753,19 @@
-     return true;
- }
- 
-+bool ui_text_take_color_dirty(UiText *t, uint32_t *y0, uint32_t *y1) {
-+    if (!t || t->color_y1 <= t->color_y0) return false;
-+    *y0 = t->color_y0;
-+    *y1 = t->color_y1 > COLOR_DIM ? COLOR_DIM : t->color_y1;
-+    t->color_y0 = COLOR_DIM;
-+    t->color_y1 = 0;
-+    return true;
-+}
-+
-+const uint8_t *ui_text_color_atlas(const UiText *t) {
-+    return t ? t->colors : NULL;
-+}
-+
- const uint8_t *ui_text_atlas(const UiText *t) {
-     return t ? t->atlas : NULL;
- }
-@@ -884,6 +865,16 @@
-     return false;
- }
- 
-+bool ui_text_take_color_dirty(UiText *t, uint32_t *y0, uint32_t *y1) {
-+    (void)t; (void)y0; (void)y1;
-+    return false;
-+}
-+
-+const uint8_t *ui_text_color_atlas(const UiText *t) {
-+    (void)t;
-+    return NULL;
-+}
-+
- const uint8_t *ui_text_atlas(const UiText *t) {
-     (void)t;
-     errno = ENOSYS;
-diff -ruN a/pkg/ui/linux/ui_fallback.h b/pkg/ui/linux/ui_fallback.h
---- a/pkg/ui/linux/ui_fallback.h	1970-01-01 09:00:00.000000000 +0900
-+++ b/pkg/ui/linux/ui_fallback.h	2026-12-29 11:11:32.182832471 +0900
-@@ -0,0 +1,125 @@
-+// Splits a UTF-8 string into stretches that one font can draw, so each is shaped whole: the
-+// requested face where it covers the text, else the font Fontconfig names for it. Shared by drawing
-+// (text_linux.c) and measuring (wgpu_linux.c) so the two always agree. Each includer keeps its own
-+// table of fonts.
-+#ifndef UI_FALLBACK_H
-+#define UI_FALLBACK_H
-+
-+#define UI_FB_CAP     24u
-+#define UI_FB_PRIMARY (-1)
-+
-+typedef struct {
-+    char path[1024];
-+    int  index;
-+    bool color; // Bitmap colour glyphs, as emoji fonts have.
-+} UiFbFont;
-+
-+static UiFbFont ui_fb_fonts[UI_FB_CAP];
-+static uint32_t ui_fb_count;
-+
-+typedef struct {
-+    uint32_t start, end; // Bytes.
-+    int      font;       // Into ui_fb_fonts, or UI_FB_PRIMARY.
-+} UiFbRun;
-+
-+// Code points that only shape what's around them, so no font needs a glyph for them.
-+static bool ui_fb_invisible(uint32_t c) {
-+    return c == 0x200Cu || c == 0x200Du || (c >= 0xFE00u && c <= 0xFE0Fu) || (c >= 0xE0020u && c <= 0xE007Fu) || c < 0x20u;
-+}
-+
-+// Code points that never start a stretch: they stay in the font of the one before.
-+static bool ui_fb_joins(uint32_t c, uint32_t prev) {
-+    return ui_fb_invisible(c) || prev == 0x200Du || c == 0x20E3u || (c >= 0x1F3FBu && c <= 0x1F3FFu) ||
-+           (c >= 0x0300u && c <= 0x036Fu);
-+}
-+
-+static uint32_t ui_fb_next(const uint8_t *s, uint32_t len, uint32_t *at) {
-+    uint32_t i = *at, c = s[i++];
-+    uint32_t extra = c >= 0xF0u ? 3u : (c >= 0xE0u ? 2u : (c >= 0xC0u ? 1u : 0u));
-+    if (extra) c &= 0x3Fu >> extra;
-+    for (; extra && i < len && (s[i] & 0xC0u) == 0x80u; extra--) c = (c << 6) | (s[i++] & 0x3Fu);
-+    *at = i;
-+    return c;
-+}
-+
-+static int ui_fb_add(const FcPattern *m) {
-+    FcChar8 *file = NULL;
-+    int index = 0;
-+    FcBool scalable = FcTrue, color = FcFalse;
-+    if (FcPatternGetString(m, FC_FILE, 0, &file) != FcResultMatch || !file) return UI_FB_PRIMARY;
-+    if (FcPatternGetInteger(m, FC_INDEX, 0, &index) != FcResultMatch) index = 0;
-+    (void)FcPatternGetBool(m, FC_SCALABLE, 0, &scalable);
-+    (void)FcPatternGetBool(m, FC_COLOR, 0, &color);
-+    for (uint32_t i = 0; i < ui_fb_count; i++) {
-+        if (ui_fb_fonts[i].index == index && strcmp(ui_fb_fonts[i].path, (const char *)file) == 0) return (int)i;
-+    }
-+    if (ui_fb_count >= UI_FB_CAP) return UI_FB_PRIMARY;
-+    UiFbFont *f = &ui_fb_fonts[ui_fb_count];
-+    snprintf(f->path, sizeof(f->path), "%s", (const char *)file);
-+    f->index = index;
-+    f->color = color == FcTrue && scalable == FcFalse;
-+    return (int)ui_fb_count++;
-+}
-+
-+// The font for code point 'c', or for colour emoji when 'emoji'. Answers are remembered, since
-+// asking Fontconfig walks every installed font.
-+static int ui_fb_find(uint32_t c, bool emoji) {
-+    static struct { uint32_t key; int font; } memo[1024];
-+    uint32_t key = (c << 1) | (emoji ? 1u : 0u);
-+    uint32_t slot = (key * 0x9E3779B1u) >> 22;
-+    if (memo[slot].key == key) return memo[slot].font;
-+    int found = UI_FB_PRIMARY;
-+    FcPattern *pat = FcPatternCreate();
-+    FcCharSet *set = FcCharSetCreate();
-+    if (pat && set) {
-+        FcCharSetAddChar(set, c);
-+        FcPatternAddString(pat, FC_FAMILY, (const FcChar8 *)(emoji ? "emoji" : "sans-serif"));
-+        FcPatternAddCharSet(pat, FC_CHARSET, set);
-+        FcConfigSubstitute(NULL, pat, FcMatchPattern);
-+        FcDefaultSubstitute(pat);
-+        FcResult res = FcResultNoMatch;
-+        FcPattern *m = FcFontMatch(NULL, pat, &res);
-+        FcCharSet *has = NULL;
-+        // Fontconfig always answers something; take it only if it has the code point.
-+        if (m && FcPatternGetCharSet(m, FC_CHARSET, 0, &has) == FcResultMatch && FcCharSetHasChar(has, c)) {
-+            found = ui_fb_add(m);
-+        }
-+        if (m) FcPatternDestroy(m);
-+    }
-+    if (set) FcCharSetDestroy(set);
-+    if (pat) FcPatternDestroy(pat);
-+    memo[slot].key = key;
-+    memo[slot].font = found;
-+    return found;
-+}
-+
-+// The next stretch of 's' from '*at'; false at the end.
-+static bool ui_fb_run(FT_Face primary, const uint8_t *s, uint32_t len, uint32_t *at, UiFbRun *out) {
-+    if (*at >= len) return false;
-+    out->start = *at;
-+    uint32_t prev = 0;
-+    for (uint32_t i = *at; i < len;) {
-+        uint32_t here = i;
-+        uint32_t c = ui_fb_next(s, len, &i);
-+        uint32_t ahead = i, after = ahead < len ? ui_fb_next(s, len, &ahead) : 0u;
-+        bool joins = here != out->start && ui_fb_joins(c, prev);
-+        prev = c;
-+        if (joins) continue;
-+        // Emoji are drawn in colour even where a text font has a plain version of them.
-+        bool emoji = after == 0xFE0Fu || (c >= 0x1F000u && c <= 0x1FAFFu);
-+        int font = UI_FB_PRIMARY;
-+        if (emoji) font = ui_fb_find(c, true);
-+        else if (!ui_fb_invisible(c) && !FT_Get_Char_Index(primary, c)) font = ui_fb_find(c, false);
-+        if (here == out->start) out->font = font;
-+        else if (font != out->font) {
-+            *at = here;
-+            out->end = here;
-+            return true;
-+        }
-+    }
-+    out->end = len;
-+    *at = len;
-+    return true;
-+}
-+
-+#endif
-diff -ruN a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
---- a/pkg/ui/linux/ui_linux.h	2026-12-29 11:11:32.148535829 +0900
-+++ b/pkg/ui/linux/ui_linux.h	2026-12-29 11:11:32.182886122 +0900
-@@ -182,6 +182,8 @@
- // The atlas rows written since the last call, [*y0, *y1); false when there are none.
- bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
- const uint8_t *ui_text_atlas(const UiText *t);
-+bool ui_text_take_color_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
-+const uint8_t *ui_text_color_atlas(const UiText *t);
- float          ui_text_measure(UiText *t, float scale, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight, const uint8_t *family, uint64_t family_len);
- // out[0..4] = ascent, descent (positive), leading, cap height in points.
- bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
-diff -ruN a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
---- a/pkg/ui/linux/wgpu_linux.c	2026-12-29 11:11:32.149133452 +0900
-+++ b/pkg/ui/linux/wgpu_linux.c	2026-12-29 11:11:32.183027513 +0900
-@@ -115,6 +115,8 @@
-     WGPUBuffer          stroke_buf;
-     WGPUBuffer          image_buf;
-     WGPUTexture         atlas_tex;
-+    WGPUTexture         color_tex;
-+    WGPUTextureView     color_view;
-     WGPUTextureView     atlas_view;
-     WGPUSampler         nearest;
-     WGPUSampler         linear;
-@@ -494,7 +496,7 @@
-     if (!g->shader) return false;
- 
-     // Group 0, every pipeline: uniforms, the six instance and clip buffers, the glyph atlas.
--    WGPUBindGroupLayoutEntry fe[9];
-+    WGPUBindGroupLayoutEntry fe[10];
-     memset(fe, 0, sizeof(fe));
-     for (uint32_t b = 0; b < 6; b++) {
-         fe[b].binding = b;
-@@ -506,7 +508,8 @@
-     fe[7].binding = 7; fe[7].visibility = WGPUShaderStage_Fragment; fe[7].sampler.type = WGPUSamplerBindingType_Filtering;
-     WGPUBindGroupLayoutDescriptor fd = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-     fe[8] = fe[1]; fe[8].binding = 8;
--    fd.entryCount = 9; fd.entries = fe;
-+    fe[9] = fe[6]; fe[9].binding = 9;
-+    fd.entryCount = 10; fd.entries = fe;
-     g->frame_bgl = wgpuDeviceCreateBindGroupLayout(g->device, &fd);
- 
-     // Group 1, images only: the image's texture and a linear sampler.
-@@ -542,7 +545,7 @@
- }
- 
- static WGPUBindGroup make_frame_group(UiGpu *g) {
--    WGPUBindGroupEntry be[9];
-+    WGPUBindGroupEntry be[10];
-     memset(be, 0, sizeof(be));
-     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
-     for (uint32_t b = 0; b < 6; b++) {
-@@ -553,8 +556,9 @@
-     be[8].binding = 8; be[8].buffer = g->tri_buf; be[8].size = wgpuBufferGetSize(g->tri_buf);
-     be[6].binding = 6; be[6].textureView = g->atlas_view;
-     be[7].binding = 7; be[7].sampler = g->nearest;
-+    be[9].binding = 9; be[9].textureView = g->color_view;
-     WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
--    bgd.layout = g->frame_bgl; bgd.entryCount = 9; bgd.entries = be;
-+    bgd.layout = g->frame_bgl; bgd.entryCount = 10; bgd.entries = be;
-     return wgpuDeviceCreateBindGroup(g->device, &bgd);
- }
- 
-@@ -707,6 +711,12 @@
-     g->atlas_tex = wgpuDeviceCreateTexture(g->device, &ad);
-     g->atlas_view = g->atlas_tex ? wgpuTextureCreateView(g->atlas_tex, NULL) : NULL;
- 
-+    ad.size = (WGPUExtent3D){ 1024, 1024, 1 };
-+    ad.format = WGPUTextureFormat_RGBA8UnormSrgb;
-+    g->color_tex = wgpuDeviceCreateTexture(g->device, &ad);
-+    g->color_view = g->color_tex ? wgpuTextureCreateView(g->color_tex, NULL) : NULL;
-+    if (!g->color_view) return false;
-+
-     WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
-     sd.addressModeU = WGPUAddressMode_ClampToEdge;
-     sd.addressModeV = WGPUAddressMode_ClampToEdge;
-@@ -1464,6 +1474,16 @@
-         WGPUExtent3D ext = { UI_ATLAS_DIM, dy1 - dy0, 1 };
-         wgpuQueueWriteTexture(g->queue, &dst, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)(dy1 - dy0) * UI_ATLAS_DIM, &lay, &ext);
-     }
-+    if (ui_text_take_color_dirty(g->text, &dy0, &dy1)) {
-+        WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-+        dst.texture = g->color_tex;
-+        dst.origin = (WGPUOrigin3D){ 0, dy0, 0 };
-+        WGPUTexelCopyBufferLayout lay = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-+        lay.bytesPerRow = 1024u * 4u;
-+        lay.rowsPerImage = dy1 - dy0;
-+        WGPUExtent3D ext = { 1024u, dy1 - dy0, 1 };
-+        wgpuQueueWriteTexture(g->queue, &dst, ui_text_color_atlas(g->text) + (size_t)dy0 * 1024u * 4u, (size_t)(dy1 - dy0) * 1024u * 4u, &lay, &ext);
-+    }
-     FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
-     wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
-     if (gn) wgpuQueueWriteBuffer(g->queue, g->glyph_buf, 0, g->glyphs, (size_t)gn * sizeof(GlyphInst));
-@@ -1996,6 +2016,8 @@
-     if (g->nearest) wgpuSamplerRelease(g->nearest);
-     if (g->atlas_view) wgpuTextureViewRelease(g->atlas_view);
-     if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
-+    if (g->color_view) wgpuTextureViewRelease(g->color_view);
-+    if (g->color_tex) wgpuTextureRelease(g->color_tex);
-     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
-     for (int i = 0; i < 6; i++) if (bufs[i]) wgpuBufferRelease(bufs[i]);
-     WGPURenderPipeline psos[5] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso };
-@@ -2228,6 +2250,7 @@
- #include FT_FREETYPE_H
- #include <hb.h>
- #include <hb-ft.h>
-+#include "ui_fallback.h"
- 
- #define MEASURE_PATH_CAP  1024u
- #define MEASURE_FONT_CAP  64u
-@@ -2265,7 +2288,6 @@
-     FT_Library        ft;
-     hb_buffer_t      *buf;
-     MeasureFaceFile   sys_faces[UI_FACE_USER];
--    MeasureFaceFile   fallback;
-     MeasureRegFace    reg_faces[MEASURE_REG_CAP];
-     MeasureSizedFont  fonts[MEASURE_FONT_CAP];
-     uint64_t          clock;
-@@ -2359,10 +2381,6 @@
-     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
-     ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
-     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
--    if (!ui_measure_fc_find(FC_FAMILY, "DejaVu Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback) &&
--        !ui_measure_fc_find(FC_FAMILY, "Noto Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback)) {
--        g_measure.fallback = g_measure.sys_faces[0];
--    }
-     if (!g_measure.sys_faces[0].set) {
-         g_measure.failed = true;
-         return false;
-@@ -2572,35 +2590,36 @@
-         if (!ff) ff = &g_measure.sys_faces[0];
-     }
- 
--    MeasureSizedFont *fb = ui_measure_get_sized_locked(&g_measure.fallback, px_q4);
--    MeasureSizedFont *f = ui_measure_get_sized_locked(ff, px_q4);
--    if (!f) {
--        pthread_mutex_unlock(&g_measure_mu);
--        return 0.0f;
--    }
--    if (fb && (!fb->used || fb->px_q4 != px_q4 || fb->path_hash != g_measure.fallback.path_hash ||
--               fb->face_ix != g_measure.fallback.face_ix || strcmp(fb->path, g_measure.fallback.path) != 0)) {
--        fb = NULL;
--    }
--    if (fb == f) fb = NULL;
--
--    hb_buffer_clear_contents(g_measure.buf);
--    hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);
--    hb_buffer_guess_segment_properties(g_measure.buf);
--    hb_shape(f->hb, g_measure.buf, NULL, 0);
--    unsigned int count = 0;
--    const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
--    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
-+    MeasureFaceFile primary = *ff;
-     double w_px = 0.0;
--    for (unsigned int i = 0; i < count; i++) {
--        if (info[i].codepoint == 0u && fb && fb->used) {
--            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
--            if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
--                w_px += (double)fb->ft->glyph->advance.x / 64.0;
--                continue;
--            }
-+    uint32_t at = 0;
-+    UiFbRun run;
-+    for (;;) {
-+        // Each lookup may evict the primary from the cache, so take it afresh.
-+        MeasureSizedFont *f = ui_measure_get_sized_locked(&primary, px_q4);
-+        if (!f) {
-+            pthread_mutex_unlock(&g_measure_mu);
-+            return 0.0f;
-         }
--        w_px += (double)pos[i].x_advance / 64.0;
-+        if (!ui_fb_run(f->ft, text, (uint32_t)text_len, &at, &run)) break;
-+        if (run.font != UI_FB_PRIMARY) {
-+            MeasureFaceFile other = { .face_ix = ui_fb_fonts[run.font].index, .set = true };
-+            size_t n = strnlen(ui_fb_fonts[run.font].path, sizeof(other.path) - 1u);
-+            memcpy(other.path, ui_fb_fonts[run.font].path, n);
-+            other.path_hash = ui_measure_fnv1a((const uint8_t *)other.path, n);
-+            MeasureSizedFont *o = ui_measure_get_sized_locked(&other, px_q4);
-+            f = o ? o : ui_measure_get_sized_locked(&primary, px_q4);
-+            if (!f) continue;
-+        }
-+        double k = 1.0;
-+        if (!FT_IS_SCALABLE(f->ft) && f->ft->size->metrics.y_ppem > 0) k = (double)px_q4 * 0.25 / (double)f->ft->size->metrics.y_ppem;
-+        hb_buffer_clear_contents(g_measure.buf);
-+        hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, run.start, (int)(run.end - run.start));
-+        hb_buffer_guess_segment_properties(g_measure.buf);
-+        hb_shape(f->hb, g_measure.buf, NULL, 0);
-+        unsigned int count = 0;
-+        const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
-+        for (unsigned int i = 0; i < count; i++) w_px += k * (double)pos[i].x_advance / 64.0;
-     }
-     float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
-     if (cacheable) {
-diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
---- a/pkg/ui/mac/metal_mac.m	2026-12-29 11:11:32.150535480 +0900
-+++ b/pkg/ui/mac/metal_mac.m	2026-12-29 11:11:32.183477688 +0900
-@@ -3784,7 +3784,10 @@
-             rclip[0] >= tr->rect[0] - 0.5f &&
-             (rclip[0] + rclip[2]) <= (tr->rect[0] + tr->rect[2] + 0.5f);
-         float reach_w = self_clipped_scroll ? (tr->rect[2] - shift_x) : tr->rect[2];
--        float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = reach_w, ch = tr->rect[3];
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -4182,7 +4182,10 @@
+         // with UI_RUN_TRIM_CAP), so defer vertical culling until cur_font metrics are loaded.
+         bool defer_vclip = untrimmed && pitch > 0.0f;
+         float box_y = tr->rect[1] + shift_y, box_h = tr->rect[3];
+-        float cx = tr->rect[0] + shift_x, cy = box_y, cw = reach_w, ch = box_h;
 +        // A fallback face (Burmese, stacked marks) hangs past a line box sized for the run's own
 +        // face, so ink may overrun the box above and below. Ancestors still clip it.
 +        float overhang = (float)tr->size_milli / 16.0f * 0.4f;
-+        float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y - overhang, cw = reach_w, ch = tr->rect[3] + 2.0f * overhang;
++        float cx = tr->rect[0] + shift_x, cy = box_y - overhang, cw = reach_w, ch = box_h + 2.0f * overhang;
          if (has_clip) {
              float x0 = fmaxf(cx, rclip[0]);
              float y0 = fmaxf(cy, rclip[1]);
-@@ -3902,7 +3905,9 @@
-                 if (fs) m->txb_frame_builds++;
- #endif
-                 CGMutablePathRef path = fs ? CGPathCreateMutable() : NULL;
--                if (path) CGPathAddRect(path, NULL, CGRectMake(0, 0, tr->rect[2], tr->rect[3]));
-+                // Lines of a fallback face (Chinese) are taller than ours, whatever the paragraph style
-+                // says, and CoreText drops those that do not fit. It gets room, and places nothing.
-+                if (path) CGPathAddRect(path, NULL, CGRectMake(0, 0, tr->rect[2], tr->rect[3] * 4.0f));
-                 frame = (fs && path) ? CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL) : NULL;
-                 if (frame && __builtin_expect(m->trace.enabled, 0)) {
-                     m->trace.cur.line_builds++;
-@@ -3919,6 +3924,8 @@
-                 // Every line the frame holds draws: origins come in 64-line chunks of stack
-                 // scratch, so a long paragraph is never cut at an arbitrary line count.
-                 CGPoint origins[64];
-+                float pitch = cur_asc + cur_desc + (float)CTFontGetLeading(font);
-+                if (!(pitch > 0.0f)) pitch = size_pt;
-                 uint8_t al = tr->align & 0x03u;
-                 for (CFIndex first = 0; ok && first < nlines; first += 64) {
-                     CFIndex chunk = nlines - first < 64 ? nlines - first : 64;
-@@ -3929,7 +3936,10 @@
-                         if (al == 1u || al == 2u) {
-                             bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
-                         }
--                        float by = tr->rect[1] + tr->rect[3] - (float)origins[li].y;
-+                        // Layout counts lines of our own face, so they are placed by its height.
-+                        float top = (float)(first + li) * pitch;
-+                        if (top + pitch * 0.5f > tr->rect[3]) break;
-+                        float by = tr->rect[1] + top + cur_asc;
-                         ok = emit_ct_line_glyphs(m, ln, tr->size_milli, tr->face, bx, by, shift_px, loose, col, clip_ix, out_glyphs, out_glyph_count);
-                         if (!ok) break;
-                     }
-@@ -5518,7 +5528,8 @@
+@@ -6088,7 +6091,8 @@
          m->layer.contentsScale = m->scale;
          m->layer.drawableSize = CGSizeMake(width_pt * m->scale, height_pt * m->scale);
          // Keep 3 on the main layer to match RING_COUNT for stall-free 120 Hz ProMotion triple buffering.
@@ -1319,84 +22,9 @@ diff -ruN a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
      } else {
          // A windowed renderer without a drawable layer can never present a frame.
          fprintf(stderr, "ui metal: windowed renderer without a CAMetalLayer\n");
-diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
---- a/pkg/ui/mac/shell_mac.m	2026-12-29 11:11:32.151289090 +0900
-+++ b/pkg/ui/mac/shell_mac.m	2026-12-29 11:12:09.605028581 +0900
-@@ -22,6 +22,7 @@
- #error "pkg/ui/mac requires -fobjc-arc"
- #endif
- #import <Cocoa/Cocoa.h>
-+#import <WebKit/WebKit.h>
- #import <Carbon/Carbon.h>
- #import <QuartzCore/CAMetalLayer.h>
- #import <QuartzCore/CADisplayLink.h>
-@@ -1434,6 +1435,65 @@
- }
- 
- @implementation UiMetalView
-+// Files dragged over the window, for the app to read once the bell has rung.
-+extern void blob_ring(void);
-+static uint8_t g_drag[65536];
-+static size_t g_drag_len = 0;
-+
-+uint64_t blob_dragged(uint8_t *out, uint64_t cap) {
-+    size_t n = g_drag_len;
-+    g_drag_len = 0;
-+    if (n == 0 || n > cap) return 0;
-+    memcpy(out, g_drag, n);
-+    return n;
-+}
-+
-+static double g_pinch = 1;
-+
-+uint32_t blob_pinched(void) {
-+    double by = g_pinch;
-+    g_pinch = 1;
-+    return (uint32_t)(by * 1000 + 0.5);
-+}
-+
-+- (void)magnifyWithEvent:(NSEvent *)event {
-+    g_pinch = fmin(20, fmax(0.05, g_pinch * (1 + event.magnification)));
-+    blob_ring();
-+}
-+
-+static NSArray<NSURL *> *dragged_files(id<NSDraggingInfo> info) {
-+    return [info.draggingPasteboard readObjectsForClasses:@[[NSURL class]]
-+                                                  options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }];
-+}
-+
-+- (void)reportDrag:(id<NSDraggingInfo>)info kind:(char)kind files:(NSArray<NSURL *> *)files {
-+    NSPoint at = [self convertPoint:info.draggingLocation fromView:nil];
-+    NSMutableString *report = [NSMutableString stringWithFormat:@"%c %d %d", kind, (int)at.x,
-+                               (int)(self.isFlipped ? at.y : self.bounds.size.height - at.y)];
-+    for (NSURL *file in files) if (file.path) [report appendFormat:@"\n%@", file.path];
-+    NSData *bytes = [report dataUsingEncoding:NSUTF8StringEncoding];
-+    if (bytes.length > sizeof(g_drag)) return;
-+    memcpy(g_drag, bytes.bytes, bytes.length);
-+    g_drag_len = bytes.length;
-+    blob_ring();
-+}
-+
-+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
-+    if (dragged_files(info).count == 0) return NSDragOperationNone;
-+    [self reportDrag:info kind:'O' files:nil];
-+    return NSDragOperationCopy;
-+}
-+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { return [self draggingEntered:info]; }
-+- (void)draggingExited:(id<NSDraggingInfo>)info { [self reportDrag:info kind:'L' files:nil]; }
-+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
-+    NSArray<NSURL *> *files = dragged_files(info);
-+    [self reportDrag:info kind:'D' files:files];
-+    return files.count > 0;
-+}
-+- (void)viewDidMoveToWindow {
-+    [super viewDidMoveToWindow];
-+    [self registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
-+}
- - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
- - (BOOL)isFlipped { return YES; }
- - (BOOL)wantsUpdateLayer { return YES; }
-@@ -1458,6 +1518,9 @@
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -1516,6 +1516,9 @@
  #endif
  
  - (void)pushNonPanelMouseDown:(NSEvent *)e button:(uint32_t)button {
@@ -1406,7 +34,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      {
          BORROW_SHELL(s, self.shellHandle);
          if (s && !s->is_panel) {
-@@ -1465,7 +1528,7 @@
+@@ -1523,7 +1526,7 @@
              double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
              NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
              inbox_push(s, (HostEvent){
@@ -1415,7 +43,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
                  .mods = translate_mods(e.modifierFlags) | (button << UI_BUTTON_SHIFT),
                  .a = (int32_t)lround(pt.x * inv_ui * 16.0),
                  .b = (int32_t)lround(pt.y * inv_ui * 16.0),
-@@ -1475,14 +1538,24 @@
+@@ -1533,14 +1536,24 @@
      }
  }
  - (void)mouseDown:(NSEvent *)e {
@@ -1440,238 +68,16 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      if (e.buttonNumber == 2) [self pushNonPanelMouseDown:e button:UI_BUTTON_MIDDLE];
      [super otherMouseDown:e];
  }
-@@ -1968,6 +2034,230 @@
+@@ -2094,6 +2107,8 @@
                withReplyEvent:(NSAppleEventDescriptor *)replyEvent;
  @end
  
-+// The menu bar's icon, for the server this Mac runs. The app says what it shows, and reads which
-+// item was chosen once the bell has rung.
-+@interface BlobMenu : NSObject <NSMenuDelegate>
-+@property (nonatomic, strong) NSStatusItem *item;
-+@property (nonatomic, strong) NSMenuItem *state;
-+@property (nonatomic, strong) NSMenuItem *action;
-+@end
-+static BlobMenu *g_blob_menu = nil;
-+static uint32_t g_blob_menu_chosen = 0;
-+
-+static NSImage *blob_menu_image(void) {
-+    NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:YES drawingHandler:^BOOL(NSRect rect) {
-+        (void)rect;
-+        // The path of icon.svg.
-+        static const double c[][6] = {
-+            {55.7, -49.6, 64, -35.5, 68.6, -20.1}, {73.3, -4.7, 74.2, 12, 67.9, 25.3}, {61.6, 38.6, 48, 48.6, 33.2, 56.4},
-+            {18.4, 64.2, 2.3, 69.8, -14.4, 69.4}, {-31.1, 68.9, -48.3, 62.3, -58.6, 49.8}, {-68.9, 37.3, -72.2, 18.6, -70.8, 1.4},
-+            {-69.4, -15.8, -63.3, -31.6, -52.6, -41.4}, {-41.9, -51.2, -26.6, -55, -11.9, -61.8}, {2.8, -68.6, 31.5, -68.2, 43.6, -58.9},
-+        };
-+        NSBezierPath *path = [NSBezierPath bezierPath];
-+        [path moveToPoint:NSMakePoint(43.6, -58.9)];
-+        for (size_t i = 0; i < sizeof(c) / sizeof(c[0]); i++)
-+            [path curveToPoint:NSMakePoint(c[i][4], c[i][5]) controlPoint1:NSMakePoint(c[i][0], c[i][1]) controlPoint2:NSMakePoint(c[i][2], c[i][3])];
-+        [path closePath];
-+        NSAffineTransform *fit = [NSAffineTransform transform];
-+        [fit translateXBy:9 yBy:9];
-+        [fit scaleBy:0.105];
-+        [path transformUsingAffineTransform:fit];
-+        [NSColor.blackColor setFill];
-+        [path fill];
-+        return YES;
-+    }];
-+    image.template = YES;
-+    return image;
-+}
-+
-+@implementation BlobMenu
-+- (void)choose:(uint32_t)what {
-+    g_blob_menu_chosen = what;
-+    blob_ring();
-+}
-+- (void)menuWillOpen:(NSMenu *)menu { (void)menu; [self choose:1]; }
-+- (void)act:(id)sender { (void)sender; [self choose:2]; }
-+- (void)open:(id)sender {
-+    (void)sender;
-+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-+    [NSApp unhide:nil];
-+    [NSApp activateIgnoringOtherApps:YES];
-+}
-+- (void)quit:(id)sender { (void)sender; [self choose:3]; }
-+@end
-+
-+@interface BlobChoice : NSObject
-+@property (nonatomic) uint32_t chosen;
-+@end
-+@implementation BlobChoice
-+- (void)choose:(NSMenuItem *)item { self.chosen = (uint32_t)item.tag; }
-+@end
-+
-+// Shows a menu of `lines` at the pointer and waits: the line chosen, from 1, or 0.
-+uint32_t blob_context_menu(const uint8_t *lines, uint64_t len) {
-+    @autoreleasepool {
-+        BlobChoice *choice = [BlobChoice new];
-+        NSMenu *menu = [NSMenu new];
-+        NSString *all = [[NSString alloc] initWithBytes:lines length:len encoding:NSUTF8StringEncoding];
-+        for (NSString *line in [all componentsSeparatedByString:@"\n"]) {
-+            NSMenuItem *item = [menu addItemWithTitle:line action:@selector(choose:) keyEquivalent:@""];
-+            item.target = choice;
-+            item.tag = menu.numberOfItems;
-+        }
-+        [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
-+        return choice.chosen;
-+    }
-+}
-+
-+// A file shown as a web page beside what the app draws. It keeps nothing, holds no sign-in, and its links open in the
-+// browser.
-+@interface BlobWebView : WKWebView
-+@end
-+@implementation BlobWebView
-+// Files dropped on the page are the app's, as anywhere else in the window.
-+- (UiMetalView *)drawn {
-+    for (NSView *v in self.superview.subviews) if ([v isMemberOfClass:UiMetalView.class]) return (UiMetalView *)v;
-+    return nil;
-+}
-+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info { return [[self drawn] draggingEntered:info]; }
-+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { return [[self drawn] draggingUpdated:info]; }
-+- (void)draggingExited:(id<NSDraggingInfo>)info { [[self drawn] draggingExited:info]; }
-+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)info { (void)info; return YES; }
-+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info { return [[self drawn] performDragOperation:info]; }
-+- (void)concludeDragOperation:(id<NSDraggingInfo>)info { (void)info; }
-+@end
-+
-+@interface BlobPage : NSObject <WKNavigationDelegate, WKUIDelegate>
-+@property (nonatomic, strong) WKWebView *view;
-+@end
-+static BlobPage *g_blob_page = nil;
-+
-+static void blob_page_link(NSURL *url) {
-+    NSString *scheme = url.scheme.lowercaseString;
-+    if ([@[ @"http", @"https", @"mailto" ] containsObject:scheme ?: @""]) [NSWorkspace.sharedWorkspace openURL:url];
-+}
-+
-+@implementation BlobPage
-+- (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
-+                                                  decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
-+    (void)view;
-+    BOOL is_link = action.navigationType == WKNavigationTypeLinkActivated;
-+    BOOL stays = [action.request.URL.scheme isEqualToString:@"about"] || (action.targetFrame && !action.targetFrame.isMainFrame && !is_link);
-+    if (!stays && is_link) blob_page_link(action.request.URL);
-+    decide(stays ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
-+}
-+- (WKWebView *)webView:(WKWebView *)view createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
-+           forNavigationAction:(WKNavigationAction *)action
-+                windowFeatures:(WKWindowFeatures *)features {
-+    (void)view; (void)configuration; (void)features;
-+    if (action.navigationType == WKNavigationTypeLinkActivated) blob_page_link(action.request.URL);
-+    return nil;
-+}
-+@end
-+
-+// Loads `data` for `blob_page_place` to show: HTML, or a PDF. Nothing takes the page away.
-+void blob_page(const uint8_t *data, uint64_t len, uint32_t is_pdf) {
-+    @autoreleasepool {
-+        [g_blob_page.view removeFromSuperview];
-+        g_blob_page = nil;
-+        if (len == 0) return;
-+        WKWebViewConfiguration *setup = [WKWebViewConfiguration new];
-+        setup.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
-+        setup.preferences.javaScriptCanOpenWindowsAutomatically = NO;
-+        BlobPage *page = [BlobPage new];
-+        page.view = [[BlobWebView alloc] initWithFrame:NSZeroRect configuration:setup];
-+        page.view.navigationDelegate = page;
-+        page.view.UIDelegate = page;
-+        // Follows the window while its corner is dragged, when the app's loop stands still.
-+        page.view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-+        page.view.hidden = YES;
-+        g_blob_page = page;
-+        [page.view loadData:[NSData dataWithBytes:data length:len]
-+                             MIMEType:is_pdf ? @"application/pdf" : @"text/html"
-+                characterEncodingName:@"utf-8"
-+                              baseURL:[NSURL URLWithString:@"about:blank"]];
-+    }
-+}
-+
-+// Where the page is in the window, from its top left corner. No width hides it. `left` and `right` round its lower
-+// corners.
-+void blob_page_place(float x, float y, float w, float h, float left, float right) {
-+    WKWebView *view = g_blob_page.view;
-+    if (!view) return;
-+    if (!(w > 0) || !(h > 0)) {
-+        if (view.isHidden) return;
-+        // Else keys would still go to it.
-+        if ([view.window.firstResponder isKindOfClass:NSView.class] && [(NSView *)view.window.firstResponder isDescendantOf:view])
-+            [view.window makeFirstResponder:nil];
-+        view.hidden = YES;
-+        return;
-+    }
-+    if (!view.superview) {
-+        for (NSWindow *window in NSApp.windows) {
-+            for (NSView *drawn in window.contentView.subviews) {
-+                if (![drawn isMemberOfClass:UiMetalView.class] || [window isKindOfClass:NSPanel.class]) continue;
-+                [window.contentView addSubview:view positioned:NSWindowAbove relativeTo:drawn];
-+                break;
-+            }
-+            if (view.superview) break;
-+        }
-+        if (!view.superview) return;
-+    }
-+    NSRect at = NSMakeRect(x, view.superview.isFlipped ? y : view.superview.bounds.size.height - y - h, w, h);
-+    if (!NSEqualRects(view.frame, at)) view.frame = at;
-+    view.wantsLayer = YES;
-+    view.layer.masksToBounds = YES;
-+    view.layer.cornerRadius = fmaxf(left, right);
-+    view.layer.maskedCorners = (left > 0 ? kCALayerMinXMinYCorner : 0) | (right > 0 ? kCALayerMaxXMinYCorner : 0);
-+    view.hidden = NO;
-+}
-+
-+// Closing the window: the Dock brings it back, or with a menu bar icon that does, and the Dock is left.
-+void blob_put_away(void) {
-+    [NSApp hide:nil];
-+    if (g_blob_menu) [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-+}
-+
-+// `text` is the state's line, then the action's; nothing takes the icon away.
-+void blob_menu(const uint8_t *text, uint64_t len) {
-+    NSString *all = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
-+    NSArray<NSString *> *lines = [all componentsSeparatedByString:@"\n"];
-+    if (lines.count < 2) {
-+        if (g_blob_menu) [NSStatusBar.systemStatusBar removeStatusItem:g_blob_menu.item];
-+        g_blob_menu = nil;
-+        return;
-+    }
-+    if (!g_blob_menu) {
-+        BlobMenu *made = [BlobMenu new];
-+        made.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-+        made.item.button.image = blob_menu_image();
-+        NSString *name = NSBundle.mainBundle.infoDictionary[@"CFBundleName"] ?: @"Blob-1";
-+        made.item.button.accessibilityLabel = name;
-+        NSMenu *menu = [NSMenu new];
-+        menu.autoenablesItems = NO;
-+        menu.delegate = made;
-+        made.state = [menu addItemWithTitle:@"" action:nil keyEquivalent:@""];
-+        made.state.enabled = NO;
-+        [menu addItem:NSMenuItem.separatorItem];
-+        [menu addItemWithTitle:[@"Open " stringByAppendingString:name] action:@selector(open:) keyEquivalent:@""].target = made;
-+        made.action = [menu addItemWithTitle:@"" action:@selector(act:) keyEquivalent:@""];
-+        made.action.target = made;
-+        [menu addItem:NSMenuItem.separatorItem];
-+        [menu addItemWithTitle:[@"Quit " stringByAppendingString:name] action:@selector(quit:) keyEquivalent:@""].target = made;
-+        made.item.menu = menu;
-+        g_blob_menu = made;
-+    }
-+    g_blob_menu.state.title = lines[0];
-+    g_blob_menu.action.title = lines[1];
-+    g_blob_menu.item.button.appearsDisabled = ![lines[0] hasPrefix:@"Running"];
-+}
-+
-+uint32_t blob_menu_take(void) {
-+    uint32_t chosen = g_blob_menu_chosen;
-+    g_blob_menu_chosen = 0;
-+    return chosen;
-+}
++#include "blob_mac.m"
 +
  @implementation UiAppDelegate
  - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
      (void)sender;
-@@ -1979,6 +2269,8 @@
+@@ -2105,6 +2120,8 @@
  }
  - (void)cmdQuit:(id)sender {
      (void)sender;
@@ -1680,7 +86,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      (void)fan_out_quit_app();
  }
  - (void)handleQuitAppleEvent:(NSAppleEventDescriptor *)event
-@@ -2001,6 +2293,7 @@
+@@ -2127,6 +2144,7 @@
  }
  - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
      (void)sender;
@@ -1688,18 +94,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      PickReopenCtx ctx = { .handle = 0uLL, .prio = 0u };
      (void)ui_host_table_for_each(&g_shells, visit_pick_reopen_shell, &ctx);
      if (ctx.handle != 0uLL) {
-@@ -2100,6 +2393,10 @@
- 
- // Per-window delegate routing focus, close, failed full-screen transitions, and display-link
- // ticks strictly to its own shell.
-+// Read by the app, which lays its header out differently with no traffic lights.
-+static uint32_t g_blob_fullscreen = 0;
-+uint32_t blob_fullscreen(void) { return g_blob_fullscreen; }
-+
- @interface UiWinDelegate : NSObject <NSWindowDelegate>
- @property (nonatomic, assign) uint64_t shellHandle;
- - (void)onDisplayLink:(id)link;
-@@ -2109,6 +2406,7 @@
+@@ -2235,6 +2253,7 @@
  - (void)windowWillEnterFullScreen:(NSNotification *)n {
      NSWindow *target = n ? (NSWindow *)n.object : nil;
      if (!target) return;
@@ -1707,7 +102,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      bool wake = false;
      {
          BORROW_SHELL(s, self.shellHandle);
-@@ -2145,7 +2443,12 @@
+@@ -2271,7 +2290,12 @@
      }
      if (wake) post_wakeup_event();
  }
@@ -1720,7 +115,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      notify_fullscreen_transition_failed(
          self.shellHandle, window, @UI_MAC_WINDOW_DID_FAIL_TO_ENTER_FULLSCREEN_NOTIFICATION
      );
-@@ -2188,6 +2491,11 @@
+@@ -2314,6 +2338,11 @@
      if (have) sync_close_menu_item(tabbed);
  }
  - (BOOL)windowShouldClose:(NSWindow *)sender {
@@ -1732,7 +127,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
      (void)sender;
      bool live = false;
      bool wake = false;
-@@ -2607,7 +2915,7 @@
+@@ -2809,7 +2838,7 @@
  #pragma clang diagnostic pop
                  toolbar.displayMode = NSToolbarDisplayModeIconOnly;
                  if (@available(macOS 11.0, *)) {
@@ -1741,7 +136,7 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
                  }
                  win.toolbar = toolbar;
                  [win setContentSize:rect.size];
-@@ -3644,6 +3952,8 @@
+@@ -3882,6 +3911,8 @@
      bool offscreen_only = (flags & UI_PRESENT_OFFSCREEN) != 0;
      bool on_main = [NSThread isMainThread];
      bool caller_sync_tx = ((flags & UI_PRESENT_SYNC_TX) != 0) && on_main;
@@ -1750,55 +145,12 @@ diff -ruN a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
  
      if (!offscreen_only) set_display_link_active(s, any_active);
  
-@@ -3921,6 +4231,41 @@
-     }
- }
- 
-+// The files to attach when the clipboard is pasted, one path to a line: those copied in Finder, or a
-+// copied picture, which is saved as a PNG first. Nothing when it holds text.
-+uint64_t blob_pasted(uint8_t *out, uint64_t cap) {
-+    @autoreleasepool {
-+        NSPasteboard *pb = NSPasteboard.generalPasteboard;
-+        NSMutableArray<NSString *> *paths = [NSMutableArray array];
-+        for (NSURL *file in [pb readObjectsForClasses:@[[NSURL class]] options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }])
-+            if (file.path) [paths addObject:file.path];
-+        if (paths.count == 0) {
-+            // A browser puts a picture's address beside it, as text.
-+            NSString *text = [pb stringForType:NSPasteboardTypeString];
-+            BOOL is_address = [text hasPrefix:@"http"] && [text rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location == NSNotFound;
-+            if (text.length > 0 && !is_address) return 0;
-+            NSData *png = [pb dataForType:NSPasteboardTypePNG];
-+            if (!png) {
-+                NSData *tiff = [[NSImage alloc] initWithPasteboard:pb].TIFFRepresentation;
-+                if (tiff) png = [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-+            }
-+            if (!png) return 0;
-+            NSDateFormatter *day = [NSDateFormatter new];
-+            day.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-+            day.dateFormat = @"yyyy-MM-dd";
-+            NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"blob-1-" stringByAppendingString:NSUUID.UUID.UUIDString]];
-+            NSString *path = [folder stringByAppendingPathComponent:[NSString stringWithFormat:@"Image %@.png", [day stringFromDate:NSDate.date]]];
-+            if (![NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil]) return 0;
-+            if (![png writeToFile:path atomically:YES]) return 0;
-+            [paths addObject:path];
-+        }
-+        NSData *bytes = [[paths componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
-+        if (bytes.length > cap) return 0;
-+        memcpy(out, bytes.bytes, bytes.length);
-+        return bytes.length;
-+    }
-+}
-+
- uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
-     BORROW_SHELL(s, host);
-     if (!s || !s->window) return 0;
-diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
---- a/pkg/ui/slab/field.blood	2026-12-29 11:11:32.153762597 +0900
-+++ b/pkg/ui/slab/field.blood	2026-12-29 11:11:32.184314581 +0900
-@@ -219,6 +219,15 @@
-     shown.field_text.clear()
-     shown.field_preedit_node = ui.NO_NODE
+--- a/pkg/ui/slab/field.blood
++++ b/pkg/ui/slab/field.blood
+@@ -245,6 +245,15 @@
      shown.ime_cursor = ui.ImeCursor.inactive()
+     let carried_scroll = shown.field_scroll
+     shown.field_scroll = .None
 +    // A box that handles its own text marks its caret with `Style.snap_children`, so the input
 +    // method starts there as it does at a field's caret.
 +    for i in 0..shown.presented.len() {
@@ -1811,10 +163,9 @@ diff -ruN a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
      if fields.len == 0 { return }
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
-diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
---- a/pkg/ui/step.blood	2026-12-29 11:11:32.154326569 +0900
-+++ b/pkg/ui/step.blood	2026-12-29 11:11:32.184511520 +0900
-@@ -204,6 +204,17 @@
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -228,6 +228,15 @@
      priv last_projects_paint: bool = false
      /// `auto_confirm` recorded at the latest full commit.
      priv last_commit_auto_confirm: bool = true
@@ -1823,26 +174,24 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
 +    /// The scroll view that the wheel gesture under way moves, or 0 before one has moved, and when it last sent.
 +    wheel_owner: u64 = 0
 +    wheel_ns: u64 = 0
-+    /// When the wheel event being handled was sent. The frame clock stands still between frames.
-+    wheel_now: u64 = 0
 +    /// The scroll view whose scrollbar shows, or 0, and when it was last scrolled, or 0 until the next tick. The bar
 +    /// hides again after a moment, as the system's do.
 +    thumb_key: u64 = 0
 +    thumb_ns: u64 = 0
      /// `eph.scroll_clock` recorded at the latest full commit.
      priv last_commit_scroll_clock: u64 = 0u64
-     /// `sidecars` recorded at the latest full commit (invalidates if `Scene.trim` resets `prev`).
-@@ -610,7 +621,7 @@
+     /// `eph.pixel_scale.to_bits()` recorded at the latest full commit (NaN-safe for direct writes).
+@@ -768,7 +777,7 @@
  
  @budget(max_heap_allocs: 0)
  priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
--    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || w.slab.v.decl.drifting()
-+    w.thumb_key != 0 || springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || w.slab.v.decl.drifting()
+-    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || pixel_scale_dirty(w) || w.slab.v.decl.drifting()
++    w.thumb_key != 0 || springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || pixel_scale_dirty(w) || w.slab.v.decl.drifting()
  }
  
  /// Internal to `pkg/ui`: swaps `w.slab.v` and `w.draft` so single-site inline pump loops always
-@@ -1356,6 +1367,8 @@
-         }
+@@ -1507,6 +1516,8 @@
+         if build && w.eph.clear_list_scrolls(w.slab.v.decl, w.now_ns) { w.scroll_moved = true }
          if w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, w.now_ns) { w.scroll_moved = true }
          w.slab.ran.push(ui.engine.Phase.Layout)
 +        // Placed here, before anything is painted, so a reflow never shows at the old position.
@@ -1850,7 +199,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
      }
      w.surfaces_dirty = false
      if paint {
-@@ -1399,6 +1412,7 @@
+@@ -1557,6 +1568,7 @@
              w.slab.swap_shown()
              w.prev_pose_gen = old_shown_gen
              ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
@@ -1858,15 +207,7 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
              w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
              let focus_before = w.eph.focus
              let vis_before = w.slab.shown.focus_visible
-@@ -2980,6 +2994,7 @@
-             return (move d, move p)
-         }
-         ui.Input.Wheel { x, y, dy, dx, precise, .. } => {
-+            w.wheel_now = if meta.time_ns > 0 { meta.time_ns } else { w.now_ns }
-             if w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, _)) {
-                 w.input_stashed = .Some(clone_input(ev))
-                 let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx, dy, precise }, x, y, rect, meta.mods, meta.time_ns))
-@@ -4149,6 +4164,8 @@
+@@ -4649,6 +4661,8 @@
  }
  
  @budget(max_heap_allocs: 0)
@@ -1875,43 +216,44 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
  priv fn on_wheel<Msg>(
      mut w: Scene<Msg>,
      x: f32,
-@@ -4158,6 +4175,9 @@
+@@ -4659,6 +4673,11 @@
      momentum_phase: ui.ScrollPhase,
      precise: bool,
  ) -> ui.engine.FrameKind {
-+    let paused = phase is .None && momentum_phase is .None && w.wheel_now > w.wheel_ns + 300_000_000
++    // The frame clock stands still between frames, so the event's own time comes first.
++    let sent = if w.wheel_time_ns > 0 { w.wheel_time_ns } else { w.now_ns }
++    let paused = phase is .None && momentum_phase is .None && sent > w.wheel_ns + 300_000_000
 +    if phase is .Began | .MayBegin || paused { w.wheel_owner = 0 }
-+    w.wheel_ns = w.wheel_now
++    w.wheel_ns = sent
      w.hover_only_paint = false
      w.eph.pointer_x = x
      w.eph.pointer_y = y
-@@ -4167,6 +4187,15 @@
-     let allow_stretch = w.motion.pref is .Full
-     let has_dy = std.f32.is_finite(dy) && dy != 0.0
+@@ -4683,7 +4702,13 @@
+         true
+     }
      let moved = false
-+    if has_dy && w.wheel_owner != 0 && w.scroll_range_for(w.wheel_owner) is .Some(s) && !(s.overscroll is ui.Overscroll.Stretch) {
+-    if (has_dy || (is_direct && phase is .Began)) && can_scroll {
++    if has_dy && can_scroll && w.wheel_owner != 0 && w.scroll_range_for(w.wheel_owner) is .Some(s) && !(s.overscroll is ui.Overscroll.Stretch) {
 +        moved = w.eph.scroll_by(ui.Id { bits: s.key }, dy, s.most, w.now_ns)
 +        if moved {
-+            w.scroll_moved = true
 +            w.thumb_key = s.key
 +            w.thumb_ns = 0
 +        }
-+        return paint_if(moved)
-+    }
-     if has_dy || (is_direct && phase is .Began) {
++    } else if (has_dy || (is_direct && phase is .Began)) && can_scroll {
          let rem = if has_dy { dy } else { 0.0 }
          let cursor = w.pointer_routes_len()
-@@ -4187,6 +4216,9 @@
+         let stretch_target: Option<ui.engine.ScrollRange> = .None
+@@ -4707,6 +4732,9 @@
                  let before = w.eph.scroll_at(id, w.now_ns).x
                  if w.eph.scroll_by(id, rem, s.most, w.now_ns) {
                      moved = true
 +                    w.wheel_owner = s.key
 +                    w.thumb_key = s.key
 +                    w.thumb_ns = 0
-                     let after = w.eph.scroll_at(id, w.now_ns).x
-                     let used = after - before
-                     if can_stretch && w.eph.stretch_active(id) {
-@@ -4467,6 +4499,9 @@
+                     if (is_direct || is_fling)
+                         && live_scroll_target(w.authority, s.key) is .Some(t) {
+                         w.fling = if is_fling { .Active(t) } else { .Direct(t) }
+@@ -4998,6 +5026,9 @@
          }
          ui.Input.Tick { now_ns } => {
              w.now_ns = now_ns
@@ -1921,12 +263,3 @@ diff -ruN a/pkg/ui/step.blood b/pkg/ui/step.blood
              let _ = w.clock.advance(now_ns)
              let n = w.later.len()
              let any_due = for i in 0..n {
-@@ -4586,3 +4621,8 @@
-     }
-     done = true
- }
-+
-+/// Keeps each marked scroll view as far from its end as it is now, until called with `on` false.
-+pub fn Scene.hold_tails<Msg>(mut w: ui.Scene<Msg>, on: bool) {
-+    w.held_gaps = if on { w.tail_gaps() } else { [] }
-+}

@@ -12,5 +12,5 @@ cp "$source" "$source.saved"
 trap 'mv "$source.saved" "$source"' EXIT
 sed "s/^pub const VERSION: str = .*/pub const VERSION: str = \"$version\"/" "$source.saved" > "$source"
 mkdir -p apps/server/bin
-scripts/blood.sh build --release server.main -o apps/server/bin/blob-1
+scripts/blood.sh build --release cli.main -o apps/server/bin/blob-1
 apps/server/bin/blob-1 --version

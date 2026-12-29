@@ -1,0 +1,11 @@
+/// The `blob-1` program: the `server` package with a `main`.
+Package {
+    name: "cli"
+    src: "src"
+    entry: "cli.main"
+    ffi: Ffi { symbols: ["blob_*"] }
+    deps: [
+        Dep { name: "native", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+    ]
+}

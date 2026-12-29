@@ -1253,7 +1253,7 @@ pub fn run(menu_only: bool) -> u8 needs { Rust, std.sys.Process, ui.WindowHost, 
                 let spec = ui.app.WindowSpec.standard(1280.0, 800.0)
                 spec.theme = ui.tokens.Theme.Light
                 // The window's controls sit in the app's own header.
-                spec.kind = .Standard { initial_size: ui.app.Size { w: 1280.0, h: 800.0 }, toolbar: .Unified {} }
+                spec.kind = .Standard { initial_size: ui.Size { w: 1280.0, h: 800.0 }, toolbar: .Unified {} }
                 sh.window_with(ui.app.MAIN, "Blob-1", spec)
                 sh.fd(s.net.bell, .Bell)
                 // Each tick redraws the window, so it runs every second only while something on

@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 root=$PWD
 scripts/setup.sh
 
-blood_version=0.0.25
+blood_version=0.0.26
 src=.toolchain/blood-src-$blood_version
 if [ ! -d "$src" ]; then
   rm -rf "$src.tmp"
@@ -58,8 +58,10 @@ if [ "$(uname -s)" = Linux ]; then
   # Left alone when unchanged: a running app may have it mapped.
   cmp -s "$wgpu/lib/libwgpu_native.so" apps/desktop/bin/libwgpu_native.so || cp "$wgpu/lib/libwgpu_native.so" apps/desktop/bin/
 fi
-# Our changes to Blood's UI: what the app calls on every platform, and on Linux font fallback and
-# colour emoji.
+# Our part of Blood's UI: files of our own, then what has to change in Blood's.
+cp apps/desktop/ui/scene.blood "$stage/pkg/ui/blob.blood"
+cp apps/desktop/ui/runner.blood "$stage/pkg/ui/app/blob.blood"
+cp apps/desktop/ui/blob_mac.m "$stage/pkg/ui/mac/"
 patch -s -p1 -d "$stage" <"${BLOB_1_PATCH:-apps/desktop/blood-ui.patch}"
 
 # Networking is the server's Rust library, for its TLS.

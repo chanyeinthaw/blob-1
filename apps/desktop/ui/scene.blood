@@ -1,0 +1,180 @@
+/// What the app asks of a scene: scroll views kept at their end, scrollbars, the focus and the caret.
+/// `scripts/native-app.sh` puts it into Blood's UI package.
+namespace ui
+
+/// The laid-out scroll views that ask to be kept at their end (`Style.snap_children` marks them),
+/// as `(id, how far they can scroll)`, in the order they were declared.
+priv fn Scene.tails<Msg>(w: ui.Scene<Msg>) -> Vec<(ui.Id, f32)> {
+    let out: Vec<(ui.Id, f32)> = []
+    for h in w.slab.out.hits {
+        if h.kind is .Scroll {
+            let i = h.node.to_u64()
+            let slot = w.slab.v.decl.style[i].to_u64()
+            if !(slot < w.slab.v.decl.styles.len() && w.slab.v.decl.styles[slot].snap_children) { continue }
+            let height = ui.engine.scroll_viewport_h(w.slab.v.decl, i, w.slab.laid.target[i])
+            let limit = if height > 0.0 { ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, i, w.slab.laid.target) - height) } else { 0.0 }
+            out.push((h.id, limit))
+        }
+    }
+    out
+}
+
+/// How far each of those is from its end.
+pub fn Scene.tail_gaps<Msg>(w: ui.Scene<Msg>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for t in w.tails() {
+        let (id, limit) = t
+        out.push(limit - w.eph.scroll_of(id))
+    }
+    out
+}
+
+/// Gives the text field declared last the keyboard, as a click on it does.
+pub fn Scene.focus_last_field<Msg>(mut w: ui.Scene<Msg>) {
+    let n = w.slab.v.fields.len()
+    if n == 0 { return }
+    let id = w.slab.v.fields[n - 1].id
+    let .Some(pick) = w.control(id) else { return }
+    let _ = ui.focus_button(mut w.eph, id)
+    w.eph.focus_owner = .Some(pick.target.owner)
+    let _ = ui.engine.place_field_focus(mut w, id)
+    w.pending = w.pending.join(.Paint)
+}
+
+/// Gives a control the keyboard, by the id that `focused_control` told.
+pub fn Scene.focus_on<Msg>(mut w: ui.Scene<Msg>, control: u64) {
+    let id = ui.Id { bits: control }
+    let .Some(pick) = w.control(id) else { return }
+    let _ = ui.focus_button(mut w.eph, id)
+    w.eph.focus_owner = .Some(pick.target.owner)
+    w.pending = w.pending.join(.Paint)
+}
+
+/// How far each of those is from its top.
+pub fn Scene.tail_offsets<Msg>(w: ui.Scene<Msg>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for t in w.tails() {
+        let (id, _) = t
+        out.push(w.eph.scroll_of(id))
+    }
+    out
+}
+
+/// Puts the tail view numbered `index` `gap` points short of its end.
+pub fn Scene.scroll_to_gap<Msg>(mut w: ui.Scene<Msg>, index: u64, gap: f32) {
+    let tails = w.tails()
+    if index >= tails.len() { return }
+    let (id, limit) = tails[index]
+    let want = ui.nonneg_f32(limit - gap)
+    if w.eph.scroll_by(id, want - w.eph.scroll_of(id), limit, w.now_ns) { w.pending = w.pending.join(.Paint) }
+}
+
+/// Scrolls every tail view to its end.
+pub fn Scene.scroll_to_end<Msg>(mut w: ui.Scene<Msg>) {
+    let n = w.tails().len()
+    for i in 0..n { w.scroll_to_gap(i, 0.0) }
+}
+
+/// The focused control's id, and whether it is a text field outside any menu. A container marks
+/// itself as a menu with `Style.skip_text_measure`.
+pub fn Scene.focused_control<Msg>(w: ui.Scene<Msg>) -> (u64, bool) {
+    let focus = w.eph.focus
+    if focus.is_none() { return (0u64, false) }
+    let .Some(found) = w.slab.v.decl.find(focus) else { return (focus.bits, false) }
+    let text = false
+    for f in w.slab.v.fields { if f.id == focus { text = true } }
+    let node = found
+    loop {
+        let i = node.to_u64()
+        let slot = w.slab.v.decl.style[i].to_u64()
+        if slot < w.slab.v.decl.styles.len() && w.slab.v.decl.styles[slot].skip_text_measure { text = false }
+        let up = w.slab.v.decl.parent[i]
+        if up == ui.NO_NODE { break }
+        node = up
+    }
+    (focus.bits, text)
+}
+
+/// Puts the tail view numbered `index` `offset` points below its top.
+pub fn Scene.scroll_tail_to<Msg>(mut w: ui.Scene<Msg>, index: u64, offset: f32) -> bool {
+    let tails = w.tails()
+    if index >= tails.len() { return false }
+    let (id, limit) = tails[index]
+    if !(limit > 0.0) { return false }
+    let want = std.f32.clamp(offset, 0.0, limit)
+    if w.eph.scroll_by(id, want - w.eph.scroll_of(id), limit, w.now_ns) { w.pending = w.pending.join(.Paint) }
+    true
+}
+
+/// How long a scrollbar shows after its view was last scrolled, the last quarter of a second fading.
+pub const THUMB_NS: u64 = 1_000_000_000
+
+/// Puts each scrollbar's thumb where its scroll view is now, so that scrolling only repaints. A thumb is an empty box
+/// with `Style.skip_text_measure`, declared in a stack right after the scroll view.
+/// Its own height is the room to leave below it. Only the view `key`, scrolled `age` nanoseconds ago, shows one.
+pub fn place_thumbs(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemera, key: u64, age: u64, mut shown: ui.engine.Shown) {
+    let left = if age < THUMB_NS { (THUMB_NS - age).to_f64().to_f32() / 250_000_000.0 } else { 0.0 }
+    let last = ui.NO_NODE
+    for i in 0..decl.len() {
+        if i >= shown.presented.len() || i >= laid.target.len() { break }
+        if decl.kind[i] is .Scroll { last = i.to_u32() }
+        let slot = decl.style[i].to_u64()
+        if last == ui.NO_NODE || decl.kind[i] is .Scroll || !(slot < decl.styles.len() && decl.styles[slot].skip_text_measure) { continue }
+        let s = last.to_u64()
+        if decl.parent[i] != decl.parent[s] { continue }
+        let height = ui.engine.scroll_viewport_h(decl, s, laid.target[s])
+        let extent = ui.engine.content_h_laid(decl, s, laid.target)
+        let view = shown.presented[s]
+        let own = shown.presented[i]
+        let limit = extent - height
+        if !(height > 0.0) || !(limit > 0.5) || decl.id[s].bits != key || !(left > 0.0) {
+            shown.presented[i] = ui.Rect { x: own.x, y: own.y, w: 0.0, h: 0.0 }
+            continue
+        }
+        let track = ui.nonneg_f32(height - 3.0 - own.h)
+        let size = std.f32.min(std.f32.max(track * height / extent, 24.0), track)
+        let at = std.f32.clamp(eph.scroll_of(decl.id[s]) / limit, 0.0, 1.0)
+        shown.presented[i] = ui.Rect { x: view.x + view.w - own.w - 3.0, y: view.y + 3.0 + (track - size) * at, w: own.w, h: size }
+        shown.alpha[i] = shown.alpha[i] * std.f32.min(left, 1.0)
+    }
+}
+
+/// Scrolls the view around the text caret, which `Style.snap_children` marks, as little as shows it. False while there
+/// is no caret laid out.
+pub fn Scene.show_caret<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    let caret = ui.NO_NODE
+    for i in 0..w.slab.v.decl.len() {
+        if i >= w.slab.laid.target.len() { break }
+        let slot = w.slab.v.decl.style[i].to_u64()
+        if !(w.slab.v.decl.kind[i] is .Scroll) && slot < w.slab.v.decl.styles.len() && w.slab.v.decl.styles[slot].snap_children { caret = i.to_u32() }
+    }
+    if caret == ui.NO_NODE { return false }
+    let mark = w.slab.laid.target[caret.to_u64()]
+    let up = w.slab.v.decl.parent[caret.to_u64()]
+    while up != ui.NO_NODE {
+        let i = up.to_u64()
+        if w.slab.v.decl.kind[i] is .Scroll {
+            let height = ui.engine.scroll_viewport_h(w.slab.v.decl, i, w.slab.laid.target[i])
+            let limit = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, i, w.slab.laid.target) - height)
+            // One that shows all it holds leaves it to the next one around it.
+            if !(limit > 0.0) { up = w.slab.v.decl.parent[i]; continue }
+            let id = w.slab.v.decl.id[i]
+            let from = w.eph.scroll_of(id)
+            let top = mark.y - w.slab.laid.target[i].y - 10.0
+            let bottom = top + mark.h + 20.0
+            let to = if top < from { top } else if bottom > from + height { bottom - height } else { from }
+            if to != from && w.eph.scroll_by(id, to - from, limit, w.now_ns) {
+                w.scroll_moved = true
+                w.pending = w.pending.join(.Paint)
+            }
+            return true
+        }
+        up = w.slab.v.decl.parent[i]
+    }
+    true
+}
+
+/// Keeps each marked scroll view as far from its end as it is now, until called with `on` false.
+pub fn Scene.hold_tails<Msg>(mut w: ui.Scene<Msg>, on: bool) {
+    w.held_gaps = if on { w.tail_gaps() } else { [] }
+}

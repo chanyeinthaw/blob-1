@@ -1,0 +1,74 @@
+/// What the app asks of a window that `Runner` has no call for. `scripts/native-app.sh` puts it into Blood's UI package.
+namespace ui.app
+
+/// Scrolls every scroll view in every window to its end, as a chat does for a new message.
+pub fn Runner.scroll_to_end<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
+    for i in 0..r.live.len() { r.live[i].session.scene.scroll_to_end() }
+    r.wake_now()
+}
+
+/// The first window's `Scene.tail_gaps`.
+pub fn Runner.tail_gaps<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> Vec<f32> {
+    if r.live.is_empty() { return [] }
+    r.live[0].session.scene.tail_gaps()
+}
+
+/// The first window's `Scene.focus_last_field`.
+pub fn Runner.focus_last_field<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
+    if r.live.is_empty() { return }
+    r.live[0].session.scene.focus_last_field()
+    r.wake_now()
+}
+
+/// The first window's `Scene.focus_on`.
+pub fn Runner.focus_on<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, control: u64) {
+    if r.live.is_empty() { return }
+    r.live[0].session.scene.focus_on(control)
+    r.wake_now()
+}
+
+/// The first window's `Scene.tail_offsets`.
+pub fn Runner.tail_offsets<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> Vec<f32> {
+    if r.live.is_empty() { return [] }
+    r.live[0].session.scene.tail_offsets()
+}
+
+pub fn Runner.scroll_to_gap<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, index: u64, gap: f32) {
+    if r.live.is_empty() { return }
+    r.live[0].session.scene.scroll_to_gap(index, gap)
+    r.wake_now()
+}
+
+pub fn Runner.focused_control<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> (u64, bool) {
+    if r.live.is_empty() { return (0u64, false) }
+    r.live[0].session.scene.focused_control()
+}
+
+/// False while there is nothing laid out to scroll yet.
+pub fn Runner.scroll_tail_to<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, index: u64, offset: f32) -> bool {
+    if r.live.is_empty() { return false }
+    let done = r.live[0].session.scene.scroll_tail_to(index, offset)
+    r.wake_now()
+    done
+}
+
+/// The first window's `Scene.hold_tails`.
+pub fn Runner.hold_tails<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, on: bool) {
+    if r.live.is_empty() { return }
+    r.live[0].session.scene.hold_tails(on)
+}
+
+/// The first window's `Scene.show_caret`.
+pub fn Runner.show_caret<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> bool {
+    if r.live.is_empty() { return false }
+    let done = r.live[0].session.scene.show_caret()
+    r.wake_now()
+    done
+}
+
+/// Where the first window shows the surface `slot`, or none while it does not.
+pub fn Runner.surface_rect<WinId, Msg>(r: ui.app.Runner<WinId, Msg>, slot: u32) -> Option<ui.Rect> {
+    if r.live.is_empty() { return .None }
+    let .Some(at) = r.live[0].session.scene.surface(slot) else { return .None }
+    if at.visible { .Some(at.rect) } else { .None }
+}
