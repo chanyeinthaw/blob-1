@@ -31,12 +31,13 @@ priv fn size_of(path: str) -> i64 needs { std.sys.Fs } fails { shared.Problem } 
 }
 
 /// Writes a backup of the server's data to `out`, which must not exist yet.
-priv fn write_archive(out: str) needs { sql.Db, native.Archives, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+priv fn write_archive(out: str) needs { native.Ffi, sql.Db, native.Archives, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     let pass = secrets.app_key()?
     let temp = make_temp("/tmp")?
     defer remove_temp(temp)
     let copy = "$temp/agent.db"
     db.backup.snapshot(copy)?
+    provide { native.Sqlite(copy, false) } { db.backup.drop_pictures()? }
     let sha256 = native.Archives.digest(copy) catch { e => fail from_native(e) }
     let database = Database { path: "agent.db", sha256, size: size_of(copy)? }
     let list = "$temp/manifest.json"
@@ -56,7 +57,7 @@ priv fn write_archive(out: str) needs { sql.Db, native.Archives, secrets.Keyring
 }
 
 /// Writes a backup file at `path`, replacing one that is there only once the new one is complete.
-pub fn save_to(path: str) needs { sql.Db, native.Archives, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+pub fn save_to(path: str) needs { native.Ffi, sql.Db, native.Archives, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     let parent = std.path.parent(path) ?? "."
     std.sys.Fs.make_dir_all(parent) catch { e => fail from_io("Cannot create $parent", e) }
     let temp = make_temp(parent)?
@@ -69,7 +70,7 @@ pub fn save_to(path: str) needs { sql.Db, native.Archives, secrets.Keyring, shar
 pub struct Archive { pub folder: str, pub file: str }
 
 /// Makes a backup in a temporary folder. The caller sends `file`, then removes `folder`.
-pub fn make() -> Archive needs { sql.Db, native.Archives, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+pub fn make() -> Archive needs { native.Ffi, sql.Db, native.Archives, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     let folder = make_temp("/tmp")?
     let file = "$folder/backup"
     write_archive(file) catch { e => { remove_temp(folder); fail e } }

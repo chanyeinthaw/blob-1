@@ -6,6 +6,7 @@ priv enum Damage { Cut, Flipped, Longer }
 
 priv enum Act {
     Note,
+    Look,
     File { folder: str, mode: u32 },
     Remove { file: u64 },
     ChangeKey,
@@ -23,7 +24,7 @@ priv fn bad_change(mut r: std.rand.Rng) -> u64 { if r.below(2) == 0 { 0 } else {
 
 priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
     let copies = w.copies.len()
-    match simulation.weighted(mut r, [4, 6, 2 * some(w.now.files.len()), 1, 4, some(copies), 5 * some(copies)]) {
+    match simulation.weighted(mut r, [4, 6, 2 * some(w.now.files.len()), 1, 4, some(copies), 5 * some(copies), 2]) {
         0 => .Note,
         1 => {
             let folder = if r.below(5) == 0 { LEFT_OUT[r.below(3)].clone() } else { FOLDERS[r.below(FOLDERS.len())].clone() }
@@ -34,6 +35,7 @@ priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
         3 => .ChangeKey,
         4 => .BackUp { over: if copies > 0 && r.below(4) == 0 { .Some(r.below(copies)) } else { .None }, change: bad_change(mut r) },
         5 => .Harm { copy: r.below(copies), how: match r.below(3) { 0 => .Cut, 1 => .Flipped, _ => .Longer } },
+        7 => .Look,
         _ => .Restore { copy: r.below(copies), is_right: r.below(5) > 0, change: bad_change(mut r) },
     }
 }
@@ -43,6 +45,7 @@ priv fn trouble(change: u64) -> str { if change > 0 { ", and disk change $change
 priv fn describe(a: Act, w: World) -> simulation.Move {
     match a {
         .Note => simulation.Move { who: "agent", does: "writes to the database" },
+        .Look => simulation.Move { who: "task", does: "looks at a picture" },
         .File { folder, mode } => simulation.Move { who: "agent", does: "adds a file to $folder with mode $mode" },
         .Remove { file } => simulation.Move { who: "agent", does: "removes ${w.now.files[file].path}" },
         .ChangeKey => simulation.Move { who: "owner", does: "changes the key" },
@@ -58,6 +61,20 @@ priv fn write_note(w: World, text: str) needs { native.Ffi } fails { sql.Error }
 
 priv fn read_notes(path: str) -> Vec<str> needs { native.Ffi } fails { sql.Error } {
     provide { native.Sqlite(path, false) } { [x.text.clone() for x in db.automation.watches()?] }
+}
+
+/// The task that `begin` adds.
+priv const TASK: str = "looking"
+
+priv fn look(w: World) needs { native.Ffi } fails { sql.Error } {
+    let seen = db.sessions.Entry { role: "tool_result", content: "Read image file", tool_name: .Some("read"), tool_call_id: .Some("call"), images: [db.sessions.Image { mime: "image/png", data: [1, 2, 3] }] }
+    provide { native.Sqlite(w.database(), false) } { db.sessions.append_entry(TASK, seen)? }
+}
+
+priv fn count_pictures(path: str) -> u64 needs { native.Ffi } fails { sql.Error, shared.Problem } {
+    let n: u64 = 0
+    provide { native.Sqlite(path, false) } { for m in db.sessions.history(TASK)? { n += m.images.len() } }
+    n
 }
 
 /// The secret in the database, which shows that the key belongs to it.
@@ -91,6 +108,7 @@ priv fn check(w: World, rule: str) needs { native.Ffi, native.Crypto, native.Var
     let found = Contents { key: w.now.key.clone() }
     try {
         found.notes = read_notes(w.database())?
+        found.pictures = count_pictures(w.database())?
         for folder in ["extensions"] { read_files(w.data(), folder, mut found.files)? }
         for e in std.sys.Fs.list(w.data())? { if e.name.starts_with(".blob-backup") { fail simulation.broken("nothing temporary is left", e.name) } }
         for e in std.sys.Fs.list("${w.root}/copies")? { if e.name.starts_with(".blob-backup") { fail simulation.broken("nothing temporary is left", e.name) } }
@@ -162,6 +180,11 @@ priv fn make(mut w: World, act: Act) -> str needs { native.Ffi, native.Archives,
             w.now.notes.push("Note ${w.count}")
             "ok: writes"
         },
+        .Look => {
+            look(w) catch { _ => fail unexpected("Cannot keep a picture") }
+            w.now.pictures += 1
+            "ok: looks"
+        },
         .File { folder, mode } => {
             w.count += 1
             let kept = Kept { path: "$folder/${w.count}.txt", text: "text ${w.count}\n".repeat(1 + w.count % 5 * 9000), mode }
@@ -202,6 +225,7 @@ priv fn begin(w: World) needs { native.Ffi, native.Assets, native.Crypto, native
             db.schema.init()?
             secrets.unlock(w.now.key, .Some("password"), true)?
             secrets.save("NAME", "value")?
+            db.sessions.create(TASK, db.sessions.Slot { provider: "p", model: "m", reasoning: "" }, "Look around")?
         }
     } catch { _ => fail unexpected("Cannot prepare the data") }
 }

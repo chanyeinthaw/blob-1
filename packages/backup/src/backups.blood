@@ -141,7 +141,7 @@ priv fn prune(b: Bucket, key: str, keep: i64) -> i64 needs { std.sys.Fs, native.
 }
 
 /// Makes a backup and uploads it, whether or not backups are switched on.
-pub fn upload() -> Uploaded needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
+pub fn upload() -> Uploaded needs { native.Ffi, sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { sql.Error, shared.Problem } {
     let r = configured()?
     let b = bucket_of(r)?
     let made = make()?
@@ -173,7 +173,7 @@ pub layer Turnstile.Live: Turnstile {
 }
 
 /// `upload` for the running server: waits for one in progress, and keeps the error for the dashboard.
-pub fn run_now() -> Uploaded needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Turnstile, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+pub fn run_now() -> Uploaded needs { native.Ffi, sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, Turnstile, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     while !Turnstile.try_enter() { std.tasks.sleep(std.time.millis(100)) catch { _ => fail shared.problem("Cancelled") } }
     defer Turnstile.leave()
     defer shared.Changes.publish("backups")
@@ -195,7 +195,7 @@ priv fn is_due() -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
 }
 
 /// Backs up when one is due, checking every minute until cancelled.
-pub fn run() needs { sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, Turnstile, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+pub fn run() needs { native.Ffi, sql.Db, native.Http, native.Archives, native.Crypto, secrets.Keyring, shared.Settings, shared.Changes, shared.Log, Turnstile, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     loop {
         try { if is_due()? { let _ = run_now()? } } catch {
             shared.Problem { message, .. } => shared.Log.error("Backup: $message"),

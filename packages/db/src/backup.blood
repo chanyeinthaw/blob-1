@@ -45,6 +45,22 @@ pub fn snapshot(file: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"vacuum into $file".exec()?
 }
 
+@derive(sql.Row, Copy)
+priv struct SecureRow { priv secure_delete: i64 }
+
+@derive(sql.Row)
+priv struct JournalRow { priv journal_mode: str }
+
+/// Takes the pictures that tasks looked at out of a copy of the database, which is the one open. Their transcripts still say
+/// what was looked at. Call it outside a transaction.
+pub fn drop_pictures() needs { sql.Db } fails { sql.Error } {
+    // Else the pictures stay in the free pages.
+    let _ = sql"pragma secure_delete=on".query_as<SecureRow>()?
+    let _ = sql"delete from message_images".exec()?
+    // Leaves the copy a single file.
+    let _ = sql"pragma journal_mode=delete".query_as<JournalRow>()?
+}
+
 pub fn builtin_extension_ids() -> Vec<str> needs { sql.Db } fails { sql.Error } {
     let rows = sql"select id from extensions where origin='builtin'".query_as<db.Name>()?
     [r.id.clone() for r in rows]
