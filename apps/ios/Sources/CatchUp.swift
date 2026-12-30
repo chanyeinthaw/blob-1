@@ -35,12 +35,12 @@ struct CatchUpOverview: Decodable {
         let source: String
         let via: String
         let server: String
-        var folded: Bool
+        let folded: Bool
         let unread: Int
         let channels: [Place]
     }
 
-    var groups: [Group]
+    let groups: [Group]
     let unread: Int
     let messages: Int
     let channels: Int
@@ -100,7 +100,7 @@ private func short(_ date: Date) -> String {
 
 /// The Inbox's last tab.
 struct CatchUpList: View {
-    @Binding var overview: CatchUpOverview?
+    let overview: CatchUpOverview?
     @Environment(Server.self) private var server
     @Environment(Navigator.self) private var navigator
     @State private var items: [CatchUpItem] = []
@@ -141,7 +141,7 @@ struct CatchUpList: View {
             }
         }
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Channels", systemImage: "line.3.horizontal.decrease") { isChoosing = true } } }
-        .sheet(isPresented: $isChoosing) { ChannelSheet(overview: $overview, channel: $channel) }
+        .sheet(isPresented: $isChoosing) { ChannelSheet(overview: overview, channel: $channel) }
         .refreshable { await refresh() }
         .onChange(of: channel) {
             items = []
@@ -252,10 +252,15 @@ struct CatchUpList: View {
 
 /// Which channel to show. Folding a server here folds it in every app.
 private struct ChannelSheet: View {
-    @Binding var overview: CatchUpOverview?
+    let overview: CatchUpOverview?
     @Binding var channel: CaughtChannel?
     @Environment(Server.self) private var server
     @Environment(\.dismiss) private var dismiss
+    /// What was folded or unfolded here, which is newer than what the server last said. Kept to this sheet, because the
+    /// list behind it would draw every summary again.
+    @State private var folds: [String: Bool] = [:]
+
+    private func isFolded(_ group: CatchUpOverview.Group) -> Bool { folds[group.id] ?? group.folded }
 
     var body: some View {
         NavigationStack {
@@ -263,7 +268,7 @@ private struct ChannelSheet: View {
                 row("Everything", overview?.unread ?? 0, nil)
                 ForEach(overview?.groups ?? []) { group in
                     Section {
-                        if !group.folded { ForEach(group.channels, id: \.channelId) { row($0.channel, $0.unread, CaughtChannel(source: group.source, id: $0.channelId)) } }
+                        if !isFolded(group) { ForEach(group.channels, id: \.channelId) { row($0.channel, $0.unread, CaughtChannel(source: group.source, id: $0.channelId)) } }
                     } header: { header(group) }
                 }
             }
@@ -294,9 +299,9 @@ private struct ChannelSheet: View {
             HStack(spacing: 6) {
                 ViaIcon(via: group.via).labelStyle(.iconOnly)
                 Text(group.server.isEmpty ? "Direct" : group.server).lineLimit(1)
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).rotationEffect(.degrees(group.folded ? -90 : 0)).accessibilityHidden(true)
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).rotationEffect(.degrees(isFolded(group) ? -90 : 0)).accessibilityHidden(true)
                 Spacer()
-                if group.folded, group.unread > 0 {
+                if isFolded(group), group.unread > 0 {
                     Text("\(group.unread)").font(.caption.weight(.semibold)).foregroundStyle(Color.brand)
                         .padding(.horizontal, 7).padding(.vertical, 2).background(Color.brand.opacity(0.12), in: .capsule)
                 }
@@ -304,13 +309,13 @@ private struct ChannelSheet: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityValue(group.folded ? "Folded" : "Unfolded")
+        .accessibilityValue(isFolded(group) ? "Folded" : "Unfolded")
     }
 
     private func fold(_ group: CatchUpOverview.Group) {
-        guard let at = overview?.groups.firstIndex(where: { $0.id == group.id }) else { return }
-        withAnimation { overview?.groups[at].folded.toggle() }
-        Task { try? await server.run("catchup.fold", ["id": .text(group.id), "folded": .flag(!group.folded)] as JSON) }
+        let next = !isFolded(group)
+        withAnimation(.snappy(duration: 0.2)) { folds[group.id] = next }
+        Task { try? await server.run("catchup.fold", ["id": .text(group.id), "folded": .flag(next)] as JSON) }
     }
 }
 

@@ -338,6 +338,7 @@ fn page_changed(mut s: App, topic: str) needs { Rust } {
         (.Chat, "secrets" | "browser" | "machines") => cards_load(mut s),
         (.Inbox, "inbox" | "chat") => inbox_open(mut s),
         (.Inbox, "catchup") => catchup_open(mut s),
+        (.Inbox, "folds") => cu_overview(mut s),
         (.Schedules, "schedule") => schedules_open(mut s),
         (.Library, "files") => library_open(mut s),
         (.Machines, "machines" | "chat") => machines_open(mut s),

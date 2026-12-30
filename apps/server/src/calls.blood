@@ -60,6 +60,14 @@ priv fn topic_of(name: str) -> Option<str> {
     }
 }
 
+/// Tells apps what a call changed.
+priv fn announce(name: str) needs { shared.Changes } {
+    let .Some(topic) = topic_of(name) else { return }
+    shared.Changes.publish(topic)
+    // Catch Up only shows what is connected.
+    if topic == "discord" || topic == "slack" || topic == "bridges" { shared.Changes.publish("catchup") }
+}
+
 /// Runs a call and tells browsers what it changed.
 priv fn run_call(name: str, p: std.json.Value) -> str needs { machines.State, native.Server, sql.Db, native.Ffi, native.Archives, native.Assets, native.Crypto, native.Http, native.Images, native.Links, native.Process, native.PushCrypto, native.Rpc, native.Variables, backup.Turnstile, browser.State, discord.State, slack.State, bridge.State, harness.Board, harness.MemoryState, llm.Language, mcp.Links, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let out = match name.split(".")[0] {
@@ -76,7 +84,7 @@ priv fn run_call(name: str, p: std.json.Value) -> str needs { machines.State, na
         "updates" => call_updates(name, p)?,
         _ => fail unknown(name),
     }
-    if topic_of(name) is .Some(topic) { shared.Changes.publish(topic) }
+    announce(name)
     out
 }
 
@@ -87,6 +95,15 @@ priv fn call_updates(name: str, p: std.json.Value) -> str needs { native.Process
         _ => fail unknown(name),
     }
     OK
+}
+
+/// Where Catch Up's messages come from.
+priv fn caught_connections() -> Vec<automation.Connection> needs { sql.Db, discord.State } fails { sql.Error, shared.Problem } {
+    let out = [automation.Connection { source: source.clone(), via: "app" } for source in slack.added_messengers()?]
+    for (source, by_extension) in bridge.added_messengers()? { out.push(automation.Connection { source: source.clone(), via: if by_extension { "extension" } else { "browser" } }) }
+    let (has_bot, servers) = discord.added_servers()?
+    if has_bot { out.push(automation.Connection { source: "discord", via: "discord", servers }) }
+    out
 }
 
 priv fn unknown(name: str) -> shared.Problem { shared.problem("Unknown method $name") }
@@ -176,7 +193,7 @@ priv fn conversation(move starter: Option<messenger.ChatMessage>, move messages:
     std.json.encode(Conversation { starter, messages, has_more, last_read_id, unread_count, working: now.working, working_tasks: now.working_tasks, typing_until: now.typing_until, typing_thread_id: now.typing_thread_id })
 }
 
-priv fn call_messages(name: str, p: std.json.Value) -> str needs { bridge.State, sql.Db, native.Ffi, native.Crypto, native.Http, native.PushCrypto, harness.Board, harness.MemoryState, llm.Language, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_messages(name: str, p: std.json.Value) -> str needs { discord.State, sql.Db, native.Ffi, native.Crypto, native.Http, native.PushCrypto, harness.Board, harness.MemoryState, llm.Language, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "chat.history" => {
             let page = match opt_int(p, "after")? {
@@ -200,10 +217,10 @@ priv fn call_messages(name: str, p: std.json.Value) -> str needs { bridge.State,
             one_of(status, ["open", "done", "all"])?
             return std.json.encode(messenger.web_inbox(opt_int(p, "before")?, opt_int(p, "limit")?, status, opt_text(p, "query")? ?? "")?)
         },
-        "catchup.list" => return std.json.encode(automation.caught_list(bridge.by_extension(), opt_int(p, "before")?, opt_text(p, "source")? ?? "", opt_text(p, "channelId")? ?? "", shared.field(p, "unread").as_bool() ?? false, opt_int(p, "limit")?)?),
-        "catchup.overview" => return std.json.encode(automation.caught_overview(bridge.by_extension())?),
+        "catchup.list" => return std.json.encode(automation.caught_list(caught_connections()?, opt_int(p, "before")?, opt_text(p, "source")? ?? "", opt_text(p, "channelId")? ?? "", shared.field(p, "unread").as_bool() ?? false, opt_int(p, "limit")?)?),
+        "catchup.overview" => return std.json.encode(automation.caught_overview(caught_connections()?)?),
         "catchup.messages" => return std.json.encode(CaughtMessages { messages: automation.caught_messages(int(p, "id")?)? }),
-        "catchup.brief" => return std.json.encode(automation.brief()?),
+        "catchup.brief" => return std.json.encode(automation.brief(caught_connections()?)?),
         "catchup.markRead" => automation.mark_caught(opt_int(p, "id")?, opt_int(p, "upToId")?, opt_text(p, "source")? ?? "", opt_text(p, "channelId")? ?? "")?,
         "catchup.fold" => automation.fold_caught(text(p, "id")?, flag(p, "folded")?)?,
         "inbox.followUps" => return std.json.encode(messenger.web_follow_ups(int(p, "id")?)?),
@@ -345,7 +362,7 @@ layer AgentActions(path: str): shared.Actions needs { native.Ffi, native.Assets,
             shared.Problem { message, status } => fail shared.Problem { message, status },
             _ => fail shared.problem("Database error"),
         }
-        if topic_of(name) is .Some(topic) { shared.Changes.publish(topic) }
+        announce(name)
         out
     }
 }

@@ -20,8 +20,15 @@ pub fn is_bridge(messenger: str) -> bool { messenger.starts_with("bridge:") }
 /// The accounts Blob-1 reads, as messengers.
 pub fn ids() -> Vec<str> needs { State } { [messenger_of(a.id) for a in State.accounts() if a.config.on] }
 
-/// Those of them that an extension in the owner's browser reads.
-pub fn by_extension() -> Vec<str> needs { State } { [messenger_of(a.id) for a in State.accounts() if a.config.on && !a.config.via.is_empty()] }
+/// The messengers that are added, and whether an extension in the owner's browser reads each. Known before they run.
+pub fn added_messengers() -> Vec<(str, bool)> needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let out: Vec<(str, bool)> = []
+    for r in db.bridge.accounts()? {
+        let c = std.json.decode<Config>(r.config) catch { _ => fail shared.problem("the settings of ${r.name} are damaged") }
+        if c.on { out.push((messenger_of(r.id), !c.via.is_empty())) }
+    }
+    out
+}
 
 pub fn is_on() -> bool needs { State } { !ids().is_empty() }
 

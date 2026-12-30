@@ -72,6 +72,8 @@ priv struct Memory {
     /// Names as (name, username), the least recently seen first.
     priv users: Map<str, (str, str)>
     priv directory: Option<Directory>
+    /// The servers the bot is in, from the first time they were read.
+    priv joined: Option<Vec<Guild>>
 }
 
 pub shareable service State {
@@ -107,6 +109,8 @@ pub shareable service State {
     /// Has the directory read again when it is needed next. Names stay known.
     fn expire_directory()
     fn drop_channel(id: str)
+    fn joined() -> Option<Vec<Guild>>
+    fn leave_guild(id: str)
 }
 
 priv fn add_message(mut r: Recent, m: contracts.Missed) {
@@ -143,7 +147,7 @@ priv fn seed_recent(mut m: Memory, channel: str, messages: Vec<contracts.Missed>
 priv fn label(name: str, username: str) -> str { if name == username { name.clone() } else { "$name (@$username)" } }
 
 pub layer State.Live: State {
-    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory { config: Config {}, connection: .Off, token: .None, channels: Map.new(), guilds: Map.new(), recent: Map.new(), activity: Map.new(), users: Map.new(), directory: .None })
+    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory { config: Config {}, connection: .Off, token: .None, channels: Map.new(), guilds: Map.new(), recent: Map.new(), activity: Map.new(), users: Map.new(), directory: .None, joined: .None })
 
     fn config() -> Config { held.with { m => m.config.clone() } }
     fn set_config(config: Config) { held.with { m => m.config = config.clone() } }
@@ -243,9 +247,21 @@ pub layer State.Live: State {
     fn directory(now: i64) -> Option<Directory> {
         held.with { m => if m.directory is .Some(d) && now - d.at < DIRECTORY_TTL { Option.Some(d.clone()) } else { Option<Directory>.None } }
     }
-    fn set_directory(directory: Directory) { held.with { m => m.directory = .Some(directory.clone()) } }
+    fn set_directory(directory: Directory) {
+        held.with { m =>
+            m.directory = .Some(directory.clone())
+            m.joined = .Some(directory.guilds.clone())
+        }
+    }
     fn expire_directory() { held.with { m => if m.directory is .Some(d) { m.directory = .Some(Directory { at: 0, ..d.clone() }) } } }
     fn drop_channel(id: str) { held.with { m => { let _ = m.channels.remove(id) } } }
+    fn joined() -> Option<Vec<Guild>> { held.with { m => m.joined.clone() } }
+    fn leave_guild(id: str) {
+        held.with { m =>
+            let _ = m.guilds.remove(id)
+            if m.joined is .Some(all) { m.joined = .Some([g.clone() for g in all if g.id != id]) }
+        }
+    }
 }
 
 priv fn guild_name(id: str) -> str needs { State } { or_text(State.guild(id), id) }

@@ -7,11 +7,14 @@ priv struct Said { priv id: str, priv source: str, priv channel: str, priv text:
 /// What the owner sees as one item.
 priv struct Item { priv id: i64, priv source: str, priv channel: str, priv at: i64, priv is_read: bool }
 
-priv struct World { priv said: Vec<Said> = [], priv items: Vec<Item> = [], priv folds: Set<str> = Set.new() }
+priv struct World { priv said: Vec<Said> = [], priv items: Vec<Item> = [], priv folds: Set<str> = Set.new(), priv gone: Set<str> = Set.new() }
 
 priv const CHANNELS: [str; 3] = ["one", "two", "three"]
 /// Two connections of the same workspace, which are apart.
 priv const SOURCES: [str; 2] = ["slack:T1", "bridge:slack:T1"]
+priv fn everything() -> Vec<automation.Connection> { [automation.Connection { source: s.clone(), via: "app" } for s in SOURCES] }
+priv fn connected(w: World) -> Vec<automation.Connection> { [c.clone() for c in everything() if !w.gone.contains(c.source)] }
+
 priv const GATHER: i64 = 600
 priv const KEEP: i64 = 180 * 86400
 
@@ -27,6 +30,8 @@ priv enum Act {
     ReadOne { index: u64 },
     ReadAll { source: str, channel: str },
     Fold { source: str, on: bool },
+    /// The owner removes a connection, or adds it again.
+    Connect { source: str, on: bool },
     /// The agent told the owner about an item.
     Tell { index: u64 },
 }
@@ -35,7 +40,7 @@ priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
     let channel = CHANNELS[r.below(3)].clone()
     let source = SOURCES[r.below(2)].clone()
     let trouble = match r.below(8) { 0 => Trouble.Model, 1 => Trouble.Database, _ => Trouble.None }
-    let kind = simulation.weighted(mut r, [9, 1, 5, 1, 2, 1, 1, 1])
+    let kind = simulation.weighted(mut r, [9, 1, 5, 1, 2, 1, 1, 1, 1])
     if w.items.is_empty() && (kind == 4 || kind == 6) { return .Wait { seconds: GATHER, trouble: .None, at: 1 } }
     match kind {
         0 => .Write { source, channel, is_seen: r.below(5) == 0, copies: if r.below(8) == 0 { 2 } else { 1 } },
@@ -45,6 +50,7 @@ priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
         4 => .ReadOne { index: r.below(w.items.len()) },
         5 => .ReadAll { source, channel: if r.below(2) == 0 { "" } else { channel } },
         7 => .Fold { source, on: r.below(2) == 0 },
+        8 => .Connect { on: w.gone.contains(source), source },
         _ => .Tell { index: r.below(w.items.len()) },
     }
 }
@@ -58,6 +64,7 @@ priv fn describe(w: World, a: Act) -> simulation.Move {
         .ReadOne { index } => simulation.Move { who: "owner", does: "reads item ${w.items[index].id}" },
         .ReadAll { source, channel } => simulation.Move { who: "owner", does: "marks everything${if channel.is_empty() { "" } else { " of #$channel of $source" }} as read" },
         .Fold { source, on } => simulation.Move { who: "owner", does: "${if on { "folds" } else { "unfolds" }} $source" },
+        .Connect { source, on } => simulation.Move { who: "owner", does: "${if on { "adds" } else { "removes" }} $source" },
         .Tell { index } => simulation.Move { who: "agent", does: "tells the owner about item ${w.items[index].id}" },
     }
 }
@@ -66,7 +73,7 @@ priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing 
 
 /// Learns which items were made, and checks what is in each.
 priv fn learn(mut w: World) needs { sql.Db, std.sys.Clock } fails { simulation.Broken } {
-    let page = automation.caught_list([], .None, "", "", false, .Some(100)) catch { _ => fail unexpected("Cannot list Catch Up") }
+    let page = automation.caught_list(everything(), .None, "", "", false, .Some(100)) catch { _ => fail unexpected("Cannot list Catch Up") }
     for i in 0..page.items.len() {
         // Oldest first, as they were made.
         let item = page.items[page.items.len() - 1 - i].clone()
@@ -110,12 +117,16 @@ priv fn check(mut w: World, is_tended: bool) needs { sql.Db, std.sys.Clock } fai
         if s.batch != 0 && count != 0 { fail simulation.broken("a message is in one item", "\"${s.text}\" is in ${s.batch} and still waits") }
         if s.batch == 0 && is_tended && now - s.at >= GATHER { fail simulation.broken("nothing waits longer than its time", "\"${s.text}\" waits since ${now - s.at} s") }
     }
-    let page = automation.caught_list([], .None, "", "", false, .Some(100)) catch { _ => fail unexpected("Cannot list Catch Up") }
+    let page = automation.caught_list(connected(w), .None, "", "", false, .Some(100)) catch { _ => fail unexpected("Cannot list Catch Up") }
     let unread: i64 = 0
     let messages: i64 = 0
     for x in w.items {
         let shown: Option<bool> = .None
         for i in page.items { if i.id == x.id { shown = .Some(i.read) } }
+        if w.gone.contains(x.source) {
+            if shown.is_some() { fail simulation.broken("only what is connected shows", "Item ${x.id} is there") }
+            continue
+        }
         // Those of the last half year are there, and the older ones go when the inbox is tended.
         if now - x.at <= KEEP && shown.is_none() { fail simulation.broken("nothing is lost", "Item ${x.id} is gone after ${simulation.length(now - x.at)}") }
         if shown is .Some(is_read) && is_read != x.is_read { fail simulation.broken("only the owner's reading marks an item", "Item ${x.id} is shown as ${if is_read { "read" } else { "unread" }}") }
@@ -124,11 +135,12 @@ priv fn check(mut w: World, is_tended: bool) needs { sql.Db, std.sys.Clock } fai
             for s in w.said { if s.batch == x.id { messages += 1 } }
         }
     }
-    let o = automation.caught_overview([]) catch { _ => fail unexpected("Cannot sum up Catch Up") }
+    let o = automation.caught_overview(connected(w)) catch { _ => fail unexpected("Cannot sum up Catch Up") }
     if o.unread != unread || o.messages != messages { fail simulation.broken("the overview counts what is unread", "It says ${o.unread} items with ${o.messages} messages, and there are $unread with $messages") }
     let by_place: i64 = 0
     let listed: Set<str> = Set.new()
     for g in o.groups {
+        if w.gone.contains(g.source) { fail simulation.broken("only what is connected shows", "${g.source} is there") }
         if !listed.insert(g.source.clone()) { fail simulation.broken("each connection is one group", "${g.source} is there twice") }
         if g.folded != w.folds.contains(g.source) { fail simulation.broken("a group stays as the owner folded it", "${g.source} is ${if g.folded { "folded" } else { "unfolded" }}") }
         let in_group: i64 = 0
@@ -176,14 +188,14 @@ priv fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared
         },
         .Brief { trouble } => {
             if trouble == .Model { simulation.Faults.break_model() }
-            let found: Option<automation.Brief> = try automation.brief()
+            let found: Option<automation.Brief> = try automation.brief(connected(w))
             let did_fail = simulation.Faults.settle()
             let _ = simulation.Errors.take()
             if found.is_none() && !did_fail { fail unexpected("There is no brief") }
             check(mut w, false)?
             if found is .Some(b) && !did_fail {
                 let newest: i64 = 0
-                for x in w.items { if !x.is_read && simulation.Time.now() - x.at <= KEEP { newest = std.num.max(newest, x.id) } }
+                for x in w.items { if !x.is_read && !w.gone.contains(x.source) && simulation.Time.now() - x.at <= KEEP { newest = std.num.max(newest, x.id) } }
                 if b.up_to_id != newest { fail simulation.broken("a brief is about everything unread", "It goes up to ${b.up_to_id}, and the newest is $newest") }
             }
             if found.is_some() { "ok: writes a brief" } else { "failed: writes a brief" }
@@ -193,6 +205,11 @@ priv fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared
             w.items[index].is_read = true
             check(mut w, false)?
             "ok: reads one"
+        },
+        .Connect { source, on } => {
+            let _ = if on { w.gone.remove(source) } else { w.gone.insert(source.clone()) }
+            check(mut w, false)?
+            "ok: connects"
         },
         .Fold { source, on } => {
             automation.fold_caught("$source/s", on) catch { _ => fail unexpected("Cannot fold a group") }

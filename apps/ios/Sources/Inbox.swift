@@ -27,7 +27,7 @@ struct InboxPlace: View {
     var body: some View {
         @Bindable var navigator = navigator
         NavigationStack(path: $navigator.inbox) {
-            Group { if filter == .catchUp { CatchUpList(overview: $overview) } else { mail } }
+            Group { if filter == .catchUp { CatchUpList(overview: overview) } else { mail } }
             .navigationTitle("Inbox")
             // A large title shrinks as the list scrolls, which moves the tabs and the list with them, which
             // brings the large title back. The two could go on like that for good.
@@ -40,7 +40,7 @@ struct InboxPlace: View {
                 if !query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
                 if !Task.isCancelled { await refresh() }
             }
-            .task(id: server.revision("catchup")) {
+            .task(id: server.revision("catchup", "folds")) {
                 if overview == nil { overview = server.kept("catchup-overview") }
                 if let got = try? await server.call("catchup.overview", as: CatchUpOverview.self, keep: "catchup-overview") { overview = got }
             }

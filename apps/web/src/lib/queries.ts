@@ -500,7 +500,7 @@ export class CatchUpOverviewQuery extends Query.Service<CatchUpOverviewQuery>()(
     staleTime: STALE_TIME,
     idleTimeToLive: IDLE_TTL,
     persist: true,
-    reactivityKeys: () => ['catchup', 'resync'],
+    reactivityKeys: () => ['catchup', 'folds', 'resync'],
   },
 ) {
   static readonly layer = this.toLayer(apiLayerFor('catchup.overview'))

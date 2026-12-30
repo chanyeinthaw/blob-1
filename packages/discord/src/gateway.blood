@@ -107,7 +107,14 @@ priv fn handle(kind: str, data: str, mut s: Session) needs { State, Work, shared
             for c in g.channels.clone() ?? [] { remember(c, .Some(g.id.clone())) }
             for c in g.threads.clone() ?? [] { remember(c, .Some(g.id.clone())) }
         },
-        "GUILD_DELETE" => if std.json.decode<Gone>(data)?.unavailable != .Some(true) { directory_changed() },
+        "GUILD_DELETE" => {
+            let gone = std.json.decode<Gone>(data)?
+            // One that Discord cannot reach right now is not left.
+            if gone.unavailable == .Some(true) { return }
+            State.leave_guild(gone.id)
+            directory_changed()
+            shared.Changes.publish("catchup")
+        },
         "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
             let c = std.json.decode<Channel>(data)?
             // An update can also be about its topic or who may see it.

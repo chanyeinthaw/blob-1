@@ -23,6 +23,12 @@ Before telling the owner about Discord activity:
 pub fn origins() -> Vec<str> { ["https://discord.com", "https://ptb.discord.com", "https://canary.discord.com"] }
 
 /// Whether there is a bot to talk through.
+/// Whether there is a bot, and the (id, name) of each server it is in, or none while that is not known.
+pub fn added_servers() -> (bool, Option<Vec<(str, str)>>) needs { sql.Db, State } fails { sql.Error } {
+    let servers: Option<Vec<(str, str)>> = match State.joined() { .Some(all) => .Some([(g.id.clone(), g.name.clone()) for g in all]), .None => .None }
+    (db.secrets.bot_token(ME)?.is_some(), servers)
+}
+
 pub fn is_on() -> bool needs { State } { State.token().is_some() }
 
 priv fn is_id(s: str) -> bool { is_digits(s) && s.len() >= 15 && s.len() <= 22 }
@@ -374,6 +380,7 @@ priv fn do_item(item: Item) needs { sql.Db, native.Assets, native.Http, native.V
         .Copy { text, mention, files } => send_copy(text, mention, files) catch { r => shared.Log.warn("Cannot copy a notification to Discord: ${r.message}") },
         .Directory => {
             let d = directory(true) catch { r => { shared.Log.warn("Cannot read Discord servers: ${r.message}"); return } }
+            shared.Changes.publish("catchup")
             list_old_servers(d) catch { e => shared.Log.error("Cannot save the Discord servers: $e") }
         },
     }

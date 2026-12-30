@@ -10,6 +10,8 @@ pub struct CatchUp {
     priv loaded: bool = false
     priv overview: automation.CaughtOverview = automation.CaughtOverview { groups: [], unread: 0, messages: 0, channels: 0, woke: 0, told: 0, since: .None }
     priv items: Vec<automation.CaughtItem> = []
+    /// How often a server was folded or unfolded here. An overview asked for before the last time is out of date.
+    priv folds: u64 = 0
     /// The summary of each item, ready to draw.
     priv texts: Vec<Vec<MdBlock>> = []
     priv has_more: bool = false
@@ -49,8 +51,10 @@ priv fn cu_list(mut s: App, before: i64) needs { Rust } {
     net_call(mut s.net, .CatchUp, "catchup.list", if before > 0 { "older" } else { s.catchup.channel }, "{$start\"limit\":40,$place}")
 }
 
+pub fn cu_overview(mut s: App) needs { Rust } { net_call(mut s.net, .CatchUp, "catchup.overview", "${s.catchup.folds}", "{}") }
+
 pub fn catchup_open(mut s: App) needs { Rust } {
-    net_call(mut s.net, .CatchUp, "catchup.overview", "", "{}")
+    cu_overview(mut s)
     if s.inbox.filter == 3 { cu_list(mut s, 0) }
 }
 
@@ -66,7 +70,10 @@ pub fn catchup_reply(mut s: App, reply: Reply) needs { Rust } {
     }
     let bad = "Unexpected reply to ${reply.method}"
     match reply.method {
-        "catchup.overview" => { if read<automation.CaughtOverview>(mut s, reply) is .Some(found) { s.catchup.overview = found } },
+        "catchup.overview" => {
+            if reply.ctx != "${s.catchup.folds}" { return cu_overview(mut s) }
+            if read<automation.CaughtOverview>(mut s, reply) is .Some(found) { s.catchup.overview = found }
+        },
         "catchup.list" => {
             let .Some(page) = read<automation.CaughtPage>(mut s, reply) else { return }
             if reply.ctx == "older" {
@@ -120,6 +127,7 @@ pub fn catchup_update(mut s: App, m: CatchUpMsg) needs { Rust } {
             cu_list(mut s, 0)
         },
         .Fold { id, on } => {
+            s.catchup.folds += 1
             for i in 0..s.catchup.overview.groups.len() { if s.catchup.overview.groups[i].id == id { s.catchup.overview.groups[i].folded = on } }
             net_call(mut s.net, .CatchUp, "catchup.fold", "", "{\"id\":${std.json.encode(id)},\"folded\":$on}")
         },

@@ -197,35 +197,59 @@ pub struct CaughtMessage { pub author: str, pub date: str, pub text: str, pub ur
 @std.Json(rename_all: "camelCase")
 pub struct Brief { pub text: str, pub up_to_id: i64 }
 
-priv fn via_of(source: str, by_extension: Vec<str>) -> str {
-    if source.starts_with("slack:") { return "app" }
-    if !source.starts_with("bridge:") { return "discord" }
-    if by_extension.contains(source) { "extension" } else { "browser" }
+/// Something that messages come from. What is no longer connected does not show in Catch Up.
+pub struct Connection {
+    pub source: str
+    pub via: str
+    /// The (id, name) of each server it is in, or none for every one it had.
+    pub servers: Option<Vec<(str, str)>> = .None
 }
 
-/// `by_extension` are the sources that a browser extension reads.
-pub fn caught_list(by_extension: Vec<str>, before: Option<i64>, source: str, channel: str, only_unread: bool, limit: Option<i64>) -> CaughtPage needs { sql.Db } fails { sql.Error } {
+/// What the database calls the places of these connections.
+priv fn shown_places(connections: Vec<Connection>) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in connections {
+        let .Some(servers) = c.servers else {
+            out.push("${c.source}/*")
+            continue
+        }
+        // Direct chats have no server.
+        out.push("${c.source}/=")
+        for (id, name) in servers {
+            out.push("${c.source}/$id")
+            out.push("${c.source}/=$name")
+        }
+    }
+    out
+}
+
+priv fn via_of(source: str, connections: Vec<Connection>) -> str {
+    for c in connections { if c.source == source { return c.via.clone() } }
+    ""
+}
+
+pub fn caught_list(connections: Vec<Connection>, before: Option<i64>, source: str, channel: str, only_unread: bool, limit: Option<i64>) -> CaughtPage needs { sql.Db } fails { sql.Error } {
     let size = std.num.clamp(limit ?? 40, 1i64, 100i64)
-    let rows = db.inbox.list(before ?? std.i64.MAX, source, channel, only_unread, size + 1)?
+    let rows = db.inbox.list(shown_places(connections), before ?? std.i64.MAX, source, channel, only_unread, size + 1)?
     let items: Vec<CaughtItem> = []
     for i in 0..std.num.min(rows.len(), size.to_u64()) {
         let b = rows[i].clone()
-        items.push(CaughtItem { id: b.id, source: b.messenger.clone(), via: via_of(b.messenger, by_extension), server_id: b.guild_id.clone(), server: b.server.clone(), channel_id: b.channel_id.clone(), channel: b.location.clone(), url: b.url.clone(), count: b.message_count, first_date: b.first_date.clone(), last_date: b.last_date.clone(), summary: without_ids(b.summary), woke: b.woke != 0, told_id: b.told_id, read: b.read_at.is_some() })
+        items.push(CaughtItem { id: b.id, source: b.messenger.clone(), via: via_of(b.messenger, connections), server_id: b.guild_id.clone(), server: b.server.clone(), channel_id: b.channel_id.clone(), channel: b.location.clone(), url: b.url.clone(), count: b.message_count, first_date: b.first_date.clone(), last_date: b.last_date.clone(), summary: without_ids(b.summary), woke: b.woke != 0, told_id: b.told_id, read: b.read_at.is_some() })
     }
     CaughtPage { items, has_more: rows.len() > size.to_u64() }
 }
 
 /// The channels by server. Old Discord batches know their server only by name.
-priv fn caught_groups(by_extension: Vec<str>) -> Vec<CaughtGroup> needs { sql.Db } fails { sql.Error } {
+priv fn caught_groups(connections: Vec<Connection>) -> Vec<CaughtGroup> needs { sql.Db } fails { sql.Error } {
     let groups: Vec<CaughtGroup> = []
     let ids: Vec<str> = []
-    for p in db.inbox.places()? {
+    for p in db.inbox.places(shown_places(connections))? {
         let at = groups.len()
         for i in 0..groups.len() {
             if groups[i].source == p.messenger && (groups[i].server == p.server || !p.guild_id.is_empty() && ids[i] == p.guild_id) { at = i }
         }
         if at == groups.len() {
-            groups.push(CaughtGroup { id: "", source: p.messenger.clone(), via: via_of(p.messenger, by_extension), server: p.server.clone(), folded: false, unread: 0, channels: [] })
+            groups.push(CaughtGroup { id: "", source: p.messenger.clone(), via: via_of(p.messenger, connections), server: p.server.clone(), folded: false, unread: 0, channels: [] })
             ids.push("")
         }
         if ids[at].is_empty() { ids[at] = p.guild_id.clone() }
@@ -245,13 +269,14 @@ priv fn caught_groups(by_extension: Vec<str>) -> Vec<CaughtGroup> needs { sql.Db
 /// Remembers for every app whether a server's channels are hidden.
 pub fn fold_caught(id: str, on: bool) needs { sql.Db, shared.Changes } fails { sql.Error } {
     db.inbox.fold(id, on)?
-    shared.Changes.publish("catchup")
+    // Apart from "catchup", for which apps read every summary again.
+    shared.Changes.publish("folds")
 }
 
-pub fn caught_overview(by_extension: Vec<str>) -> CaughtOverview needs { sql.Db } fails { sql.Error } {
-    let t = db.inbox.totals()?
+pub fn caught_overview(connections: Vec<Connection>) -> CaughtOverview needs { sql.Db } fails { sql.Error } {
+    let t = db.inbox.totals(shown_places(connections))?
     CaughtOverview {
-        groups: caught_groups(by_extension)?,
+        groups: caught_groups(connections)?,
         unread: t.batches,
         messages: t.messages,
         channels: t.channels,
@@ -266,10 +291,10 @@ pub fn caught_messages(id: i64) -> Vec<CaughtMessage> needs { sql.Db } fails { s
 }
 
 /// Writes one text about everything unread. Nothing is marked as read.
-pub fn brief() -> Brief needs { sql.Db, llm.Language, shared.Changes, shared.Log, std.sys.Clock } fails { sql.Error, shared.Problem } {
+pub fn brief(connections: Vec<Connection>) -> Brief needs { sql.Db, llm.Language, shared.Changes, shared.Log, std.sys.Clock } fails { sql.Error, shared.Problem } {
     // What still waits belongs in it too.
     let _ = tend_inbox(0)?
-    let rows = db.inbox.list(std.i64.MAX, "", "", true, BRIEF_BATCHES)?
+    let rows = db.inbox.list(shown_places(connections), std.i64.MAX, "", "", true, BRIEF_BATCHES)?
     if rows.is_empty() { return Brief { text: "", up_to_id: 0 } }
     let lines: Vec<str> = []
     for i in 0..rows.len() {

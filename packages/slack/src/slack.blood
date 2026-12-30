@@ -23,6 +23,9 @@ priv fn team_of(messenger: str) -> str { if messenger.starts_with("slack:") { me
 /// The connected workspaces, as messengers.
 pub fn ids() -> Vec<str> needs { State } { [messenger_of(w.id) for w in State.workspaces()] }
 
+/// The messengers that are added. Known before they run.
+pub fn added_messengers() -> Vec<str> needs { sql.Db } fails { sql.Error } { [messenger_of(r.id) for r in db.slack.list()?] }
+
 pub fn is_on() -> bool needs { State } { !State.workspaces().is_empty() }
 
 pub fn origins(messenger: str) -> Vec<str> needs { State } {

@@ -86,6 +86,9 @@ priv struct Fold { priv id: str }
 pub struct Totals { pub batches: i64, pub messages: i64, pub channels: i64, pub woke: i64, pub since: Option<i64> }
 
 priv fn columns() -> sql.Query { sql.frag("id,messenger,guild_id,server,channel_id,location,url,message_count,first_date,last_date,summary,woke,told_id,read_at,created_at") }
+/// Whether a batch is from a place in `shown`: `<messenger>/*`, `<messenger>/<server's id>`, or `<messenger>/=<server's
+/// name>` for the old batches that know no id.
+priv fn is_shown(shown: Vec<str>) -> sql.Query { sql"exists(select 1 from json_each(${std.json.encode(shown)}) s where s.value in (messenger || '/*', messenger || case when guild_id='' then '/=' || server else '/' || guild_id end))" }
 priv fn bit(on: bool) -> i64 { if on { 1 } else { 0 } }
 
 pub fn push(m: Message) needs { sql.Db } fails { sql.Error } {
@@ -137,18 +140,18 @@ pub fn messages(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
 }
 
 /// Batches older than `before`, newest first. An empty `channel` is every one, and else it is one of `messenger`.
-pub fn list(before: i64, messenger: str, channel: str, only_unread: bool, limit: i64) -> Vec<Batch> needs { sql.Db } fails { sql.Error } {
-    sql"select ${columns()} from inbox_batches where id<$before and ($channel='' or messenger=$messenger and channel_id=$channel) and (${bit(only_unread)}=0 or read_at is null) order by id desc limit $limit".query_as<Batch>()?
+pub fn list(shown: Vec<str>, before: i64, messenger: str, channel: str, only_unread: bool, limit: i64) -> Vec<Batch> needs { sql.Db } fails { sql.Error } {
+    sql"select ${columns()} from inbox_batches where id<$before and ${is_shown(shown)} and ($channel='' or messenger=$messenger and channel_id=$channel) and (${bit(only_unread)}=0 or read_at is null) order by id desc limit $limit".query_as<Batch>()?
 }
 
 /// Every channel with batches, and how many are unread. The one that said something last is first, and its server is
 /// named as it was then (`max(id)` picks that row).
-pub fn places() -> Vec<Place> needs { sql.Db } fails { sql.Error } {
-    sql"select messenger,guild_id,server,channel_id,location,sum(read_at is null) unread from inbox_batches group by messenger,channel_id having max(id) order by max(id) desc".query_as<Place>()?
+pub fn places(shown: Vec<str>) -> Vec<Place> needs { sql.Db } fails { sql.Error } {
+    sql"select messenger,guild_id,server,channel_id,location,sum(read_at is null) unread from inbox_batches where ${is_shown(shown)} group by messenger,channel_id having max(id) order by max(id) desc".query_as<Place>()?
 }
 
-pub fn totals() -> Totals needs { sql.Db } fails { sql.Error } {
-    sql"select count(*) batches,coalesce(sum(message_count),0) messages,count(distinct messenger || ' ' || channel_id) channels,coalesce(sum(woke),0) woke,min(created_at) since from inbox_batches where read_at is null".query_one<Totals>()?
+pub fn totals(shown: Vec<str>) -> Totals needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) batches,coalesce(sum(message_count),0) messages,count(distinct messenger || ' ' || channel_id) channels,coalesce(sum(woke),0) woke,min(created_at) since from inbox_batches where read_at is null and ${is_shown(shown)}".query_one<Totals>()?
 }
 
 /// How many the agent told the owner about since `since`.
