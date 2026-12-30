@@ -10,6 +10,8 @@ final class Conversation {
     private(set) var isLoaded = false
     private(set) var loadProblem = ""
     private(set) var tasks = 0
+    /// Background commands that run, while Blob-1 itself may rest.
+    private(set) var jobs = 0
     private(set) var typingUntil = Date.distantPast
     private(set) var sending: String?
     /// The newest message when that was sent.
@@ -60,6 +62,7 @@ final class Conversation {
         if kept.isEmpty { hasMore = page.hasMore }
         messages = kept + page.messages
         tasks = page.workingTasks
+        jobs = page.runningJobs
         typingUntil = page.typingThreadId == thread ? page.typingUntil.map(Date.init(timeIntervalSince1970:)) ?? .distantPast : .distantPast
         isLoaded = true
     }

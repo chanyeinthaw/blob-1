@@ -202,14 +202,7 @@ export function PhoneMenuButton<M>(h: Html.H<M>) {
   return h.button
     .attrs({ type: 'button', 'aria-label': 'Menu', 'data-menu-open': '' })
     .class(phoneButtonClass)
-    .children(
-      h.span
-        .class('flex flex-col gap-[6px]')
-        .children(
-          h.span.class('h-[2.2px] w-[19px] rounded-full bg-foreground'),
-          h.span.class('h-[2.2px] w-3 rounded-full bg-foreground'),
-        ),
-    )
+    .children(LineIcon(h, 'menu', 'size-[25px]'))
 }
 
 export function PhoneBackButton<M>(h: Html.H<M>, href: string, label: string) {

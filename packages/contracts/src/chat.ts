@@ -57,6 +57,7 @@ export const ChatPage = Schema.Struct({
   unreadCount: Schema.optional(Schema.Finite),
   working: Schema.Boolean,
   workingTasks: Schema.optional(Schema.Finite),
+  runningJobs: Schema.optional(Schema.Finite),
   typingUntil: Schema.NullOr(Schema.Finite),
   typingThreadId: Schema.optional(Schema.NullOr(Schema.Int)),
 })
@@ -69,6 +70,7 @@ export const ThreadPage = Schema.Struct({
   lastReadId: Schema.optional(Schema.Finite),
   working: Schema.Boolean,
   workingTasks: Schema.optional(Schema.Finite),
+  runningJobs: Schema.optional(Schema.Finite),
   typingUntil: Schema.NullOr(Schema.Finite),
   typingThreadId: Schema.optional(Schema.NullOr(Schema.Int)),
 })
@@ -136,9 +138,12 @@ export const PushStatus = Schema.Struct({
 })
 export type PushStatus = typeof PushStatus.Type
 
+/** A task, or a background command, whose `step` is the last line it said. */
 export const RunningTask = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
+  isJob: Schema.Boolean,
+  machine: Schema.String,
   provider: Schema.String,
   model: Schema.String,
   reasoning: Schema.String,
@@ -153,6 +158,10 @@ export const chatRequests = {
   'chat.tasks': {
     request: EmptyPayload,
     reply: Schema.Struct({ tasks: Schema.Array(RunningTask) }),
+  },
+  'chat.job': {
+    request: Schema.Struct({ id: Schema.String }),
+    reply: Schema.Struct({ command: Schema.String, output: Schema.String }),
   },
   'chat.stopTask': { request: Schema.Struct({ id: Schema.String }), reply: OkReply },
   'chat.search': {

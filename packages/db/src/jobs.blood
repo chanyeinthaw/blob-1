@@ -1,0 +1,34 @@
+/// The agent's background commands, for the owner to see.
+namespace db.jobs
+
+/// How many ended commands are kept.
+priv const KEPT: i64 = 200
+
+/// `status` is "running", "done", "failed" or "stopped", and `ended` is 0 while it runs.
+@derive(sql.Row)
+pub struct LoggedJob { pub id: str, pub title: str, pub command: str, pub machine: str, pub status: str, pub output: str, pub started: i64, pub ended: i64 }
+
+pub struct NewJob { pub id: str, pub title: str, pub command: str, pub machine: str }
+
+pub fn log_start(j: NewJob, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into job_log(id,title,command,machine,status,output,started,ended) values(${j.id},${j.title},${j.command},${j.machine},'running','',$now,null)".exec()?
+    let _ = sql"delete from job_log where ended is not null and id not in (select id from job_log order by rowid desc limit $KEPT)".exec()?
+}
+
+pub fn log_end(id: str, status: str, output: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update job_log set status=$status,output=$output,ended=$now where id=$id".exec()?
+}
+
+pub fn get(id: str) -> Option<LoggedJob> needs { sql.Db } fails { sql.Error } {
+    sql"select id,title,command,machine,status,output,started,coalesce(ended,0) ended from job_log where id=$id".query_opt<LoggedJob>()?
+}
+
+/// Those that a stopped server left running.
+pub fn unended() -> Vec<LoggedJob> needs { sql.Db } fails { sql.Error } {
+    sql"select id,title,command,machine,status,output,started,0 ended from job_log where ended is null order by rowid".query_as<LoggedJob>()?
+}
+
+/// The ones that ended last, newest first: all of them, or those of one machine.
+pub fn recent(limit: i64, on: Option<str>) -> Vec<LoggedJob> needs { sql.Db } fails { sql.Error } {
+    sql"select id,title,command,machine,status,'' output,started,ended from job_log where ended is not null and ($on is null or machine=$on) order by ended desc,rowid desc limit $limit".query_as<LoggedJob>()?
+}

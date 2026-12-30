@@ -549,7 +549,7 @@ function renderAppShell(
         )
         .children(
           reconnecting ? ReconnectingBanner(h) : null,
-          renderRouteView(h, route, chat?.workingTasks ?? 0),
+          renderRouteView(h, route, (chat?.workingTasks ?? 0) + (chat?.runningJobs ?? 0)),
           showsTabs(route) ? PhoneTabs(h, { route, ...unread }) : null,
         ),
       PhoneMenu(h, { ...unread, messages: chat?.messages ?? [] }),

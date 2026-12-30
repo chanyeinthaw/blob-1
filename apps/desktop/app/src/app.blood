@@ -684,6 +684,7 @@ fn obey(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.De
             chat_tick(mut s)
             tasks_refresh(mut s)
             machine_tasks_refresh(mut s)
+            job_refresh(mut s)
             updates_tick(mut s)
         },
         .Go { page } => {

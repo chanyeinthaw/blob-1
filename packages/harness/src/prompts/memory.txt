@@ -58,7 +58,7 @@ The owner can stop a task in the app. Its report then has status "stopped" and s
 
 A reminder arrives every 15 minutes. Send a brief update if the work has progressed. If activity has stalled, zoom the task's chat and use task(action="tell") to redirect it, or task(action="stop") and explain what failed. Otherwise end with NO_UPDATES. Report results in the first person. Mention tasks or model choices only when asked.
 
-Use job(action="start") for a background command. It reports on exit unless stream is enabled, in which case each stdout line triggers an event. Use job(action="list") and job(action="stop") to inspect or stop one.
+Use job(action="start") for a background command, with a description that tells the owner what it is for: they see it while it runs. It reports on exit unless stream is enabled, in which case each stdout line triggers an event. Use job(action="list") and job(action="stop") to inspect or stop one.
 
 # Permissions and secrets
 

@@ -183,11 +183,11 @@ pub fn log_end(name: str, status: str, now: i64) needs { sql.Db } fails { sql.Er
 /// A task and how its latest run went. `status` is "" for one from before runs were logged, and
 /// `brief` is its first message.
 @derive(sql.Row)
-pub struct Logged { pub id: str, pub title: str, pub provider: str, pub model: str, pub reasoning: str, pub status: str, pub tokens: i64, pub started: i64, pub ended: i64, pub brief: str }
+pub struct Logged { pub id: str, pub title: str, pub provider: str, pub model: str, pub reasoning: str, pub status: str, pub tokens: i64, pub started: i64, pub ended: i64, pub brief: str, pub machine: str }
 
 /// The tasks that ended last, newest first: all of them, or those of one machine, where "" is the server.
 pub fn recent_tasks(limit: i64, on: Option<str>) -> Vec<Logged> needs { sql.Db } fails { sql.Error } {
-    sql"select c.id id,coalesce(t.title,'') title,c.provider provider,c.model model,c.reasoning reasoning,coalesce(l.status,'') status,coalesce(l.tokens,0) tokens,coalesce(l.started,0) started,coalesce(l.ended,0) ended,coalesce((select content from messages where session_id='task:'||c.id and position=0),'') brief from task_choices c left join task_titles t on t.id=c.id left join task_log l on l.id=c.id left join task_machines m on m.id=c.id where $on is null or coalesce(m.machine,'')=$on order by coalesce(l.ended,0) desc,c.rowid desc limit $limit".query_as<Logged>()?
+    sql"select c.id id,coalesce(t.title,'') title,c.provider provider,c.model model,c.reasoning reasoning,coalesce(l.status,'') status,coalesce(l.tokens,0) tokens,coalesce(l.started,0) started,coalesce(l.ended,0) ended,coalesce((select content from messages where session_id='task:'||c.id and position=0),'') brief,coalesce(m.machine,'') machine from task_choices c left join task_titles t on t.id=c.id left join task_log l on l.id=c.id left join task_machines m on m.id=c.id where $on is null or coalesce(m.machine,'')=$on order by coalesce(l.ended,0) desc,c.rowid desc limit $limit".query_as<Logged>()?
 }
 
 pub fn usage(name: str) -> Option<Usage> needs { sql.Db } fails { sql.Error } {

@@ -544,7 +544,7 @@ export const WebChatPage = Html.component({
         ),
       )
       .children(
-        renderHeader(h, taskCount(page), { tasksOpen, searchOpen }),
+        renderHeader(h, taskCount(page), page.runningJobs ?? 0, { tasksOpen, searchOpen }),
         hasThread ? null : renderPhoneHeader(h, page, model.typingNow),
         h.div
           .class(cn('relative flex min-h-0 min-w-0 flex-1', (tasksOpen || searchOpen) && 'gap-2'))
@@ -669,10 +669,18 @@ function renderUnloaded(
     )
 }
 
+/** How many tasks and background commands run. */
+function runningLabel(tasks: number, jobs: number): string {
+  if (jobs > 0) return `${tasks + jobs} running`
+  if (tasks === 0) return 'Tasks'
+  return tasks === 1 ? '1 task running' : `${tasks} tasks running`
+}
+
 /** The title strip: the name, then how many tasks are running and the model picker. */
 function renderHeader(
   h: Html.H<typeof WebChatMessage.Type>,
   workingTasks: number,
+  jobs: number,
   { tasksOpen, searchOpen }: { readonly tasksOpen: boolean; readonly searchOpen: boolean },
 ) {
   return TitleStrip(
@@ -705,14 +713,10 @@ function renderHeader(
         )
         .on('click', WebChatMessage.ToggledTasks())
         .children(
-          workingTasks > 0
+          workingTasks + jobs > 0
             ? h.span.attrs({ 'aria-hidden': 'true' }).class('size-[7px] rounded-full bg-amber-600')
             : null,
-          workingTasks === 0
-            ? 'Tasks'
-            : workingTasks === 1
-              ? '1 task running'
-              : `${workingTasks} tasks running`,
+          runningLabel(workingTasks, jobs),
         ),
       ModelPicker(h, { key: 'model-picker', props: {} }),
     ],

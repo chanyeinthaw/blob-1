@@ -421,7 +421,7 @@
                 "type": "null"
               }
             ],
-            "description": "What this job does or watches for (for start)"
+            "description": "What the command is for, shown to the owner while it runs: a short phrase under 60 characters, such as Backing up the photos (required for start)"
           },
           "stream": {
             "anyOf": [

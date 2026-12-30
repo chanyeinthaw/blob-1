@@ -5,6 +5,7 @@ import { AsyncResult } from 'effect/reactivity'
 import { Command, Subscription, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
+import { LineIcon } from '~/components/Icon'
 import { CheckCheckIcon, CheckIcon, XIcon } from '~/components/icons'
 import { EmptyState, focusRingClassName } from '~/components/layout/Page'
 import { ListSkeleton } from '~/components/layout/Skeleton'
@@ -12,6 +13,7 @@ import { PhoneBackButton, PhoneHeader } from '~/components/layout/Phone'
 import { TipButton } from '~/components/ui/TipButton'
 import {
   InvalidateQueries,
+  JobQuery,
   MachineTasksQuery,
   queryErrorMessage,
   queryValue,
@@ -26,6 +28,7 @@ const TasksMessage = UiSchema.TaggedEnum({
   ClickedClose: {},
   ClickedStop: { id: Schema.String },
   StopSettled: {},
+  ToggledJob: { id: Schema.String },
 })
 
 export class StopTask extends Command.Service<StopTask>()('webchat/StopTask', {
@@ -79,6 +82,8 @@ export const TasksPanel = Html.component({
     now: Schema.Finite,
     receivedAt: Schema.Finite,
     stopping: Schema.NullOr(Schema.String),
+    /** The command whose output shows. */
+    openJob: Schema.NullOr(Schema.String),
   }),
   message: TasksMessage,
   events: TasksPanelEvents,
@@ -86,7 +91,7 @@ export const TasksPanel = Html.component({
     tasks: { query: TasksQuery, args: () => ({}), onChange: () => TasksMessage.Synced() },
   },
 }).make({
-  init: () => ({ now: Date.now(), receivedAt: Date.now(), stopping: null }),
+  init: () => ({ now: Date.now(), receivedAt: Date.now(), stopping: null, openJob: null }),
   subscriptions: () => [
     Subscription.make('tasks-tick', Stream.tick('1 second').pipe(Stream.as(TasksMessage.Ticked()))),
   ],
@@ -98,6 +103,7 @@ export const TasksPanel = Html.component({
     Synced: $ => $.evolve({ receivedAt: Date.now(), now: Date.now() }),
     ClickedStop: ($, { id }) => $.evolve({ stopping: id }).run(StopTask.make({ id })),
     StopSettled: $ => $.evolve({ stopping: null }),
+    ToggledJob: ($, { id }) => $.evolve({ openJob: open => (open === id ? null : id) }),
     ClickedClose: $ => $.emit(TasksPanelEvents.Closed()),
   },
   view: (h, model) => {
@@ -139,7 +145,7 @@ export const TasksPanel = Html.component({
                 .class(
                   'min-h-0 flex-1 overflow-y-auto pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0',
                 )
-                .children(rows(h, tasks, since, model.stopping)),
+                .children(rows(h, tasks, since, model)),
       )
   },
 })
@@ -152,6 +158,8 @@ export const MachineTasks = Html.component({
     now: Schema.Finite,
     receivedAt: Schema.Finite,
     stopping: Schema.NullOr(Schema.String),
+    /** The command whose output shows. */
+    openJob: Schema.NullOr(Schema.String),
   }),
   message: TasksMessage,
   queries: {
@@ -162,7 +170,7 @@ export const MachineTasks = Html.component({
     },
   },
 }).make({
-  init: () => ({ now: Date.now(), receivedAt: Date.now(), stopping: null }),
+  init: () => ({ now: Date.now(), receivedAt: Date.now(), stopping: null, openJob: null }),
   subscriptions: () => [
     Subscription.make('tasks-tick', Stream.tick('1 second').pipe(Stream.as(TasksMessage.Ticked()))),
   ],
@@ -174,6 +182,7 @@ export const MachineTasks = Html.component({
     Synced: $ => $.evolve({ receivedAt: Date.now(), now: Date.now() }),
     ClickedStop: ($, { id }) => $.evolve({ stopping: id }).run(StopTask.make({ id })),
     StopSettled: $ => $.evolve({ stopping: null }),
+    ToggledJob: ($, { id }) => $.evolve({ openJob: open => (open === id ? null : id) }),
     ClickedClose: $ => $.model,
   },
   view: (h, model) => {
@@ -187,15 +196,48 @@ export const MachineTasks = Html.component({
     if (tasks.length === 0)
       return EmptyState(h, { icon: CheckCheckIcon, text: 'No tasks here yet', className: 'pb-11' })
     const since = Math.max(0, Math.floor((model.now - model.receivedAt) / 1000))
-    return h.div.children(rows(h, tasks, since, model.stopping))
+    return h.div.children(rows(h, tasks, since, model))
   },
 })
 
 type H = Html.H<typeof TasksMessage.Type>
 
-function mark(h: H, status: string) {
+/** What a command runs, and the end of what it said. */
+const JobOutput = Html.component({
+  name: 'JobOutput',
+  props: Schema.Struct({ id: Schema.String }),
+  model: Schema.Null,
+  message: Schema.Never,
+  queries: { job: { query: JobQuery, args: ({ props }) => ({ id: props.id }) } },
+}).make({
+  init: () => null,
+  update: {},
+  view: h => {
+    const job = queryValue(h.queries.job)
+    if (job === undefined) return h.div
+    const output = job.output.trimEnd()
+    const text = 'px-3 py-2 whitespace-pre-wrap [overflow-wrap:anywhere]'
+    return h.div
+      .class(
+        'mt-2 divide-y divide-border overflow-hidden rounded-[14px] border border-border bg-card font-mono text-[12px] leading-[1.5] md:rounded-[8px] md:text-[11px]',
+      )
+      .children(
+        h.pre.class(cn(text, 'max-h-60 overflow-auto font-medium')).children(job.command),
+        output === ''
+          ? null
+          : // Turned around, so that it starts at its end and stays there.
+            h.div
+              .class('flex max-h-60 flex-col-reverse overflow-auto')
+              .children(h.pre.class(cn(text, 'text-muted-foreground')).children(output)),
+      )
+  },
+})
+
+function mark(h: H, { status, isJob }: typeof RunningTask.Type) {
   if (status === 'done') return CheckIcon(h, { className: 'size-3 text-emerald-600' })
   if (status === 'failed') return XIcon(h, { className: 'size-3 text-destructive' })
+  if (status === 'running' && isJob)
+    return LineIcon(h, 'terminal', 'size-4 text-amber-600 md:size-3.5')
   const color = status === 'running' ? 'bg-amber-600' : 'bg-input'
   return h.span.class(cn('size-[7px] rounded-full', color))
 }
@@ -218,53 +260,76 @@ function stopButton(h: H, task: typeof RunningTask.Type, stopping: boolean) {
   })
 }
 
+/** What it used and how long it took. A command has no model, so it says where it runs. */
+function usageOf(task: typeof RunningTask.Type, since: number): string {
+  const spentOn = task.isJob ? task.machine : spent(task.tokens)
+  const outcome = OUTCOMES.get(task.status)
+  const facts =
+    task.status === 'running'
+      ? [spentOn, elapsed(task.seconds + since), task.step]
+      : outcome === undefined
+        ? []
+        : [outcome, spentOn, elapsed(task.seconds), ago(task.ago + since)]
+  return facts.filter(Boolean).join(' · ')
+}
+
 function rows(
   h: H,
   tasks: ReadonlyArray<typeof RunningTask.Type>,
   since: number,
-  stopping: string | null,
+  { stopping, openJob }: { readonly stopping: string | null; readonly openJob: string | null },
 ) {
   const firstEnded = tasks.findIndex(task => task.status !== 'running')
   return tasks.flatMap((task, index) => {
     const live = task.status === 'running'
-    const outcome = OUTCOMES.get(task.status)
-    const usage = live
-      ? `${spent(task.tokens)} · ${elapsed(task.seconds + since)} · ${task.step}`
-      : outcome === undefined
-        ? null
-        : `${outcome} · ${spent(task.tokens)} · ${elapsed(task.seconds)} · ${ago(task.ago + since)}`
+    const usage = usageOf(task, since)
+    const title = task.title || `Task ${task.id}`
     const row = h.div
       .key(task.id)
       .class(cn('flex gap-2 px-4 py-3 md:px-3 md:py-2', index > 0 && 'border-t border-border/70'))
       .children(
         h.span
-          .class('flex h-6 w-3 shrink-0 md:h-5 items-center justify-center')
-          .children(mark(h, task.status)),
-        h.div
-          .class('min-w-0 flex-1')
-          .children(
-            h.p
-              .class(
-                cn(
-                  'text-[17px] leading-6 break-words md:text-[13px] md:leading-5',
-                  !live && 'text-muted-foreground',
-                ),
-              )
-              .children(task.title || `Task ${task.id}`),
-            h.p
-              .class('truncate text-[14px] text-muted-foreground/80 md:text-xs')
-              .children(`${task.model} · ${task.reasoning}`),
-            usage === null
-              ? null
-              : h.p
-                  .class(
-                    cn(
-                      'text-[14px] md:text-xs',
-                      live ? 'text-muted-foreground' : 'text-muted-foreground/70',
-                    ),
-                  )
-                  .children(usage),
-          ),
+          .class('flex h-6 w-4 shrink-0 md:h-5 md:w-3.5 items-center justify-center')
+          .children(mark(h, task)),
+        h.div.class('min-w-0 flex-1').children(
+          h.p
+            .class(
+              cn(
+                'text-[17px] leading-6 break-words md:text-[13px] md:leading-5',
+                !live && 'text-muted-foreground',
+              ),
+            )
+            .children(
+              task.isJob
+                ? h.button
+                    .attrs({
+                      type: 'button',
+                      'aria-expanded': openJob === task.id ? 'true' : 'false',
+                    })
+                    .class(cn('w-full rounded-sm text-left', focusRingClassName))
+                    .on('click', TasksMessage.ToggledJob({ id: task.id }))
+                    .children(title)
+                : title,
+            ),
+          task.isJob
+            ? null
+            : h.p
+                .class('truncate text-[14px] text-muted-foreground/80 md:text-xs')
+                .children(`${task.model} · ${task.reasoning}`),
+          usage === ''
+            ? null
+            : h.p
+                .class(
+                  cn(
+                    'text-[14px] md:text-xs',
+                    live ? 'text-muted-foreground' : 'text-muted-foreground/70',
+                  ),
+                )
+                .children(usage),
+          openJob === task.id
+            ? JobOutput(h, { key: `job-${task.id}`, props: { id: task.id } })
+            : null,
+        ),
         live ? stopButton(h, task, stopping === task.id) : null,
       )
     return index === firstEnded

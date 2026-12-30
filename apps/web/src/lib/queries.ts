@@ -477,6 +477,16 @@ export class TasksQuery extends Query.Service<TasksQuery>()('blob1/chat.tasks', 
   static readonly layer = this.toLayer(apiLayerFor('chat.tasks'))
 }
 
+export class JobQuery extends Query.Service<JobQuery>()('blob1/chat.job', {
+  args: requests['chat.job'].request,
+  success: requests['chat.job'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  reactivityKeys: () => ['tasks', 'chat', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('chat.job'))
+}
+
 export class InboxFollowUpsQuery extends Query.Service<InboxFollowUpsQuery>()(
   'blob1/inbox.followUps',
   {
@@ -522,6 +532,7 @@ export const AllQueryFetchersLayer = Layer.mergeAll(
   CatchUpOverviewQuery.layer,
   CatchUpListQuery.layer,
   TasksQuery.layer,
+  JobQuery.layer,
   InboxFollowUpsQuery.layer,
   ChatHistoryQuery.layer,
   ChatSearchQuery.layer,

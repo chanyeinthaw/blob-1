@@ -46,15 +46,16 @@ pub const I_GENERAL: u32 = 0xf106
 pub const I_INBOX: u32 = 0xf107
 pub const I_LAPTOP: u32 = 0xf108
 pub const I_MCP: u32 = 0xf109
-pub const I_MODELS: u32 = 0xf10a
-pub const I_SCHEDULES: u32 = 0xf10c
-pub const I_SEARCH: u32 = 0xf10d
-pub const I_SECRETS: u32 = 0xf10e
-pub const I_SERVER: u32 = 0xf10f
-pub const I_SETTINGS: u32 = 0xf110
-pub const I_SKILLS: u32 = 0xf111
-pub const I_SLACK: u32 = 0xf112
-pub const I_WEBHOOKS: u32 = 0xf114
+pub const I_MODELS: u32 = 0xf10b
+pub const I_SCHEDULES: u32 = 0xf10d
+pub const I_SEARCH: u32 = 0xf10e
+pub const I_SECRETS: u32 = 0xf10f
+pub const I_SERVER: u32 = 0xf110
+pub const I_SETTINGS: u32 = 0xf111
+pub const I_SKILLS: u32 = 0xf112
+pub const I_SLACK: u32 = 0xf113
+pub const I_TERMINAL: u32 = 0xf115
+pub const I_WEBHOOKS: u32 = 0xf116
 
 // Icons, as code points of the bundled Lucide font.
 pub const I_CHAT: u32 = 0xe11a

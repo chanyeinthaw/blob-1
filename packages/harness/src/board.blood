@@ -121,8 +121,8 @@ pub layer Board.Live: Board {
     fn close() { std.sync.Channel.close(names) }
 }
 
-/// A background command. `machine` is "" for the server.
-pub struct Job { pub id: str, pub description: str, pub command: str, pub streams: bool, pub machine: str = "", pub is_stopped: bool = false }
+/// A background command. `machine` is "" for the server, and `output` the end of what it said so far.
+pub struct Job { pub id: str, pub description: str, pub command: str, pub streams: bool, pub machine: str = "", pub started: i64, pub output: str = "", pub is_stopped: bool = false }
 
 pub shareable service Jobs {
     fn add(job: Job)
@@ -130,10 +130,14 @@ pub shareable service Jobs {
     /// Marks a job as stopped. Whoever runs it ends its command.
     fn stop(id: str)
     fn is_stopped(id: str) -> bool
+    /// Takes note of the end of a job's output.
+    fn heard(id: str, output: str)
     /// Forgets a job, and returns whether it was stopped.
     fn remove(id: str) -> bool
     fn next() -> Option<Job>
     fn close()
+    /// Whether the server is stopping, which ends every command.
+    fn is_closed() -> bool
 }
 
 priv fn open_job_queue() -> std.sync.Channel<Job> { std.sync.Channel.unbounded<Job>() }
@@ -147,6 +151,7 @@ priv fn at_job(all: Vec<Job>, id: str) -> Option<u64> {
 pub layer Jobs.Live: Jobs {
     let jobs: std.sync.Mutex<Vec<Job>> = std.sync.Mutex.new(Vec.new<Job>())
     let waiting: std.sync.Channel<Job> = open_job_queue()
+    let closed: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
     defer close_job_queue(move waiting)
 
     fn add(job: Job) {
@@ -156,6 +161,7 @@ pub layer Jobs.Live: Jobs {
     fn all() -> Vec<Job> { jobs.with { all => all.clone() } }
     fn stop(id: str) { jobs.with { all => if at_job(all, id) is .Some(i) { all[i].is_stopped = true } } }
     fn is_stopped(id: str) -> bool { jobs.with { all => if at_job(all, id) is .Some(i) { all[i].is_stopped } else { true } } }
+    fn heard(id: str, output: str) { jobs.with { all => if at_job(all, id) is .Some(i) { all[i].output = output.clone() } } }
     fn remove(id: str) -> bool {
         jobs.with { all =>
             let .Some(i) = at_job(all, id) else { return true }
@@ -165,7 +171,11 @@ pub layer Jobs.Live: Jobs {
         }
     }
     fn next() -> Option<Job> { let job = waiting.recv() catch { std.sync.ChannelClosed { .. } => return .None }; .Some(job) }
-    fn close() { std.sync.Channel.close(waiting) }
+    fn close() {
+        closed.with { c => c = true }
+        std.sync.Channel.close(waiting)
+    }
+    fn is_closed() -> bool { closed.with { c => c } }
 }
 
 /// The turn the memory harness is on.
@@ -185,19 +195,46 @@ pub layer MemoryState.Live: MemoryState {
 
 @derive(std.Json, Copy)
 @std.Json(rename_all: "camelCase")
-pub struct Status { pub working: bool, pub working_tasks: i64, pub typing_until: Option<i64>, pub typing_thread_id: Option<i64> }
+pub struct Status { pub working: bool, pub working_tasks: i64, pub running_jobs: i64, pub typing_until: Option<i64>, pub typing_thread_id: Option<i64> }
 
 /// What the web app shows about the agent.
-pub fn status() -> Status needs { Board, MemoryState, std.sys.Clock } {
+pub fn status() -> Status needs { Jobs, Board, MemoryState, std.sys.Clock } {
     let count = Board.all().len().to_i64()
     let s = MemoryState.get()
-    Status { working: count > 0, working_tasks: count, typing_until: if s.is_busy { .Some(shared.now() + 12) } else { .None }, typing_thread_id: if s.is_busy { s.thread } else { .None } }
+    let jobs: i64 = 0
+    for j in Jobs.all() { if !j.is_stopped { jobs += 1 } }
+    Status { working: count > 0, working_tasks: count, running_jobs: jobs, typing_until: if s.is_busy { .Some(shared.now() + 12) } else { .None }, typing_thread_id: if s.is_busy { s.thread } else { .None } }
 }
 
-/// A task for the owner's list. `status` is "running", how it ended, or "" when that was not
-/// recorded. `seconds` is how long it ran and `ago` how long since it ended, so no clocks are compared.
+/// Something in the owner's list: a task, or a background command, which has no model. `status` is "running", how it
+/// ended, or "" when that was not recorded. `step` is what a running task does, or the last line a command said.
+/// `seconds` is how long it ran and `ago` how long since it ended, so no clocks are compared.
 @derive(std.Json)
-pub struct ShownTask { pub id: str, pub title: str, pub provider: str, pub model: str, pub reasoning: str, pub step: str, pub tokens: i64, pub seconds: i64, pub status: str, pub ago: i64 }
+@std.Json(rename_all: "camelCase")
+pub struct ShownTask { pub id: str, pub title: str, pub is_job: bool, pub machine: str, pub provider: str, pub model: str, pub reasoning: str, pub step: str, pub tokens: i64, pub seconds: i64, pub status: str, pub ago: i64 }
+
+/// A background command with what it said last.
+@derive(std.Json)
+pub struct ShownJob { pub command: str, pub output: str }
+
+pub fn shown_job(id: str) -> ShownJob needs { sql.Db, Jobs } fails { sql.Error, shared.Problem } {
+    for j in Jobs.all() { if j.id == id { return ShownJob { command: j.command.clone(), output: whole_lines(j.output) } } }
+    let .Some(old) = db.jobs.get(id)? else { fail shared.problem("That command is not known anymore") }
+    ShownJob { command: old.command.clone(), output: whole_lines(old.output) }
+}
+
+/// Without the first line of an output whose start was cut off.
+priv fn whole_lines(output: str) -> str {
+    if shared.utf16_len(output) < TAIL { return output.clone() }
+    let at = output.find("\n") catch { std.NotFound { .. } => return output.clone() }
+    output[at + 1..].clone()
+}
+
+priv fn last_line(text: str) -> str {
+    let last = ""
+    for line in text.split("\n") { if !line.trim().is_empty() { last = line.trim().clone() } }
+    shared.clip_bytes(last, 200)
+}
 
 /// The first line of what a task was asked to do, for one started without a title.
 priv fn asked(brief: str) -> str {
@@ -209,17 +246,33 @@ priv fn asked(brief: str) -> str {
     shared.clip_bytes(line.trim(), 120)
 }
 
-/// The tasks running now, then those that ended last: all of them, or those of one machine, where "" is the server.
-pub fn listed_tasks(on: Option<str>) -> Vec<ShownTask> needs { sql.Db, Board, std.sys.Clock } fails { sql.Error } {
+/// The tasks and commands running now, then those that ended last: all of them, or those of one machine, where "" is
+/// the server.
+pub fn listed_tasks(on: Option<str>) -> Vec<ShownTask> needs { sql.Db, Board, Jobs, std.sys.Clock } fails { sql.Error } {
     let now = shared.now()
     let out: Vec<ShownTask> = []
-    for t in Board.all() { if on.is_none() || on == .Some(t.machine.clone()) { out.push(ShownTask { id: t.name.clone(), title: t.title.clone(), provider: t.choice.provider.clone(), model: t.choice.model.clone(), reasoning: t.choice.reasoning.clone(), step: t.step.clone(), tokens: t.tokens, seconds: now - t.started, status: "running", ago: 0 }) } }
+    for t in Board.all() { if on.is_none() || on == .Some(t.machine.clone()) { out.push(ShownTask { id: t.name.clone(), title: t.title.clone(), is_job: false, machine: t.machine.clone(), provider: t.choice.provider.clone(), model: t.choice.model.clone(), reasoning: t.choice.reasoning.clone(), step: t.step.clone(), tokens: t.tokens, seconds: now - t.started, status: "running", ago: 0 }) } }
+    for j in Jobs.all() { if !j.is_stopped && (on.is_none() || on == .Some(j.machine.clone())) { out.push(ShownTask { id: j.id.clone(), title: j.description.clone(), is_job: true, machine: j.machine.clone(), provider: "", model: "", reasoning: "", step: last_line(j.output), tokens: 0, seconds: now - j.started, status: "running", ago: 0 }) } }
+    let jobs = db.jobs.recent(30, on)?
+    let at: u64 = 0
     for r in db.sessions.recent_tasks(30, on)? {
         if Board.get(r.id).is_some() { continue }
+        while at < jobs.len() && jobs[at].ended >= r.ended {
+            out.push(ended_job(jobs[at], now))
+            at += 1
+        }
         let title = if r.title.is_empty() { asked(r.brief) } else { r.title.clone() }
         let seconds = if r.ended > 0 { r.ended - r.started } else { 0 }
         let ago = if r.ended > 0 { now - r.ended } else { 0 }
-        out.push(ShownTask { id: r.id.clone(), title, provider: r.provider.clone(), model: r.model.clone(), reasoning: r.reasoning.clone(), step: "", tokens: r.tokens, seconds, status: r.status.clone(), ago })
+        out.push(ShownTask { id: r.id.clone(), title, is_job: false, machine: r.machine.clone(), provider: r.provider.clone(), model: r.model.clone(), reasoning: r.reasoning.clone(), step: "", tokens: r.tokens, seconds, status: r.status.clone(), ago })
+    }
+    while at < jobs.len() {
+        out.push(ended_job(jobs[at], now))
+        at += 1
     }
     out
+}
+
+priv fn ended_job(j: db.jobs.LoggedJob, now: i64) -> ShownTask {
+    ShownTask { id: j.id.clone(), title: j.title.clone(), is_job: true, machine: j.machine.clone(), provider: "", model: "", reasoning: "", step: "", tokens: 0, seconds: j.ended - j.started, status: j.status.clone(), ago: now - j.ended }
 }

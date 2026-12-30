@@ -44,6 +44,7 @@ export type IconName =
   | 'inbox'
   | 'laptop'
   | 'mcp'
+  | 'menu'
   | 'models'
   | 'more'
   | 'schedules'
@@ -54,6 +55,7 @@ export type IconName =
   | 'skills'
   | 'slack'
   | 'tasks'
+  | 'terminal'
   | 'webhooks'
 
 /** The outlined picture, or the filled one, in the text's colour. */

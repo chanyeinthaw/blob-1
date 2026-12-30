@@ -58,9 +58,13 @@ const itemCard = (item: InboxItem) => ({
 const taskCard = (task: typeof RunningTask.Type) => ({
   key: `task-${task.id}`,
   id: null,
-  icon: 'tasks' as const,
+  icon: task.isJob ? ('terminal' as const) : ('tasks' as const),
   title: task.title || `Task ${task.id}`,
-  note: ['', 'model', 'starting'].includes(task.step) ? 'Working on it' : task.step,
+  note: ['', 'model', 'starting'].includes(task.step)
+    ? task.isJob
+      ? 'Running'
+      : 'Working on it'
+    : task.step,
   href: AppRoute.Tasks.href(),
 })
 

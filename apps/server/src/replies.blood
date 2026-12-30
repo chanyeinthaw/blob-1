@@ -4,7 +4,7 @@ namespace server
 
 /// Raise this in `packages/contracts/src/protocol.ts` and `apps/ios/Sources/Server.swift` too, when a call or its
 /// reply changes so that an older app or server could not go on. They then ask for an update first.
-pub const PROTOCOL: i64 = 6
+pub const PROTOCOL: i64 = 7
 
 /// A page of the server's browser that a screen can show, by the id it asks for.
 @derive(std.Json)
@@ -22,6 +22,8 @@ pub struct Conversation {
     @std.Json(omit_empty: true) pub unread_count: Option<i64> = .None
     pub working: bool
     pub working_tasks: i64
+    /// Background commands that run, for which the agent does nothing.
+    pub running_jobs: i64
     pub typing_until: Option<i64>
     pub typing_thread_id: Option<i64>
 }

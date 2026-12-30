@@ -57,6 +57,7 @@ struct ChatPage: Decodable {
     let hasMore: Bool
     var lastReadId: Int
     var workingTasks: Int
+    var runningJobs: Int
     var typingUntil: Double?
     var typingThreadId: Int?
 }
@@ -106,9 +107,13 @@ struct Unread: Decodable {
     let inboxUnread: Int
 }
 
+/// A task, or a background command, whose `step` is the last line it said.
 struct RunningTask: Decodable, Identifiable, Hashable {
     let id: String
     let title: String
+    let isJob: Bool
+    /// The device it runs on, or "" for the server.
+    let machine: String
     let model: String
     let reasoning: String
     let step: String
@@ -121,6 +126,11 @@ struct RunningTask: Decodable, Identifiable, Hashable {
 }
 
 struct TaskList: Decodable { let tasks: [RunningTask] }
+
+struct JobDetail: Decodable {
+    let command: String
+    let output: String
+}
 
 struct ScheduleItem: Decodable, Identifiable, Hashable {
     let id: String

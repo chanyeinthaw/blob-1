@@ -123,6 +123,7 @@ private struct MachineSheet: View {
     @State private var loadedAt = Date.now
     @State private var problem = ""
     @State private var isRemoving = false
+    @State private var opened: RunningTask?
 
     var body: some View {
         NavigationStack {
@@ -132,7 +133,7 @@ private struct MachineSheet: View {
                     if !place.about.isEmpty { LabeledContent("System", value: place.about) }
                 }
                 if let tasks, !tasks.isEmpty {
-                    TaskSections(tasks: tasks, loadedAt: loadedAt, refresh: refresh)
+                    TaskSections(tasks: tasks, loadedAt: loadedAt, refresh: refresh, opened: $opened)
                 } else if tasks != nil {
                     Section { Label("No Tasks Here Yet", systemImage: "checklist").foregroundStyle(.secondary) }
                 } else if problem.isEmpty {
@@ -141,6 +142,7 @@ private struct MachineSheet: View {
                 if !problem.isEmpty { Section { Text(problem).foregroundStyle(.red) } }
                 if !place.name.isEmpty { Section { Button("Remove", role: .destructive) { isRemoving = true } } }
             }
+            .sheet(item: $opened) { JobSheet(job: $0) }
             .navigationTitle(place.label).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
             .confirmationDialog("Remove \(place.label)?", isPresented: $isRemoving, titleVisibility: .visible) {

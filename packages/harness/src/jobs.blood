@@ -4,12 +4,18 @@ namespace harness
 /// How much of a command's output its last report holds, in UTF-16 units.
 priv const TAIL: u64 = 8192
 
-priv fn job_actions(p: std.json.Value) -> str needs { Jobs, std.sys.Random } fails { shared.Problem } {
+priv fn job_actions(p: std.json.Value) -> str needs { sql.Db, shared.Changes, std.sys.Clock, Jobs, std.sys.Random } fails { sql.Error, shared.Problem } {
     match shared.text_field(p, "action") {
         "start" => {
             let command = shared.text_field(p, "command")
+            let title = shared.clip_bytes(shared.text_field(p, "description").trim(), 120)
+            if command.trim().is_empty() { fail shared.problem("start needs a command") }
+            if title.is_empty() { fail shared.problem("start needs a description: a short title that tells the owner what this command is for") }
             let id = shared.token()?[0..10].clone()
-            Jobs.add(Job { id: id.clone(), description: if shared.has_field(p, "description") { shared.text_field(p, "description") } else { command.clone() }, command, streams: shared.field(p, "stream").as_bool() == .Some(true), machine: shared.text_field(p, "machine") })
+            let (machine, now) = (shared.text_field(p, "machine"), shared.now())
+            db.jobs.log_start(db.jobs.NewJob { id: id.clone(), title: title.clone(), command: command.clone(), machine: machine.clone() }, now)?
+            Jobs.add(Job { id: id.clone(), description: title, command, streams: shared.field(p, "stream").as_bool() == .Some(true), machine, started: now })
+            shared.Changes.publish("chat")
             id
         },
         "list" => {
@@ -20,6 +26,7 @@ priv fn job_actions(p: std.json.Value) -> str needs { Jobs, std.sys.Random } fai
         "stop" => {
             let id = shared.text_field(p, "id")
             Jobs.stop(id)
+            shared.Changes.publish("chat")
             "Stopped $id"
         },
         _ => fail shared.problem("Unsupported job action"),
@@ -41,8 +48,11 @@ priv fn keep_tail(text: str, limit: u64) -> str {
     text[at..].clone()
 }
 
-/// Reads a command's output to the end, line by line, and returns the final report.
-priv fn follow(j: Job, process: u64) -> str needs { sql.Db, environment.Environment, shared.Changes, std.sys.Clock } fails { sql.Error, native.Failure } {
+/// How a command ended: whether well, the end of its output, and what to tell the agent.
+priv struct JobEnd { is_good: bool, output: str = "", report: str }
+
+/// Reads a command's output to the end, line by line.
+priv fn follow(j: Job, process: u64) -> JobEnd needs { Jobs, sql.Db, environment.Environment, shared.Changes, std.sys.Clock } fails { sql.Error, native.Failure } {
     let pending: Vec<u8> = []
     let tail = ""
     loop {
@@ -58,15 +68,46 @@ priv fn follow(j: Job, process: u64) -> str needs { sql.Db, environment.Environm
                 if j.streams { report("job", j.id, shared.utf16_prefix(line, 4096), .None)? }
             }
             pending = pending.slice(complete, pending.len())
+            Jobs.heard(j.id, tail)
         }
         if is_over { break }
     }
     let end = environment.Environment.wait(process)?
-    if end.signal != 0 { return "Process interrupted due to receipt of signal: ${end.signal}" }
-    "exit ${end.code}\n$tail"
+    if end.signal != 0 { return JobEnd { is_good: false, output: tail, report: "Process interrupted due to receipt of signal: ${end.signal}" } }
+    JobEnd { is_good: end.code == 0, output: tail.clone(), report: "exit ${end.code}\n$tail" }
 }
 
-/// Reports how a command ended. A database that is busy for a moment must not cost the report.
+/// Keeps how a command ended, and tells the agent unless it was stopped. A database that is busy for a moment must not
+/// cost the report.
+priv fn close_job(id: str, end: JobEnd) needs { Jobs, sql.Db, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
+    let was_stopped = Jobs.remove(id)
+    // `report_lost_jobs` tells of it after the next start.
+    if Jobs.is_closed() && !was_stopped { return }
+    let status = if was_stopped { "stopped" } else if end.is_good { "done" } else { "failed" }
+    db.jobs.log_end(id, status, end.output, shared.now()) catch { e => shared.Log.error("Cannot keep how background command $id ended: $e") }
+    shared.Changes.publish("chat")
+    if !was_stopped { tell_end(id, end.report) }
+}
+
+/// Tells the agent of the commands that ended with the last server, and keeps that. What they said is lost.
+pub fn report_lost_jobs() needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
+    for j in db.jobs.unended()? {
+        db.jobs.log_end(j.id, "failed", j.output, shared.now())?
+        report("job", j.id, "The server restarted, which ended this command (\"${j.title}\"). Start it again if it is still needed.", .None)?
+    }
+}
+
+/// Stops a task or a command because the owner asked for it in an app. The report wakes the memory harness, which must
+/// not start it again by itself.
+pub fn stop_for_owner(id: str) needs { sql.Db, shared.Changes, Board, Jobs, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+    for j in Jobs.all() {
+        if j.id != id || j.is_stopped { continue }
+        Jobs.stop(id)
+        return report("job", id, "The owner pressed Stop on this command (\"${j.description}\"). Do not start it again. Ask the owner what they want first, and wait for their answer.", .None)?
+    }
+    stop_task_for_owner(id)?
+}
+
 priv fn tell_end(id: str, text: str) needs { sql.Db, shared.Changes, shared.Log, std.sys.Clock, std.tasks.Tasks } {
     for attempt in 0..TRIES {
         pause(attempt)
@@ -84,23 +125,23 @@ priv fn kill_when_stopped(id: str, process: u64) needs { environment.Environment
 priv fn run_job(j: Job) needs { sql.Db, environment.Environment, shared.Changes, shared.Log, Jobs, std.sys.Clock, std.tasks.Tasks } {
     let process = environment.Environment.start(j.command, 0) catch {
         e => {
-            if !Jobs.remove(j.id) { tell_end(j.id, e.message) }
+            close_job(j.id, JobEnd { is_good: false, report: e.message.clone() })
             return
         },
     }
-    let result = ""
+    let result = JobEnd { is_good: false, report: "" }
     scope {
         let watcher: std.tasks.Task<(), std.tasks.NoError> = fork {
             kill_when_stopped(j.id, process)
         }
         result = follow(j, process) catch {
-            native.Failure { message, .. } => message,
-            e => "Database error: $e",
+            native.Failure { message, .. } => JobEnd { is_good: false, report: message.clone() },
+            e => JobEnd { is_good: false, report: "Database error: $e" },
         }
         std.tasks.Task.cancel(move watcher)
     }
     environment.Environment.kill(process)
-    if !Jobs.remove(j.id) { tell_end(j.id, result) }
+    close_job(j.id, result)
 }
 
 /// Runs queued commands until `Jobs` closes, up to `workers` at once.

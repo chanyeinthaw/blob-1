@@ -10,9 +10,12 @@ pub struct Tasks {
     priv at: i64 = 0
     /// The task being stopped.
     priv stopping: str = ""
+    /// The command whose output shows, and what it said by the last reply.
+    priv job: str = ""
+    priv shown: Option<harness.ShownJob> = .None
 }
 
-pub enum TasksMsg { Toggle, Close, Stop { id: str } }
+pub enum TasksMsg { Toggle, Close, Stop { id: str }, Open { id: str } }
 
 pub fn tasks_update(mut s: App, m: TasksMsg) needs { Rust } {
     match m {
@@ -35,6 +38,11 @@ pub fn tasks_update(mut s: App, m: TasksMsg) needs { Rust } {
             s.tasks.stopping = id.clone()
             net_call(mut s.net, .Tasks, "chat.stopTask", "", "{\"id\":${std.json.encode(id)}}")
         },
+        .Open { id } => {
+            s.tasks.job = if s.tasks.job == id { "" } else { id.clone() }
+            s.tasks.shown = .None
+            job_refresh(mut s)
+        },
     }
 }
 
@@ -43,12 +51,21 @@ pub fn tasks_refresh(mut s: App) needs { Rust } {
     if s.tasks.open { net_call(mut s.net, .Tasks, "chat.tasks", "", "{}") }
 }
 
+/// Asks what the open command said, in the panel or on a machine's page.
+pub fn job_refresh(mut s: App) needs { Rust } {
+    if !s.tasks.job.is_empty() && (s.tasks.open || s.page is .Machines) { net_call(mut s.net, .Tasks, "chat.job", s.tasks.job, "{\"id\":${std.json.encode(s.tasks.job)}}") }
+}
+
 pub fn tasks_reply(mut s: App, reply: Reply) needs { Rust } {
     // A task that had just ended cannot be stopped, and the new list says so.
     if reply.method == "chat.stopTask" {
         s.tasks.stopping = ""
         machine_tasks_refresh(mut s)
         return tasks_refresh(mut s)
+    }
+    if reply.method == "chat.job" {
+        if reply.ok && reply.ctx == s.tasks.job { if read<harness.ShownJob>(mut s, reply) is .Some(shown) { s.tasks.shown = .Some(shown) } }
+        return
     }
     s.tasks.loaded = true
     // A server from before this call refuses it.
@@ -132,27 +149,51 @@ priv fn task_row(s: App, mut v: ui.View<Msg>, task: harness.ShownTask, live: boo
                 icon(mut v, "i", I_CHECK, 12.0, DONE)
             } else if task.status == "failed" {
                 icon(mut v, "i", I_X, 12.0, DESTRUCTIVE)
+            } else if live && task.is_job {
+                icon(mut v, "i", I_TERMINAL, 13.0, 0xd9822b)
             } else {
                 let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(if live { 0xd9822b } else { INPUT })) })
                 v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
             }
         }
         v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            if task.is_job { v.on_click(.Tasks { m: .Open { id: task.id.clone() } }) }
             let title = if task.title.is_empty() { "Task ${task.id}" } else { task.title.clone() }
             markdown(mut v, "title", [MdBlock { kind: .Para, spans: [Span { text: title, style: STYLE_PLAIN, dest: "" }], quote: 0 }], width - (if live { 74.0 } else { 46.0 }), 13.0, if live { FOREGROUND } else { MUTED_FOREGROUND }, "")
-            v.row("model", ui.Box { w: .Fill, pad: pad(0.0, 3.0, 0.0, 0.0) }) { mut v => line_fill(mut v, "t", "${task.model} · ${effort_name(task.reasoning)}", 12.0, SANS, SUBTLE, 18.0) }
+            if !task.is_job { v.row("model", ui.Box { w: .Fill, pad: pad(0.0, 3.0, 0.0, 0.0) }) { mut v => line_fill(mut v, "t", "${task.model} · ${effort_name(task.reasoning)}", 12.0, SANS, SUBTLE, 18.0) } }
             let age = elapsed(task.seconds + std.num.max(s.now - at, 0i64))
+            // A command has no model, so it says where it runs.
+            let spent_on = if task.is_job { task.machine.clone() } else { spent(task.tokens) }
             let use = if live {
-                "${spent(task.tokens)} · $age · ${task.step}"
+                facts([spent_on, age, task.step.clone()])
             } else if task.status.is_empty() {
                 ""
             } else {
-                "${outcome(task.status)} · ${spent(task.tokens)} · ${elapsed(task.seconds)} · ${elapsed_ago(task.ago)}"
+                facts([outcome(task.status), spent_on, elapsed(task.seconds), elapsed_ago(task.ago)])
             }
             if !use.is_empty() { v.row("use", ui.Box { w: .Fill }) { mut v => line_fill(mut v, "t", use, 12.0, SANS, if live { MUTED_FOREGROUND } else { SUBTLE }, 18.0) } }
+            if task.is_job && s.tasks.job == task.id && s.tasks.shown is .Some(job) { job_output(mut v, job, width - (if live { 74.0 } else { 46.0 })) }
         }
         if live { icon_button(mut v, "stop", STOP_SIGN, 22.0, if s.tasks.stopping == task.id { SUBTLE } else { MUTED_FOREGROUND }, .Tasks { m: .Stop { id: task.id.clone() } }) }
     }
+}
+
+/// What is known of a task, on one line.
+priv fn facts(parts: Vec<str>) -> str {
+    let out = ""
+    for p in parts { if !p.is_empty() { out.push(if out.is_empty() { p.clone() } else { " · $p" }) } }
+    out
+}
+
+/// What a command runs, and the end of what it said.
+priv fn job_output(mut v: ui.View<Msg>, job: harness.ShownJob, width: f32) {
+    let output = ""
+    let lines: Vec<str> = [l.clone() for l in job.output.trim_end().split("\n")]
+    let from: u64 = if lines.len() > 12 { lines.len() - 12 } else { 0 }
+    for i in from..lines.len() { output.push(if i > from { "\n${lines[i]}" } else { lines[i].clone() }) }
+    let blocks: Vec<MdBlock> = [MdBlock { kind: .Code, spans: [Span { text: job.command.clone(), style: STYLE_CODE, dest: "" }], quote: 0 }]
+    if !output.trim().is_empty() { blocks.push(MdBlock { kind: .Code, spans: [Span { text: output, style: STYLE_CODE, dest: "" }], quote: 0 }) }
+    v.col("output", ui.Box { w: .Fill, pad: pad(0.0, 6.0, 0.0, 2.0) }) { mut v => markdown(mut v, "text", blocks, width, 12.0, MUTED_FOREGROUND, "") }
 }
 
 priv fn elapsed_ago(seconds: i64) -> str {

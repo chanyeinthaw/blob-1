@@ -61,8 +61,9 @@ struct WaitingCards: View {
     private func card(_ card: Card, others: Int = 0) -> some View {
         HStack(spacing: 12) {
             switch card {
-            case .item(let item): face(item.isThread ? "bubble.left.and.text.bubble.right.fill" : "tray.fill", .brand, item.heading, String(inline(String(item.text.prefix(200))).characters).replacing("\n", with: " "))
-            case .task(let task): face("checklist", .orange, task.title.isEmpty ? "Task \(task.id)" : task.title, ["", "model", "starting"].contains(task.step) ? "Working on it" : task.step)
+            case .item(let item): face("inbox", .brand, item.heading, String(inline(String(item.text.prefix(200))).characters).replacing("\n", with: " "))
+            case .task(let task) where task.isJob: face("terminal", .orange, task.title, task.step.isEmpty ? "Running" : task.step)
+            case .task(let task): face("tasks", .orange, task.title.isEmpty ? "Task \(task.id)" : task.title, ["", "model", "starting"].contains(task.step) ? "Working on it" : task.step)
             }
             if others > 0 {
                 Button { withAnimation(.snappy) { isOpen = true } } label: {
@@ -90,7 +91,7 @@ struct WaitingCards: View {
     }
 
     @ViewBuilder private func face(_ symbol: String, _ color: Color, _ title: String, _ note: String) -> some View {
-        Image(systemName: symbol).font(.subheadline.weight(.semibold)).foregroundStyle(color).frame(width: 38, height: 38).background(color.opacity(0.13), in: .rect(cornerRadius: 13))
+        Icon(name: symbol, style: .line, side: 21).foregroundStyle(color).frame(width: 38, height: 38).background(color.opacity(0.13), in: .rect(cornerRadius: 13))
         VStack(alignment: .leading, spacing: 1) {
             Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
             if !note.isEmpty { Text(note).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }

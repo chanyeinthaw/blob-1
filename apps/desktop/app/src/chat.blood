@@ -38,6 +38,7 @@ pub struct Pane {
     pub read_to: i64 = 0
     pub typing_until: i64 = 0
     pub tasks: u64 = 0
+    pub jobs: u64 = 0
     pub draft: str = ""
     pub reply_to: i64 = 0
     pub sending: bool = false
@@ -232,6 +233,7 @@ priv fn take_page(mut pane: Pane, page: server.Conversation, older: bool) -> boo
     if pane.boundary < 0 { pane.boundary = page.last_read_id }
     pane.read_to = page.last_read_id
     pane.tasks = page.working_tasks.to_u64()
+    pane.jobs = page.running_jobs.to_u64()
     let typing_here = (page.typing_thread_id ?? 0) == pane.thread
     pane.typing_until = if typing_here { page.typing_until ?? 0 } else { 0 }
     newest_id(pane.messages) > before
@@ -765,15 +767,15 @@ priv fn chat_head(s: App, mut v: ui.View<Msg>) {
     grow(mut v, "grow")
     // Always there, so that ended tasks can be looked up too.
     icon_button(mut v, "search", I_SEARCH, 28.0, if s.search.open { FOREGROUND } else { MUTED_FOREGROUND }, .Search { m: .Toggle })
-    let tasks = s.chat.main.tasks
+    let (tasks, jobs) = (s.chat.main.tasks, s.chat.main.jobs)
     let st = v.style(ui.Style { radius: 8.0, bg: if s.tasks.open { .Some(rgb(ACCENT)) } else { .None }, hover_bg: .Some(rgb(ACCENT)) })
     v.row("running", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
         v.on_click(.Tasks { m: .Toggle })
-        if tasks > 0 {
+        if tasks + jobs > 0 {
             let dot = v.style(ui.Style { radius: 3.5, bg: .Some(rgb(0xd9822b)) })
             v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
         }
-        line(mut v, "tasks", if tasks == 0 { "Tasks" } else if tasks == 1 { "1 task running" } else { "$tasks tasks running" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
+        line(mut v, "tasks", if jobs > 0 { "${tasks + jobs} running" } else if tasks == 0 { "Tasks" } else if tasks == 1 { "1 task running" } else { "$tasks tasks running" }, 12.0, SANS, MUTED_FOREGROUND, 18.0)
     }
     // After the chip: an input handler attaches to what was declared last.
     v.on_input() { move event =>

@@ -230,7 +230,7 @@ priv fn call_browser(name: str, p: std.json.Value) -> str needs { bridge.State, 
     OK
 }
 
-priv fn call_machines(name: str, p: std.json.Value) -> str needs { sql.Db, harness.Board, machines.State, native.Server, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+priv fn call_machines(name: str, p: std.json.Value) -> str needs { harness.Jobs, sql.Db, harness.Board, machines.State, native.Server, shared.Changes, shared.Settings, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
     match name {
         "machines.list" => return std.json.encode(MachinePage { machines: machines.list()?, asks: machines.asks()? }),
         // "" is the server itself.

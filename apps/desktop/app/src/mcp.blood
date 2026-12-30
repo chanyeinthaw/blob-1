@@ -2,7 +2,6 @@
 /// draws it.
 namespace app
 
-const I_TERMINAL: u32 = 0xe184
 
 pub struct McpServer {
     pub id: str

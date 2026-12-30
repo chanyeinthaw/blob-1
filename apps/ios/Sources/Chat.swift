@@ -99,7 +99,7 @@ struct ConversationView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 OwnerPills()
-                if isMain, !navigator.isTyping { WaitingCards(running: chat.tasks) }
+                if isMain, !navigator.isTyping { WaitingCards(running: chat.tasks + chat.jobs) }
                 VStack(spacing: 0) {
                     Composer(chat: chat, prompt: isMain ? "Message Blob-1" : "Reply") { position.scrollTo(edge: .bottom) }
                     if isMain { TabSpace() }

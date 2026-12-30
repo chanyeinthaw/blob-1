@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 -- How each task's latest run went. `ended` is null while it runs.
 CREATE TABLE IF NOT EXISTS task_log (id TEXT PRIMARY KEY, status TEXT NOT NULL, tokens INTEGER NOT NULL, started INTEGER NOT NULL, ended INTEGER) STRICT;
 
+-- Background commands, for the owner to see. `machine` is '' for the server, `ended` is null while it runs, and
+-- `output` is the end of what it said.
+CREATE TABLE IF NOT EXISTS job_log (id TEXT PRIMARY KEY, title TEXT NOT NULL, command TEXT NOT NULL, machine TEXT NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER) STRICT;
+
 CREATE TABLE IF NOT EXISTS task_titles (id TEXT PRIMARY KEY, title TEXT NOT NULL) STRICT;
 
 CREATE TABLE IF NOT EXISTS task_runs (id TEXT PRIMARY KEY, reply TEXT) STRICT;

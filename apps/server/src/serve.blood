@@ -59,6 +59,7 @@ priv fn run_agent(path: str) needs { machines.State, native.Ffi, native.Archives
             memory.open()?
             bring_files()
             harness.report_lost()?
+            harness.report_lost_jobs()?
             messenger.resume_web()?
             mcp.reconnect(.None)?
         }
@@ -109,7 +110,6 @@ priv fn run_agent(path: str) needs { machines.State, native.Ffi, native.Archives
         messenger.Inbox.close()
         messenger.Chores.close()
         harness.Board.close()
-        harness.Jobs.close()
         mcp.Links.close()
         token.cancel()
         for t in move parts { std.tasks.Task.join_ok<()>(move t) }
@@ -142,6 +142,8 @@ priv fn serve(path: str, address: str, keychain: str) needs { machines.State, sq
         }
         await_signal()
         shared.Log.info("Stopping")
+        // First, so that background commands know why they end.
+        harness.Jobs.close()
         native.Server.stop()
         for t in move workers { std.tasks.Task.join_ok<()>(move t) }
         std.tasks.Task.cancel(move news)

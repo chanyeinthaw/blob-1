@@ -193,7 +193,7 @@ struct MorePlace: View {
         NavigationStack(path: $navigator.more) {
             ScrollView {
                 LazyVGrid(columns: [GridItem(spacing: 14), GridItem()], spacing: 14) {
-                    tile(.tasks, "Tasks", count: main.tasks)
+                    tile(.tasks, "Tasks", count: main.tasks + main.jobs)
                     tile(.schedules, "Schedules")
                     tile(.files, "Files")
                     tile(.machines, "Devices")
@@ -382,12 +382,7 @@ struct MenuButton: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button { navigator.setMenu(true) } label: {
-                Image(size: .init(width: 24, height: 24), label: Text("Menu")) { drawing in
-                    for (y, width) in [(7.0, 20.0), (15.0, 13.0)] { drawing.fill(Path(roundedRect: .init(x: 2, y: y, width: width, height: 2.2), cornerRadius: 1.1), with: .color(.black)) }
-                }
-                .renderingMode(.template)
-            }
+            Button { navigator.setMenu(true) } label: { Label { Text("Menu") } icon: { Icon(name: "menu", style: .line, side: 25) } }
             .tint(Color.primary)
         }
     }
