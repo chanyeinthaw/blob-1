@@ -85,13 +85,16 @@ final class Loaded<Value: Decodable> {
 struct SettingsForm<Value: Decodable, Content: View>: View {
     let title: String
     let data: Loaded<Value>
+    var search: Binding<String>?
     @ViewBuilder let content: (Value) -> Content
     @Environment(Server.self) private var server
 
     var body: some View {
-        Form { if let value = data.value { content(value) } else if data.loadProblem.isEmpty { SkeletonSections() } }
+        Form { Group { if let value = data.value { content(value) } else if data.loadProblem.isEmpty { SkeletonSections() } }.cardRows() }
+            .onPage()
             .disabled(data.isBusy)
             .overlay { if data.value == nil, !data.loadProblem.isEmpty { Waiting(problem: data.loadProblem) } }
+            .modifier(FormEnd(search: search))
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { if data.isBusy { ToolbarItem(placement: .topBarTrailing) { ProgressView() } } }
@@ -103,6 +106,12 @@ struct SettingsForm<Value: Decodable, Content: View>: View {
                 Text(data.problem)
             }
     }
+}
+
+private struct FormEnd: ViewModifier {
+    let search: Binding<String>?
+
+    func body(content: Content) -> some View { if let search { content.searchField(search) } else { content.aboveTabs() } }
 }
 
 /// A sheet that adds something: a form, and a button that closes it once the server agreed.
@@ -119,14 +128,18 @@ struct AddSheet<Content: View>: View {
     var body: some View {
         NavigationStack {
             Form {
-                content
-                if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
+                Group {
+                    content
+                    if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
+                }
+                .cardRows()
             }
+            .onPage()
             .disabled(isBusy)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { dismiss() }.tint(Color.primary) }
                 ToolbarItem(placement: .confirmationAction) {
                     if isBusy { ProgressView() } else { Button(button, systemImage: "checkmark") { submit() }.disabled(!canAdd) }
                 }
@@ -157,7 +170,7 @@ struct ConfirmButton: View {
 
     var body: some View {
         Button(role: .destructive) { isAsking = true } label: {
-            if let symbol { Label(label, systemImage: symbol) } else { Text(label) }
+            if let symbol { Label { Text(label) } icon: { Image(systemName: symbol).foregroundStyle(.red) } } else { Text(label) }
         }
         .confirmationDialog(question, isPresented: $isAsking, titleVisibility: .visible) {
             Button(label, role: .destructive) { Task { await action() } }
@@ -187,44 +200,49 @@ extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
-struct SettingsSheet: View {
+struct SettingsPage: View {
     @Environment(Server.self) private var server
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            Form {
+        Form {
+            Group {
                 Section {
-                    NavigationLink { GeneralSettings() } label: { Label("General", systemImage: "slider.horizontal.3") }
-                    NavigationLink { ModelSettings() } label: { Label("Models", systemImage: "cpu") }
-                    NavigationLink { SkillSettings() } label: { Label("Skills", systemImage: "sparkles") }
-                    NavigationLink { AttentionSettings() } label: { Label("Attention", systemImage: "eye") }
-                    NavigationLink { BrowserSettings() } label: { Label("Browser", systemImage: "globe") }
+                    row("General") { GeneralSettings() }
+                    row("Models") { ModelSettings() }
+                    row("Attention") { AttentionSettings() }
                 }
-                Section("Integrations") {
-                    NavigationLink { DiscordSettings() } label: { Label("Discord", systemImage: "message") }
-                    NavigationLink { SlackSettings() } label: { Label("Slack", systemImage: "number") }
-                    NavigationLink { WebhookSettings() } label: { Label("Webhooks", systemImage: "paperplane") }
-                    NavigationLink { McpSettings() } label: { Label("MCP", systemImage: "powerplug") }
-                    NavigationLink { SecretSettings() } label: { Label("Secrets", systemImage: "key") }
-                    NavigationLink { BackupSettings() } label: { Label("Backups & Security", systemImage: "externaldrive") }
+                Section {
+                    row("Discord") { DiscordSettings() }
+                    row("Slack") { SlackSettings() }
+                    row("Webhooks") { WebhookSettings() }
+                    row("MCP") { McpSettings() }
                 }
-                Section("Server") {
-                    LabeledContent("Address", value: server.host)
-                    Button("Change Server") {
-                        dismiss()
-                        server.changeServer()
-                    }
-                    Button("Sign Out", role: .destructive) {
-                        dismiss()
-                        Task { await server.signOut() }
-                    }
+                Section {
+                    row("Secrets") { SecretSettings() }
+                    row("Backups & Security", icon: "backups") { BackupSettings() }
                 }
-                Section { LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "BlobVersion") as? String ?? "") }
+                Section {
+                    LabeledContent("Server", value: server.host)
+                    LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "BlobVersion") as? String ?? "")
+                    Button("Change Server") { server.changeServer() }
+                    Button("Sign Out", role: .destructive) { Task { await server.signOut() } }
+                }
             }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } } }
+            .cardRows()
+        }
+        .environment(\.defaultMinListRowHeight, 56)
+        .onPage()
+        .aboveTabs()
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func row(_ name: String, icon: String? = nil, @ViewBuilder _ page: () -> some View) -> some View {
+        NavigationLink(destination: page) {
+            HStack(spacing: 16) {
+                Icon(name: icon ?? name.lowercased(), side: 28)
+                Text(name).foregroundStyle(Color.primary)
+            }
         }
     }
 }
@@ -385,9 +403,11 @@ private struct TimezoneList: View {
                     if zone == data.value?.timezone { Image(systemName: "checkmark") }
                 }
             }
+            .cardRows()
         }
+        .onPage()
         .disabled(data.isBusy)
-        .searchable(text: $query)
+        .searchField($query)
         .navigationTitle("Timezone")
         .navigationBarTitleDisplayMode(.inline)
     }

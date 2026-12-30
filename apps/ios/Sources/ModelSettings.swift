@@ -100,11 +100,6 @@ struct ProviderList: Decodable {
 }
 
 private let apis = [("responses", "Responses"), ("completions", "Chat Completions"), ("opencode-go", "OpenCode Go"), ("decision", "Decision")]
-private let roleNotes = [
-    "Main": "Talks to you and does the work.",
-    "Utility": "Quick jobs, such as summaries.",
-    "Compaction": "Shortens long tasks.",
-]
 let efforts = [("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")]
 
 struct ModelSettings: View {
@@ -112,16 +107,13 @@ struct ModelSettings: View {
     @State private var data = Loaded<Models>("models.get")
     @State private var providers = Loaded<ProviderList>("providers.list")
     @State private var isAdding = false
+    @State private var choosing: ModelRole?
 
     var body: some View {
         SettingsForm(title: "Models", data: data) { models in
             Section("Roles") {
-                role("Main", "models.setMain", models.main, models.choices(isDecision: false), none: nil, effort: "medium")
-                role("Compaction", "models.setCompaction", models.compaction, models.choices(isDecision: false), none: "Same as main", effort: "medium")
-                role("Utility", "models.setUtility", models.utility, models.choices(isDecision: false), none: "None", effort: "off")
-                let deciders = models.choices(isDecision: true)
-                if !deciders.isEmpty || models.decision != nil {
-                    role("Decision", "models.setDecision", models.decision, deciders, none: models.utility == nil ? "None" : "Same as utility", effort: nil)
+                ForEach(ModelRole.all.filter { !$0.isDecision || models.decision != nil || !models.choices(isDecision: true).isEmpty }) { role in
+                    Button { choosing = role } label: { row(role, models) }
                 }
             }
             Section("Providers") {
@@ -140,6 +132,7 @@ struct ModelSettings: View {
             }
         }
         .task(id: server.revision("models")) { await providers.refresh(server) }
+        .sheet(item: $choosing) { ModelSheet(data: data, role: $0) }
         .sheet(isPresented: $isAdding) {
             NewProvider {
                 await data.refresh(server)
@@ -148,35 +141,42 @@ struct ModelSettings: View {
         }
     }
 
-    /// A role's model, and how hard it thinks when that applies.
-    @ViewBuilder private func role(_ name: String, _ method: String, _ slot: ModelSlot?, _ choices: [ModelSlot], none: String?, effort: String?) -> some View {
-        let current = slot?.key ?? ""
-        Picker(selection: .init { current } set: { key in
-            let next = choices.first { $0.key == key }
-            if next == nil, none == nil { return }
-            Task { await data.run(server, method, next.map { payload($0, slot?.reasoning ?? effort) } ?? [:]) }
-        }) {
-            if slot == nil || none != nil { Text(none ?? "Not set").tag("") }
-            // The one in use may have been turned off since.
-            if let slot, !choices.contains(where: { $0.key == slot.key }) { Text(data.value?.name(slot) ?? slot.model).tag(slot.key) }
-            ForEach(choices, id: \.key) { Text("\(data.value?.name($0) ?? $0.model)  \(Text(data.value?.provider($0.provider) ?? $0.provider).foregroundStyle(.secondary))").tag($0.key) }
-        } label: {
-            Text(name)
-            if let note = roleNotes[name] { Text(note) }
-        }
-        .pickerStyle(.navigationLink)
-        if effort != nil, let slot {
-            Picker("\(name) effort", selection: .init { slot.reasoning ?? "off" } set: { level in Task { await data.run(server, method, payload(slot, level)) } }) {
-                ForEach(efforts, id: \.0) { Text($0.1).tag($0.0) }
+    private func row(_ role: ModelRole, _ models: Models) -> some View {
+        let slot = models[keyPath: role.slot]
+        return HStack(spacing: 8) {
+            Text(role.name).foregroundStyle(Color.primary).layoutPriority(1)
+            Spacer(minLength: 12)
+            Text(slot.map(models.name) ?? role.none(models) ?? "Not set").foregroundStyle(Color.secondary).truncationMode(.middle)
+            if role.effort != nil, let effort = slot?.reasoning, effort != "off" {
+                Text(label(effort, in: efforts)).foregroundStyle(Color(.tertiaryLabel)).layoutPriority(1)
             }
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color(.tertiaryLabel))
         }
+        .lineLimit(1)
+        .contentShape(.rect)
     }
+}
 
-    private func payload(_ slot: ModelSlot, _ effort: String?) -> JSON {
-        var out: [String: JSON] = ["provider": .text(slot.provider), "model": .text(slot.model)]
-        if let effort { out["reasoning"] = .text(effort) }
-        return .object(out)
-    }
+/// What a model can be chosen for.
+struct ModelRole: Identifiable {
+    let name: String
+    let method: String
+    let slot: KeyPath<Models, ModelSlot?>
+    var isDecision = false
+    /// What it is called to have no model for it, where that is possible.
+    var none: (Models) -> String? = { _ in nil }
+    /// How hard a newly chosen model thinks, or nil where that does not apply.
+    var effort: String?
+
+    var id: String { name }
+
+    static let main = ModelRole(name: "Main", method: "models.setMain", slot: \.main, effort: "medium")
+    static let all = [
+        main,
+        ModelRole(name: "Compaction", method: "models.setCompaction", slot: \.compaction, none: { _ in "Same as main" }, effort: "medium"),
+        ModelRole(name: "Utility", method: "models.setUtility", slot: \.utility, none: { _ in "None" }, effort: "off"),
+        ModelRole(name: "Decision", method: "models.setDecision", slot: \.decision, isDecision: true, none: { $0.utility == nil ? "None" : "Same as utility" }),
+    ]
 }
 
 private func label(_ value: String, in names: [(String, String)]) -> String { names.first { $0.0 == value }?.1 ?? value }
@@ -191,7 +191,7 @@ private struct ProviderPage: View {
     @State private var query = ""
 
     var body: some View {
-        SettingsForm(title: models.value?.providers.first { $0.id == id }?.title ?? id, data: models) { all in
+        SettingsForm(title: models.value?.providers.first { $0.id == id }?.title ?? id, data: models, search: $query) { all in
             if let item = providers.value?.providers.first(where: { $0.id == id }), query.isEmpty {
                 Section {
                     if let account = item.account {
@@ -233,7 +233,6 @@ private struct ProviderPage: View {
                 }
             }
         }
-        .searchable(text: $query, prompt: "Models")
     }
 
     private func change(_ method: String, _ payload: JSON, within seconds: Double = 20) { Task { await both(method, payload, within: seconds) } }

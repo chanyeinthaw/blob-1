@@ -727,7 +727,7 @@ function renderIconRail(
           key: 'rail-machines',
           props: {
             href: AppRoute.Machines.href(),
-            label: 'Machines',
+            label: 'Devices',
             kind: 'machines',
             active: route._tag === 'Machines',
             unread: 0,

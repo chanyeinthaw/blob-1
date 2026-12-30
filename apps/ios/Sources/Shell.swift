@@ -26,42 +26,54 @@ struct SetupGate: View {
     }
 }
 
-/// The signed-in app: one page at a time, on a card that slides right to uncover the menu under it.
+/// The signed-in app: three tabs, and a menu that slides in over the page while that blurs.
 struct Shell: View {
     @Environment(Server.self) private var server
     @Environment(Navigator.self) private var navigator
     @Environment(Badges.self) private var badges
     @State private var main = Conversation()
-    /// How far the card is slid while a finger moves it, from 0 to 1.
+    /// How far the menu is open while a finger moves it, from 0 to 1.
     @State private var dragged: CGFloat?
 
     var body: some View {
         @Bindable var navigator = navigator
-        GeometryReader { space in
-            let width = min(space.size.width * 0.78, 330)
-            let shown = dragged ?? (navigator.showsMenu ? 1 : 0)
-            ZStack(alignment: .leading) {
-                Color(.secondarySystemBackground).ignoresSafeArea()
-                SideMenu(main: main)
-                    .frame(width: width)
-                    .offset(x: (shown - 1) * 40)
-                    .opacity(0.3 + shown * 0.7)
-                    .accessibilityHidden(!navigator.showsMenu)
-                card(shown)
-                    .offset(x: shown * width)
+        let shown = dragged ?? (navigator.showsMenu ? 1 : 0)
+        ZStack(alignment: .leading) {
+            // The system's own bar cannot look like this one, which stays while pages open and close above it.
+            TabView(selection: $navigator.place) {
+                Tab(value: .chat) { ChatPlace(main: main).toolbarVisibility(.hidden, for: .tabBar) }
+                Tab(value: .inbox) { InboxPlace().toolbarVisibility(.hidden, for: .tabBar) }
+                Tab(value: .more) { MorePlace(main: main).toolbarVisibility(.hidden, for: .tabBar) }
             }
-            .gesture(MenuPan(isOpen: navigator.showsMenu, isEnabled: navigator.isAtRoot) { distance in
-                if dragged == nil { endEditing() }
-                dragged = min(max((navigator.showsMenu ? 1 : 0) + distance / width, 0), 1)
-            } ended: { speed in
-                let opens = abs(speed) > 350 ? speed > 0 : (dragged ?? 0) > 0.5
-                withAnimation(.snappy(duration: 0.32)) {
-                    navigator.showsMenu = opens
-                    dragged = nil
-                }
-            })
+            .overlay(alignment: .bottom) { if showsTabs { TabBar().transition(.opacity) } }
+            // Pages fade out under their header, without a line.
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .blur(radius: shown * 16)
+            .allowsHitTesting(shown == 0)
+            .accessibilityHidden(navigator.showsMenu)
+            if shown > 0 {
+                LinearGradient(colors: [Color(.secondarySystemBackground), Color(.secondarySystemBackground).opacity(0.75), Color(.systemBackground).opacity(0.1)], startPoint: .leading, endPoint: .trailing)
+                    .ignoresSafeArea()
+                    .opacity(shown)
+                    .contentShape(.rect)
+                    .onTapGesture { navigator.setMenu(false) }
+                    .accessibilityLabel("Close menu")
+                    .accessibilityAddTraits(.isButton)
+                SideMenu(main: main).offset(x: (shown - 1) * 90).opacity(shown)
+            }
         }
+        .gesture(MenuPan(isOpen: navigator.showsMenu, isEnabled: navigator.isAtRoot) { distance in
+            if dragged == nil { endEditing() }
+            dragged = min(max((navigator.showsMenu ? 1 : 0) + distance / 260, 0), 1)
+        } ended: { speed in
+            let opens = abs(speed) > 350 ? speed > 0 : (dragged ?? 0) > 0.5
+            withAnimation(.snappy(duration: 0.32)) {
+                navigator.showsMenu = opens
+                dragged = nil
+            }
+        })
         .sensoryFeedback(.impact(weight: .light), trigger: navigator.showsMenu)
+        .sensoryFeedback(.selection, trigger: navigator.place)
         .onChange(of: navigator.showsMenu) { _, shows in if shows { endEditing() } }
         .task(id: server.revision("chat", "inbox")) { if server.isConnected { await badges.refresh(server) } }
         // So that these can be read offline before they were ever opened.
@@ -71,41 +83,173 @@ struct Shell: View {
         .task(id: server.revision("schedule")) {
             if server.isConnected { _ = try? await server.call("schedules.get", as: ScheduleState.self, keep: "schedules") }
         }
-        .sheet(isPresented: $navigator.showsSettings) { SettingsSheet() }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in withAnimation(.snappy(duration: 0.25)) { navigator.isTyping = true } }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in withAnimation(.snappy(duration: 0.25)) { navigator.isTyping = false } }
     }
 
-    private func card(_ shown: CGFloat) -> some View {
-        Group {
-            switch navigator.place {
-            case .chat: ChatPlace(main: main)
-            case .inbox: InboxPlace()
-            case .tasks: TasksPlace()
-            case .schedules: SchedulesPlace()
-            case .files: FilesPlace()
-            case .machines: MachinesPlace()
-            }
-        }
-        // Pages fade out under their header, without a line.
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .allowsHitTesting(shown == 0)
-        .accessibilityHidden(navigator.showsMenu)
-        .overlay {
-            if shown > 0 {
-                Color(.systemBackground).opacity(shown * 0.35)
-                    .contentShape(.rect)
-                    .onTapGesture { navigator.setMenu(false) }
-                    .accessibilityLabel("Close menu")
-                    .accessibilityAddTraits(.isButton)
-            }
-        }
-        .background(Color(.systemBackground))
-        .clipShape(.rect(cornerRadius: shown == 0 ? 0 : 46, style: .continuous))
-        .shadow(color: .black.opacity(shown * 0.16), radius: 22, x: -6)
-        .ignoresSafeArea(.container)
-    }
+    /// Not in a conversation or something from the Inbox, which have a message box there.
+    private var showsTabs: Bool { !navigator.isTyping && (navigator.place == .more || navigator.isAtRoot) }
 
     private func endEditing() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
+/// The tabs, at the bottom of the app. What marks the chosen one lies flat and grey, and turns to glass while it moves:
+/// from tab to tab after a tap, or under a finger that is dragged along.
+struct TabBar: View {
+    @Environment(Navigator.self) private var navigator
+    @Environment(Badges.self) private var badges
+    /// Where the mark is while a finger moves it, from the left.
+    @State private var held: CGFloat?
+    @State private var isGlass = false
+    /// Counts moves, so that only the end of the last one lays the mark flat again.
+    @State private var moves = 0
+
+    private static let places: [Navigator.Place] = [.chat, .inbox, .more]
+    private static let size = CGSize(width: 70, height: 46)
+    private static let step: CGFloat = 84
+
+    private var chosen: Int { Self.places.firstIndex(of: navigator.place) ?? 0 }
+    /// The tab that the mark is over.
+    private var over: Int { held.map(Self.nearest) ?? chosen }
+
+    private static func nearest(_ x: CGFloat) -> Int { min(max(Int((x / step).rounded()), 0), places.count - 1) }
+
+    var body: some View {
+        HStack(spacing: Self.step - Self.size.width) {
+            tab(0, "Blob", count: badges.chat) { BlobFace(isAwake: false, color: $0).frame(width: 27, height: 27) }
+            tab(1, "Inbox", count: badges.inbox) { Image(systemName: "tray").foregroundStyle($0) }
+            tab(2, "More", count: 0) { Image(systemName: "circle.grid.2x2").foregroundStyle($0) }
+        }
+        .font(.title3.weight(.medium))
+        .background(alignment: .leading) { mark }
+        .contentShape(.rect)
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { drag in
+                    let x = min(max(drag.location.x - Self.size.width / 2, 0), Self.step * CGFloat(Self.places.count - 1))
+                    // A finger that only taps moves the mark when it lets go.
+                    guard held != nil || abs(drag.translation.width) > 8 else { return }
+                    moves += 1
+                    withAnimation(.spring(duration: 0.25, bounce: 0.2)) { (held, isGlass) = (x, true) }
+                }
+                .onEnded { drag in choose(Self.nearest(drag.location.x - Self.size.width / 2)) }
+        )
+        .padding(.top, 4).padding(.bottom, 0)
+        .frame(maxWidth: .infinity)
+        .sensoryFeedback(.selection, trigger: over)
+    }
+
+    private var mark: some View {
+        ZStack {
+            Capsule().fill(Color(.secondarySystemFill)).opacity(isGlass ? 0 : 1)
+            if isGlass { Color.clear.glassEffect(.regular.interactive(), in: .capsule).transition(.opacity) }
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .scaleEffect(x: isGlass ? 1.16 : 1, y: isGlass ? 1.1 : 1)
+        .offset(x: held ?? CGFloat(chosen) * Self.step)
+    }
+
+    private func choose(_ index: Int) {
+        moves += 1
+        let move = moves
+        withAnimation(.easeOut(duration: 0.12)) { isGlass = true }
+        withAnimation(.spring(duration: 0.38, bounce: 0.25)) {
+            held = nil
+            navigator.place = Self.places[index]
+        } completion: {
+            guard move == moves else { return }
+            withAnimation(.easeOut(duration: 0.2)) { isGlass = false }
+        }
+    }
+
+    private func tab(_ index: Int, _ name: String, count: Int, @ViewBuilder _ picture: (Color) -> some View) -> some View {
+        let isOn = over == index
+        return picture(isOn ? .primary : .secondary)
+            .symbolVariant(isOn ? .fill : .none)
+            .frame(width: Self.size.width, height: Self.size.height)
+            .overlay(alignment: .topTrailing) {
+                if count > 0, !isOn {
+                    Text(count, format: .number).font(.caption2.weight(.bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18).background(.brand, in: .capsule).offset(x: -10, y: 3)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(name)
+            .accessibilityValue(count > 0 ? "\(count) unread" : "")
+            .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { choose(index) }
+    }
+}
+
+/// What the other tabs do not have, as tiles. A page grows out of its tile, and goes back into it.
+struct MorePlace: View {
+    let main: Conversation
+    @Environment(Navigator.self) private var navigator
+    @Namespace private var tiles
+
+    var body: some View {
+        @Bindable var navigator = navigator
+        NavigationStack(path: $navigator.more) {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(spacing: 14), GridItem()], spacing: 14) {
+                    tile(.tasks, "Tasks", count: main.tasks)
+                    tile(.schedules, "Schedules")
+                    tile(.files, "Files")
+                    tile(.machines, "Devices")
+                    tile(.skills, "Skills")
+                    tile(.browser, "Browser")
+                }
+                .padding(16)
+            }
+            .background(Color.page)
+            .aboveTabs()
+            .navigationTitle("More")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                MenuButton()
+                ToolbarItem(placement: .topBarTrailing) { NavigationLink(value: Navigator.Section.settings) { Label("Settings", systemImage: "gearshape") }.tint(Color.primary) }
+                    .matchedTransitionSource(id: Navigator.Section.settings, in: tiles)
+            }
+            .navigationDestination(for: Navigator.Section.self) { page in
+                Group {
+                    switch page {
+                    case .tasks: TasksPlace()
+                    case .schedules: SchedulesPlace()
+                    case .files: FilesPlace()
+                    case .machines: MachinesPlace()
+                    case .skills: SkillSettings()
+                    case .browser: BrowserSettings()
+                    case .settings: SettingsPage()
+                    }
+                }
+                .background { NoPullToClose().frame(width: 0, height: 0) }
+                .navigationTransition(.zoom(sourceID: page, in: tiles))
+            }
+        }
+    }
+
+    private func tile(_ page: Navigator.Section, _ name: String, count: Int = 0) -> some View {
+        NavigationLink(value: page) {
+            VStack(alignment: .leading) {
+                HStack {
+                    Text(name).font(.headline.weight(.medium))
+                    Spacer(minLength: 0)
+                    if count > 0 { Text(count, format: .number).font(.footnote.weight(.semibold)).foregroundStyle(Color.secondary) }
+                }
+                Spacer(minLength: 0)
+                Icon(name: name.lowercased(), side: 34)
+            }
+            .padding(18)
+            .frame(height: 118)
+            .background(Color.raised, in: .rect(cornerRadius: 28))
+            .overlay { RoundedRectangle(cornerRadius: 28).strokeBorder(Color.edge) }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .matchedTransitionSource(id: page, in: tiles) { $0.background(Color.raised).clipShape(.rect(cornerRadius: 28)) }
+        .shadow(color: .black.opacity(0.05), radius: 12, y: 5)
     }
 }
 
@@ -129,16 +273,120 @@ struct BlobMark: Shape {
     }
 }
 
-/// The button at the head of each page that opens the menu.
+/// The logo with eyes: closed while Blob-1 rests, open while it works.
+struct BlobFace: View {
+    let isAwake: Bool
+    var color = Color.brand
+    /// Whether it moves by itself: at rest it looks up now and then, and at work it looks around.
+    var isLively = false
+    @Environment(\.accessibilityReduceMotion) private var isStill
+    @State private var isPeeking = false
+    @State private var isBlinking = false
+    @State private var gaze: CGFloat = 0
+    @State private var tilt = 0.0
+    @State private var stretch: CGFloat = 1
+
+    private struct Mood: Hashable { let isAwake, moves: Bool }
+
+    private var eyes: Color { color == .brand ? .white : Color(.systemBackground) }
+    private var isOpen: Bool { (isAwake || isPeeking) && !isBlinking }
+
+    var body: some View {
+        BlobMark().fill(color).overlay {
+            GeometryReader { space in
+                let side = min(space.size.width, space.size.height)
+                HStack(spacing: side * 0.12) { eye(side); eye(side) }
+                    .frame(maxWidth: .infinity).offset(x: gaze * side * 0.07, y: side * 0.38)
+            }
+        }
+        .scaleEffect(x: stretch, y: 2 - stretch, anchor: .bottom)
+        .rotationEffect(.degrees(tilt), anchor: .bottom)
+        .task(id: Mood(isAwake: isAwake, moves: isLively && !isStill)) {
+            withAnimation(.snappy) { (isPeeking, isBlinking, gaze, tilt, stretch) = (false, false, 0, 0, 1) }
+            guard isLively, !isStill else { return }
+            while !Task.isCancelled { if isAwake { await work() } else { await rest() } }
+        }
+        .animation(.snappy(duration: 0.25), value: isAwake)
+        .accessibilityElement()
+        .accessibilityLabel(isAwake ? "Blob-1 is working" : "Blob-1")
+    }
+
+    /// Still for a while, then a look around with a blink.
+    private func rest() async {
+        await pause(.random(in: 5...9))
+        guard !Task.isCancelled else { return }
+        withAnimation(.snappy(duration: 0.3)) { (isPeeking, stretch) = (true, 0.96) }
+        await pause(0.35)
+        withAnimation(.snappy(duration: 0.35)) { (gaze, stretch) = (Bool.random() ? 1 : -1, 1) }
+        await pause(0.8)
+        await blink()
+        withAnimation(.snappy(duration: 0.3)) { gaze = 0 }
+        await pause(0.7)
+        withAnimation(.snappy(duration: 0.3)) { isPeeking = false }
+    }
+
+    /// Leans to a side and looks there, then to the other.
+    private func work() async {
+        for side in [1.0, -1.0] {
+            withAnimation(.spring(duration: 0.55, bounce: 0.45)) { (gaze, tilt, stretch) = (side, side * 7, 1.05) }
+            await pause(0.45)
+            withAnimation(.spring(duration: 0.5, bounce: 0.4)) { stretch = 0.98 }
+            await pause(.random(in: 0.6...1.3))
+            if Bool.random() { await blink() }
+            if Task.isCancelled { return }
+        }
+    }
+
+    private func blink() async {
+        withAnimation(.easeOut(duration: 0.08)) { isBlinking = true }
+        await pause(0.12)
+        withAnimation(.easeOut(duration: 0.1)) { isBlinking = false }
+    }
+
+    private func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+
+    private func eye(_ side: CGFloat) -> some View {
+        ZStack {
+            Circle().fill(eyes).scaleEffect(y: isOpen ? 1 : 0.05).opacity(isOpen ? 1 : 0).frame(width: side * 0.11, height: side * 0.11)
+            ClosedEye().stroke(eyes, style: .init(lineWidth: max(side * 0.045, 1.3), lineCap: .round)).opacity(isOpen ? 0 : 1).frame(width: side * 0.16, height: side * 0.06)
+        }
+        .frame(width: side * 0.16, height: side * 0.12)
+    }
+}
+
+private struct ClosedEye: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            path.move(to: .init(x: rect.minX, y: rect.minY))
+            path.addQuadCurve(to: .init(x: rect.maxX, y: rect.minY), control: .init(x: rect.midX, y: rect.maxY * 2))
+        }
+    }
+}
+
+/// The face above the chat, which is awake while a reply is written or a task runs.
+struct ChatFace: View {
+    let chat: Conversation
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { now in
+            BlobFace(isAwake: chat.tasks > 0 || chat.typingUntil > now.date, isLively: true).frame(width: 46, height: 46)
+        }
+    }
+}
+
+/// The button at the head of each tab that opens the menu.
 struct MenuButton: ToolbarContent {
     @Environment(Navigator.self) private var navigator
-    @Environment(Badges.self) private var badges
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button { navigator.setMenu(true) } label: { BlobMark().fill(.brand).frame(width: 25, height: 25) }
-                .accessibilityLabel("Menu")
-                .badge(badges.inbox + (navigator.place == .chat ? 0 : badges.chat))
+            Button { navigator.setMenu(true) } label: {
+                Image(size: .init(width: 24, height: 24), label: Text("Menu")) { drawing in
+                    for (y, width) in [(7.0, 20.0), (15.0, 13.0)] { drawing.fill(Path(roundedRect: .init(x: 2, y: y, width: width, height: 2.2), cornerRadius: 1.1), with: .color(.black)) }
+                }
+                .renderingMode(.template)
+            }
+            .tint(Color.primary)
         }
     }
 }
@@ -149,72 +397,88 @@ struct SideMenu: View {
     @Environment(Badges.self) private var badges
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Button { navigator.go(to: .chat, chat: [.search]) } label: {
-                Label("Search", systemImage: "magnifyingglass")
-                    .foregroundStyle(Color.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14).padding(.vertical, 11)
-                    .background(Color(.systemBackground), in: .capsule)
+        // Beside and between its parts, a tap goes through to what closes the menu.
+        ZStack(alignment: .bottomTrailing) {
+            list.frame(maxWidth: 290, maxHeight: .infinity).frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 4) {
+                Button("Search", systemImage: "magnifyingglass") { navigator.go(to: .chat, chat: [.search]) }.frame(width: 54, height: 50).contentShape(.rect)
+                Button("Settings", systemImage: "gearshape") { navigator.go(to: .more, more: [.settings]) }.frame(width: 54, height: 50).contentShape(.rect)
             }
-            .padding(.bottom, 12)
-            row(.chat, "Chat", "bubble.left", count: badges.chat, .red)
-            row(.inbox, "Inbox", "tray", count: badges.inbox, .red)
-            row(.tasks, "Tasks", "checklist", count: main.tasks, .orange)
-            row(.schedules, "Schedules", "calendar", count: 0, .red)
-            row(.files, "Files", "folder", count: 0, .red)
-            row(.machines, "Machines", "laptopcomputer", count: 0, .red)
-            if main.threads.isEmpty {
-                Spacer()
-            } else {
-                Text("Threads").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.top, 20).padding(.bottom, 4)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(main.threads) { thread in
-                            Button { navigator.go(to: .chat, chat: [.thread(thread.id)]) } label: {
-                                HStack {
-                                    Text(thread.heading).lineLimit(1)
-                                    Spacer(minLength: 6)
-                                    if thread.unreadCount > 0 { Circle().fill(.brand).frame(width: 8, height: 8) }
-                                }
-                                .padding(.horizontal, 14).padding(.vertical, 10)
-                                .contentShape(.rect)
+            .labelStyle(.iconOnly).font(.title3.weight(.medium)).buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .padding(.trailing, 24).padding(.bottom, 6)
+        }
+    }
+
+    private var list: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                row(.chat, "Blob", count: badges.chat) { BlobFace(isAwake: false, color: .primary).frame(width: 27, height: 27) }
+                row(.inbox, "Inbox", count: badges.inbox) { Image(systemName: "tray") }
+                row(.more, "Files", pages: [.files], count: 0) { Image(systemName: "folder") }
+                row(.more, "More", count: 0) { Image(systemName: "circle.grid.2x2") }
+                if !main.threads.isEmpty {
+                    Text("Threads").font(.headline).padding(.top, 26).padding(.bottom, 6)
+                    ForEach(main.threads) { thread in
+                        Button { navigator.go(to: .chat, chat: [.thread(thread.id)]) } label: {
+                            HStack {
+                                Text(thread.heading).lineLimit(1)
+                                Spacer(minLength: 6)
+                                if thread.unreadCount > 0 { Circle().fill(.brand).frame(width: 8, height: 8) }
                             }
+                            .frame(minHeight: 46)
+                            .contentShape(.rect)
                         }
                     }
                 }
-                .scrollIndicators(.hidden)
             }
-            Button { navigator.showsSettings = true } label: { label("Settings", "gearshape") }
+            .padding(.leading, 28).padding(.top, 26).padding(.bottom, 80)
         }
+        .scrollIndicators(.hidden)
         .buttonStyle(.plain)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
     }
 
-    private func row(_ place: Navigator.Place, _ name: String, _ symbol: String, count: Int, _ color: Color) -> some View {
-        Button { navigator.go(to: place) } label: {
-            HStack {
-                label(name, symbol)
+    private func row(_ place: Navigator.Place, _ name: String, pages: [Navigator.Section] = [], count: Int, @ViewBuilder _ mark: () -> some View) -> some View {
+        Button { navigator.go(to: place, more: pages) } label: {
+            HStack(spacing: 16) {
+                mark().frame(width: 28)
+                Text(name)
                 if count > 0 {
-                    Text("\(count)").font(.caption.weight(.semibold)).foregroundStyle(.white)
-                        .padding(.horizontal, 7).padding(.vertical, 2).background(color, in: .capsule).padding(.trailing, 12)
+                    Text(count, format: .number).font(.caption.weight(.bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 7).padding(.vertical, 2).background(.brand, in: .capsule)
                 }
+                Spacer(minLength: 0)
             }
-            .background(navigator.place == place ? Color(.systemBackground) : .clear, in: .rect(cornerRadius: 14))
+            .font(.title2.weight(.medium))
+            .frame(minHeight: 54)
+            .contentShape(.rect)
         }
         .accessibilityAddTraits(navigator.place == place ? .isSelected : [])
     }
+}
 
-    private func label(_ name: String, _ symbol: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol).foregroundStyle(.brand).frame(width: 24)
-            Text(name).fontWeight(.medium)
-            Spacer(minLength: 0)
+/// A page that grew out of its tile would also close when pulled down, which is for refreshing here. SwiftUI cannot turn
+/// that off, so this looks for the gesture by its name. Swiping back from the left stays.
+private struct NoPullToClose: UIViewRepresentable {
+    final class Finder: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            Task {
+                // It is added once the page is there.
+                for _ in 0..<20 where window != nil {
+                    var view: UIView? = self
+                    while let now = view {
+                        for gesture in now.gestureRecognizers ?? [] where gesture.name == "com.apple.UIKit.ZoomInteractiveDismissSwipeDown" { gesture.isEnabled = false }
+                        view = now.superview
+                    }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
         }
-        .padding(.horizontal, 12).padding(.vertical, 12)
-        .contentShape(.rect)
     }
+
+    func makeUIView(context: Context) -> Finder { Finder() }
+    func updateUIView(_ view: Finder, context: Context) {}
 }
 
 /// A sideways drag that opens or closes the menu. It leaves up and down to lists, and a drag over
@@ -242,6 +506,8 @@ private struct MenuPan: UIGestureRecognizerRepresentable {
             guard abs(speed.x) > abs(speed.y) * 1.3 else { return false }
             if pan.isOpen { return true }
             guard speed.x > 0 else { return false }
+            // Along the tabs, a drag moves what marks the chosen one.
+            if let window = recognizer.view?.window, recognizer.location(in: window).y > window.bounds.height - window.safeAreaInsets.bottom - 54 { return false }
             let start = recognizer.location(in: nil).x - recognizer.translation(in: nil).x
             if start < 28 { return true }
             var view = recognizer.view.flatMap { $0.hitTest(recognizer.location(in: $0), with: nil) }

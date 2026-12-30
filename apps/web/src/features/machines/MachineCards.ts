@@ -53,7 +53,7 @@ export const MachineCards = Html.component({
             .on('click', CardsMessage.Opened({ id: ask.id, reason: ask.reason }))
             .children(
               LaptopIcon(h, { className: 'size-3 shrink-0 text-primary' }),
-              h.span.class('truncate').children('Connect a machine'),
+              h.span.class('truncate').children('Connect a device'),
             ),
         ),
     ),

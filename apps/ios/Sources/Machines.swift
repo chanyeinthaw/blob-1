@@ -63,7 +63,7 @@ private struct StateLabel: View {
             Circle().fill(place.isOnline ? .green : Color(.tertiaryLabel)).frame(width: 7, height: 7)
             Text(place.state)
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.secondary)
     }
 }
 
@@ -76,22 +76,18 @@ struct MachinesPlace: View {
     @State private var open: WorkPlace?
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let machines {
-                    List([WorkPlace(server: server.address)] + machines.map { WorkPlace($0) }) { place in
-                        Button { open = place } label: { row(place) }
-                    }
-                } else {
-                    Waiting(problem: problem, look: .list)
-                }
-            }
-            .navigationTitle("Machines")
-            .navigationSubtitle(server.isOffline ? "Offline" : "")
-            .toolbar {
-                MenuButton()
-                ToolbarItem(placement: .primaryAction) { Button("Connect a Machine", systemImage: "plus") { isConnecting = true } }
-            }
+        List(machines.map { [WorkPlace(server: server.address)] + $0.map { WorkPlace($0) } } ?? []) { place in
+            Button { open = place } label: { row(place) }.foregroundStyle(Color.primary).cardRows()
+        }
+        .onPage()
+        .refreshable { await load() }
+        .overlay { if machines == nil { Waiting(problem: problem, look: .list) } }
+        .aboveTabs()
+        .navigationTitle("Devices")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationSubtitle(server.isOffline ? "Offline" : "")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) { Button("Connect a Device", systemImage: "plus") { isConnecting = true }.tint(Color.primary) }
         }
         .task(id: server.revision("machines")) { await load() }
         .sheet(isPresented: $isConnecting) { ConnectSheet(ask: nil, done: load) }
@@ -100,14 +96,15 @@ struct MachinesPlace: View {
 
     private func row(_ place: WorkPlace) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: place.name.isEmpty ? "server.rack" : "laptopcomputer").foregroundStyle(.secondary).frame(width: 26)
+            Icon(name: place.name.isEmpty ? "server" : "laptop", side: 30)
             VStack(alignment: .leading, spacing: 3) {
-                Text(place.label).fontWeight(.medium).foregroundStyle(place.isOnline ? .primary : .secondary)
+                Text(place.label).foregroundStyle(place.isOnline ? Color.primary : Color.secondary)
                 StateLabel(place: place).font(.footnote)
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color(.tertiaryLabel))
         }
+        .padding(.vertical, 4)
         .contentShape(.rect)
     }
 
@@ -232,7 +229,7 @@ struct ConnectSheet: View {
                     if let ask { Section { Button("Dismiss", role: .destructive) { dismiss(ask) } } }
                 }
             }
-            .navigationTitle("Connect a Machine").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Connect a Device").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
         }
         .presentationDetents([.medium, .large])

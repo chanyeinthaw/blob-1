@@ -3,36 +3,42 @@ import SwiftUI
 /// Where the person is in the app. `blob1://` links from the web app's alerts move it.
 @MainActor @Observable
 final class Navigator {
-    enum Place { case chat, inbox, tasks, schedules, files, machines }
+    /// The tabs.
+    enum Place { case chat, inbox, more }
+    /// The pages under More.
+    enum Section: Hashable { case tasks, schedules, files, machines, skills, browser, settings }
     /// A page over the main chat.
     enum Page: Hashable { case thread(Int), found(Int), inbox(Int), search }
 
     struct OpenFile: Identifiable { let id: String }
 
-    private(set) var place = Place.chat
+    var place = Place.chat
     var chat: [Page] = []
     var inbox: [Int] = []
+    var more: [Section] = []
     /// The file whose sheet is up over the files.
     var file: OpenFile?
     var showsMenu = false
-    var showsSettings = false
+    /// Whether the keyboard is up, which takes the place of the tabs.
+    var isTyping = false
 
-    /// Whether the place's first page is showing, from which a drag opens the menu.
+    /// Whether the tab's first page is showing, from which a drag opens the menu.
     var isAtRoot: Bool {
         switch place {
         case .chat: chat.isEmpty
         case .inbox: inbox.isEmpty
-        case .tasks, .schedules, .files, .machines: true
+        case .more: more.isEmpty
         }
     }
 
     func setMenu(_ shows: Bool) { withAnimation(.snappy(duration: 0.32)) { showsMenu = shows } }
 
-    /// Shows a place, with pages open over its first one, and slides it back over the menu.
-    func go(to place: Place, chat: [Page] = [], inbox: [Int] = [], file: OpenFile? = nil) {
+    /// Shows a tab with pages open over its first one, and closes the menu.
+    func go(to place: Place, chat: [Page] = [], inbox: [Int] = [], more: [Section] = [], file: OpenFile? = nil) {
         self.place = place
         self.chat = chat
         self.inbox = inbox
+        self.more = more
         self.file = file
         setMenu(false)
     }
@@ -44,20 +50,19 @@ final class Navigator {
 
     /// Opens `blob1://t/12`, `blob1://inbox/34` or `blob1://chat`: the web app's own paths.
     func open(_ url: URL) {
-        showsSettings = false
         let id = Int(url.lastPathComponent)
         switch url.host() {
         case "t": go(to: .chat, chat: id.map { [.thread($0)] } ?? [])
         case "inbox": go(to: .inbox, inbox: id.map { [$0] } ?? [])
-        case "schedules": go(to: .schedules)
-        case "files": go(to: .files, file: url.lastPathComponent.contains(".") ? OpenFile(id: url.lastPathComponent) : nil)
-        case "machines": go(to: .machines)
+        case "schedules": go(to: .more, more: [.schedules])
+        case "files": go(to: .more, more: [.files], file: url.lastPathComponent.contains(".") ? OpenFile(id: url.lastPathComponent) : nil)
+        case "machines": go(to: .more, more: [.machines])
         default: go(to: .chat)
         }
     }
 }
 
-/// The unread counts behind the menu's badges.
+/// The unread counts behind the tabs' badges.
 @MainActor @Observable
 final class Badges {
     var chat = 0

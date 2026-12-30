@@ -82,8 +82,8 @@ struct OwnerPills: View {
                         ForEach(machines) { item in
                             Button { machine = item } label: {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "laptopcomputer").foregroundStyle(.brand)
-                                    Text("Connect a Machine").lineLimit(1)
+                                    Icon(name: "devices", isLine: true, side: 18).foregroundStyle(.brand)
+                                    Text("Connect a Device").lineLimit(1)
                                 }
                                 .padding(.horizontal, 12).frame(minHeight: 34)
                             }

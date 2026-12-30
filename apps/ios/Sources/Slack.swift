@@ -48,7 +48,7 @@ struct SlackSettings: View {
     var body: some View {
         SettingsForm(title: "Slack", data: data) { slack in
             if slack.workspaces.isEmpty, signedIn.value?.accounts.isEmpty == true {
-                EmptySection(title: "No Workspaces Yet", icon: "number") { Button("Add Workspace") { isChoosing = true } }
+                EmptySection(title: "No Workspaces Yet", icon: "slack") { Button("Add Workspace") { isChoosing = true } }
             } else {
                 Section("Workspaces") {
                     ForEach(signedIn.value?.accounts ?? []) { account in

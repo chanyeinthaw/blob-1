@@ -5,7 +5,7 @@ namespace machines
 pub fn prompt() -> str needs { sql.Db } fails { sql.Error } {
     let names = [m.name.clone() for m in db.machines.list()?]
     let connected = if names.is_empty() { "None are connected." } else { "Connected: ${std.text.join(names, ", ")}." }
-    "# Machines\nThe owner can connect other machines. Spawn a task with machine to have it work there, or pass machine to job. $connected\n\nTo add one, use machine(action=\"request\"): the owner gets a command to run there, and an event follows. If they say you have SSH access, have a task without machine run the command from machine(action=\"pair\") there over SSH. Connect or remove machines only at the owner's request."
+    "# Machines\nThe owner can connect other machines. Their apps call them devices, so say device to the owner. Spawn a task with machine to have it work there, or pass machine to job. $connected\n\nTo add one, use machine(action=\"request\"): the owner gets a command to run there, and an event follows. If they say you have SSH access, have a task without machine run the command from machine(action=\"pair\") there over SSH. Connect or remove machines only at the owner's request."
 }
 
 /// What someone runs on a computer to connect it.

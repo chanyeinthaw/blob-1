@@ -42,8 +42,8 @@ struct SkillSettings: View {
     @State private var isImporting = false
 
     var body: some View {
-        SettingsForm(title: "Skills", data: data) { list in
-            if list.skills.isEmpty { EmptySection(title: "No Skills Yet", icon: "sparkles") { Button("Import") { isImporting = true } } }
+        SettingsForm(title: "Skills", data: data, search: $query) { list in
+            if list.skills.isEmpty { EmptySection(title: "No Skills Yet", icon: "skills") { Button("Import") { isImporting = true } } }
             ForEach(list.skills.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.description.localizedCaseInsensitiveContains(query) }) { skill in
                 NavigationLink { SkillPage(name: skill.name, data: data) } label: {
                     LabeledContent { Text(["both": "On", "chat": "Chat", "task": "Tasks"][skill.mode] ?? "Off") } label: {
@@ -53,8 +53,7 @@ struct SkillSettings: View {
                 }
             }
         }
-        .searchable(text: $query)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Import", systemImage: "plus") { isImporting = true } } }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Import", systemImage: "plus") { isImporting = true }.tint(Color.primary) } }
         .sheet(isPresented: $isImporting) { ImportSkills { await data.refresh(server) } }
     }
 }

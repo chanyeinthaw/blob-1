@@ -180,7 +180,7 @@ function split(
   const shown = chosen ?? server()
   return h.div.class('flex min-h-0 min-w-0 flex-1').children(
     h.nav
-      .attrs({ 'aria-label': 'Machines' })
+      .attrs({ 'aria-label': 'Devices' })
       .class(
         cn(
           'w-full flex-col gap-0.5 overflow-y-auto p-2 md:flex md:w-[220px] md:shrink-0 md:border-r md:border-border/70',
@@ -214,7 +214,7 @@ function connectDialog(h: H, open: boolean) {
           .children(
             dialog
               .popup(h.div)
-              .attrs({ 'aria-label': 'Connect a machine' })
+              .attrs({ 'aria-label': 'Connect a device' })
               .class('w-[460px] max-w-full outline-none')
               .children(
                 ConnectMachine(h, {
@@ -261,10 +261,10 @@ export const MachinesPage = Html.component({
       .attrs({ type: 'button' })
       .class(buttonClass({ size: 'sm' }))
       .on('click', MachinesMessage.ClickedConnect())
-      .children(PlusIcon(h, { className: 'size-3.5' }), 'Connect a machine')
+      .children(PlusIcon(h, { className: 'size-3.5' }), 'Connect a device')
     return Framed(
       h,
-      TitleStrip(h, 'Machines', [connect]),
+      TitleStrip(h, 'Devices', [connect]),
       h.div
         .class('flex min-h-0 min-w-0 flex-1 flex-col')
         .children(
@@ -276,7 +276,7 @@ export const MachinesPage = Html.component({
                   .children(
                     PageError(
                       h,
-                      queryErrorMessage(result, 'Failed to load machines'),
+                      queryErrorMessage(result, 'Failed to load devices'),
                       MachinesMessage.RefreshRequested(),
                     ),
                   )

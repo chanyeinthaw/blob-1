@@ -31,12 +31,12 @@ pub fn request(reason: str, reply: Option<str>) needs { sql.Db, messenger.Chores
     let id = shared.token()?[0..16].clone()
     db.machines.put_ask(db.machines.Ask { id: id.clone(), reason: shared.clip_bytes(reason.trim(), 400), for_token: reply.clone(), created_at: shared.now() })?
     shared.Changes.publish("machines")
-    messenger.nudge("Connect a machine", if reason.trim().is_empty() { "Blob-1 asks to work on another computer" } else { reason }, "machine-$id")?
+    messenger.nudge("Connect a device", if reason.trim().is_empty() { "Blob-1 asks to work on another computer" } else { reason }, "machine-$id")?
 }
 
 pub fn dismiss(id: str) needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
     let .Some(a) = db.machines.take_ask(id)? else { return }
-    let _ = db.events.add("machine", "Connect a machine", "The owner dismissed this request", a.for_token, shared.now())?
+    let _ = db.events.add("machine", "Connect a device", "The owner dismissed this request", a.for_token, shared.now())?
     shared.Changes.publish("events")
 }
 
@@ -49,8 +49,8 @@ priv fn is_name(name: str) -> bool {
 /// A code that lets one machine join. It answers the question `ask`, if there is one.
 pub fn make_code(c: db.machines.Code) -> Code needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
     if !c.name.is_empty() {
-        if !is_name(c.name) { fail shared.problem("A machine's name has small letters, digits, - and _") }
-        if db.machines.exists(c.name)? { fail shared.problem("There is a machine named ${c.name} already") }
+        if !is_name(c.name) { fail shared.problem("A device's name has small letters, digits, - and _") }
+        if db.machines.exists(c.name)? { fail shared.problem("There is a device named ${c.name} already") }
     }
     let code = shared.spoken_code()?
     let now = shared.now()
@@ -95,7 +95,7 @@ pub fn join(code: str, host: str) -> Joined needs { sql.Db, shared.Changes, std.
 
 /// Lets a socket in that has a machine's token.
 pub fn open_line(socket: u64, token: str) needs { sql.Db, State, native.Server } fails { sql.Error, shared.Problem } {
-    let .Some(name) = db.machines.owner(shared.sha(shared.bytes(token)))? else { fail shared.Problem { message: "This machine is not connected anymore", status: 401 } }
+    let .Some(name) = db.machines.owner(shared.sha(shared.bytes(token)))? else { fail shared.Problem { message: "This device is not connected anymore", status: 401 } }
     if State.connect(socket, name) is .Some(old) { native.Server.close(old, 1000) }
 }
 
@@ -126,7 +126,7 @@ pub fn close_line(socket: u64) needs { sql.Db, State, shared.Changes, shared.Log
 
 /// Ends a machine's access.
 pub fn remove(name: str) needs { sql.Db, State, native.Server, shared.Changes } fails { sql.Error, shared.Problem } {
-    if !db.machines.remove(name)? { fail shared.problem("There is no machine named $name") }
+    if !db.machines.remove(name)? { fail shared.problem("There is no device named $name") }
     if State.socket_of(name) is .Some(socket) { native.Server.close(socket, 1008) }
     shared.Changes.publish("machines")
 }

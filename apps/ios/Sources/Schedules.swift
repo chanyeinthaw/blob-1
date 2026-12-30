@@ -16,45 +16,69 @@ struct SchedulesPlace: View {
     @Environment(Server.self) private var server
     @State private var data = Loaded<ScheduleState>("schedules.get", keep: "schedules")
     @State private var editing: Editing?
+    @State private var showsCheckins = false
 
     var body: some View {
-        NavigationStack {
-            SettingsForm(title: "Schedules", data: data) { state in
-                CheckinSection(checkin: state.checkin, next: state.nextCheckin.map { due($0, state.timezone) }) { checkin in
-                    if let checkin { await data.run(server) { try await server.run("checkin.set", checkin) } } else { await data.run(server, "checkin.clear") }
-                }
-                Section("Watching for") {
-                    ForEach(state.watches) { watch in
-                        Button { editing = .watch(watch) } label: { row(watch.text, watch.until.map { "Until \(due($0, state.timezone))" }) }
-                            .foregroundStyle(Color.primary)
-                            .swipeActions { remove("watches.remove", watch.id) }
-                    }
-                    Button("Add Watch", systemImage: "plus") { editing = .watch(nil) }
-                }
-                Section("Scheduled") {
-                    ForEach(state.schedules.sorted { $0.nextDue < $1.nextDue }) { item in
-                        Button { editing = .schedule(item) } label: {
-                            row(item.text, item.kind == "cron" ? "\(Rhythm(item.when)?.summary ?? item.when) · next \(due(item.nextDue, state.timezone))" : due(item.nextDue, state.timezone))
-                        }
+        SettingsForm(title: "Schedules", data: data) { state in
+            Section("Watching for") {
+                ForEach(state.watches) { watch in
+                    Button { editing = .watch(watch) } label: { row(watch.text, watch.until.map { "Until \(due($0, state.timezone))" }) }
                         .foregroundStyle(Color.primary)
-                        // One that answers somewhere else would lose that when added again.
-                        .disabled(item.target != nil)
-                        .swipeActions { remove("schedules.remove", item.id) }
-                    }
-                    Button("Add Schedule", systemImage: "plus") { editing = .schedule(nil) }
+                        .swipeActions { remove("watches.remove", watch.id) }
                 }
+                Button("Add Watch", systemImage: "plus") { editing = .watch(nil) }
             }
-            .navigationBarTitleDisplayMode(.large)
-            .navigationSubtitle(server.isOffline ? "Offline" : "")
-            .toolbar { MenuButton() }
-            .sheet(item: $editing) { what in
-                let zone = data.value.flatMap { TimeZone(identifier: $0.timezone) } ?? .current
-                switch what {
-                case .schedule(let item): ScheduleSheet(item: item, zone: zone) { await data.refresh(server) }
-                case .watch(let item): WatchSheet(item: item, zone: zone) { await data.refresh(server) }
+            Section("Scheduled") {
+                ForEach(state.schedules.sorted { $0.nextDue < $1.nextDue }) { item in
+                    Button { editing = .schedule(item) } label: {
+                        row(item.text, item.kind == "cron" ? "\(Rhythm(item.when)?.summary ?? item.when) · next \(due(item.nextDue, state.timezone))" : due(item.nextDue, state.timezone))
+                    }
+                    .foregroundStyle(Color.primary)
+                    // One that answers somewhere else would lose that when added again.
+                    .disabled(item.target != nil)
+                    .swipeActions { remove("schedules.remove", item.id) }
                 }
+                Button("Add Schedule", systemImage: "plus") { editing = .schedule(nil) }
             }
         }
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationSubtitle(server.isOffline ? "Offline" : "")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Check-ins", systemImage: "clock.badge.checkmark") { showsCheckins = true }.tint(Color.primary).disabled(data.value == nil)
+            }
+        }
+        .sheet(isPresented: $showsCheckins) { checkins }
+        .sheet(item: $editing) { what in
+            let zone = data.value.flatMap { TimeZone(identifier: $0.timezone) } ?? .current
+            switch what {
+            case .schedule(let item): ScheduleSheet(item: item, zone: zone) { await data.refresh(server) }
+            case .watch(let item): WatchSheet(item: item, zone: zone) { await data.refresh(server) }
+            }
+        }
+    }
+
+    private var checkins: some View {
+        NavigationStack {
+            Form {
+                Group {
+                    if let state = data.value {
+                        CheckinSection(checkin: state.checkin, next: state.nextCheckin.map { due($0, state.timezone) }) { checkin in
+                            if let checkin { await data.run(server) { try await server.run("checkin.set", checkin) } } else { await data.run(server, "checkin.clear") }
+                        }
+                    }
+                    if !data.problem.isEmpty { Text(data.problem).foregroundStyle(.red) }
+                }
+                .cardRows()
+            }
+            .onPage()
+            .disabled(data.isBusy)
+            .navigationTitle("Check-ins")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { showsCheckins = false } } }
+        }
+        .presentationDetents(data.value?.checkin == nil ? [.medium] : [.large])
+        .onDisappear { data.problem = "" }
     }
 
     private func remove(_ method: String, _ id: String) -> some View {
@@ -87,7 +111,7 @@ private struct CheckinSection: View {
     @State private var minutes = ""
 
     var body: some View {
-        Section("Check-ins") {
+        Section {
             Toggle(isOn: .init { checkin != nil } set: { on in Task { await save(on ? Checkin() : nil) } }) {
                 Text("Check in regularly")
                 if let next { Text("Next \(next)") }

@@ -27,39 +27,24 @@ func thinkingWord(_ now: Date) -> String {
     thinkingWords[Int(now.timeIntervalSince1970 / 3) * 37 % thinkingWords.count] + "…"
 }
 
-/// The middle of the chat's header: what Blob-1 is doing, or else the model that answers. A tap
-/// opens the choice of model, or the tasks while some run; holding it always opens the choice.
+/// Under the face in the chat's header: the model that answers. A tap opens the choice.
 struct ModelPill: View {
-    let main: Conversation
     @Environment(Server.self) private var server
-    @Environment(Navigator.self) private var navigator
     @State private var data = Loaded<Models>("models.get", keep: "models")
     @State private var isChoosing = false
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { now in
-            let isThinking = main.typingUntil > now.date
-            pill(now.date, isThinking)
-                .onTapGesture { if main.tasks > 0, !isThinking, server.isConnected { navigator.go(to: .tasks) } else { isChoosing = true } }
-                .onLongPressGesture { isChoosing = true }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction(named: "Choose model") { isChoosing = true }
-        }
+        Button { isChoosing = true } label: { pill }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .capsule)
         .task(id: server.revision("models")) { await data.refresh(server) }
         .sheet(isPresented: $isChoosing) { ModelSheet(data: data) }
     }
 
-    private func pill(_ now: Date, _ isThinking: Bool) -> some View {
-        HStack(spacing: 7) {
+    private var pill: some View {
+        HStack(spacing: 6) {
             if !server.isConnected {
                 Text(server.isOffline ? "Offline" : "Connecting…").foregroundStyle(Color.secondary)
-            } else if isThinking {
-                Circle().fill(.brand).frame(width: 8, height: 8)
-                Text(thinkingWord(now))
-            } else if main.tasks > 0 {
-                Circle().fill(.orange).frame(width: 8, height: 8)
-                Text("\(main.tasks) task\(main.tasks == 1 ? "" : "s") running")
             } else {
                 Text(data.value.flatMap { models in models.main.map(models.name) } ?? "Choose a model").truncationMode(.middle)
                 if let effort = data.value?.main?.reasoning, effort != "off" {
@@ -71,35 +56,37 @@ struct ModelPill: View {
         .font(.subheadline.weight(.semibold))
         .lineLimit(1)
         .foregroundStyle(Color.primary)
-        .padding(.horizontal, 15)
-        .frame(height: 40)
-        .frame(maxWidth: 230)
+        .padding(.horizontal, 13)
+        .frame(height: 32)
         .contentShape(.capsule)
-        .glassEffect(.regular.interactive(), in: .capsule)
     }
 }
 
-/// Chooses the main model: favourites and providers at the left, their models beside them, and
+/// Chooses the model for a role: favourites and providers at the left, their models beside them, and
 /// how hard the model thinks below.
 struct ModelSheet: View {
     let data: Loaded<Models>
+    var role = ModelRole.main
     @Environment(Server.self) private var server
     /// The provider listed, or nil for the favourites.
     @State private var provider: String?
     @State private var query = ""
     @AppStorage("favourite models") private var starred = ""
 
+    private var chosen: ModelSlot? { data.value?[keyPath: role.slot] }
     private var favourites: Set<String> { Set(starred.split(separator: "\n").map(String.init)) }
-    private var providers: [ModelProvider] { (data.value?.providers ?? []).filter { p in p.api != "decision" && p.models.contains(where: \.enabled) } }
+    private var providers: [ModelProvider] { (data.value?.providers ?? []).filter { p in (p.api == "decision") == role.isDecision && p.models.contains(where: \.enabled) } }
 
     private var listed: [ModelSlot] {
-        let all = data.value?.choices(isDecision: false) ?? []
+        let all = data.value?.choices(isDecision: role.isDecision) ?? []
         if !query.trimmed.isEmpty { return all.filter { "\($0.key) \(name($0))".localizedCaseInsensitiveContains(query.trimmed) } }
         return all.filter { provider == nil ? favourites.contains($0.key) : $0.provider == provider }
     }
 
     var body: some View {
         VStack(spacing: 0) {
+            Text(role.name).font(.headline).padding(.bottom, 12)
+            if let none = data.value.flatMap(role.none) { noModel(none) }
             HStack(spacing: 0) {
                 rail
                 Divider()
@@ -115,7 +102,7 @@ struct ModelSheet: View {
                         }
                         .padding(.vertical, 8)
                     }
-                    if let slot = data.value?.main {
+                    if role.effort != nil, let slot = chosen {
                         Text("Options").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 8)
                         HStack {
                             Text("Reasoning")
@@ -145,11 +132,11 @@ struct ModelSheet: View {
         .overlay { if data.value == nil { Waiting(problem: data.loadProblem) } }
         .presentationDetents([.fraction(0.72), .large])
         .presentationDragIndicator(.visible)
-        .sensoryFeedback(.selection, trigger: data.value?.main)
+        .sensoryFeedback(.selection, trigger: chosen)
         .onAppear {
             data.problem = ""
             // Starts where the model in use is.
-            if let slot = data.value?.main, !favourites.contains(slot.key) { provider = slot.provider } else if favourites.isEmpty { provider = providers.first?.id }
+            if let slot = chosen, !favourites.contains(slot.key) { provider = slot.provider } else if favourites.isEmpty { provider = providers.first?.id }
         }
     }
 
@@ -179,10 +166,10 @@ struct ModelSheet: View {
     }
 
     private func row(_ slot: ModelSlot) -> some View {
-        let isUsed = slot.key == data.value?.main?.key
+        let isUsed = slot.key == chosen?.key
         let isStarred = favourites.contains(slot.key)
         return HStack(spacing: 4) {
-            Button { choose(slot, data.value?.main?.reasoning ?? "medium") } label: {
+            Button { choose(slot, chosen?.reasoning ?? role.effort) } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(name(slot)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
@@ -208,7 +195,23 @@ struct ModelSheet: View {
 
     private func name(_ slot: ModelSlot) -> String { data.value?.name(slot) ?? slot.model }
 
-    private func choose(_ slot: ModelSlot, _ effort: String) {
-        Task { await data.run(server, "models.setMain", ["provider": .text(slot.provider), "model": .text(slot.model), "reasoning": .text(effort)]) }
+    private func noModel(_ label: String) -> some View {
+        Button { Task { await data.run(server, role.method) } } label: {
+            HStack {
+                Text(label).fontWeight(.medium)
+                Spacer()
+                if chosen == nil { Image(systemName: "checkmark").fontWeight(.semibold) }
+            }
+            .padding(.horizontal, 16).frame(height: 48)
+            .background(chosen == nil ? Color.brand.opacity(0.14) : Color(.secondarySystemFill), in: .rect(cornerRadius: 16))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain).padding(.horizontal, 16).padding(.bottom, 12)
+    }
+
+    private func choose(_ slot: ModelSlot, _ effort: String?) {
+        var payload: [String: JSON] = ["provider": .text(slot.provider), "model": .text(slot.model)]
+        if let effort { payload["reasoning"] = .text(effort) }
+        Task { await data.run(server, role.method, .object(payload)) }
     }
 }

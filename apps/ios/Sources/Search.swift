@@ -10,37 +10,51 @@ struct SearchList: View {
     @State private var hasMore = false
     @State private var answered = ""
     @State private var problem = ""
-    @State private var isSearching = true
+    @State private var recent: [Message] = []
 
     private var words: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         List {
-            if !notices.isEmpty {
-                Section("Inbox") {
-                    ForEach(notices) { item in
-                        Button { navigator.chat.append(.inbox(item.id)) } label: { row(item.heading, item.date, item.text) }
-                    }
-                }
-            }
-            if !found.isEmpty {
-                Section("Messages") {
-                    ForEach(found) { message in
-                        Button { navigator.chat.append(message.threadId.map { .thread($0) } ?? .found(message.id)) } label: {
-                            row((message.bot ? "Blob-1" : "You") + (message.threadId == nil ? "" : " · \(message.threadTitle ?? "Thread")"), message.date, message.text)
+            Group {
+                if words.isEmpty, !recent.isEmpty {
+                    Section {
+                        ForEach(recent) { thread in
+                            Button { navigator.chat.append(.thread(thread.id)) } label: { row("bubble", thread.heading, thread.lastReplyAt.map(Date.init(timeIntervalSince1970:)), thread.text) }
                         }
-                    }
-                    if hasMore { ProgressView().frame(maxWidth: .infinity).task(id: found.last?.id) { await older() } }
+                    } header: { title("Recents") }
+                }
+                if !notices.isEmpty {
+                    Section {
+                        ForEach(notices) { item in
+                            Button { navigator.chat.append(.inbox(item.id)) } label: { row("tray", item.heading, item.date, item.text) }
+                        }
+                    } header: { title("Inbox") }
+                }
+                if !found.isEmpty {
+                    Section {
+                        ForEach(found) { message in
+                            Button { navigator.chat.append(message.threadId.map { .thread($0) } ?? .found(message.id)) } label: {
+                                row(message.bot ? "bubble" : "person", (message.bot ? "Blob-1" : "You") + (message.threadId == nil ? "" : " · \(message.threadTitle ?? "Thread")"), message.date, message.text)
+                            }
+                        }
+                        if hasMore { ProgressView().frame(maxWidth: .infinity).task(id: found.last?.id) { await older() } }
+                    } header: { title("Messages") }
                 }
             }
+            .listRowSeparator(.hidden).listRowBackground(Color.clear)
         }
         .listStyle(.plain)
         .overlay {
             if !problem.isEmpty { Waiting(problem: problem) } else if !words.isEmpty, answered == words, found.isEmpty, notices.isEmpty { ContentUnavailableView.search(text: words) }
         }
-        .navigationTitle("Search")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, isPresented: $isSearching, prompt: "Messages and inbox")
+        .background(Color.page)
+        .toolbarVisibility(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .bottom, spacing: 0) { SearchField(text: $query) { navigator.chat = [] }.veiled() }
+        .onAppear {
+            let kept = server.kept("chat", as: ChatPage.self)?.messages ?? []
+            recent = Array(kept.filter { $0.replyCount > 0 }.sorted { ($0.lastReplyAt ?? 0) > ($1.lastReplyAt ?? 0) }.prefix(12))
+        }
         .task(id: words) {
             if words == answered { return }
             problem = ""
@@ -64,15 +78,19 @@ struct SearchList: View {
         hasMore = page.hasMore
     }
 
-    private func row(_ name: String, _ date: Date, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(name).lineLimit(1)
-                Spacer()
-                Text(date, format: .dateTime.day().month().year(.twoDigits))
+    private func title(_ text: String) -> some View { Text(text).font(.headline).foregroundStyle(Color.primary) }
+
+    private func row(_ symbol: String, _ name: String, _ date: Date?, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: symbol).font(.title3).foregroundStyle(Color.primary).iconTile()
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text(name).lineLimit(1).foregroundStyle(Color.primary)
+                    Spacer()
+                    if let date { Text(date, format: .dateTime.day().month()).font(.footnote).foregroundStyle(Color.secondary) }
+                }
+                Text(excerpt(text)).font(.subheadline).lineLimit(words.isEmpty ? 1 : 2).foregroundStyle(Color.secondary)
             }
-            .font(.footnote).foregroundStyle(Color.secondary)
-            Text(excerpt(text)).lineLimit(3).foregroundStyle(Color.primary)
         }
     }
 
@@ -87,7 +105,8 @@ struct SearchList: View {
         var out = AttributedString(shown.prefix(240))
         var rest = out.startIndex..<out.endIndex
         while let match = out[rest].range(of: words, options: .caseInsensitive) {
-            out[match].font = .body.bold()
+            out[match].font = .subheadline.bold()
+            out[match].foregroundColor = .primary
             out[match].backgroundColor = .brand.opacity(0.18)
             rest = match.upperBound..<out.endIndex
         }
@@ -131,7 +150,7 @@ struct FoundPage: View {
         }
         .navigationTitle(messages.first { $0.id == id }?.date.formatted(.dateTime.day().month().year()) ?? "")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Newest messages", systemImage: "arrow.down.to.line") { navigator.chat = [] } } }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Newest messages", systemImage: "arrow.down.to.line") { navigator.chat = [] }.tint(Color.primary) } }
     }
 
     private func more(_ label: String, _ load: @escaping () async -> Void) -> some View {

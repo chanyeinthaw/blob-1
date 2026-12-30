@@ -38,6 +38,15 @@ for logo in ChatGPT:chatgpt OpenCode:opencode; do
   cp "apps/ios/${logo#*:}.svg" "$assets/${logo%%:*}.imageset/logo.svg"
   echo '{"images":[{"filename":"logo.svg","idiom":"universal"}],"info":{"author":"xcode","version":1},"properties":{"preserves-vector-representation":true,"template-rendering-intent":"template"}}' >"$assets/${logo%%:*}.imageset/Contents.json"
 done
+# The icons that all apps share: `color-tasks` as it is, and `line-tasks` in the text's colour.
+for icon in icons/color/*.svg icons/line/*.svg; do
+  set=$assets/$(basename "$(dirname "$icon")")-$(basename "$icon" .svg).imageset
+  intent=original
+  [ "$(dirname "$icon")" = icons/color ] || intent=template
+  mkdir -p "$set"
+  cp "$icon" "$set/icon.svg"
+  echo '{"images":[{"filename":"icon.svg","idiom":"universal"}],"info":{"author":"xcode","version":1},"properties":{"preserves-vector-representation":true,"template-rendering-intent":"'$intent'"}}' >"$set/Contents.json"
+done
 echo '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' >"$assets/AppIcon.appiconset/Contents.json"
 echo '{"images":[{"filename":"icon.png","idiom":"universal"}],"info":{"author":"xcode","version":1}}' >"$assets/Logo.imageset/Contents.json"
 xcrun actool "$assets" --compile "$app" --platform $sdk --minimum-deployment-target $min --target-device iphone \

@@ -73,12 +73,13 @@ private struct FileIcon: View {
         Group {
             if isImage(file.id), !file.isDeleted { Picture(id: file.id) } else {
                 FileSymbol(name: file.name).font(.system(size: side * 0.45))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(fileLook(file.name).ink.opacity(0.12))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.raised)
                     .saturation(file.isDeleted ? 0 : 1)
             }
         }
         .frame(width: side, height: side)
-        .clipShape(.rect(cornerRadius: side * 0.24))
+        .clipShape(.rect(cornerRadius: side * 0.27))
+        .overlay { RoundedRectangle(cornerRadius: side * 0.27).strokeBorder(Color.edge) }
     }
 }
 
@@ -114,38 +115,35 @@ struct FilesPlace: View {
 
     var body: some View {
         @Bindable var navigator = navigator
-        NavigationStack {
-            List {
-                ForEach(uploads) { item in
-                    HStack(spacing: 12) {
-                        Text(item.name).lineLimit(1)
-                        Spacer(minLength: 0)
-                        ProgressView(value: Double(item.sent), total: Double(max(item.size, 1))).frame(width: 90)
-                    }
+        List {
+            ForEach(uploads) { item in
+                HStack(spacing: 12) {
+                    Text(item.name).lineLimit(1)
+                    Spacer(minLength: 0)
+                    ProgressView(value: Double(item.sent), total: Double(max(item.size, 1))).frame(width: 90)
                 }
-                ForEach(days, id: \.name) { day in
-                    Section(day.name) {
-                        ForEach(day.files) { file in Button { navigator.file = .init(id: file.id) } label: { row(file) } }
-                    }
+            }
+            ForEach(days, id: \.name) { day in
+                Section(day.name) {
+                    ForEach(day.files) { file in Button { navigator.file = .init(id: file.id) } label: { row(file) }.listRowSeparator(.hidden).listRowBackground(Color.clear) }
                 }
-                if hasMore { ProgressView().frame(maxWidth: .infinity).task(id: files.count) { limit = files.count + 60 } }
             }
-            .listStyle(.plain)
-            .overlay { if uploads.isEmpty { state } }
-            .searchable(text: $query)
-            .refreshable { await load() }
-            .navigationTitle("Files")
-            // As in the inbox, a large title and the bar under it would keep moving each other.
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationSubtitle(server.isOffline ? "Offline" : "")
-            .safeAreaBar(edge: .top) {
-                Picker("Show", selection: $filter) { ForEach(Filter.allCases, id: \.self) { Text($0.rawValue) } }
-                    .pickerStyle(.segmented).padding(.horizontal, 16).padding(.bottom, 8)
-            }
-            .toolbar {
-                MenuButton()
-                ToolbarItem(placement: .primaryAction) { AttachMenu(isSmall: false, add: upload) { Label("Upload", systemImage: "plus") } }
-            }
+            if hasMore { ProgressView().frame(maxWidth: .infinity).task(id: files.count) { limit = files.count + 60 } }
+        }
+        .listStyle(.plain)
+        .overlay { if uploads.isEmpty { state } }
+        .background(Color.page)
+        .searchField($query)
+        .refreshable { await load() }
+        .navigationTitle("Files")
+        // As in the inbox, a large title and the bar under it would keep moving each other.
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationSubtitle(server.isOffline ? "Offline" : "")
+        .safeAreaBar(edge: .top) {
+            FilterTabs(options: Filter.allCases.map { ($0, $0.rawValue, 0) }, choice: $filter)
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) { AttachMenu(isSmall: false, add: upload) { Label("Upload", systemImage: "plus") }.tint(Color.primary) }
         }
         .task(id: Wanted(revision: server.revision("files"), words: words, filter: filter, limit: limit)) {
             if !words.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
@@ -175,9 +173,9 @@ struct FilesPlace: View {
 
     private func row(_ file: StoredFile) -> some View {
         HStack(spacing: 12) {
-            FileIcon(file: file, side: 38)
+            FileIcon(file: file, side: 44)
             VStack(alignment: .leading, spacing: 3) {
-                Text(file.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                Text(file.name).lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 6) {
                     Text(file.isDeleted ? file.from : "\(file.from) · \(file.amount)")
                     if file.isDeleted { Text("File removed").font(.caption2).padding(.horizontal, 6).padding(.vertical, 1).background(.quaternary, in: .rect(cornerRadius: 5)) }
@@ -244,15 +242,15 @@ struct FileScreen: View {
             .navigationTitle(data.value?.file.name ?? "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() }.tint(Color.primary) }
                 if let file = data.value?.file, !file.isDeleted {
                     ToolbarItemGroup(placement: .primaryAction) {
-                        Button("About", systemImage: "info.circle") { showsAbout = true }
-                        Button("Download", systemImage: "arrow.down.circle") { saving.start(file.id, file.name, server) }.disabled(saving.isLoading)
+                        Button("About", systemImage: "info.circle") { showsAbout = true }.tint(Color.primary)
+                        Button("Download", systemImage: "arrow.down.circle") { saving.start(file.id, file.name, server) }.tint(Color.primary).disabled(saving.isLoading)
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { if let file = data.value?.file, !file.isDeleted { Composer(chat: chat, prompt: "Ask about this file") {} } }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if let file = data.value?.file, !file.isDeleted { Composer(chat: chat, prompt: "Ask about this file") {}.veiled() } }
         }
         .task(id: server.revision("files")) { await data.refresh(server) }
         .onChange(of: chat.sending) { _, now in
@@ -265,7 +263,7 @@ struct FileScreen: View {
                 Group { if let detail = data.value { AboutFile(data: data, detail: detail, id: id) { close() } } }
                     .navigationTitle("About")
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { showsAbout = false } } }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { showsAbout = false }.tint(Color.primary) } }
             }
             .presentationDetents([.medium, .large])
         }

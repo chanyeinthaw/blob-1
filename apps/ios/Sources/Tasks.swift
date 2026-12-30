@@ -7,22 +7,22 @@ struct TasksPlace: View {
     @State private var problem = ""
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let tasks, !tasks.isEmpty {
-                    List { TaskSections(tasks: tasks, loadedAt: loadedAt, refresh: refresh) }
-                } else if tasks != nil {
-                    ContentUnavailableView("No Tasks Yet", systemImage: "checklist")
+        List { TaskSections(tasks: tasks ?? [], loadedAt: loadedAt, refresh: refresh).cardRows() }
+            .onPage()
+            .refreshable { await refresh() }
+            .overlay {
+                if let tasks {
+                    if tasks.isEmpty { ContentUnavailableView { Label { Text("No Tasks Yet") } icon: { Icon(name: "tasks", isLine: true, side: 48) } } }
                 } else if !problem.isEmpty {
                     ContentUnavailableView(problem, systemImage: "wifi.slash")
                 } else {
                     Skeleton(look: .list)
                 }
             }
-            .navigationTitle("Tasks")
-            .navigationSubtitle(server.isOffline ? "Offline" : "")
-            .toolbar { MenuButton() }
-        }
+        .aboveTabs()
+        .navigationTitle("Tasks")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationSubtitle(server.isOffline ? "Offline" : "")
         .task {
             // Steps and tokens move without the server saying so.
             while !Task.isCancelled {

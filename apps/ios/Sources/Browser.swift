@@ -214,7 +214,7 @@ struct BrowserScreen: View {
                     .disabled(list.options[i].off)
                 }
             }
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { link.list = nil } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { link.list = nil }.tint(Color.primary) } }
         }
         .presentationDetents([.medium, .large])
     }
@@ -259,7 +259,7 @@ struct BrowserSettings: View {
     var body: some View {
         SettingsForm(title: "Browser", data: data) { status in
             if status.version.isEmpty {
-                EmptySection(title: "No Browser Yet", icon: "globe") {
+                EmptySection(title: "No Browser Yet", icon: "browser") {
                     Button(status.install.progress ?? "Install, \(status.size)") { Task { await data.run(server, "browser.install") } }
                         .disabled(status.install.progress != nil)
                 }
@@ -284,7 +284,7 @@ struct BrowserSettings: View {
             }
         }
         .toolbar {
-            if data.value?.version.isEmpty == false { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { (name, isAdding) = ("", true) } } }
+            if data.value?.version.isEmpty == false { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { (name, isAdding) = ("", true) }.tint(Color.primary) } }
         }
         .sheet(isPresented: $isAdding) {
             AddSheet(title: "Profile", canAdd: !name.trimmed.isEmpty) {

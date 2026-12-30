@@ -796,7 +796,7 @@ fn logo(s: App, mut v: ui.View<Msg>, side: f32) {
 }
 
 priv fn rail_label(page: Page) -> str {
-    match page { .Chat => "Chat", .Inbox => "Inbox", .Schedules => "Schedules", .Library => "Files", .Machines => "Machines", _ => "Settings" }
+    match page { .Chat => "Chat", .Inbox => "Inbox", .Schedules => "Schedules", .Library => "Files", .Machines => "Devices", _ => "Settings" }
 }
 
 /// The rail's last button, which opens the server menu. Its label sits beside it like the other

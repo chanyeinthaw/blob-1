@@ -35,6 +35,7 @@ struct InboxPlace: View {
             .navigationSubtitle(server.isOffline ? "Offline" : "")
             .safeAreaBar(edge: .top) { tabs }
             .toolbar { MenuButton() }
+            .background(Color.page)
             .navigationDestination(for: Int.self) { InboxDetail(id: $0).id($0) }
             .task(id: Wanted(revision: server.revision("inbox"), status: status, query: query)) {
                 if !query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
@@ -52,6 +53,7 @@ struct InboxPlace: View {
         List {
             ForEach(listed) { item in
                 NavigationLink(value: item.id) { InboxRow(item: item) }
+                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
                     .swipeActions(allowsFullSwipe: true) {
                         if status == "open", query.isEmpty {
                             Button("Done", systemImage: "checkmark") { act("inbox.read", item) }.tint(.green)
@@ -71,11 +73,11 @@ struct InboxPlace: View {
                 if query.isEmpty { ContentUnavailableView(emptyLabel, systemImage: "tray") } else { ContentUnavailableView.search(text: query) }
             }
         }
-        .searchable(text: $query)
+        .searchField($query)
         .refreshable { await refresh() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu("Show", systemImage: "line.3.horizontal.decrease") {
+                Menu {
                     Picker("Show", selection: $status) {
                         Label("Open", systemImage: "tray").tag("open")
                         Label("Done", systemImage: "checkmark").tag("done")
@@ -88,41 +90,17 @@ struct InboxPlace: View {
                             }
                         }
                     }
+                } label: {
+                    Label("Show", systemImage: "line.3.horizontal.decrease")
                 }
+                .tint(Color.primary)
             }
         }
     }
 
     private var tabs: some View {
         let threads = items.count(where: \.isThread)
-        return ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                tab("All", .all, items.count)
-                tab("Notifications", .notices, items.count - threads)
-                tab("Threads", .threads, threads)
-                tab("Catch Up", .catchUp, overview?.unread ?? 0)
-            }
-            .padding(.horizontal, 16)
-        }
-        .scrollIndicators(.hidden)
-        .padding(.bottom, 8)
-    }
-
-    private func tab(_ label: String, _ value: Filter, _ count: Int) -> some View {
-        let isOn = filter == value
-        return Button { filter = value } label: {
-            HStack(spacing: 5) {
-                Text(label)
-                if count > 0 { Text(count, format: .number).foregroundStyle(.secondary) }
-            }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(isOn ? Color.primary : Color.secondary)
-            .padding(.horizontal, 12).padding(.vertical, 7)
-            .background(isOn ? Color(.secondarySystemFill) : .clear, in: .capsule)
-            .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isOn ? .isSelected : [])
+        return FilterTabs(options: [(.all, "All", items.count), (.notices, "Notifications", items.count - threads), (.threads, "Threads", threads), (.catchUp, "Catch Up", overview?.unread ?? 0)], choice: $filter)
     }
 
     private var emptyLabel: String {
@@ -228,6 +206,7 @@ struct InboxDetail: View {
                             await refresh()
                         }
                     }
+                    .tint(Color.primary)
                 }
             }
         }
@@ -280,6 +259,7 @@ private struct FollowUpBox: View {
 
     var body: some View {
         Composer(chat: chat) { chat.quoted = message }
+            .veiled()
             .onChange(of: chat.sending) { _, now in if now == nil { Task { await sent() } } }
     }
 

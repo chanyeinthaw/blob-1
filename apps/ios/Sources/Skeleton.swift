@@ -117,12 +117,13 @@ private struct AfterMoment<Content: View>: View {
 /// What a settings page shows when it has nothing, in place of its rows.
 struct EmptySection<Action: View>: View {
     let title: String
+    /// One of the shared icons.
     let icon: String
     @ViewBuilder let action: Action
 
     var body: some View {
         Section {
-            ContentUnavailableView { Label(title, systemImage: icon) } actions: { action.buttonStyle(.borderedProminent) }
+            ContentUnavailableView { Label { Text(title) } icon: { Icon(name: icon, isLine: true, side: 48) } } actions: { action.buttonStyle(.borderedProminent) }
                 .listRowBackground(Color.clear)
         }
     }

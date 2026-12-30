@@ -177,7 +177,8 @@ struct PersonList: View {
                 row($0.id, $0.bot ? "\($0.name) · Bot" : $0.name, "@\($0.username)")
             }
         }
-        .searchable(text: $query, prompt: "Name or user ID")
+        .onPage()
+        .searchField($query, "Name or user ID")
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -215,7 +216,7 @@ struct WebhookSettings: View {
 
     var body: some View {
         SettingsForm(title: "Webhooks", data: data) { list in
-            if list.webhooks.isEmpty { EmptySection(title: "No Webhooks Yet", icon: "paperplane") { Button("Add Webhook") { (name, isAdding) = ("", true) } } }
+            if list.webhooks.isEmpty { EmptySection(title: "No Webhooks Yet", icon: "webhooks") { Button("Add Webhook") { (name, isAdding) = ("", true) } } }
             ForEach(list.webhooks) { hook in
                 Section(hook.name) {
                     Toggle("On", isOn: .init { hook.enabled } set: { on in Task { await data.run(server, "webhooks.setEnabled", ["id": .text(hook.id), "enabled": .flag(on)]) } })
@@ -226,7 +227,7 @@ struct WebhookSettings: View {
                 }
             }
         }
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { (name, isAdding) = ("", true) } } }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { (name, isAdding) = ("", true) }.tint(Color.primary) } }
         .sheet(isPresented: $isAdding) {
             AddSheet(title: "Add Webhook", button: "Create", canAdd: !name.trimmed.isEmpty) {
                 try await server.run("webhooks.create", JSON.object(["name": .text(name.trimmed)]))
@@ -297,7 +298,7 @@ struct McpSettings: View {
 
     var body: some View {
         SettingsForm(title: "MCP", data: data) { list in
-            if list.servers.isEmpty { EmptySection(title: "No MCP Servers Yet", icon: "powerplug") { Button("Add Server") { isAdding = true } } }
+            if list.servers.isEmpty { EmptySection(title: "No MCP Servers Yet", icon: "mcp") { Button("Add Server") { isAdding = true } } }
             ForEach(list.servers) { item in
                 Section(item.id) {
                     Toggle(isOn: .init { item.enabled } set: { change("mcp.setEnabled", item, ["enabled": .flag($0)]) }) {
@@ -314,7 +315,7 @@ struct McpSettings: View {
                 }
             }
         }
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { isAdding = true } } }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { isAdding = true }.tint(Color.primary) } }
         .sheet(isPresented: $isAdding) { NewMcpServer { await data.refresh(server) } }
     }
 
@@ -443,7 +444,7 @@ struct SecretSettings: View {
                     LabeledContent("Expires", value: Date(timeIntervalSince1970: link.expiresAt).formatted(date: .omitted, time: .shortened))
                 }
             }
-            if list.secrets.isEmpty { EmptySection(title: "No Secrets Yet", icon: "key") { Button("Add Secret") { (name, value, isAdding) = ("", "", true) } } }
+            if list.secrets.isEmpty { EmptySection(title: "No Secrets Yet", icon: "secrets") { Button("Add Secret") { (name, value, isAdding) = ("", "", true) } } }
             Section {
                 ForEach(list.secrets) { item in
                     Menu {
@@ -479,7 +480,7 @@ struct SecretSettings: View {
             }
         }
         .task(id: server.revision("secrets")) { await loadLinks() }
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { (name, value, isAdding) = ("", "", true) } } }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Add", systemImage: "plus") { (name, value, isAdding) = ("", "", true) }.tint(Color.primary) } }
         .confirmationDialog("Delete \(name)?", isPresented: $isAsking, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { Task { await data.run(server, "secrets.remove", ["name": .text(name)]) } }
         }

@@ -13,9 +13,9 @@ struct ChatPlace: View {
                 .toolbar {
                     MenuButton()
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Search", systemImage: "magnifyingglass") { navigator.chat = [.search] }
+                        Button("Search", systemImage: "magnifyingglass") { navigator.chat = [.search] }.tint(Color.primary)
                     }
-                    ToolbarItem(placement: .principal) { ModelPill(main: main) }
+                    ToolbarItem(placement: .principal) { ChatFace(chat: main) }
                 }
                 .navigationDestination(for: Navigator.Page.self) { page in
                     switch page {
@@ -44,10 +44,14 @@ struct ThreadPage: View {
 struct ConversationView: View {
     let chat: Conversation
     @Environment(Server.self) private var server
+    @Environment(Navigator.self) private var navigator
     @Environment(\.scenePhase) private var scene
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var isAway = false
     @State private var isShown = false
+
+    /// The main chat has the tabs below it and the model above it.
+    private var isMain: Bool { chat.thread == nil }
 
     var body: some View {
         ScrollView {
@@ -78,6 +82,7 @@ struct ConversationView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
+        .background(Color.page)
         .defaultScrollAnchor(.bottom)
         .scrollPosition($position)
         .scrollDismissesKeyboard(.interactively)
@@ -86,17 +91,34 @@ struct ConversationView: View {
         .overlay(alignment: .bottomTrailing) {
             if isAway {
                 Button("Newest message", systemImage: "arrow.down") { withAnimation { position.scrollTo(edge: .bottom) } }
-                    .labelStyle(.iconOnly).font(.headline).frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
-                    .padding(.trailing, 16).padding(.bottom, 8)
+                    .labelStyle(.iconOnly).font(.subheadline.weight(.semibold)).buttonStyle(.plain).frame(width: 36, height: 36).contentShape(.circle).glassEffect(.regular.interactive(), in: .circle)
+                    .padding(.trailing, 16).padding(.bottom, 10)
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { if isMain { ModelPill().padding(.horizontal, 76).padding(.top, -5).frame(maxWidth: .infinity) } }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 OwnerPills()
-                Composer(chat: chat) { position.scrollTo(edge: .bottom) }
+                if isMain, !navigator.isTyping { WaitingCards(running: chat.tasks) }
+                VStack(spacing: 0) {
+                    Composer(chat: chat, prompt: isMain ? "Message Blob-1" : "Reply") { position.scrollTo(edge: .bottom) }
+                    if isMain { TabSpace() }
+                }
+                .veiled()
             }
+            .animation(.snappy(duration: 0.25), value: navigator.isTyping)
         }
         .navigationBarTitleDisplayMode(.inline)
+        // The keyboard comes and the tabs go, and whoever was at the end stays there.
+        .onChange(of: navigator.isTyping) {
+            guard !isAway else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(60))
+                withAnimation(.snappy(duration: 0.25)) { position.scrollTo(edge: .bottom) }
+                try? await Task.sleep(for: .milliseconds(350))
+                if !isAway { withAnimation(.snappy(duration: 0.15)) { position.scrollTo(edge: .bottom) } }
+            }
+        }
         .task(id: server.revision("chat")) {
             await chat.refresh(server)
             await seen()
@@ -222,6 +244,7 @@ struct Failure: View {
 struct Composer: View {
     @Bindable var chat: Conversation
     var prompt = "Message"
+    @FocusState private var isFocused: Bool
     let sent: () -> Void
     @Environment(Server.self) private var server
     /// The files that the `@words` being typed may mean.
@@ -262,9 +285,11 @@ struct Composer: View {
             }
             HStack(alignment: .bottom, spacing: 10) {
                 AttachMenu(add: chat.attach) {
-                    Label("Attach", systemImage: "plus").labelStyle(.iconOnly).font(.title3).frame(width: side, height: side)
+                    Label("Attach", systemImage: "plus").labelStyle(.iconOnly).font(.title3).foregroundStyle(Color.primary).frame(width: side, height: side)
                 }
-                TextField(prompt, text: $chat.draft, axis: .vertical).lineLimit(1...8).padding(.vertical, 2).frame(minHeight: side)
+                TextField(prompt, text: $chat.draft, prompt: Text(isFocused ? prompt : ""), axis: .vertical).lineLimit(1...8).padding(.vertical, 2).frame(minHeight: side)
+                    .focused($isFocused)
+                    .overlay { if !isFocused, chat.draft.isEmpty { Text(prompt).foregroundStyle(Color.secondary).allowsHitTesting(false).accessibilityHidden(true) } }
                     .onPastedPictures { chat.attach($0.map { Attached(pasted: $0.data, server) }) }
                 Button("Send", systemImage: "arrow.up") {
                     sent()
@@ -277,7 +302,7 @@ struct Composer: View {
         }
         .padding(7)
         // Behind the box: around it, the glass keeps taps from a menu that lies over it.
-        .background { Color.clear.glassEffect(.regular, in: .rect(cornerRadius: 25)) }
+        .background { Color.clear.glassEffect(.regular, in: .rect(cornerRadius: 26)) }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .task(id: chat.mentioned) {

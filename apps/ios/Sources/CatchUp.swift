@@ -140,6 +140,7 @@ struct CatchUpList: View {
                     question = ""
                     asked = item
                 }
+                .listRowBackground(Color.clear)
             }
             if hasMore { ProgressView().frame(maxWidth: .infinity).task(id: items.last?.id) { await older() } }
         }
@@ -151,7 +152,8 @@ struct CatchUpList: View {
                 ContentUnavailableView("Nothing Here Yet", systemImage: "tray")
             }
         }
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Channels", systemImage: "line.3.horizontal.decrease") { isChoosing = true } } }
+        .aboveTabs()
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Channels", systemImage: "line.3.horizontal.decrease") { isChoosing = true }.tint(Color.primary) } }
         .sheet(isPresented: $isChoosing) { ChannelSheet(overview: overview, channel: $channel) }
         .refreshable { await refresh() }
         .onChange(of: channel) {

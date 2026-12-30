@@ -136,7 +136,7 @@ export const ConnectMachine = Html.component({
         : queryValue(h.queries.machines)?.machines.find(
             machine => !model.known.includes(machine.name),
           )
-    const title = joined === undefined ? 'Connect a machine' : `${joined.name} is connected`
+    const title = joined === undefined ? 'Connect a device' : `${joined.name} is connected`
     return h.div
       .attrs({ role: 'group', 'aria-label': title })
       .class(
