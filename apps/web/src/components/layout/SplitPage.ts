@@ -35,11 +35,11 @@ export function SplitItem<M, R = never>(
     })
     .class(
       cn(
-        'flex min-h-[44px] items-center gap-3 rounded-[10px] px-3 py-2 text-[16px] font-medium transition-colors md:h-7 md:min-h-0 md:gap-2.5 md:rounded-[8px] md:px-2.5 md:py-0 md:text-[13px]',
+        'flex h-14 items-center gap-4 px-4 text-[17px] transition-colors md:h-7 md:gap-2.5 md:rounded-[8px] md:px-2.5 md:text-[13px] md:font-medium',
         focusRingClassName,
         options.isActive
-          ? 'bg-nav-active text-foreground'
-          : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+          ? 'text-foreground md:bg-nav-active'
+          : 'text-foreground md:text-muted-foreground md:hover:bg-accent md:hover:text-foreground',
       ),
     )
 
@@ -47,13 +47,19 @@ export function SplitItem<M, R = never>(
 
   return interactive.children(
     options.icon,
-    h.span.class('min-w-0 flex-1 truncate').children(options.label),
-    ...(options.trailing ?? []),
-    options.hideChevron === true
-      ? null
-      : ChevronRightIcon(h, {
-          className: 'size-3.5 shrink-0 text-muted-foreground md:hidden',
-          strokeWidth: 1.75,
-        }),
+    h.span
+      .class(
+        'flex h-full min-w-0 flex-1 items-center gap-2 border-t border-border md:border-0 [:first-child>a>&]:border-t-0',
+      )
+      .children(
+        h.span.class('min-w-0 flex-1 truncate').children(options.label),
+        ...(options.trailing ?? []),
+        options.hideChevron === true
+          ? null
+          : ChevronRightIcon(h, {
+              className: 'size-4 shrink-0 text-muted-foreground/60 md:hidden',
+              strokeWidth: 2.2,
+            }),
+      ),
   )
 }

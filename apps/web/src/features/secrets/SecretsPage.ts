@@ -6,6 +6,7 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
+import { lineIcon } from '~/components/Icon'
 import { CopyIcon, EyeIcon, KeyRoundIcon, Link2Icon, PlusIcon } from '~/components/icons'
 import {
   EmptyState,
@@ -285,7 +286,7 @@ export const SecretsPage = Html.component({
               )
           : null,
         secrets.length === 0
-          ? EmptyState(h, { icon: KeyRoundIcon, text: 'No secrets yet', action: add })
+          ? EmptyState(h, { icon: lineIcon('secrets'), text: 'No secrets yet', action: add })
           : h.div.children(
               h.div
                 .class(

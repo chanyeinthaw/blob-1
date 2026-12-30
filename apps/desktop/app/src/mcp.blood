@@ -383,7 +383,7 @@ pub fn mcp_draw(s: App, mut v: ui.View<Msg>) {
                         line_fill(mut v, "error", s.mcp.load_error, 13.0, SANS, DESTRUCTIVE, 22.0)
                         button(mut v, "retry", "Try again", 0, .Outline, true, .Mcp { m: .Refresh })
                     } else if s.mcp.loaded {
-                        if s.mcp.servers.is_empty() { empty_page(mut v, I_PLUG, "No MCP servers yet", { mut v => button(mut v, "add", "Add server", I_PLUS, .Primary, true, .Mcp { m: .Add }) }) } else { server_table(s, mut v) }
+                        if s.mcp.servers.is_empty() { empty_page(mut v, I_MCP, "No MCP servers yet", { mut v => button(mut v, "add", "Add server", I_PLUS, .Primary, true, .Mcp { m: .Add }) }) } else { server_table(s, mut v) }
                     } else {
                         table_skeleton(s, mut v)
                     }

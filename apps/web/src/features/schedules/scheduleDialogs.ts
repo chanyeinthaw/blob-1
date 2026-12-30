@@ -34,6 +34,7 @@ export function renderWatchDetailDialog(
   const watch = watches.find(item => item.id === selectedId) ?? null
   const close = SchedulesMessage.SelectedWatch({ id: null })
   return Dialog(h, {
+    key: 'watch',
     props: { open: watch !== null },
     onEmit: {
       RequestedOpen: () => undefined,
@@ -100,6 +101,7 @@ export function renderScheduleDetailDialog(
   busy: boolean,
 ) {
   return Dialog(h, {
+    key: 'schedule',
     props: { open: schedule !== null },
     onEmit: {
       RequestedOpen: () => undefined,
@@ -174,6 +176,7 @@ export function renderAddScheduleDialog(
   },
 ) {
   return Dialog(h, {
+    key: 'add-schedule',
     props: { open: model.addScheduleOpen },
     onEmit: {
       RequestedOpen: () => undefined,
@@ -335,6 +338,7 @@ export function renderAddWatchDialog(
   },
 ) {
   return Dialog(h, {
+    key: 'add-watch',
     props: { open: model.addWatchOpen },
     onEmit: {
       RequestedOpen: () => undefined,

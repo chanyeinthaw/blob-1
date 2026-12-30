@@ -152,7 +152,7 @@ pub fn machine_pill(mut v: ui.View<Msg>, a: machines.Ask) {
     let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)), hover_bg: .Some(rgb(ACCENT)), border: .Some(rgb(BORDER)), border_w: 1.0, shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.04 })
     v.row(a.id, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
         v.on_click(.Machines { m: .Connect { ask: a.id.clone(), reason: a.reason.clone() } })
-        icon(mut v, "i", I_LAPTOP, 12.0, PRIMARY)
+        icon(mut v, "i", I_DEVICES, 12.0, PRIMARY)
         line(mut v, "t", "Connect a device", 12.0, SANS, FOREGROUND, 16.0)
     }
 }
@@ -174,7 +174,7 @@ priv fn connect_card(s: App, mut v: ui.View<Msg>, width: f32) {
             v.row("foot", ui.Box { w: .Fill, justify: .End }) { mut v => button(mut v, "done", "Done", 0, .Primary, true, .Machines { m: .Close }) }
             return
         }
-        card_head(mut v, I_LAPTOP, "Connect a device", I_X, .Machines { m: .Close })
+        card_head(mut v, I_DEVICES, "Connect a device", I_X, .Machines { m: .Close })
         paragraph(mut v, "why", if c.reason.is_empty() { "Run this in its terminal:" } else { c.reason }, 13.0, SANS, MUTED_FOREGROUND)
         let well = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(MUTED)) })
         if c.command.is_empty() {

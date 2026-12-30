@@ -281,6 +281,7 @@ export const ModelsPage = Html.component({
             : body,
         ),
       Dialog(h, {
+        key: 'add',
         props: { open: model.addOpen },
         onEmit: {
           RequestedOpen: () => undefined,
@@ -317,6 +318,7 @@ export const ModelsPage = Html.component({
           ) ?? h.text(''),
       }),
       Dialog(h, {
+        key: 'plan',
         props: { open: model.planProvider !== null },
         onEmit: {
           RequestedOpen: () => undefined,
@@ -350,6 +352,7 @@ export const ModelsPage = Html.component({
           ) ?? h.text(''),
       }),
       Dialog(h, {
+        key: 'key',
         props: { open: model.keyProvider !== null },
         onEmit: {
           RequestedOpen: () => undefined,

@@ -8,6 +8,7 @@ import {
   ArrowUpIcon,
   CornerUpLeftIcon,
   PaperclipIcon,
+  PlusIcon,
   XIcon,
 } from '~/components/icons'
 import { focusRingClassName } from '~/components/layout/Page'
@@ -28,6 +29,7 @@ import { SecretCards } from './SecretCards'
 import { BrowserCards } from '~/features/browser/BrowserCards'
 import { MachineCards } from '~/features/machines/MachineCards'
 import { pickThinkingVerb } from './thinkingVerbs'
+import { WaitingCards } from './WaitingCards'
 
 export const PendingChatMessage = Schema.Struct({
   ...ChatMessage.fields,
@@ -191,9 +193,9 @@ function renderMessageContent<M>(h: Html.H<M>, message: ChatMessage) {
   return h.div
     .class(
       cn(
-        'max-w-full rounded-[18px] px-4 py-2.5 text-[16px] leading-[1.48] break-words [overflow-wrap:anywhere] md:rounded-[10px] md:px-3.5 md:text-[14px] md:leading-[1.55]',
+        'max-w-full rounded-[21px] px-4 py-2.5 text-[16px] leading-[1.48] break-words [overflow-wrap:anywhere] md:rounded-[10px] md:px-3.5 md:text-[14px] md:leading-[1.55]',
         message.bot
-          ? 'border border-border bg-card text-foreground shadow-[var(--shadow-card)]'
+          ? 'bg-[#f0f0f3] text-foreground md:border md:border-border md:bg-card md:shadow-[var(--shadow-card)]'
           : 'bg-primary whitespace-pre-wrap text-primary-foreground',
       ),
     )
@@ -353,6 +355,8 @@ export interface ChatComposerViewOptions<M> {
   readonly error: string | null
   /** Where what waits for the owner shows: a phone has no main chat beside a thread. */
   readonly pills?: 'always' | 'phone' | undefined
+  /** Whether a phone shows what waits for the owner over the box. */
+  readonly waiting?: boolean | undefined
   readonly replyTo: ChatMessage | null
   readonly focusSeq: number
   readonly scrolledUp?: boolean | undefined
@@ -429,12 +433,12 @@ function renderComposerStatus<M>(
 /** `--composer-extra` is room for what else stands over the composer. */
 export function floatingComposerPaddingClass(hasReply: boolean, hasFiles: boolean): string {
   if (hasReply && hasFiles)
-    return 'pb-[calc(11.5rem+var(--mobile-nav-clearance)+var(--composer-extra,0px))] md:pb-[calc(11rem+var(--composer-extra,0px))]'
+    return 'pb-[calc(11.5rem+var(--mobile-nav-clearance)+var(--composer-extra,0px)+var(--waiting,0px))] md:pb-[calc(11rem+var(--composer-extra,0px)+var(--waiting,0px))]'
   if (hasFiles)
-    return 'pb-[calc(9.5rem+var(--mobile-nav-clearance)+var(--composer-extra,0px))] md:pb-[calc(9rem+var(--composer-extra,0px))]'
+    return 'pb-[calc(9.5rem+var(--mobile-nav-clearance)+var(--composer-extra,0px)+var(--waiting,0px))] md:pb-[calc(9rem+var(--composer-extra,0px)+var(--waiting,0px))]'
   if (hasReply)
-    return 'pb-[calc(8rem+var(--mobile-nav-clearance)+var(--composer-extra,0px))] md:pb-[calc(7rem+var(--composer-extra,0px))]'
-  return 'pb-[calc(5.75rem+var(--mobile-nav-clearance)+var(--composer-extra,0px))] md:pb-[calc(5rem+var(--composer-extra,0px))]'
+    return 'pb-[calc(8rem+var(--mobile-nav-clearance)+var(--composer-extra,0px)+var(--waiting,0px))] md:pb-[calc(7rem+var(--composer-extra,0px)+var(--waiting,0px))]'
+  return 'pb-[calc(5.75rem+var(--mobile-nav-clearance)+var(--composer-extra,0px)+var(--waiting,0px))] md:pb-[calc(5rem+var(--composer-extra,0px)+var(--waiting,0px))]'
 }
 
 export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptions<M>) {
@@ -443,12 +447,12 @@ export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptio
 
   return h.div
     .class(
-      'pointer-events-none absolute inset-x-0 bottom-0 z-10 px-4 pt-2 pb-[calc(0.75rem+var(--mobile-nav-clearance))] md:pb-3',
+      'phone-veil pointer-events-none absolute inset-x-0 bottom-0 z-10 px-4 pt-2 pb-[calc(0.5rem+var(--mobile-nav-clearance))] md:pb-3',
     )
     .children(
       h.div.class('mx-auto flex w-full max-w-2xl flex-col gap-1.5').children(
         options.scrolledUp && options.onScrollToEnd !== undefined
-          ? h.div.class('flex justify-center').children(
+          ? h.div.class('flex justify-end md:justify-center').children(
               h.button
                 .attrs({
                   type: 'button',
@@ -459,7 +463,7 @@ export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptio
                     variant: 'outline',
                     size: 'icon',
                     className:
-                      'pointer-events-auto size-10 rounded-full bg-card/90 shadow-[var(--shadow-popover)] backdrop-blur-md md:size-8 md:rounded-full',
+                      'pointer-events-auto size-9 rounded-full bg-card/90 shadow-[var(--shadow-popover)] backdrop-blur-md md:size-8 md:rounded-full',
                   }),
                 )
                 .on('click', options.onScrollToEnd)
@@ -477,6 +481,7 @@ export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptio
                 BrowserCards(h, { key: 'browser' }),
                 MachineCards(h, { key: 'machines' }),
               ),
+        options.waiting === true ? WaitingCards(h, { key: 'waiting' }) : null,
         options.files.length > 0
           ? h.div
               .class(
@@ -503,7 +508,7 @@ export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptio
             }),
         h.form
           .class(
-            'pointer-events-auto flex items-end gap-1 rounded-[26px] border border-border bg-card/90 p-1.5 shadow-[var(--shadow-popover)] backdrop-blur-md transition-colors focus-within:border-ring/70 md:rounded-[12px]',
+            'pointer-events-auto flex items-end gap-1 rounded-[28px] border border-black/[0.09] bg-card/80 p-1.5 shadow-[var(--shadow-popover)] backdrop-blur-md transition-colors focus-within:border-ring/70 md:rounded-[12px]',
           )
           .on('submit', options.onSubmit)
           .children(
@@ -518,7 +523,8 @@ export function ChatComposerView<M>(h: Html.H<M>, options: ChatComposerViewOptio
                 }),
               )
               .children(
-                PaperclipIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 }),
+                PlusIcon(h, { className: 'size-[22px] text-foreground md:hidden', strokeWidth: 2 }),
+                PaperclipIcon(h, { className: 'hidden size-3.5 md:block', strokeWidth: 1.75 }),
                 h.input
                   .attrs({
                     type: 'file',

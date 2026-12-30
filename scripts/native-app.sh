@@ -92,7 +92,7 @@ if [ ! -d "$fonts" ]; then
   rm -rf "$fonts.tmp"
 fi
 mkdir -p apps/desktop/bin/assets
-for f in "$fonts"/*; do cmp -s "$f" "apps/desktop/bin/assets/${f##*/}" || cp "$f" apps/desktop/bin/assets/; done
+for f in "$fonts"/* apps/desktop/icons.ttf; do cmp -s "$f" "apps/desktop/bin/assets/${f##*/}" || cp "$f" apps/desktop/bin/assets/; done
 (cd "$stage" && "$root/.toolchain/$blood_version/blood" pkg lock >/dev/null && "$root/.toolchain/$blood_version/blood" build --release app.main -o "$root/apps/desktop/bin/blob-1-app$suffix")
 
 # BLOB_1_PROFILE=dev makes "Blob-1 Dev", which shares nothing with the real app: neither its

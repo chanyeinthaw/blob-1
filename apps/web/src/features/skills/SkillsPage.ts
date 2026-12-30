@@ -13,7 +13,6 @@ import {
   FolderSearchIcon,
   PackageIcon,
   SearchIcon,
-  SparklesIcon,
   XIcon,
 } from '~/components/icons'
 import {
@@ -25,6 +24,7 @@ import {
   focusRingClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
+import { lineIcon } from '~/components/Icon'
 import { TableSkeleton } from '~/components/layout/Skeleton'
 import { ToolbarSearch } from '~/components/layout/PanelToolbar'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
@@ -360,7 +360,7 @@ export const SkillsPage = Html.component({
       h.div.class('contents').children(
         skills.length === 0
           ? EmptyState(h, {
-              icon: SparklesIcon,
+              icon: lineIcon('skills'),
               text: 'No skills yet',
               action: h.button
                 .attrs({ type: 'button' })
@@ -510,6 +510,7 @@ function renderSkillDetailSheet(
 ) {
   const skill = model.detailSkill
   return Dialog(h, {
+    key: 'skill',
     props: { open: skill !== null },
     onEmit: {
       RequestedOpen: () => undefined,
@@ -677,6 +678,7 @@ function renderGithubImportDialog(
     allFolders.length > 0 && allFolders.every(f => model.importSelected.includes(f))
 
   return Dialog(h, {
+    key: 'import',
     props: { open: model.importOpen },
     onEmit: {
       RequestedOpen: () => undefined,

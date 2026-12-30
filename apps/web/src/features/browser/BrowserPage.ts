@@ -6,6 +6,7 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
+import { lineIcon } from '~/components/Icon'
 import { DownloadIcon, GlobeIcon, PlusIcon } from '~/components/icons'
 import {
   EmptyState,
@@ -283,7 +284,7 @@ function notInstalled(
   return h.div.class('contents').children(
     error === null ? null : h.div.class('mb-3').children(FieldError(h, error)),
     EmptyState(h, {
-      icon: GlobeIcon,
+      icon: lineIcon('browser'),
       text: 'No browser yet',
       action: h.button
         .attrs({ type: 'button' })

@@ -10,6 +10,7 @@ pub const BOLD: u8 = 19u8
 pub const MONO: u8 = 20u8
 pub const MONO_BOLD: u8 = 21u8
 pub const ICONS: u8 = 22u8
+pub const OUR_ICONS: u8 = 23u8
 
 // Colours, named as in theme.css. Each is 0xRRGGBB.
 pub const BACKGROUND: u32 = 0xf9f9fa
@@ -33,11 +34,30 @@ pub const SHELF: u32 = 0xefeff0
 pub const OK: u32 = 0x26a544
 pub const WHITE: u32 = 0xffffff
 
+// Our own icons, as code points of `apps/desktop/icons.ttf`, which `scripts/icon-font.py` makes from `icons/line`.
+priv const OURS: u32 = 0xf100
+pub const I_ATTENTION: u32 = 0xf100
+pub const I_BACKUPS: u32 = 0xf101
+pub const I_BROWSER: u32 = 0xf102
+pub const I_DEVICES: u32 = 0xf103
+pub const I_DISCORD: u32 = 0xf104
+pub const I_FOLDER: u32 = 0xf105
+pub const I_GENERAL: u32 = 0xf106
+pub const I_INBOX: u32 = 0xf107
+pub const I_LAPTOP: u32 = 0xf108
+pub const I_MCP: u32 = 0xf109
+pub const I_MODELS: u32 = 0xf10a
+pub const I_SCHEDULES: u32 = 0xf10c
+pub const I_SEARCH: u32 = 0xf10d
+pub const I_SECRETS: u32 = 0xf10e
+pub const I_SERVER: u32 = 0xf10f
+pub const I_SETTINGS: u32 = 0xf110
+pub const I_SKILLS: u32 = 0xf111
+pub const I_SLACK: u32 = 0xf112
+pub const I_WEBHOOKS: u32 = 0xf114
+
 // Icons, as code points of the bundled Lucide font.
 pub const I_CHAT: u32 = 0xe11a
-pub const I_INBOX: u32 = 0xe0fa
-pub const I_SCHEDULES: u32 = 0xe303
-pub const I_SETTINGS: u32 = 0xe157
 pub const I_LOGOUT: u32 = 0xe111
 pub const I_SLIDERS: u32 = 0xe299
 pub const I_CPU: u32 = 0xe0ad
@@ -45,10 +65,8 @@ pub const I_SPARKLES: u32 = 0xe416
 /// Not in the font, whose square is hollow and reads as a checkbox. `icon_button` draws it.
 pub const STOP_SIGN: u32 = 1
 pub const I_STAR: u32 = 0xe179
-pub const I_SEND: u32 = 0xe155
 pub const I_PLUG: u32 = 0xe382
 pub const I_KEY_ROUND: u32 = 0xe4a7
-pub const I_DRIVE: u32 = 0xe0f0
 pub const I_LINK: u32 = 0xe108
 pub const I_IMAGE_PLUS: u32 = 0xe1f6
 pub const I_ARROW_UP: u32 = 0xe04e
@@ -59,13 +77,11 @@ pub const I_X: u32 = 0xe1b1
 pub const I_PLUS: u32 = 0xe140
 pub const I_REFRESH: u32 = 0xe148
 pub const I_TRASH: u32 = 0xe18d
-pub const I_SEARCH: u32 = 0xe154
 pub const I_DOWNLOAD: u32 = 0xe0b6
 pub const I_ARCHIVE: u32 = 0xe045
 pub const I_CHECK_CHECK: u32 = 0xe391
 pub const I_BELL: u32 = 0xe05d
 pub const I_EYE: u32 = 0xe0be
-pub const I_HASH: u32 = 0xe0f2
 pub const I_REPLY: u32 = 0xe229
 pub const I_EYE_OFF: u32 = 0xe0bf
 pub const I_REPEAT: u32 = 0xe149
@@ -81,7 +97,6 @@ pub const I_PENCIL: u32 = 0xe1f8
 pub const I_EXTERNAL: u32 = 0xe0bd
 pub const I_FILE: u32 = 0xe0c4
 pub const I_PAPERCLIP: u32 = 0xe130
-pub const I_FOLDER: u32 = 0xe0dc
 pub const I_FILE_TEXT: u32 = 0xe0d0
 pub const I_FILE_CODE: u32 = 0xe0c7
 pub const I_FILE_ARCHIVE: u32 = 0xe30c
@@ -98,8 +113,6 @@ pub const I_UPLOAD: u32 = 0xe19d
 pub const I_POWER: u32 = 0xe143
 pub const I_PLAY: u32 = 0xe13f
 pub const I_LOCK: u32 = 0xe10e
-pub const I_LAPTOP: u32 = 0xe1cc
-pub const I_SERVER: u32 = 0xe156
 
 pub fn rgb(c: u32) -> ui.Color {
     ui.Color.srgb(((c >> 16) & 0xff).to_u8(), ((c >> 8) & 0xff).to_u8(), (c & 0xff).to_u8(), 1.0)
@@ -132,7 +145,7 @@ pub fn line_fill(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, col
 pub fn icon(mut v: ui.View<Msg>, key: str, code: u32, size: f32, color: u32) {
     let glyph = ""
     glyph.push_char(std.text.Char(code))
-    let st = v.style(ui.Style { font: ui.Font { size_pt: size, face: ICONS, align: .Center, explicit_face: true }, color: .Some(rgb(color)) })
+    let st = v.style(ui.Style { font: ui.Font { size_pt: size, face: if code >= OURS { OUR_ICONS } else { ICONS }, align: .Center, explicit_face: true }, color: .Some(rgb(color)) })
     v.text_box(key, glyph, .Fixed { pt: size + 2.0 }, .Fixed { pt: size + 2.0 }, st)
 }
 

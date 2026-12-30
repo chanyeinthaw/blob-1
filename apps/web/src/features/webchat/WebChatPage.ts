@@ -5,7 +5,8 @@ import { AsyncResult } from 'effect/reactivity'
 import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import { BlobTile } from '~/components/BlobMark'
+import { BlobFace, BlobTile } from '~/components/BlobMark'
+import { LineIcon } from '~/components/Icon'
 import { ChevronRightIcon, MessageSquareIcon, SearchIcon } from '~/components/icons'
 import { PageError, TitleStrip, focusRingClassName } from '~/components/layout/Page'
 import { ChatSkeleton } from '~/components/layout/Skeleton'
@@ -594,19 +595,22 @@ function openPanels(
   }
 }
 
-/** The menu, what Blob-1 is doing or the model that answers, and search. */
+/** The menu, Blob-1's face over the model that answers, and search. */
 function renderPhoneHeader(h: Html.H<typeof WebChatMessage.Type>, page: ChatPage, now: number) {
   const typing = (page.typingThreadId ?? null) === null && (page.typingUntil ?? 0) > now
+  const mood = typing || taskCount(page) > 0 ? 'awake' : 'asleep'
   return PhoneHeader(h, {
     floating: true,
-    middle: ModelPicker(h, {
-      key: 'phone-model-picker',
-      props: { phone: true, typing, tasks: taskCount(page) },
-    }),
+    middle: h.div
+      .class('flex min-w-0 flex-col items-center')
+      .children(
+        BlobFace(h, { mood, lively: true, className: 'size-[46px] text-primary' }),
+        ModelPicker(h, { key: 'phone-model-picker', props: { phone: true } }),
+      ),
     right: h.a
       .attrs({ href: AppRoute.Search.href(), 'aria-label': 'Search messages' })
       .class(phoneButtonClass)
-      .children(SearchIcon(h, { className: 'size-[21px]', strokeWidth: 2 })),
+      .children(LineIcon(h, 'search', 'size-[25px]')),
   })
 }
 
@@ -834,6 +838,7 @@ function renderChatPane(
             workingTasks: model.workingTasks,
             error: model.sendError,
             pills: 'always',
+            waiting: true,
             replyTo: model.replyTo,
             focusSeq: model.focusSeq,
             scrolledUp: model.scrolledUp,
@@ -929,7 +934,7 @@ function renderChatTimeline(
         .attrs({ 'aria-label': 'Messages', 'aria-live': 'polite' })
         .class(
           cn(
-            'mx-auto mt-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-20 md:pt-6',
+            'mx-auto mt-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-32 md:pt-6',
             floatingComposerPaddingClass(opts.hasReply, opts.hasFiles),
             opts.hasPills && '[--composer-extra:38px] md:[--composer-extra:30px]',
           ),

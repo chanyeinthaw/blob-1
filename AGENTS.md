@@ -59,7 +59,7 @@
 
 ## Interface
 
-- `icons` holds the icons that the apps share. `color` is for phones, and `line` has the same pictures in the text's colour for desktops and empty pages. Each picture is in both.
+- `icons` holds the icons that the apps share. `color` is for phones, and `line` has the same pictures in the text's colour for desktops and empty pages. Each picture is in both, and `solid` has the filled ones for a phone's chosen tab. Logos are plain curves, because iOS draws the tiny arcs in them wrong. The Mac app takes them from a font, `apps/desktop/icons.ttf`: run `uv run scripts/icon-font.py` after changing one.
 - What loads shows a skeleton, never "Loading…" or nothing. What is empty has an icon, a few words and its first action.
 - Pictures in `marketing` hold made-up data. Never use real names or projects in them.
 
@@ -68,3 +68,4 @@
 - Keep dashboard payloads and calls together in the feature files under `packages/contracts/src`, compose them in `protocol.ts`, and answer them in `apps/server/src/calls.blood`.
 - Features live in `apps/web/src/features/<feature>`. Queries are in `apps/web/src/lib/queries.ts`, and commands register in `main.ts`.
 - No native `title` tooltips; use `Tooltip`.
+- Below 768px the web app looks like the iPhone app: the tabs, menu and headers are in `components/layout/Phone.ts`, and what only a phone has is `md:hidden`. A change to one belongs in the other.

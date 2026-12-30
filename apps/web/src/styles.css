@@ -20,56 +20,111 @@
     --mobile-nav-clearance: 0px;
   }
 
-  /* The phone's menu, under the card that holds the page: see `components/layout/Phone.ts`. The card
-     is only transformed while the menu shows, because a transform would move what is `fixed` in it. */
-  .phone-menu {
+  /* The tabs take their place at the end of the page, except over the chat, whose messages go on behind them. */
+  .phone-tabs {
+    position: relative;
     display: flex;
-    width: var(--menu-width, 78vw);
-    visibility: hidden;
-    opacity: calc(0.3 + var(--menu-x, 0) * 0.7);
-    transform: translateX(calc((var(--menu-x, 0) - 1) * 40px));
+    padding: 6px 0 max(10px, env(safe-area-inset-bottom, 0px));
+    background: var(--background);
   }
 
-  .phone-shade {
+  .phone-tabs::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    height: 1px;
+    transform: scaleY(0.34);
+    transform-origin: top;
+    background: rgba(0, 0, 0, 0.22);
+    opacity: 0;
+  }
+
+  .phone-tabs[data-more]:not([data-over])::before {
+    opacity: 1;
+  }
+
+  .phone-tabs[data-over] {
+    position: absolute;
+    inset: auto 0 0;
+    background: none;
+  }
+
+  .phone-card:has(> .phone-tabs:not([data-over])) {
+    --mobile-nav-clearance: 0px;
+  }
+
+  .phone-card:has(> .phone-tabs[data-over]) {
+    --mobile-nav-clearance: calc(48px + max(10px, env(safe-area-inset-bottom, 0px)));
+  }
+
+  /* What waits for the owner needs room over the message box. */
+  .phone-card:has(.waiting-cards > *) {
+    --waiting: 84px;
+  }
+
+  :root[data-keyboard='open'] .phone-card {
+    --mobile-nav-clearance: 0px;
+    --waiting: 0px;
+  }
+
+  :root[data-keyboard='open'] :is(.phone-tabs, .waiting-cards),
+  .phone-card:has(.phone-sheet) > .phone-tabs {
     display: none;
-    opacity: calc(var(--menu-x, 0) * 0.4);
+  }
+
+  /* The page fades out behind a message box and the tabs: clear at the top of the box, solid under it. */
+  .phone-veil::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: auto 0 0;
+    height: calc(64px + var(--mobile-nav-clearance));
+    background: linear-gradient(
+      color-mix(in srgb, var(--background) 0%, transparent),
+      color-mix(in srgb, var(--background) 82%, transparent) 38px,
+      var(--background) 70px
+    );
+  }
+
+  /* The phone's menu slides in over the page while that blurs: see `components/layout/Phone.ts`. */
+  .phone-menu {
+    visibility: hidden;
+    opacity: var(--menu-x, 0);
+    background: linear-gradient(
+      90deg,
+      #f0f0f4,
+      rgba(243, 243, 247, 0.8) 55%,
+      rgba(249, 249, 250, 0.25)
+    );
+    backdrop-filter: blur(16px);
+  }
+
+  .phone-menu-list {
+    transform: translateX(calc((var(--menu-x, 0) - 1) * 90px));
   }
 
   [data-menu='shown'] .phone-menu {
     visibility: visible;
   }
 
-  [data-menu='shown'] .phone-shade {
-    display: block;
-  }
-
-  [data-menu='shown'] .phone-card {
-    overflow: hidden;
-    border-radius: 44px;
-    box-shadow: -6px 0 30px rgba(20, 20, 40, 0.16);
-    transform: translateX(calc(var(--menu-x, 0) * var(--menu-width, 78vw)));
-  }
-
-  [data-menu-ease] :is(.phone-card, .phone-menu, .phone-shade) {
+  [data-menu-ease] :is(.phone-menu, .phone-menu-list) {
     transition:
       transform 0.32s cubic-bezier(0.2, 0.9, 0.25, 1),
       opacity 0.32s;
   }
 
-  .phone-menu-button::after {
-    content: var(--menu-badge, none);
-    position: absolute;
-    top: -4px;
-    right: -5px;
-    min-width: 20px;
-    padding: 0 5px;
-    border-radius: 10px;
-    background: var(--destructive);
-    color: #fff;
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 20px;
-    text-align: center;
+  /* A page under More grows out of the tile that opened it. */
+  .grows {
+    animation: grow 0.34s cubic-bezier(0.2, 0.9, 0.25, 1);
+    transform-origin: var(--tile-x, 50%) var(--tile-y, 40%);
+  }
+
+  @keyframes grow {
+    from {
+      transform: scale(0.42);
+      border-radius: 60px;
+      opacity: 0;
+    }
   }
 
   [data-keyboard='open'] .phone-sheet {
@@ -78,8 +133,12 @@
 }
 
 @media (max-width: 767px) and (prefers-reduced-motion: reduce) {
-  [data-menu-ease] :is(.phone-card, .phone-menu, .phone-shade) {
+  [data-menu-ease] :is(.phone-menu, .phone-menu-list) {
     transition-duration: 0.01s;
+  }
+
+  .grows {
+    animation: none;
   }
 }
 
@@ -113,6 +172,117 @@
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 2px);
   --radius-2xl: calc(var(--radius) + 4px);
+}
+
+/* Blob-1's face: see `BlobFace`. */
+.blob-face :is(.blob-open, .blob-shut) {
+  transition: opacity 0.12s;
+}
+
+.blob-face[data-mood='asleep'] .blob-open,
+.blob-face:not([data-mood='asleep']) .blob-shut {
+  opacity: 0;
+}
+
+.blob-face[data-mood='sorry'] .blob-eyes {
+  transform: translateY(16px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .blob-face[data-lively] {
+    transform-origin: 50% 100%;
+  }
+
+  .blob-face[data-lively][data-mood='asleep'] .blob-open {
+    animation: blob-peek 9s linear infinite;
+  }
+
+  .blob-face[data-lively][data-mood='asleep'] .blob-shut {
+    animation: blob-rest 9s linear infinite;
+  }
+
+  .blob-face[data-lively][data-mood='asleep'] .blob-eyes {
+    animation: blob-glance 9s ease-in-out infinite;
+  }
+
+  .blob-face[data-lively][data-mood='awake'] {
+    animation: blob-lean 3.4s ease-in-out infinite;
+  }
+
+  .blob-face[data-lively][data-mood='awake'] .blob-eyes {
+    animation: blob-look 3.4s ease-in-out infinite;
+  }
+}
+
+@keyframes blob-peek {
+  0%,
+  74%,
+  85%,
+  86.5%,
+  97%,
+  100% {
+    opacity: 0;
+  }
+  75%,
+  84%,
+  87.5%,
+  96% {
+    opacity: 1;
+  }
+}
+
+@keyframes blob-rest {
+  0%,
+  74%,
+  85%,
+  86.5%,
+  97%,
+  100% {
+    opacity: 1;
+  }
+  75%,
+  84%,
+  87.5%,
+  96% {
+    opacity: 0;
+  }
+}
+
+@keyframes blob-glance {
+  0%,
+  77%,
+  94%,
+  100% {
+    transform: none;
+  }
+  80%,
+  90% {
+    transform: translateX(10px);
+  }
+}
+
+@keyframes blob-lean {
+  0%,
+  42%,
+  100% {
+    transform: rotate(-6deg) scale(1.03, 0.97);
+  }
+  50%,
+  92% {
+    transform: rotate(6deg) scale(0.99, 1.01);
+  }
+}
+
+@keyframes blob-look {
+  0%,
+  42%,
+  100% {
+    transform: translateX(-10px);
+  }
+  50%,
+  92% {
+    transform: translateX(10px);
+  }
 }
 
 @utility scrollbar-hide {
@@ -281,7 +451,12 @@
   }
 }
 .auth-page {
-  background-color: var(--shelf);
+  background-color: var(--background);
+}
+@media (min-width: 768px) {
+  .auth-page {
+    background-color: var(--shelf);
+  }
 }
 .panel-card {
   border: 1px solid var(--border);

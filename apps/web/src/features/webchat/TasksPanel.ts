@@ -8,7 +8,7 @@ import { Html } from 'effect/ui/html'
 import { CheckCheckIcon, CheckIcon, XIcon } from '~/components/icons'
 import { EmptyState, focusRingClassName } from '~/components/layout/Page'
 import { ListSkeleton } from '~/components/layout/Skeleton'
-import { PhoneHeader } from '~/components/layout/Phone'
+import { PhoneBackButton, PhoneHeader } from '~/components/layout/Phone'
 import { TipButton } from '~/components/ui/TipButton'
 import {
   InvalidateQueries,
@@ -18,6 +18,7 @@ import {
   TasksQuery,
 } from '~/lib/queries'
 import { cn } from '~/lib/utils'
+import { AppRoute } from '~/routes'
 
 const TasksMessage = UiSchema.TaggedEnum({
   Ticked: {},
@@ -108,7 +109,10 @@ export const TasksPanel = Html.component({
         'linear-canvas fixed inset-0 z-30 flex min-h-0 flex-col overflow-hidden md:static md:z-auto md:w-[280px] md:shrink-0',
       )
       .children(
-        PhoneHeader(h, { middle: h.span.children('Tasks') }),
+        PhoneHeader(h, {
+          left: PhoneBackButton(h, AppRoute.More.href(), 'Back to More'),
+          middle: h.span.children('Tasks'),
+        }),
         h.header
           .class(
             'hidden h-11 shrink-0 items-center justify-between border-b border-border px-3 md:flex',
@@ -132,7 +136,9 @@ export const TasksPanel = Html.component({
           : tasks.length === 0
             ? EmptyState(h, { icon: CheckCheckIcon, text: 'No tasks yet', className: 'pb-11' })
             : h.div
-                .class('min-h-0 flex-1 overflow-y-auto')
+                .class(
+                  'min-h-0 flex-1 overflow-y-auto pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0',
+                )
                 .children(rows(h, tasks, since, model.stopping)),
       )
   },
@@ -229,24 +235,34 @@ function rows(
         : `${outcome} · ${spent(task.tokens)} · ${elapsed(task.seconds)} · ${ago(task.ago + since)}`
     const row = h.div
       .key(task.id)
-      .class(cn('flex gap-2 px-3 py-2', index > 0 && 'border-t border-border/70'))
+      .class(cn('flex gap-2 px-4 py-3 md:px-3 md:py-2', index > 0 && 'border-t border-border/70'))
       .children(
         h.span
-          .class('flex h-5 w-3 shrink-0 items-center justify-center')
+          .class('flex h-6 w-3 shrink-0 md:h-5 items-center justify-center')
           .children(mark(h, task.status)),
         h.div
           .class('min-w-0 flex-1')
           .children(
             h.p
-              .class(cn('text-[13px] leading-5 break-words', !live && 'text-muted-foreground'))
+              .class(
+                cn(
+                  'text-[17px] leading-6 break-words md:text-[13px] md:leading-5',
+                  !live && 'text-muted-foreground',
+                ),
+              )
               .children(task.title || `Task ${task.id}`),
             h.p
-              .class('truncate text-xs text-muted-foreground/80')
+              .class('truncate text-[14px] text-muted-foreground/80 md:text-xs')
               .children(`${task.model} · ${task.reasoning}`),
             usage === null
               ? null
               : h.p
-                  .class(cn('text-xs', live ? 'text-muted-foreground' : 'text-muted-foreground/70'))
+                  .class(
+                    cn(
+                      'text-[14px] md:text-xs',
+                      live ? 'text-muted-foreground' : 'text-muted-foreground/70',
+                    ),
+                  )
                   .children(usage),
           ),
         live ? stopButton(h, task, stopping === task.id) : null,
@@ -255,7 +271,9 @@ function rows(
       ? [
           h.p
             .key('earlier')
-            .class('px-3 pt-3 pb-1 text-[11px] font-semibold text-muted-foreground/70')
+            .class(
+              'px-4 pt-6 pb-1 text-[15px] md:px-3 md:pt-3 md:text-[11px] font-semibold text-muted-foreground/70',
+            )
             .children('Earlier'),
           row,
         ]

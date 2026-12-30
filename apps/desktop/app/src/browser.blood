@@ -278,13 +278,13 @@ pub fn browser_pill(s: App, mut v: ui.View<Msg>, i: u64) {
     if a.kind == "handoff" {
         v.row(a.id, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
             v.on_click(.Handoff { m: .Open { id: a.id.clone() } })
-            icon(mut v, "i", I_GLOBE, 12.0, PRIMARY)
+            icon(mut v, "i", I_BROWSER, 12.0, PRIMARY)
             line(mut v, "t", preview(a.title, 32), 12.0, SANS, FOREGROUND, 16.0)
         }
         return
     }
     v.row(a.id, ui.Box { style: still, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: pad(10.0, 0.0, 4.0, 0.0) }) { mut v =>
-        icon(mut v, "i", I_GLOBE, 12.0, PRIMARY)
+        icon(mut v, "i", I_BROWSER, 12.0, PRIMARY)
         line(mut v, "t", a.title, 12.0, SANS, FOREGROUND, 16.0)
         line(mut v, "s", s.browser.size, 12.0, SANS, MUTED_FOREGROUND, 16.0)
         v.row("choice", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
@@ -328,7 +328,7 @@ pub fn browser_draw(s: App, mut v: ui.View<Msg>) {
                     if b.error.is_empty() { table_skeleton(s, mut v) }
                 } else if none {
                     let progress = install_progress(b.install)
-                    empty_page(mut v, I_GLOBE, "No browser yet", { mut v => button(mut v, "install", if progress.is_empty() { "Install, ${b.size}" } else { progress }, I_DOWNLOAD, .Primary, progress.is_empty() && !b.busy, .Browser { m: .Install }) })
+                    empty_page(mut v, I_BROWSER, "No browser yet", { mut v => button(mut v, "install", if progress.is_empty() { "Install, ${b.size}" } else { progress }, I_DOWNLOAD, .Primary, progress.is_empty() && !b.busy, .Browser { m: .Install }) })
                 } else {
                     v.col("table", ui.Box { w: .Fill }) { mut v =>
                         v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", "Profiles", 12.0, MEDIUM, MUTED_FOREGROUND, 18.0) }
@@ -337,7 +337,7 @@ pub fn browser_draw(s: App, mut v: ui.View<Msg>) {
                     }
                     divider(mut v, "foot-line")
                     v.row("version", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
-                        icon(mut v, "i", I_GLOBE, 14.0, MUTED_FOREGROUND)
+                        icon(mut v, "i", I_BROWSER, 14.0, MUTED_FOREGROUND)
                         line(mut v, "t", "Chrome ${b.version}", 13.0, SANS, MUTED_FOREGROUND, 20.0)
                         grow(mut v, "grow")
                         button(mut v, "remove", "Remove", 0, .Ghost, !b.busy, .Browser { m: .AskUninstall })

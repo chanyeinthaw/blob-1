@@ -123,7 +123,7 @@ struct EmptySection<Action: View>: View {
 
     var body: some View {
         Section {
-            ContentUnavailableView { Label { Text(title) } icon: { Icon(name: icon, isLine: true, side: 48) } } actions: { action.buttonStyle(.borderedProminent) }
+            ContentUnavailableView { Label { Text(title) } icon: { Icon(name: icon, style: .line, side: 48) } } actions: { action.buttonStyle(.borderedProminent) }
                 .listRowBackground(Color.clear)
         }
     }

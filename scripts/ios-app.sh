@@ -39,7 +39,7 @@ for logo in ChatGPT:chatgpt OpenCode:opencode; do
   echo '{"images":[{"filename":"logo.svg","idiom":"universal"}],"info":{"author":"xcode","version":1},"properties":{"preserves-vector-representation":true,"template-rendering-intent":"template"}}' >"$assets/${logo%%:*}.imageset/Contents.json"
 done
 # The icons that all apps share: `color-tasks` as it is, and `line-tasks` in the text's colour.
-for icon in icons/color/*.svg icons/line/*.svg; do
+for icon in icons/*/*.svg; do
   set=$assets/$(basename "$(dirname "$icon")")-$(basename "$icon" .svg).imageset
   intent=original
   [ "$(dirname "$icon")" = icons/color ] || intent=template

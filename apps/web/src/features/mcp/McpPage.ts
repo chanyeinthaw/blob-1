@@ -6,7 +6,8 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
-import { Link2Icon, PlugIcon, PlusIcon, TerminalIcon } from '~/components/icons'
+import { lineIcon } from '~/components/Icon'
+import { Link2Icon, PlusIcon, TerminalIcon } from '~/components/icons'
 import {
   EmptyState,
   FieldError,
@@ -367,7 +368,7 @@ export const McpPage = Html.component({
       { title: 'MCP', width: 'full', actions },
       h.div.class('contents').children(
         servers.length === 0
-          ? EmptyState(h, { icon: PlugIcon, text: 'No MCP servers yet', action: add })
+          ? EmptyState(h, { icon: lineIcon('mcp'), text: 'No MCP servers yet', action: add })
           : h.div
               .class('@container')
               .children(

@@ -28,3 +28,45 @@ export function BlobMark<M>(h: Html.H<M>, className: string) {
     .class(cn('pointer-events-none', className))
     .children(h.path.attrs({ d: blobPath, fill: 'currentColor' }))
 }
+
+/**
+ * The logo with eyes: closed while Blob-1 rests, open while it works. When lively it moves by itself, at rest now and
+ * then and at work all the time. `styles.css` has the moves.
+ */
+export function BlobFace<M>(
+  h: Html.H<M>,
+  options: {
+    readonly mood: 'awake' | 'asleep' | 'sorry'
+    readonly lively?: boolean | undefined
+    readonly className: string
+  },
+) {
+  const eyes = options.className.includes('text-primary') ? '#fff' : 'var(--background)'
+  return h.svg
+    .attrs({
+      viewBox: '-74 -74 148 148',
+      'aria-hidden': 'true',
+      'data-mood': options.mood,
+      'data-lively': options.lively === true ? '' : undefined,
+    })
+    .class(cn('blob-face pointer-events-none overflow-visible', options.className))
+    .children(
+      h.path.attrs({ d: blobPath, fill: 'currentColor' }),
+      h.g.class('blob-eyes').children(
+        h.g
+          .class('blob-open')
+          .attrs({ fill: eyes })
+          .children(
+            h.circle.attrs({ cx: '-18', cy: '-8', r: '8' }),
+            h.circle.attrs({ cx: '20', cy: '-8', r: '8' }),
+          ),
+        h.path.class('blob-shut').attrs({
+          d: 'M-30-10q12 11 24 0M8-10q12 11 24 0',
+          stroke: eyes,
+          'stroke-width': '6.5',
+          'stroke-linecap': 'round',
+          fill: 'none',
+        }),
+      ),
+    )
+}

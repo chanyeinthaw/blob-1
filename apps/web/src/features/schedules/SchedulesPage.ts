@@ -1,12 +1,12 @@
 import { ScheduleKind } from '@blob-1/contracts'
 import { Schema, Stream } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
-import { Command, Subscription } from 'effect/ui'
+import { Command, Subscription, type View } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { ChevronLeftIcon, ChevronRightIcon, PlusIcon } from '~/components/icons'
+import { CalendarClockIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon } from '~/components/icons'
 import { Framed, PageError, panelClassName } from '~/components/layout/Page'
 import { SchedulesSkeleton } from '~/components/layout/Skeleton'
-import { PhoneHeader } from '~/components/layout/Phone'
+import { PhoneBackButton, PhoneHeader, phoneButtonClass } from '~/components/layout/Phone'
 import { PanelNavigation } from '~/components/layout/PanelToolbar'
 import { Picker } from '~/components/Picker'
 import { buttonClass } from '~/components/ui/styles'
@@ -38,6 +38,7 @@ import {
   renderWatchDetailDialog,
 } from './scheduleDialogs'
 import { TIMEZONE_ITEMS } from './scheduleFormat'
+import { AppRoute } from '~/routes'
 
 const AnchorSchema = Schema.Struct({
   year: Schema.Int,
@@ -59,6 +60,32 @@ function visibleGrid(
   return { cells, title, range: cellsUtcRange(cells) }
 }
 
+/** Beside the calendar, and on a phone a sheet. */
+function checkins(
+  h: Html.H<typeof SchedulesMessage.Type>,
+  open: boolean,
+  content: View.Content<typeof SchedulesMessage.Type>,
+) {
+  return h.div
+    .class(
+      cn(
+        'fixed inset-0 z-50 flex-col justify-end rounded-none! border-0! bg-black/25! md:contents',
+        open ? 'phone-sheet flex' : 'hidden',
+      ),
+    )
+    .children(
+      h.button
+        .attrs({ type: 'button', 'aria-label': 'Close check-ins' })
+        .class('flex-1 md:hidden')
+        .on('click', SchedulesMessage.ToggledCheckins()),
+      h.div
+        .class(
+          'max-h-[80%] overflow-y-auto rounded-t-[32px] bg-card px-2 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:contents',
+        )
+        .children(content),
+    )
+}
+
 export const SchedulesPage = Html.component({
   name: 'SchedulesPage',
   model: Schema.Struct({
@@ -78,6 +105,8 @@ export const SchedulesPage = Html.component({
     addWatchUntil: Schema.String,
     selectedWatchId: Schema.NullOr(Schema.String),
     checkinMinutes: Schema.String,
+    /** On a phone, where they are a sheet. */
+    checkinsOpen: Schema.Boolean,
   }),
   message: SchedulesMessage,
   queries: {
@@ -114,6 +143,7 @@ export const SchedulesPage = Html.component({
     addWatchUntil: '',
     selectedWatchId: null,
     checkinMinutes: '',
+    checkinsOpen: false,
   }),
   subscriptions: () => [
     Subscription.make(
@@ -122,6 +152,7 @@ export const SchedulesPage = Html.component({
     ),
   ],
   update: {
+    ToggledCheckins: $ => $.evolve({ checkinsOpen: open => !open }),
     RefreshRequested: $ =>
       $.run(InvalidateQueries.make({ keys: ['schedule'] }).pipe(Command.asNoop)),
     ClockTick: $ => $.evolve({ nowSeconds: Math.floor(Date.now() / 1000) }),
@@ -324,10 +355,14 @@ export const SchedulesPage = Html.component({
           ),
         h.aside
           .class(
-            'flex shrink-0 flex-col gap-4 px-4 pt-1 pb-[calc(1.5rem+var(--mobile-nav-clearance))] max-md:*:rounded-[22px] max-md:*:bg-card max-md:*:shadow-[var(--shadow-card)] md:gap-0 md:divide-y md:divide-border/80 md:border-t md:border-border/80 md:p-0 @3xl/calendar:w-80 @3xl/calendar:overflow-y-auto @3xl/calendar:border-t-0 @3xl/calendar:border-l',
+            'flex shrink-0 flex-col gap-4 px-4 pt-1 pb-[calc(1.5rem+var(--mobile-nav-clearance))] max-md:*:rounded-[26px] max-md:*:border max-md:*:border-black/[0.08] max-md:*:bg-card md:gap-0 md:divide-y md:divide-border/80 md:border-t md:border-border/80 md:p-0 @3xl/calendar:w-80 @3xl/calendar:overflow-y-auto @3xl/calendar:border-t-0 @3xl/calendar:border-l',
           )
           .children(
-            renderCheckinSidebar(h, data, model.busy, model.checkinMinutes),
+            checkins(
+              h,
+              model.checkinsOpen,
+              renderCheckinSidebar(h, data, model.busy, model.checkinMinutes),
+            ),
             h.div.class('p-4').children(
               h.div.class('mb-2 flex items-center justify-between gap-2').children(
                 h.h2.class('text-sm font-semibold').children('Scheduled jobs'),
@@ -373,12 +408,18 @@ export const SchedulesPage = Html.component({
 
     return Framed(
       h,
-      h.div
-        .class('shrink-0')
-        .children(
-          PhoneHeader(h, { middle: h.span.children('Schedules') }),
-          h.div.class('hidden md:block').children(toolbar),
-        ),
+      h.div.class('shrink-0').children(
+        PhoneHeader(h, {
+          left: PhoneBackButton(h, AppRoute.More.href(), 'Back to More'),
+          middle: h.span.children('Schedules'),
+          right: h.button
+            .attrs({ type: 'button', 'aria-label': 'Check-ins' })
+            .class(phoneButtonClass)
+            .on('click', SchedulesMessage.ToggledCheckins())
+            .children(CalendarClockIcon(h, { className: 'size-[21px]', strokeWidth: 2 })),
+        }),
+        h.div.class('hidden md:block').children(toolbar),
+      ),
       content,
     )
   },

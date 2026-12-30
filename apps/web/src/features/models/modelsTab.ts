@@ -1,6 +1,7 @@
 import { type ModelInfo, ModelsPayload, ProviderApi } from '@blob-1/contracts'
 import { Html } from 'effect/ui/html'
-import { CpuIcon, PlusIcon, SearchIcon, XIcon } from '~/components/icons'
+import { lineIcon } from '~/components/Icon'
+import { PlusIcon, SearchIcon, XIcon } from '~/components/icons'
 import { EmptyState, tableRowHoverClassName } from '~/components/layout/Page'
 import { PanelNavigation, ToolbarSearch } from '~/components/layout/PanelToolbar'
 import { Select } from '~/components/ui/Select'
@@ -143,7 +144,8 @@ export function renderModelsCatalog(
     return true
   })
 
-  if (entries.length === 0) return EmptyState(h, { icon: CpuIcon, text: 'No models yet' })
+  if (entries.length === 0)
+    return EmptyState(h, { icon: lineIcon('models'), text: 'No models yet' })
   if (filtered.length === 0) return EmptyState(h, { icon: SearchIcon, text: 'No models match' })
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))

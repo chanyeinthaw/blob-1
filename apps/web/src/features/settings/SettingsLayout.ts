@@ -1,22 +1,8 @@
 import { Schema } from 'effect'
 import { Html } from 'effect/ui/html'
 
-import {
-  ChevronLeftIcon,
-  CpuIcon,
-  HardDriveIcon,
-  EyeIcon,
-  GlobeIcon,
-  HashIcon,
-  KeyRoundIcon,
-  MessageSquareIcon,
-  PlugIcon,
-  SendIcon,
-  SlidersHorizontalIcon,
-  SparklesIcon,
-} from '~/components/icons'
-import { focusRingClassName } from '~/components/layout/Page'
-import { PhoneHeader } from '~/components/layout/Phone'
+import { ColorIcon, LineIcon } from '~/components/Icon'
+import { PhoneBackButton, PhoneHeader } from '~/components/layout/Phone'
 import { SignOutButton } from '~/components/layout/Shell'
 import { SplitGroupLabel, SplitItem } from '~/components/layout/SplitPage'
 import { BackupsPage } from '~/features/backups/BackupsPage'
@@ -65,6 +51,20 @@ const SECTION_TITLES = {
   mcp: 'MCP',
   backups: 'Backups & Security',
 } as const satisfies Record<SettingsSection, string>
+
+const ITEMS = {
+  general: AppRoute.SettingsGeneral.href(),
+  models: AppRoute.SettingsModels.href(),
+  skills: AppRoute.SettingsSkills.href(),
+  attention: AppRoute.SettingsAttention.href(),
+  browser: AppRoute.SettingsBrowser.href(),
+  discord: AppRoute.SettingsDiscord.href(),
+  slack: AppRoute.SettingsSlack.href(),
+  webhooks: AppRoute.SettingsWebhooks.href(),
+  mcp: AppRoute.SettingsMcp.href(),
+  secrets: AppRoute.SettingsSecrets.href(),
+  backups: AppRoute.SettingsBackups.href(),
+} as const satisfies Partial<Record<SettingsSection, string>>
 
 function renderSettingsContent(
   h: Html.H<never>,
@@ -119,7 +119,32 @@ export const SettingsLayout = Html.component({
     const section = h.props.section
     const isIndex = section === 'index'
     const title = SECTION_TITLES[section]
-    const iconCls = 'size-[18px] shrink-0 md:size-3.5'
+    const current = isIndex ? 'general' : section === 'providers' ? 'models' : section
+    const cardClass =
+      'shrink-0 overflow-hidden rounded-[26px] border border-black/[0.08] bg-card md:contents'
+    /** On a phone the coloured rows of one card, and in the sidebar plain lines. */
+    const card = (sections: ReadonlyArray<keyof typeof ITEMS>) =>
+      h.div.class(cardClass).children(
+        sections.map(id =>
+          h.div
+            // A phone has these two under More.
+            .class(cn('md:contents', (id === 'skills' || id === 'browser') && 'hidden'))
+            .children(
+              SplitItem(h, {
+                key: `nav-${id}`,
+                href: ITEMS[id],
+                label: SECTION_TITLES[id],
+                icon: h.span
+                  .class('contents')
+                  .children(
+                    ColorIcon(h, id, 'size-7 md:hidden'),
+                    LineIcon(h, id, 'hidden size-3.5 md:inline-block'),
+                  ),
+                isActive: current === id,
+              }),
+            ),
+        ),
+      )
 
     const sidebar = h.aside
       .class(
@@ -129,7 +154,10 @@ export const SettingsLayout = Html.component({
         ),
       )
       .children(
-        PhoneHeader(h, { middle: h.span.children('Settings') }),
+        PhoneHeader(h, {
+          left: PhoneBackButton(h, AppRoute.More.href(), 'Back to More'),
+          middle: h.span.children('Settings'),
+        }),
         h.header
           .class('hidden h-[38px] shrink-0 items-center px-[9px] md:flex')
           .children(
@@ -142,89 +170,15 @@ export const SettingsLayout = Html.component({
         h.nav
           .attrs({ 'aria-label': 'Settings navigation' })
           .class(
-            'flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2.5 pt-2 pb-[calc(1rem+var(--mobile-nav-clearance))] md:border-l md:border-border md:px-3 md:pt-1 md:pb-6',
+            'flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-4 pt-3 pb-[calc(1.5rem+var(--mobile-nav-clearance))] md:gap-0.5 md:border-l md:border-border md:px-3 md:pt-1 md:pb-6',
           )
           .children(
-            SplitItem(h, {
-              key: 'nav-general',
-              href: AppRoute.SettingsGeneral.href(),
-              label: 'General',
-              icon: SlidersHorizontalIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'general' || section === 'index',
-            }),
-            SplitItem(h, {
-              key: 'nav-models',
-              href: AppRoute.SettingsModels.href(),
-              label: 'Models',
-              icon: CpuIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'models' || section === 'providers',
-            }),
-            SplitItem(h, {
-              key: 'nav-skills',
-              href: AppRoute.SettingsSkills.href(),
-              label: 'Skills',
-              icon: SparklesIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'skills',
-            }),
-            SplitItem(h, {
-              key: 'nav-attention',
-              href: AppRoute.SettingsAttention.href(),
-              label: 'Attention',
-              icon: EyeIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'attention',
-            }),
-            SplitItem(h, {
-              key: 'nav-browser',
-              href: AppRoute.SettingsBrowser.href(),
-              label: 'Browser',
-              icon: GlobeIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'browser',
-            }),
-            SplitGroupLabel(h, 'Integrations'),
-            SplitItem(h, {
-              key: 'nav-discord',
-              href: AppRoute.SettingsDiscord.href(),
-              label: 'Discord',
-              icon: MessageSquareIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'discord',
-            }),
-            SplitItem(h, {
-              key: 'nav-slack',
-              href: AppRoute.SettingsSlack.href(),
-              label: 'Slack',
-              icon: HashIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'slack',
-            }),
-            SplitItem(h, {
-              key: 'nav-webhooks',
-              href: AppRoute.SettingsWebhooks.href(),
-              label: 'Webhooks',
-              icon: SendIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'webhooks',
-            }),
-            SplitItem(h, {
-              key: 'nav-mcp',
-              href: AppRoute.SettingsMcp.href(),
-              label: 'MCP',
-              icon: PlugIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'mcp',
-            }),
-            SplitItem(h, {
-              key: 'nav-secrets',
-              href: AppRoute.SettingsSecrets.href(),
-              label: 'Secrets',
-              icon: KeyRoundIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'secrets',
-            }),
-            SplitItem(h, {
-              key: 'nav-backups',
-              href: AppRoute.SettingsBackups.href(),
-              label: 'Backups & Security',
-              icon: HardDriveIcon(h, { className: iconCls, strokeWidth: 1.75 }),
-              isActive: section === 'backups',
-            }),
+            card(['general', 'models', 'skills', 'attention', 'browser']),
+            h.div.class('hidden md:block').children(SplitGroupLabel(h, 'Integrations')),
+            card(['discord', 'slack', 'webhooks', 'mcp']),
+            card(['secrets', 'backups']),
             h.div
-              .class('mt-6 border-t border-border/70 pt-3 md:hidden')
+              .class(cn(cardClass, 'md:hidden'))
               .children(SignOutButton(h, { key: 'mobile-signout', props: { row: true } })),
           ),
       )
@@ -244,20 +198,13 @@ export const SettingsLayout = Html.component({
           ),
         )
         .children(
-          h.header.class('flex h-16 shrink-0 items-center gap-1 px-2 md:hidden').children(
-            h.a
-              .attrs({ href: AppRoute.Settings.href(), 'aria-label': 'Back to Settings' })
-              .class(
-                cn(
-                  'grid size-11 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
-                  focusRingClassName,
-                ),
-              )
-              .children(ChevronLeftIcon(h, { className: 'size-5', strokeWidth: 1.75 })),
-            h.h2
-              .class('truncate text-[17px] font-semibold tracking-[-0.01em] text-foreground')
-              .children(title),
-          ),
+          PhoneHeader(h, {
+            left:
+              section === 'skills' || section === 'browser'
+                ? PhoneBackButton(h, AppRoute.More.href(), 'Back to More')
+                : PhoneBackButton(h, AppRoute.Settings.href(), 'Back to Settings'),
+            middle: h.h2.class('truncate').children(title),
+          }),
           content,
         ),
     )

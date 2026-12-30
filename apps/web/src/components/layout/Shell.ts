@@ -285,9 +285,9 @@ export const SignOutButton = Html.component({
             triggerVariant: 'ghost',
             triggerSize: 'default',
             icon: 'logout',
-            iconClassName: 'size-[18px] shrink-0',
+            iconClassName: 'mx-0.5 size-6 shrink-0',
             triggerClassName:
-              'h-11 w-full justify-start gap-3 rounded-[10px] px-3 text-[16px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground md:hidden',
+              'h-14 w-full justify-start gap-4 rounded-none px-4 text-[17px] font-normal text-destructive md:hidden',
           },
           onEmit: { Confirmed: () => SignOutMessage.Confirmed() },
         })

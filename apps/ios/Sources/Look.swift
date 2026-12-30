@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// An icon that all of our apps share, from `icons` in the repository. Its line version takes the text's colour.
+/// An icon that all of our apps share, from `icons` in the repository. Its line and solid versions take the text's colour.
 struct Icon: View {
+    enum Style: String { case color, line, solid }
+
     let name: String
-    var isLine = false
+    var style = Style.color
     let side: CGFloat
 
-    var body: some View { Image("\(isLine ? "line" : "color")-\(name)").resizable().scaledToFit().frame(width: side, height: side).accessibilityHidden(true) }
+    var body: some View { Image("\(style.rawValue)-\(name)").resizable().scaledToFit().frame(width: side, height: side).accessibilityHidden(true) }
 }
 
 /// The look of the app's pages: near white, with outlined cards on them.
@@ -199,7 +201,7 @@ struct SearchField: View {
     var body: some View {
         HStack(spacing: 10) {
             HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass").font(.title3.weight(.medium))
+                Icon(name: "search", style: .line, side: 23)
                 TextField(prompt, text: $text, prompt: Text(isInUse ? prompt : "")).focused($isFocused)
                     .autocorrectionDisabled().submitLabel(.search)
             }

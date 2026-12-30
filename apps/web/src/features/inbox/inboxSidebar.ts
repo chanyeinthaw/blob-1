@@ -10,6 +10,7 @@ import {
 } from '~/components/icons'
 import { EmptyState, focusRingClassName } from '~/components/layout/Page'
 import { ListSkeleton } from '~/components/layout/Skeleton'
+import { LineIcon } from '~/components/Icon'
 import { PhoneHeader } from '~/components/layout/Phone'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass } from '~/components/ui/styles'
@@ -181,36 +182,40 @@ function renderInboxSidebarHeader(
 }
 
 function renderInboxSearchBar(h: Html.H<typeof InboxMessage.Type>, searchQuery: string) {
-  return h.div.class('shrink-0 px-3 pt-2 pb-1.5 md:px-2.5 md:pt-2.5 md:pb-1.5').children(
-    h.div.class('relative flex items-center').children(
-      SearchIcon(h, {
-        className: 'pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground',
-      }),
-      h.input
-        .attrs({
-          type: 'search',
-          'aria-label': 'Search inbox and archive',
-          placeholder: 'Search inbox & archive…',
-        })
-        .value(searchQuery)
-        .class(
-          cn(
-            'h-9 w-full rounded-[10px] border border-border/70 bg-background pr-7 pl-8 text-[14px] text-foreground placeholder:text-muted-foreground/80 md:h-7 md:rounded-[7px] md:text-xs',
-            focusRingClassName,
-          ),
-        )
-        .on('input', ({ value }) => InboxMessage.UpdatedQuery({ value })),
-      searchQuery !== ''
-        ? h.button
-            .attrs({ type: 'button', 'aria-label': 'Clear search' })
-            .class(
-              'absolute right-1.5 grid size-5 place-items-center rounded text-muted-foreground hover:text-foreground',
-            )
-            .on('click', InboxMessage.UpdatedQuery({ value: '' }))
-            .children(XIcon(h, { className: 'size-3.5' }))
-        : null,
-    ),
-  )
+  return h.div
+    .class('order-last shrink-0 px-4 pt-1 pb-2 md:order-none md:px-2.5 md:pt-2.5 md:pb-1.5')
+    .children(
+      h.div.class('relative flex items-center').children(
+        LineIcon(
+          h,
+          'search',
+          'pointer-events-none absolute left-4 size-[22px] md:left-2.5 md:size-3.5 md:text-muted-foreground',
+        ),
+        h.input
+          .attrs({
+            type: 'search',
+            'aria-label': 'Search inbox and archive',
+            placeholder: 'Search',
+          })
+          .value(searchQuery)
+          .class(
+            cn(
+              'h-12 w-full rounded-full border border-black/[0.09] bg-card pr-9 pl-12 text-[17px] text-foreground shadow-[0_4px_16px_rgba(0,0,0,0.05)] placeholder:text-muted-foreground/80 md:h-7 md:rounded-[7px] md:border-border/70 md:bg-background md:pr-7 md:pl-8 md:text-xs md:shadow-none',
+              focusRingClassName,
+            ),
+          )
+          .on('input', ({ value }) => InboxMessage.UpdatedQuery({ value })),
+        searchQuery !== ''
+          ? h.button
+              .attrs({ type: 'button', 'aria-label': 'Clear search' })
+              .class(
+                'absolute right-3 md:right-1.5 grid size-5 place-items-center rounded text-muted-foreground hover:text-foreground',
+              )
+              .on('click', InboxMessage.UpdatedQuery({ value: '' }))
+              .children(XIcon(h, { className: 'size-3.5' }))
+          : null,
+      ),
+    )
 }
 
 export function renderInboxSidebar(

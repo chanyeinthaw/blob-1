@@ -118,9 +118,9 @@ struct TabBar: View {
 
     var body: some View {
         HStack(spacing: Self.step - Self.size.width) {
-            tab(0, "Blob", count: badges.chat) { BlobFace(isAwake: false, color: $0).frame(width: 27, height: 27) }
-            tab(1, "Inbox", count: badges.inbox) { Image(systemName: "tray").foregroundStyle($0) }
-            tab(2, "More", count: 0) { Image(systemName: "circle.grid.2x2").foregroundStyle($0) }
+            tab(0, "Blob", count: badges.chat) { color, _ in BlobFace(isAwake: false, color: color).frame(width: 27, height: 27) }
+            tab(1, "Inbox", count: badges.inbox) { Icon(name: "inbox", style: $1, side: 25).foregroundStyle($0) }
+            tab(2, "More", count: 0) { Icon(name: "more", style: $1, side: 25).foregroundStyle($0) }
         }
         .font(.title3.weight(.medium))
         .background(alignment: .leading) { mark }
@@ -164,10 +164,9 @@ struct TabBar: View {
         }
     }
 
-    private func tab(_ index: Int, _ name: String, count: Int, @ViewBuilder _ picture: (Color) -> some View) -> some View {
+    private func tab(_ index: Int, _ name: String, count: Int, @ViewBuilder _ picture: (Color, Icon.Style) -> some View) -> some View {
         let isOn = over == index
-        return picture(isOn ? .primary : .secondary)
-            .symbolVariant(isOn ? .fill : .none)
+        return picture(isOn ? .primary : .secondary, isOn ? .solid : .line)
             .frame(width: Self.size.width, height: Self.size.height)
             .overlay(alignment: .topTrailing) {
                 if count > 0, !isOn {
@@ -209,7 +208,7 @@ struct MorePlace: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 MenuButton()
-                ToolbarItem(placement: .topBarTrailing) { NavigationLink(value: Navigator.Section.settings) { Label("Settings", systemImage: "gearshape") }.tint(Color.primary) }
+                ToolbarItem(placement: .topBarTrailing) { NavigationLink(value: Navigator.Section.settings) { Label { Text("Settings") } icon: { Icon(name: "settings", style: .line, side: 25) } }.tint(Color.primary) }
                     .matchedTransitionSource(id: Navigator.Section.settings, in: tiles)
             }
             .navigationDestination(for: Navigator.Section.self) { page in
@@ -404,8 +403,8 @@ struct SideMenu: View {
         ZStack(alignment: .bottomTrailing) {
             list.frame(maxWidth: 290, maxHeight: .infinity).frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 4) {
-                Button("Search", systemImage: "magnifyingglass") { navigator.go(to: .chat, chat: [.search]) }.frame(width: 54, height: 50).contentShape(.rect)
-                Button("Settings", systemImage: "gearshape") { navigator.go(to: .more, more: [.settings]) }.frame(width: 54, height: 50).contentShape(.rect)
+                Button { navigator.go(to: .chat, chat: [.search]) } label: { Label { Text("Search") } icon: { Icon(name: "search", style: .line, side: 25) } }.frame(width: 54, height: 50).contentShape(.rect)
+                Button { navigator.go(to: .more, more: [.settings]) } label: { Label { Text("Settings") } icon: { Icon(name: "settings", style: .line, side: 25) } }.frame(width: 54, height: 50).contentShape(.rect)
             }
             .labelStyle(.iconOnly).font(.title3.weight(.medium)).buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .capsule)
@@ -417,9 +416,9 @@ struct SideMenu: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 row(.chat, "Blob", count: badges.chat) { BlobFace(isAwake: false, color: .primary).frame(width: 27, height: 27) }
-                row(.inbox, "Inbox", count: badges.inbox) { Image(systemName: "tray") }
-                row(.more, "Files", pages: [.files], count: 0) { Image(systemName: "folder") }
-                row(.more, "More", count: 0) { Image(systemName: "circle.grid.2x2") }
+                row(.inbox, "Inbox", count: badges.inbox) { Icon(name: "inbox", style: .line, side: 27) }
+                row(.more, "Files", pages: [.files], count: 0) { Icon(name: "files", style: .line, side: 27) }
+                row(.more, "More", count: 0) { Icon(name: "more", style: .line, side: 27) }
                 if !main.threads.isEmpty {
                     Text("Threads").font(.headline).padding(.top, 26).padding(.bottom, 6)
                     ForEach(main.threads) { thread in

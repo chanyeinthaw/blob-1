@@ -367,7 +367,7 @@ priv fn models_toolbar(s: App, mut v: ui.View<Msg>) -> ui.Group {
 }
 
 priv fn providers_table(s: App, mut v: ui.View<Msg>, width: f32) {
-    if s.models.providers.is_empty() { return empty_page(mut v, I_CPU, "No providers yet", { mut _v => () }) }
+    if s.models.providers.is_empty() { return empty_page(mut v, I_MODELS, "No providers yet", { mut _v => () }) }
     // The two text columns share what the fixed ones leave, 0.8 to 1.1.
     let spare = std.f32.max(width - 394.0 - 60.0, 120.0)
     let name_w = spare * 0.42
@@ -437,7 +437,7 @@ priv fn catalogue(s: App, mut v: ui.View<Msg>) {
             rows.push(row.clone())
         }
     }
-    if total == 0 { return empty_page(mut v, I_CPU, "No models yet", { mut _v => () }) }
+    if total == 0 { return empty_page(mut v, I_MODELS, "No models yet", { mut _v => () }) }
     if rows.is_empty() { return empty_page(mut v, I_SEARCH, "No models match", { mut _v => () }) }
     let pages = (rows.len() + MODELS_PER_PAGE - 1) / MODELS_PER_PAGE
     let page = if s.models.page < pages { s.models.page } else { pages - 1 }

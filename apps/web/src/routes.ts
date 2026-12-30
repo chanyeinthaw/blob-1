@@ -28,6 +28,8 @@ export const AppRoute = Route.union({
     params: { id: Schema.String },
   }),
   Machines: Route.make('/machines'),
+  /** What a phone's third tab shows. */
+  More: Route.make('/more'),
   Settings: Route.make('/settings'),
   SettingsGeneral: Route.make('/settings/general'),
   SettingsModels: Route.make('/settings/models', {

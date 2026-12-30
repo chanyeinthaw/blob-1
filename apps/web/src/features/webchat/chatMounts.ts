@@ -90,7 +90,8 @@ export const AttachChatScroller = Mount.makeStream(
             else target.scrollIntoView({ block: 'center' })
             heightBefore = node.scrollHeight
             node.addEventListener('scroll', onScroll, { passive: true })
-            observer.observe(node, {
+            // With what stands over the message box, which gives the list more padding.
+            observer.observe(node.parentElement ?? node, {
               childList: true,
               characterData: true,
               subtree: true,

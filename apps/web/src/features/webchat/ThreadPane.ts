@@ -11,7 +11,7 @@ import {
   MessageSquareIcon,
   RotateCcwIcon,
 } from '~/components/icons'
-import { PageError, focusRingClassName } from '~/components/layout/Page'
+import { PageError } from '~/components/layout/Page'
 import { ChatSkeleton } from '~/components/layout/Skeleton'
 import { TipButton } from '~/components/ui/TipButton'
 import { buttonClass } from '~/components/ui/styles'
@@ -21,6 +21,7 @@ import {
   InvalidateQueries,
   queryErrorMessage,
 } from '~/lib/queries'
+import { phoneButtonClass } from '~/components/layout/Phone'
 import { cn } from '~/lib/utils'
 
 import { afterSending, Attached, Mention, mentionFile, mergeFiles, uploadedTo } from './attached'
@@ -712,14 +713,9 @@ function renderThreadHeader(
           type: 'button',
           'aria-label': options.variant === 'inbox' ? 'Back to Inbox' : 'Back to chat',
         })
-        .class(
-          cn(
-            'grid size-11 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden',
-            focusRingClassName,
-          ),
-        )
+        .class(cn(phoneButtonClass, 'mr-1 md:hidden'))
         .on('click', ThreadMessage.ClickedClose())
-        .children(ChevronLeftIcon(h, { className: 'size-5' })),
+        .children(ChevronLeftIcon(h, { className: 'mr-0.5 size-[22px]', strokeWidth: 2.2 })),
       MessageSquareIcon(h, {
         className: 'hidden size-3.5 shrink-0 text-muted-foreground md:block',
       }),

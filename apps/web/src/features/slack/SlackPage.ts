@@ -12,7 +12,8 @@ import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema, type View } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import { ChevronDownIcon, ChevronRightIcon, HashIcon } from '~/components/icons'
+import { lineIcon } from '~/components/Icon'
+import { ChevronDownIcon, ChevronRightIcon } from '~/components/icons'
 import {
   EmptyState,
   EmptyLine,
@@ -614,7 +615,7 @@ function workspacesSection(
       adding === null ? null : addingCard(h, adding, busy),
       isEmpty
         ? adding === null
-          ? EmptyState(h, { icon: HashIcon, text: 'No workspaces yet', action: add })
+          ? EmptyState(h, { icon: lineIcon('slack'), text: 'No workspaces yet', action: add })
           : null
         : h.ul.class(optionListClass).children(
             ...accounts.map(account =>

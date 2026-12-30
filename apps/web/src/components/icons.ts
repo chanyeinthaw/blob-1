@@ -485,6 +485,11 @@ export const PlugIcon = icon([
   ['path', { d: 'M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z' }],
   ['path', { d: 'M9 8V2' }],
 ])
+export const ArrowRightIcon = icon([
+  ['path', { d: 'M5 12h14' }],
+  ['path', { d: 'm12 5 7 7-7 7' }],
+])
+
 export const PlusIcon = icon([
   ['path', { d: 'M5 12h14' }],
   ['path', { d: 'M12 5v14' }],

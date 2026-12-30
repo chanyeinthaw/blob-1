@@ -12,7 +12,7 @@ struct TasksPlace: View {
             .refreshable { await refresh() }
             .overlay {
                 if let tasks {
-                    if tasks.isEmpty { ContentUnavailableView { Label { Text("No Tasks Yet") } icon: { Icon(name: "tasks", isLine: true, side: 48) } } }
+                    if tasks.isEmpty { ContentUnavailableView { Label { Text("No Tasks Yet") } icon: { Icon(name: "tasks", style: .line, side: 48) } } }
                 } else if !problem.isEmpty {
                     ContentUnavailableView(problem, systemImage: "wifi.slash")
                 } else {

@@ -12,8 +12,8 @@ import { Command, Mount, UiSchema, type View } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
+import { LineIcon } from '~/components/Icon'
 import {
-  ChevronLeftIcon,
   DownloadIcon,
   FolderIcon,
   GlobeIcon,
@@ -21,10 +21,11 @@ import {
   ListChecksIcon,
   MessageSquareIcon,
   PencilIcon,
+  PlusIcon,
   RefreshCwIcon,
-  SearchIcon,
   UploadIcon,
 } from '~/components/icons'
+import { PhoneBackButton, PhoneHeader, phoneButtonClass } from '~/components/layout/Phone'
 import {
   EmptyState,
   FieldError,
@@ -103,7 +104,6 @@ const FilesMessage = UiSchema.TaggedEnum({
   SetDragging: { active: Schema.Boolean },
   ChoseFiles: { files: Schema.Array(Schema.instanceOf(File)) },
   Uploading: { event: UploadEvent },
-  ClickedBack: {},
   SelectedChanged: {},
   Changed: { action: FileAction },
   Renaming: { name: Schema.NullOr(Schema.String) },
@@ -268,7 +268,8 @@ function removedLabel(ts: number): string {
 const sourceLabel = (file: StoredFile) => (file.source === 'agent' ? 'Agent' : 'You')
 
 function thumbnail(h: H, file: StoredFile) {
-  const box = 'size-9 shrink-0 rounded-[7px] md:size-7'
+  const box =
+    'size-11 shrink-0 rounded-[12px] max-md:border max-md:border-black/[0.08] max-md:bg-card md:size-7 md:rounded-[7px]'
   return isImageFile(file) && file.deletedAt === null
     ? h.img
         .attrs({ src: previewUrl(file.id), alt: '', loading: 'lazy', draggable: 'false' })
@@ -295,7 +296,7 @@ function listRow(h: H, file: StoredFile, active: boolean) {
     })
     .class(
       cn(
-        'flex h-14 w-full items-center gap-3 rounded-[8px] px-2 hover:bg-accent md:h-11 md:gap-2.5',
+        'flex h-[70px] w-full items-center gap-3.5 rounded-[8px] px-2 hover:bg-accent md:h-11 md:gap-2.5',
         active && 'md:bg-accent',
         focusRingClassName,
       ),
@@ -305,10 +306,10 @@ function listRow(h: H, file: StoredFile, active: boolean) {
       h.span
         .class('flex min-w-0 flex-1 flex-col')
         .children(
-          h.span.class('truncate text-[16px] font-medium md:text-[13px]').children(file.name),
+          h.span.class('truncate text-[17px] md:text-[13px] md:font-medium').children(file.name),
           h.span
             .class(
-              'flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground md:text-[11px]',
+              'flex min-w-0 items-center gap-1.5 text-[14px] text-muted-foreground md:text-[11px]',
             )
             .children(
               file.deletedAt === null
@@ -332,15 +333,15 @@ function listRow(h: H, file: StoredFile, active: boolean) {
 function searchField(h: H, value: string) {
   return h.label
     .class(
-      'flex h-10 items-center gap-2 rounded-[10px] bg-secondary px-3 md:h-7 md:rounded-[7px] md:px-2',
+      'flex h-12 items-center gap-2.5 rounded-full border border-black/[0.09] bg-card px-4 shadow-[0_4px_16px_rgba(0,0,0,0.05)] md:h-7 md:gap-2 md:rounded-[7px] md:border-0 md:bg-secondary md:px-2 md:shadow-none',
     )
     .children(
-      SearchIcon(h, { className: 'size-3.5 shrink-0 text-muted-foreground' }),
+      LineIcon(h, 'search', 'size-[22px] md:size-3.5 md:text-muted-foreground'),
       h.input
         .attrs({ type: 'search', 'aria-label': 'Search files', placeholder: 'Search' })
         .value(value)
         .class(
-          'h-full min-w-0 flex-1 bg-transparent text-[16px] outline-none md:text-[13px] [&::-webkit-search-cancel-button]:hidden',
+          'h-full min-w-0 flex-1 bg-transparent text-[17px] outline-none md:text-[13px] [&::-webkit-search-cancel-button]:hidden',
         )
         .on('input', event => FilesMessage.Typed({ value: event.value })),
     )
@@ -349,7 +350,7 @@ function searchField(h: H, value: string) {
 function filterTabs(h: H, filter: FilesFilter) {
   return h.div
     .attrs({ role: 'tablist', 'aria-label': 'Files' })
-    .class('grid grid-cols-4 gap-0.5 rounded-[10px] bg-secondary p-0.5 md:rounded-[7px]')
+    .class('flex gap-0.5 md:grid md:grid-cols-4 md:rounded-[7px] md:bg-secondary md:p-0.5')
     .children(
       FILTERS.map(({ id, label }) =>
         h.button
@@ -357,9 +358,9 @@ function filterTabs(h: H, filter: FilesFilter) {
           .attrs({ type: 'button', role: 'tab', 'aria-selected': id === filter ? 'true' : 'false' })
           .class(
             cn(
-              'h-8 rounded-[8px] text-[14px] font-medium md:h-6 md:rounded-[5px] md:text-xs',
+              'h-11 rounded-full px-4 text-[17px] font-medium md:h-6 md:rounded-[5px] md:px-0 md:text-xs',
               id === filter
-                ? 'bg-card text-foreground shadow-[var(--shadow-card)]'
+                ? 'bg-[#ededf0] text-foreground md:bg-card md:shadow-[var(--shadow-card)]'
                 : 'text-muted-foreground hover:text-foreground',
               focusRingClassName,
             ),
@@ -391,18 +392,21 @@ function groupedRows(h: H, files: ReadonlyArray<StoredFile>, shownId: string | n
   })
 }
 
-function uploadButton(h: H, disabled: boolean) {
+function uploadButton(h: H, disabled: boolean, onPhone = false) {
   return h.label
+    .attrs({ 'aria-label': 'Upload' })
     .class(
       cn(
-        buttonClass({ size: 'sm' }),
+        onPhone ? phoneButtonClass : buttonClass({ size: 'sm' }),
         'cursor-pointer focus-within:ring-2 focus-within:ring-ring/60 focus-within:ring-inset',
         disabled && 'pointer-events-none opacity-50',
       ),
     )
     .children(
-      UploadIcon(h, { className: 'size-3.5' }),
-      'Upload',
+      onPhone
+        ? PlusIcon(h, { className: 'size-[22px]', strokeWidth: 2 })
+        : UploadIcon(h, { className: 'size-3.5' }),
+      onPhone ? null : 'Upload',
       h.input
         .attrs({ type: 'file', multiple: '' })
         .disabled(disabled)
@@ -889,28 +893,43 @@ function split(
   selected: string | null,
 ) {
   const shownId = selected ?? queryValue(queries.files)?.files[0]?.id ?? null
-  return h.div
-    .class('flex min-h-0 min-w-0 flex-1')
-    .children(
-      h.div
-        .class(
-          cn(
-            'w-full min-w-0 flex-col md:flex md:w-[290px] md:shrink-0 md:border-r md:border-border/70',
-            selected === null ? 'flex' : 'hidden',
-          ),
-        )
-        .children(
-          h.div
-            .class('flex shrink-0 flex-col gap-2 px-3 pt-3 pb-1 md:px-2.5 md:pt-2.5')
-            .children(searchField(h, model.words), filterTabs(h, model.filter)),
-          h.div
-            .class('min-h-0 flex-1 overflow-y-auto px-2 pb-4')
-            .children(fileList(h, queries.files, model, shownId, model.upload !== null)),
+  return h.div.class('flex min-h-0 min-w-0 flex-1').children(
+    h.div
+      .class(
+        cn(
+          'w-full min-w-0 flex-col md:flex md:w-[290px] md:shrink-0 md:border-r md:border-border/70',
+          selected === null ? 'flex' : 'hidden',
         ),
-      h.div
-        .class(cn('min-w-0 flex-1 flex-col md:flex', selected === null ? 'hidden' : 'flex'))
-        .children(details(h, queries.detail, model, shownId)),
-    )
+      )
+      .children(
+        // On a phone the search field is at the end, over the tabs.
+        h.div
+          .class('contents md:flex md:shrink-0 md:flex-col md:gap-2 md:px-2.5 md:pt-2.5 md:pb-1')
+          .children(
+            h.div
+              .class('order-last px-4 pt-1 pb-2 md:order-none md:p-0')
+              .children(searchField(h, model.words)),
+            h.div.class('px-3.5 pb-2 md:p-0').children(filterTabs(h, model.filter)),
+          ),
+        h.div
+          .class('min-h-0 flex-1 overflow-y-auto px-2 pb-4')
+          .children(fileList(h, queries.files, model, shownId, model.upload !== null)),
+      ),
+    h.div
+      .class(cn('min-w-0 flex-1 flex-col md:flex', selected === null ? 'hidden' : 'flex'))
+      .children(details(h, queries.detail, model, shownId)),
+  )
+}
+
+function phoneHeader(h: H, upload: typeof Upload.Type | null, selected: string | null) {
+  return PhoneHeader(h, {
+    left:
+      selected === null
+        ? PhoneBackButton(h, AppRoute.More.href(), 'Back to More')
+        : PhoneBackButton(h, AppRoute.Files.href(), 'All files'),
+    middle: h.h1.children(uploadLabel(upload) || 'Files'),
+    right: h.div.children(selected === null ? uploadButton(h, upload !== null, true) : null),
+  })
 }
 
 function mapDrop(event: DropZoneEvent) {
@@ -1005,7 +1024,6 @@ export const FilesPage = Html.component({
         ? next
         : next.run(AppNavigation.File.push({ params: { id: event.id } }).pipe(Command.asNoop))
     },
-    ClickedBack: $ => $.run(AppNavigation.Files.push().pipe(Command.asNoop)),
     SelectedChanged: $ =>
       $.evolve({
         question: '',
@@ -1095,21 +1113,22 @@ export const FilesPage = Html.component({
 
     return Framed(
       h,
-      TitleStrip(h, 'Files', [
-        h.span
-          .class('min-w-0 truncate text-xs text-muted-foreground tabular-nums')
-          .children(uploadLabel(model.upload)),
-        ...(selected === null
-          ? []
-          : [
-              h.button
-                .attrs({ type: 'button' })
-                .class(buttonClass({ variant: 'ghost', size: 'sm', className: 'md:hidden' }))
-                .on('click', FilesMessage.ClickedBack())
-                .children(ChevronLeftIcon(h, { className: 'size-4' }), 'All files'),
-            ]),
-        ...(isEmpty ? [] : [uploadButton(h, model.upload !== null)]),
-      ]),
+      h.div
+        .class('shrink-0')
+        .children(
+          phoneHeader(h, model.upload, selected),
+          TitleStrip(
+            h,
+            'Files',
+            [
+              h.span
+                .class('min-w-0 truncate text-xs text-muted-foreground tabular-nums')
+                .children(uploadLabel(model.upload)),
+              ...(isEmpty ? [] : [uploadButton(h, model.upload !== null)]),
+            ],
+            { mobile: false },
+          ),
+        ),
       h.div
         .class(
           cn(

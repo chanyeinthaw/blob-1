@@ -6,7 +6,8 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 import { Dialog } from 'effect/ui/kit'
 
-import { PlusIcon, SendIcon } from '~/components/icons'
+import { lineIcon } from '~/components/Icon'
+import { PlusIcon } from '~/components/icons'
 import {
   EmptyState,
   FieldError,
@@ -228,7 +229,7 @@ export const WebhooksPage = Html.component({
           ? h.div.class('mb-3').children(FieldError(h, model.error))
           : null,
         data.webhooks.length === 0
-          ? EmptyState(h, { icon: SendIcon, text: 'No webhooks yet', action: add })
+          ? EmptyState(h, { icon: lineIcon('webhooks'), text: 'No webhooks yet', action: add })
           : h.div.children(
               h.div
                 .class(

@@ -848,7 +848,7 @@ fn rail(s: App, mut v: ui.View<Msg>) -> bool {
         rail_item(mut v, "inbox", I_INBOX, s.page is .Inbox, s.inbox.unread, .Inbox)
         rail_item(mut v, "schedules", I_SCHEDULES, s.page is .Schedules, 0, .Schedules)
         rail_item(mut v, "files", I_FOLDER, s.page is .Library, 0, .Library)
-        rail_item(mut v, "machines", I_LAPTOP, s.page is .Machines, 0, .Machines)
+        rail_item(mut v, "machines", I_DEVICES, s.page is .Machines, 0, .Machines)
         v.rect("grow", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill })
         on_update = updates_button(s, mut v)
         rail_item(mut v, "settings", I_SETTINGS, is_settings(s.page), 0, .General)
@@ -900,18 +900,18 @@ fn settings_nav(s: App, mut v: ui.View<Msg>) {
             this_mac_item(s, mut v)
             v.col("rule-pad", ui.Box { w: .Fill, pad: pad_xy(8.0, 6.0) }) { mut v => divider(mut v, "rule") }
         }
-        settings_item(mut v, s.page, .General, I_SLIDERS, "General")
-        settings_item(mut v, s.page, .Models, I_CPU, "Models")
-        settings_item(mut v, s.page, .Skills, I_SPARKLES, "Skills")
-        settings_item(mut v, s.page, .Attention, I_EYE, "Attention")
-        settings_item(mut v, s.page, .Browser, I_GLOBE, "Browser")
+        settings_item(mut v, s.page, .General, I_GENERAL, "General")
+        settings_item(mut v, s.page, .Models, I_MODELS, "Models")
+        settings_item(mut v, s.page, .Skills, I_SKILLS, "Skills")
+        settings_item(mut v, s.page, .Attention, I_ATTENTION, "Attention")
+        settings_item(mut v, s.page, .Browser, I_BROWSER, "Browser")
         v.row("group", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .End, pad: pad_xy(8.0, 0.0) }) { mut v => line(mut v, "t", "Integrations", 12.0, MEDIUM, MUTED_FOREGROUND, 24.0) }
-        settings_item(mut v, s.page, .Discord, I_CHAT, "Discord")
-        settings_item(mut v, s.page, .Slack, I_HASH, "Slack")
-        settings_item(mut v, s.page, .Webhooks, I_SEND, "Webhooks")
-        settings_item(mut v, s.page, .Mcp, I_PLUG, "MCP")
-        settings_item(mut v, s.page, .Secrets, I_KEY_ROUND, "Secrets")
-        settings_item(mut v, s.page, .Backups, I_DRIVE, "Backups & Security")
+        settings_item(mut v, s.page, .Discord, I_DISCORD, "Discord")
+        settings_item(mut v, s.page, .Slack, I_SLACK, "Slack")
+        settings_item(mut v, s.page, .Webhooks, I_WEBHOOKS, "Webhooks")
+        settings_item(mut v, s.page, .Mcp, I_MCP, "MCP")
+        settings_item(mut v, s.page, .Secrets, I_SECRETS, "Secrets")
+        settings_item(mut v, s.page, .Backups, I_BACKUPS, "Backups & Security")
     }
 }
 
@@ -1100,6 +1100,7 @@ fn register_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>, assets: str) needs { u
     r.font(MONO, "$assets/JetBrainsMono-Regular.ttf")
     r.font(MONO_BOLD, "$assets/JetBrainsMono-Bold.ttf")
     r.font(ICONS, "$assets/lucide.ttf")
+    r.font(OUR_ICONS, "$assets/icons.ttf")
 }
 
 fn env_var(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }

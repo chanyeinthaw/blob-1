@@ -1,6 +1,6 @@
 import { ProviderApi, ProviderItem } from '@blob-1/contracts'
 import { Html } from 'effect/ui/html'
-import { CpuIcon } from '~/components/icons'
+import { lineIcon } from '~/components/Icon'
 import { EmptyState, FieldError, FieldRow, tableRowHoverClassName } from '~/components/layout/Page'
 import { ProviderIcon, providerName } from '~/components/ProviderIcon'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
@@ -158,7 +158,8 @@ export function renderProvidersTable(
   refreshingId: string | null,
   busy: boolean,
 ) {
-  if (providers.length === 0) return EmptyState(h, { icon: CpuIcon, text: 'No providers yet' })
+  if (providers.length === 0)
+    return EmptyState(h, { icon: lineIcon('models'), text: 'No providers yet' })
   return h.div.class('@container').children(
     h.div
       .class(

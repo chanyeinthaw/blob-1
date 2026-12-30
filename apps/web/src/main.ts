@@ -95,6 +95,7 @@ import {
 import { SetFileCopying } from '~/features/backups/CopyFilesRow'
 import { SetFilesReading } from '~/features/files/ReadFilesRow'
 import { StopTask } from '~/features/webchat/TasksPanel'
+import { DismissCard } from '~/features/webchat/WaitingCards'
 import { FetchOlderThread, MarkChatRead } from '~/features/webchat/ThreadPane'
 import { FetchFound, FetchLaterWebChat, FetchOlderWebChat } from '~/features/webchat/WebChatPage'
 import { ChangeWebhook, CopyWebhookUrl } from '~/features/webhooks/WebhooksPage'
@@ -120,6 +121,7 @@ const AllCommandsLayer = Layer.mergeAll(
   SaveFavorites.layer,
   SetMainModel.layer,
   StopTask.layer,
+  DismissCard.layer,
   AnswerSecrets.layer,
   DismissSecret.layer,
   ShowSecret.layer,

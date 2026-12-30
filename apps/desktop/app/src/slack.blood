@@ -309,7 +309,7 @@ pub fn slack_draw(s: App, mut v: ui.View<Msg>) {
                 } else {
                     section(mut v, "workspaces", "Workspaces", { mut v => if !is_empty { button(mut v, "add", "Add Workspace", 0, .Primary, true, .Bridges { m: .Add }) } }) { mut v =>
                         if is_empty {
-                            empty_section(mut v, I_HASH, "No workspaces yet", { mut v => button(mut v, "add", "Add Workspace", 0, .Primary, true, .Bridges { m: .Add }) })
+                            empty_section(mut v, I_SLACK, "No workspaces yet", { mut v => button(mut v, "add", "Add Workspace", 0, .Primary, true, .Bridges { m: .Add }) })
                         } else {
                             general_panel(mut v, "panel", 0.0, pad_xy(0.0, 0.0)) { mut v =>
                                 for i in 0..signed.len() + all.len() {

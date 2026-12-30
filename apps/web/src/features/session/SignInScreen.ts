@@ -5,11 +5,12 @@ import { Effect, Schema } from 'effect'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import { BlobTile } from '~/components/BlobMark'
-import { CopyIcon, KeyRoundIcon, LockIcon, RefreshCwIcon } from '~/components/icons'
+import { BlobFace } from '~/components/BlobMark'
+import { ArrowRightIcon, CopyIcon, KeyRoundIcon, LockIcon, RefreshCwIcon } from '~/components/icons'
 import { FieldError } from '~/components/layout/Page'
 import { buttonClass, inputClass, labelClass } from '~/components/ui/styles'
 import { checkAuthState, markSignedIn } from '~/lib/session'
+import { cn } from '~/lib/utils'
 
 const SignInViewState = Schema.Union([AuthState, Schema.Literals(['loading', 'unreachable'])])
 type SignInViewState = typeof SignInViewState.Type
@@ -208,50 +209,68 @@ export const SignInScreen = Html.component({
     },
     FailedAuth: ($, { error }) => $.evolve({ submitting: false, error }),
   },
-  view: (h, model) =>
-    h.div
+  view: (h, model) => {
+    const isLogin = !OTHER_STEPS.has(model.authState)
+    const steps =
+      model.authState === 'loading'
+        ? h.p.class('text-center text-muted-foreground md:text-[13px]').children('Checking server…')
+        : model.authState === 'unreachable'
+          ? h.div.class('flex flex-col gap-3').children(
+              FieldError(h, 'Cannot reach server.'),
+              h.button
+                .attrs({ type: 'button' })
+                .class(buttonClass({ className: phoneMainButton }))
+                .on('click', SignInMessage.ClickedRetry())
+                .children('Retry'),
+            )
+          : model.authState === 'setup'
+            ? renderSetupForm(h, model)
+            : model.authState === 'locked'
+              ? renderUnlockForm(h, model)
+              : renderLoginForm(h, model)
+    const mood =
+      model.error !== null || model.authState === 'unreachable'
+        ? 'sorry'
+        : model.submitting || !isLogin
+          ? 'awake'
+          : 'asleep'
+    // A phone has the face in the middle and the form at the end, over the keyboard.
+    return h.main
       .class(
-        'auth-page grid min-h-dvh w-full place-items-center px-4 pt-[max(4rem,env(safe-area-inset-top))] pb-[max(4rem,env(safe-area-inset-bottom))]',
+        'auth-page flex h-full w-full flex-col overflow-y-auto px-4 pt-[env(safe-area-inset-top)] pb-[max(0.75rem,env(safe-area-inset-bottom))] md:grid md:place-items-center md:py-16',
       )
       .children(
         h.div
           .class(
-            'flex w-full max-w-[360px] flex-col gap-5 rounded-[14px] border border-border bg-card p-6 shadow-[var(--shadow-dialog)] md:rounded-[12px]',
+            'flex w-full flex-1 flex-col md:max-w-[360px] md:flex-none md:gap-5 md:rounded-[12px] md:border md:border-border md:bg-card md:p-6 md:shadow-[var(--shadow-dialog)]',
           )
           .children(
             h.div
-              .class('flex flex-col items-center gap-2.5')
+              .class(
+                'flex flex-1 flex-col items-center justify-center gap-5 py-6 md:gap-2.5 md:py-0',
+              )
               .children(
-                BlobTile(h, 'size-9 rounded-[9px] md:size-8 md:rounded-[8px]'),
+                BlobFace(h, {
+                  mood,
+                  lively: mood !== 'sorry' && (model.submitting || isLogin),
+                  className: 'size-[118px] text-primary md:size-14',
+                }),
                 h.h1
                   .class(
-                    'text-[22px] font-semibold tracking-[-0.015em] text-foreground md:text-[18px] md:font-medium md:tracking-[-0.01em]',
+                    'text-[28px] font-semibold tracking-[-0.015em] text-foreground md:text-[18px] md:font-medium md:tracking-[-0.01em]',
                   )
                   .children(headingFor(model.authState)),
               ),
-            model.authState === 'loading'
-              ? h.p
-                  .class('text-center text-[13px] text-muted-foreground')
-                  .children('Checking server…')
-              : model.authState === 'unreachable'
-                ? h.div
-                    .class('flex flex-col gap-3')
-                    .children(
-                      FieldError(h, 'Cannot reach server.'),
-                      h.button
-                        .attrs({ type: 'button' })
-                        .class(buttonClass())
-                        .on('click', SignInMessage.ClickedRetry())
-                        .children('Retry'),
-                    )
-                : model.authState === 'setup'
-                  ? renderSetupForm(h, model)
-                  : model.authState === 'locked'
-                    ? renderUnlockForm(h, model)
-                    : renderLoginForm(h, model),
+            steps,
           ),
-      ),
+      )
+  },
 })
+
+/** The steps before signing in. */
+const OTHER_STEPS = new Set<SignInViewState>(['loading', 'unreachable', 'setup', 'locked'])
+
+const phoneMainButton = 'max-md:h-[52px] max-md:rounded-full max-md:text-[17px]'
 
 function renderSetupForm(
   h: Html.H<typeof SignInMessage.Type>,
@@ -387,25 +406,54 @@ function renderLoginForm(
     .class('flex flex-col gap-4')
     .on('submit', SignInMessage.SubmittedLogin())
     .children(
-      h.div.class('flex flex-col gap-1.5').children(
-        h.label.attrs({ for: 'signin-password' }).class(labelClass('sr-only')).children('Password'),
-        h.input
-          .attrs({
-            id: 'signin-password',
-            type: 'password',
-            autocomplete: 'current-password',
-            placeholder: 'Password',
-            readonly: model.submitting ? '' : undefined,
-          })
-          .value(model.password)
-          .class(inputClass())
-          .on('input', ({ value }) => SignInMessage.UpdatedPassword({ value })),
-      ),
-      model.error ? FieldError(h, model.error) : null,
-      h.button
-        .attrs({ type: 'submit' })
-        .disabled(model.submitting || !model.password)
-        .class(buttonClass())
-        .children(model.submitting ? 'Signing in…' : 'Sign in'),
+      model.error
+        ? h.p
+            .attrs({ role: 'alert' })
+            .class('text-center text-[14px] text-destructive md:order-1 md:text-left md:text-xs')
+            .children(model.error)
+        : null,
+      h.div
+        .class(
+          cn(
+            'flex h-[54px] items-center gap-2 rounded-full border bg-card pr-1.5 pl-5 shadow-[0_4px_16px_rgba(0,0,0,0.06)] md:contents',
+            model.error === null ? 'border-black/[0.09]' : 'border-destructive/50',
+          ),
+        )
+        .children(
+          h.label
+            .attrs({ for: 'signin-password' })
+            .class(labelClass('sr-only'))
+            .children('Password'),
+          h.input
+            .attrs({
+              id: 'signin-password',
+              type: 'password',
+              autocomplete: 'current-password',
+              placeholder: 'Password',
+              readonly: model.submitting ? '' : undefined,
+            })
+            .value(model.password)
+            .class(
+              inputClass(
+                'max-md:h-full max-md:min-w-0 max-md:flex-1 max-md:border-0 max-md:bg-transparent max-md:px-0 max-md:text-[17px] max-md:shadow-none max-md:ring-0 max-md:outline-none',
+              ),
+            )
+            .on('input', ({ value }) => SignInMessage.UpdatedPassword({ value })),
+          h.button
+            .attrs({ type: 'submit', 'aria-label': 'Sign in' })
+            .disabled(model.submitting || !model.password)
+            .class(
+              buttonClass({
+                className:
+                  'max-md:size-[42px] max-md:shrink-0 max-md:rounded-full max-md:p-0 md:order-2',
+              }),
+            )
+            .children(
+              ArrowRightIcon(h, { className: 'size-5 md:hidden', strokeWidth: 2.2 }),
+              h.span
+                .class('hidden md:inline')
+                .children(model.submitting ? 'Signing in…' : 'Sign in'),
+            ),
+        ),
     )
 }

@@ -389,7 +389,7 @@ priv fn usage(s: App, mut v: ui.View<Msg>) {
         if !s.general.usage_loaded {
             block_skeleton(s, mut v, 180.0)
         } else if s.general.calls == 0 {
-            empty_section(mut v, I_CPU, "No model calls in this window", { mut _v => () })
+            empty_section(mut v, I_MODELS, "No model calls in this window", { mut _v => () })
         } else {
             v.row("totals", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
                 stat(mut v, "calls", "Calls", compact(s.general.calls))

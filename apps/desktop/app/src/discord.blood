@@ -258,7 +258,7 @@ priv fn discord_picker(s: App, mut v: ui.View<Msg>, key: str, label: str, shown:
 priv fn bot_section(s: App, mut v: ui.View<Msg>) {
     let d = s.discord
     section(mut v, "bot", "Bot", { mut _v => () }) { mut v =>
-        if !d.has_token { return empty_section(mut v, I_CHAT, "No bot yet", { mut v => button(mut v, "connect", "Connect Bot", 0, .Primary, !d.busy, .Discord { m: .OpenConnect }) }) }
+        if !d.has_token { return empty_section(mut v, I_DISCORD, "No bot yet", { mut v => button(mut v, "connect", "Connect Bot", 0, .Primary, !d.busy, .Discord { m: .OpenConnect }) }) }
         let (color, label) = match d.connection {
             "online" => (OK, "Connected"),
             "connecting" => (RING, "Connecting…"),

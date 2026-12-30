@@ -32,6 +32,7 @@ const ScheduleAction = Schema.Union([
 
 export const SchedulesMessage = UiSchema.TaggedEnum({
   RefreshRequested: {},
+  ToggledCheckins: {},
   ClockTick: {},
   ClickedToday: {},
   ClickedPrev: {},

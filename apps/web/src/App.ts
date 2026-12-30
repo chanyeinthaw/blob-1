@@ -4,21 +4,15 @@ import { type ChatPage, UnreadSummary } from '@blob-1/contracts'
 import { Effect, Layer, Schema } from 'effect'
 import { KeyValueStore } from 'effect/persistence'
 import { AsyncResult } from 'effect/reactivity'
-import { Command, Component, Head, Router, UiSchema } from 'effect/ui'
+import { Command, Component, Head, Router, UiSchema, type View } from 'effect/ui'
 import { Html, HtmlHead } from 'effect/ui/html'
 import { Tooltip } from 'effect/ui/kit'
 
 import { BlobTile } from '~/components/BlobMark'
-import {
-  CalendarClockIcon,
-  FolderIcon,
-  InboxIcon,
-  LaptopIcon,
-  MessageSquareIcon,
-  SettingsIcon,
-} from '~/components/icons'
+import { LineIcon } from '~/components/Icon'
+import { MessageSquareIcon } from '~/components/icons'
 import { PageError, ReconnectingBanner, focusRingClassName } from '~/components/layout/Page'
-import { AttachPhoneMenu, PhoneMenu } from '~/components/layout/Phone'
+import { AttachPhoneMenu, PhoneMenu, PhoneTabs, showsTabs } from '~/components/layout/Phone'
 import { AttachViewportShell, SignOutButton } from '~/components/layout/Shell'
 import { tooltipPopupClass, topLayerResetClass } from '~/components/ui/styles'
 import { CatchUpPage } from '~/features/inbox/CatchUpPage'
@@ -26,6 +20,7 @@ import { InboxPage } from '~/features/inbox/InboxPage'
 import { FilesPage } from '~/features/files/FilesPage'
 import { MachinesPage } from '~/features/machines/MachinesPage'
 import { SchedulesPage } from '~/features/schedules/SchedulesPage'
+import { MorePage } from '~/features/more/MorePage'
 import { SetupPage } from '~/features/setup/SetupPage'
 import { SignInScreen } from '~/features/session/SignInScreen'
 import { SettingsLayout, type SettingsSection } from '~/features/settings/SettingsLayout'
@@ -64,15 +59,6 @@ const RailTipMessage = UiSchema.TaggedEnum({
   Closed: {},
 })
 
-const RAIL_ICONS = {
-  chat: MessageSquareIcon,
-  inbox: InboxIcon,
-  schedules: CalendarClockIcon,
-  files: FolderIcon,
-  machines: LaptopIcon,
-  settings: SettingsIcon,
-}
-
 const RailLink = Html.component({
   name: 'RailLink',
   props: Schema.Struct({
@@ -96,7 +82,9 @@ const RailLink = Html.component({
     const icon =
       kind === 'logo'
         ? BlobTile(h)
-        : RAIL_ICONS[kind](h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
+        : kind === 'chat'
+          ? MessageSquareIcon(h, { className: 'size-3.5', strokeWidth: active ? 2 : 1.75 })
+          : LineIcon(h, kind === 'machines' ? 'devices' : kind, 'size-[15px]')
 
     return Tooltip(h, {
       props: { open: model.open, delay: 300, side: 'right', sideOffset: 8 },
@@ -547,32 +535,13 @@ function renderAppShell(
   reconnecting: boolean,
 ) {
   // Other pages are opened from one of these, and go back to it.
-  const atRoot = [
-    'Chat',
-    'Tasks',
-    'Inbox',
-    'CatchUp',
-    'Schedules',
-    'Files',
-    'Machines',
-    'Settings',
-  ].includes(route._tag)
-  const badge = inboxUnread + (isChatRoute(route) ? 0 : chatUnread)
+  const atRoot = ['Chat', 'Inbox', 'CatchUp', 'More'].includes(route._tag)
+  const unread = { chatUnread, inboxUnread }
   return h.div
-    .attrs({
-      'data-phone-root': atRoot ? 'true' : 'false',
-      style: `--menu-badge: ${badge > 0 ? `"${badge > 99 ? '99+' : badge}"` : 'none'}`,
-    })
+    .attrs({ 'data-phone-root': atRoot ? 'true' : 'false' })
     .class('relative flex min-h-0 min-w-0 flex-1 flex-col bg-shelf md:flex-row')
     .onMount(AttachPhoneMenu())
     .children(
-      PhoneMenu(h, {
-        route,
-        chatUnread,
-        inboxUnread,
-        tasks: chat?.workingTasks ?? 0,
-        messages: chat?.messages ?? [],
-      }),
       renderIconRail(h, route, chatUnread, inboxUnread),
       h.main
         .class(
@@ -580,11 +549,10 @@ function renderAppShell(
         )
         .children(
           reconnecting ? ReconnectingBanner(h) : null,
-          renderRouteView(h, route),
-          h.button
-            .attrs({ type: 'button', 'aria-label': 'Close menu' })
-            .class('phone-shade absolute inset-0 z-50 bg-background md:hidden'),
+          renderRouteView(h, route, chat?.workingTasks ?? 0),
+          showsTabs(route) ? PhoneTabs(h, { route, ...unread }) : null,
         ),
+      PhoneMenu(h, { ...unread, messages: chat?.messages ?? [] }),
     )
 }
 
@@ -634,27 +602,42 @@ function renderChatRoute(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRout
   return WebChatPage(h, { key: 'webchat', props: {} })
 }
 
-function renderRouteView(h: Html.H<typeof WorkspaceMessage.Type>, route: AppRoute) {
+function renderRouteView(
+  h: Html.H<typeof WorkspaceMessage.Type>,
+  route: AppRoute,
+  runningTasks: number,
+) {
+  if (route._tag === 'More') return MorePage(h, runningTasks)
   if (isInboxRoute(route)) {
     return renderInboxRoute(h, route)
   }
   if (route._tag === 'Schedules') {
-    return SchedulesPage(h, { key: 'schedules' })
+    return grown(h, 'schedules', SchedulesPage(h, { key: 'schedules' }))
   }
   if (isFilesRoute(route)) {
-    return FilesPage(h, {
-      key: 'files',
-      props: { selected: route._tag === 'File' ? route.params.id : null },
-    })
+    const selected = route._tag === 'File' ? route.params.id : null
+    return grown(h, 'files', FilesPage(h, { key: 'files', props: { selected } }))
   }
   if (route._tag === 'Machines') {
-    return MachinesPage(h, { key: 'machines' })
+    return grown(h, 'machines', MachinesPage(h, { key: 'machines' }))
   }
   const settings = settingsPropsFor(route)
   if (settings !== null) {
-    return SettingsLayout(h, { key: 'settings', props: settings })
+    return grown(h, 'settings', SettingsLayout(h, { key: 'settings', props: settings }))
   }
   return renderChatRoute(h, route)
+}
+
+/** On a phone, a page that opened from a tile under More. */
+function grown<R>(
+  h: Html.H<typeof WorkspaceMessage.Type>,
+  key: string,
+  page: View.Content<typeof WorkspaceMessage.Type, R>,
+) {
+  return h.div
+    .key(key)
+    .class('grows flex min-h-0 min-w-0 flex-1 flex-col bg-background md:bg-transparent')
+    .children(page)
 }
 
 function renderIconRail(

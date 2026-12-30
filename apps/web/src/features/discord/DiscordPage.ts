@@ -20,6 +20,7 @@ import {
   Section,
   focusRingClassName,
 } from '~/components/layout/Page'
+import { lineIcon } from '~/components/Icon'
 import { SettingsSkeleton } from '~/components/layout/Skeleton'
 import {
   FOLLOW_LEVEL,
@@ -33,7 +34,7 @@ import {
   repliesSection,
 } from '~/components/MessengerOptions'
 import { Picker, type PickerOption } from '~/components/Picker'
-import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon } from '~/components/icons'
+import { ChevronDownIcon, ChevronRightIcon } from '~/components/icons'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { TipButton } from '~/components/ui/TipButton'
 import {
@@ -313,7 +314,7 @@ function botSection(h: H, status: DiscordStatus, busy: boolean) {
       h,
       'Bot',
       EmptyState(h, {
-        icon: MessageSquareIcon,
+        icon: lineIcon('discord'),
         text: 'No bot yet',
         action: connect('Connect Bot', true),
       }),
@@ -501,7 +502,7 @@ function serversSection(
     h,
     'Servers',
     status.guilds.length === 0
-      ? EmptyState(h, { icon: MessageSquareIcon, text: 'No servers yet', action: invite })
+      ? EmptyState(h, { icon: lineIcon('discord'), text: 'No servers yet', action: invite })
       : h.ul.class(optionListClass).children(
           status.guilds.map(guild => {
             const open = openServer === guild.id

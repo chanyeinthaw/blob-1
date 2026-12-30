@@ -10,9 +10,6 @@ import { focusRingClassName } from '~/components/layout/Page'
 import { ProviderIcon, providerLabel, providerName } from '~/components/ProviderIcon'
 import { ModelsQuery, queryValue } from '~/lib/queries'
 import { cn } from '~/lib/utils'
-import { AppRoute } from '~/routes'
-
-import { ThinkingIndicator } from './ChatParts'
 
 const FAVORITES = 'favorites'
 const STORE_KEY = 'blob1:model-favorites'
@@ -104,14 +101,12 @@ interface PickerState {
 
 /**
  * The model and effort the chat uses, chosen from one popover: providers, models, efforts. A phone
- * shows it as a pill that also says what Blob-1 is doing, and chooses in a sheet.
+ * shows it as a pill, and chooses in a sheet.
  */
 export const ModelPicker = Html.component({
   name: 'ModelPicker',
   props: Schema.Struct({
     phone: Schema.optional(Schema.Boolean),
-    typing: Schema.optional(Schema.Boolean),
-    tasks: Schema.optional(Schema.Int),
   }),
   model: Schema.Struct({
     open: Schema.Boolean,
@@ -159,7 +154,7 @@ export const ModelPicker = Html.component({
     const data = queryValue(h.queries.models)
     const main = data?.main
     if (data === undefined || !main) return h.div
-    if (h.props.phone) return phonePicker(h, data, main, model, h.props)
+    if (h.props.phone) return phonePicker(h, data, main, model)
     return h.div.class('relative').children(
       h.button
         .attrs({ type: 'button', 'aria-expanded': model.open ? 'true' : 'false' })
@@ -371,62 +366,30 @@ function popover(h: H, data: ModelsPayload, model: PickerState) {
 
 type MainSlot = NonNullable<ModelsPayload['main']>
 
-function phonePicker(
-  h: H,
-  data: ModelsPayload,
-  main: MainSlot,
-  model: PickerState,
-  props: { readonly typing?: boolean | undefined; readonly tasks?: number | undefined },
-) {
-  const tasks = props.tasks ?? 0
-  const words = 'flex min-w-0 items-center gap-2'
-  const doing = props.typing
-    ? h.span
-        .class(words)
-        .children(
-          h.span.class('size-2 shrink-0 rounded-full bg-primary'),
-          ThinkingIndicator(h, { key: 'pill-thinking' }),
-        )
-    : tasks > 0
-      ? h.a
-          .attrs({ href: AppRoute.Tasks.href() })
-          .class(words)
-          .children(
-            h.span.class('size-2 shrink-0 rounded-full bg-amber-600'),
-            tasks === 1 ? '1 task running' : `${tasks} tasks running`,
-          )
-      : null
+function phonePicker(h: H, data: ModelsPayload, main: MainSlot, model: PickerState) {
   return h.div.class('min-w-0').children(
-    h.div
+    h.button
+      .attrs({
+        type: 'button',
+        'aria-label': `Model: ${modelName(data, main)}`,
+        'aria-expanded': model.open ? 'true' : 'false',
+      })
       .class(
-        'flex h-10 max-w-[230px] items-center rounded-full border border-white/80 bg-card/70 text-[15px] font-semibold shadow-[0_4px_16px_rgba(0,0,0,0.1)] backdrop-blur-[18px] backdrop-saturate-[1.8]',
+        cn(
+          'flex h-8 max-w-[230px] items-center gap-1.5 rounded-full border border-black/[0.06] bg-card/75 px-3 text-[15px] font-semibold shadow-[0_4px_16px_rgba(0,0,0,0.08)] backdrop-blur-[18px] backdrop-saturate-[1.8]',
+          focusRingClassName,
+        ),
       )
+      .on('click', PickerMessage.Toggled())
       .children(
-        doing === null ? null : h.span.class('min-w-0 truncate pl-4').children(doing),
-        h.button
-          .attrs({
-            type: 'button',
-            'aria-label': `Model: ${modelName(data, main)}`,
-            'aria-expanded': model.open ? 'true' : 'false',
-          })
-          .class(
-            cn(
-              'flex h-full min-w-0 items-center gap-1.5 rounded-full pr-3.5',
-              doing === null ? 'pl-4' : 'pl-2',
-              focusRingClassName,
-            ),
-          )
-          .on('click', PickerMessage.Toggled())
-          .children(
-            doing === null ? h.span.class('truncate').children(modelName(data, main)) : null,
-            doing === null && main.reasoning !== 'off'
-              ? h.span.class('shrink-0 text-muted-foreground').children(effortName(main.reasoning))
-              : null,
-            ChevronDownIcon(h, {
-              className: 'size-3.5 shrink-0 text-muted-foreground',
-              strokeWidth: 2.4,
-            }),
-          ),
+        h.span.class('truncate').children(modelName(data, main)),
+        main.reasoning === 'off'
+          ? null
+          : h.span.class('shrink-0 text-muted-foreground').children(effortName(main.reasoning)),
+        ChevronDownIcon(h, {
+          className: 'size-3.5 shrink-0 text-muted-foreground',
+          strokeWidth: 2.4,
+        }),
       ),
     model.open ? sheet(h, data, main, model) : null,
   )

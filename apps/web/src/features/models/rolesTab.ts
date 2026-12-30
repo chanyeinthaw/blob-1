@@ -2,11 +2,11 @@ import { ModelsPayload, Reasoning } from '@blob-1/contracts'
 import { Html } from 'effect/ui/html'
 import {
   ArchiveIcon,
-  CpuIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
   type IconRenderer,
 } from '~/components/icons'
+import { lineIcon } from '~/components/Icon'
 import { Picker, type PickerOption } from '~/components/Picker'
 import { providerLabel, providerName } from '~/components/ProviderIcon'
 import { Select } from '~/components/ui/Select'
@@ -305,7 +305,7 @@ export function renderRolesSection(
         label: 'Utility',
         subtitle: ROLE_NOTES.utility,
         subtitleMono: false,
-        icon: CpuIcon,
+        icon: lineIcon('models'),
         placeholder: 'None',
         kind: 'setUtility',
         slot: models.utility,

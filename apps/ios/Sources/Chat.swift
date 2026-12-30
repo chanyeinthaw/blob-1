@@ -13,7 +13,7 @@ struct ChatPlace: View {
                 .toolbar {
                     MenuButton()
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Search", systemImage: "magnifyingglass") { navigator.chat = [.search] }.tint(Color.primary)
+                        Button { navigator.chat = [.search] } label: { Label { Text("Search") } icon: { Icon(name: "search", style: .line, side: 25) } }.tint(Color.primary)
                     }
                     ToolbarItem(placement: .principal) { ChatFace(chat: main) }
                 }

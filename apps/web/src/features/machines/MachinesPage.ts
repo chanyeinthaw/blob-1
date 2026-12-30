@@ -4,9 +4,10 @@ import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
+import { ColorIcon, LineIcon } from '~/components/Icon'
 import { Dialog } from 'effect/ui/kit'
 
-import { ChevronLeftIcon, LaptopIcon, PlusIcon, ServerIcon } from '~/components/icons'
+import { ChevronLeftIcon, PlusIcon } from '~/components/icons'
 import {
   FieldError,
   focusRingClassName,
@@ -17,6 +18,8 @@ import {
 import { ListSkeleton } from '~/components/layout/Skeleton'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { buttonClass, dialogBackdropClass, dialogViewportClass } from '~/components/ui/styles'
+import { PhoneBackButton, PhoneHeader, phoneButtonClass } from '~/components/layout/Phone'
+import { AppRoute } from '~/routes'
 import { MachineTasks } from '~/features/webchat/TasksPanel'
 import { InvalidateQueries, MachinesQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { formatApiError } from '~/lib/runtime'
@@ -100,22 +103,23 @@ function statusDot(h: H, online: boolean) {
 }
 
 function listItem(h: H, place: Place, active: boolean) {
-  const icon = place.name === '' ? ServerIcon : LaptopIcon
+  const icon = place.name === '' ? 'server' : 'laptop'
   return h.button
     .key(place.name)
     .attrs({ type: 'button', 'aria-current': active ? 'true' : undefined })
     .class(
       cn(
-        'flex h-12 w-full items-center gap-3 rounded-[7px] px-3 text-left text-[16px] hover:bg-accent md:h-9 md:gap-2.5 md:px-2.5 md:text-[13px]',
-        active && 'md:bg-accent',
+        'flex h-[68px] w-full shrink-0 items-center gap-4 border-x border-b border-black/[0.08] bg-card px-4 text-left text-[17px] first:rounded-t-[26px] first:border-t last:rounded-b-[26px] md:h-9 md:gap-2.5 md:rounded-[7px]! md:border-0! md:bg-transparent md:px-2.5 md:text-[13px] md:hover:bg-accent',
+        active && 'md:bg-accent!',
         !place.online && 'text-muted-foreground',
         focusRingClassName,
       ),
     )
     .on('click', MachinesMessage.Selected({ name: place.name }))
     .children(
-      icon(h, { className: 'size-4 shrink-0 text-muted-foreground md:size-3.5' }),
-      h.span.class('min-w-0 flex-1 truncate font-medium').children(place.label),
+      ColorIcon(h, icon, 'size-[30px] md:hidden'),
+      LineIcon(h, icon, 'hidden size-3.5 text-muted-foreground md:inline-block'),
+      h.span.class('min-w-0 flex-1 truncate md:font-medium').children(place.label),
       statusDot(h, place.online),
       h.span.class('sr-only').children(place.state),
     )
@@ -142,27 +146,24 @@ function details(h: H, place: Place, busy: boolean) {
     .key(`details-${place.name}`)
     .class('flex min-h-0 flex-1 flex-col')
     .children(
-      h.div.class('flex items-start gap-3 border-b border-border/70 px-4 py-3.5 md:px-5').children(
-        h.button
-          .attrs({ type: 'button', 'aria-label': 'Back' })
-          .class(buttonClass({ variant: 'ghost', size: 'icon', className: '-ml-2 md:hidden' }))
-          .on('click', MachinesMessage.ClickedBack())
-          .children(ChevronLeftIcon(h, { className: 'size-5' })),
-        h.div
-          .class('min-w-0 flex-1')
-          .children(
-            h.div
-              .class('flex items-center gap-2.5')
-              .children(
-                h.h2.class('truncate text-[16px] font-semibold').children(place.label),
-                h.span
-                  .class('flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground')
-                  .children(statusDot(h, place.online), place.state),
-              ),
-            h.p.class('mt-0.5 truncate text-xs text-muted-foreground').children(place.about),
-          ),
-        place.name === '' ? null : removeButton(h, place.name, busy),
-      ),
+      h.div
+        .class('flex items-start gap-3 border-b border-border/70 px-4 py-3.5 md:px-5')
+        .children(
+          h.div
+            .class('min-w-0 flex-1')
+            .children(
+              h.div
+                .class('flex items-center gap-2.5')
+                .children(
+                  h.h2.class('truncate text-[16px] font-semibold').children(place.label),
+                  h.span
+                    .class('flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground')
+                    .children(statusDot(h, place.online), place.state),
+                ),
+              h.p.class('mt-0.5 truncate text-xs text-muted-foreground').children(place.about),
+            ),
+          place.name === '' ? null : removeButton(h, place.name, busy),
+        ),
       h.div
         .class('flex min-h-0 flex-1 flex-col overflow-y-auto md:px-2')
         .children(MachineTasks(h, { key: `tasks-${place.name}`, props: { machine: place.name } })),
@@ -183,7 +184,7 @@ function split(
       .attrs({ 'aria-label': 'Devices' })
       .class(
         cn(
-          'w-full flex-col gap-0.5 overflow-y-auto p-2 md:flex md:w-[220px] md:shrink-0 md:border-r md:border-border/70',
+          'w-full flex-col overflow-y-auto px-4 pt-3 pb-4 md:flex md:gap-0.5 md:p-2 md:w-[220px] md:shrink-0 md:border-r md:border-border/70',
           chosen === undefined ? 'flex' : 'hidden',
         ),
       )
@@ -264,7 +265,27 @@ export const MachinesPage = Html.component({
       .children(PlusIcon(h, { className: 'size-3.5' }), 'Connect a device')
     return Framed(
       h,
-      TitleStrip(h, 'Devices', [connect]),
+      h.div.class('shrink-0').children(
+        PhoneHeader(h, {
+          left:
+            model.selected === null
+              ? PhoneBackButton(h, AppRoute.More.href(), 'Back to More')
+              : h.button
+                  .attrs({ type: 'button', 'aria-label': 'All devices' })
+                  .class(phoneButtonClass)
+                  .on('click', MachinesMessage.ClickedBack())
+                  .children(
+                    ChevronLeftIcon(h, { className: 'mr-0.5 size-[22px]', strokeWidth: 2.2 }),
+                  ),
+          middle: h.h1.children('Devices'),
+          right: h.button
+            .attrs({ type: 'button', 'aria-label': 'Connect a device' })
+            .class(phoneButtonClass)
+            .on('click', MachinesMessage.ClickedConnect())
+            .children(PlusIcon(h, { className: 'size-[22px]', strokeWidth: 2 })),
+        }),
+        TitleStrip(h, 'Devices', [connect], { mobile: false }),
+      ),
       h.div
         .class('flex min-h-0 min-w-0 flex-1 flex-col')
         .children(

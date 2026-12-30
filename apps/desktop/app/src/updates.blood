@@ -359,7 +359,7 @@ pub fn updates_popover(s: App, mut v: ui.View<Msg>) {
                 .App => ("Updated", OK),
                 _ => ("", SUBTLE),
             }
-            update_device(mut v, "server", I_GLOBE, server_name(s, s.net.server), state, color)
+            update_device(mut v, "server", I_SERVER, server_name(s, s.net.server), state, color)
         }
         if if waits { app_behind(s) } else { u.with_app } {
             let (state, color) = match u.step {

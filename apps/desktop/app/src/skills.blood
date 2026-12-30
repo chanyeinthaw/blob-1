@@ -249,7 +249,7 @@ priv fn skill_row(s: App, mut v: ui.View<Msg>, skill: server.SkillView, i: u64) 
 }
 
 priv fn skill_list(s: App, mut v: ui.View<Msg>) {
-    if s.skills.rows.is_empty() { return empty_page(mut v, I_SPARKLES, "No skills yet", { mut v => button(mut v, "import", "Import", I_DOWNLOAD, .Primary, true, .Skills { m: .OpenImport }) }) }
+    if s.skills.rows.is_empty() { return empty_page(mut v, I_SKILLS, "No skills yet", { mut v => button(mut v, "import", "Import", I_DOWNLOAD, .Primary, true, .Skills { m: .OpenImport }) }) }
     let needle = std.text.lower(s.skills.search.trim())
     let shown: Vec<server.SkillView> = []
     for skill in s.skills.rows {

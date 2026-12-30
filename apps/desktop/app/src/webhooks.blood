@@ -81,7 +81,7 @@ pub fn webhooks_draw(s: App, mut v: ui.View<Msg>) {
                 if !s.webhooks.loaded {
                     if s.webhooks.error.is_empty() { table_skeleton(s, mut v) }
                 } else if s.webhooks.items.is_empty() {
-                    empty_page(mut v, I_SEND, "No webhooks yet", { mut v => button(mut v, "add", "Add webhook", I_PLUS, .Primary, true, .Webhooks { m: .Add }) })
+                    empty_page(mut v, I_WEBHOOKS, "No webhooks yet", { mut v => button(mut v, "add", "Add webhook", I_PLUS, .Primary, true, .Webhooks { m: .Add }) })
                 } else {
                     v.col("table", ui.Box { w: .Fill }) { mut v =>
                         v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center }) { mut v =>

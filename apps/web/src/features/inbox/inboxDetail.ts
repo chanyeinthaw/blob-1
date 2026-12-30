@@ -1,8 +1,8 @@
 import { type ChatMessage, InboxItem } from '@blob-1/contracts'
 import { Mount } from 'effect/ui'
 import { Html } from 'effect/ui/html'
-import { ChevronLeftIcon, InboxIcon } from '~/components/icons'
-import { PageError, focusRingClassName } from '~/components/layout/Page'
+import { InboxIcon } from '~/components/icons'
+import { PageError } from '~/components/layout/Page'
 import { MarkdownView } from '~/components/ui/Markdown'
 import { ChatComposerView, floatingComposerPaddingClass } from '~/features/webchat/ChatParts'
 import {
@@ -11,6 +11,7 @@ import {
   type DropZoneEvent,
 } from '~/features/webchat/chatMounts'
 import { ThreadPane } from '~/features/webchat/ThreadPane'
+import { PhoneBackButton } from '~/components/layout/Phone'
 import { cn } from '~/lib/utils'
 import { AppRoute } from '~/routes'
 import type { Attached, Mention } from '~/features/webchat/attached'
@@ -110,15 +111,7 @@ function renderNotificationHeader(h: Html.H<typeof InboxMessage.Type>, item: Inb
       'flex h-16 shrink-0 items-center gap-2 border-border/70 px-4 md:h-[44px] md:border-b md:px-6',
     )
     .children(
-      h.a
-        .attrs({ href: AppRoute.Inbox.href(), 'aria-label': 'Back to Inbox' })
-        .class(
-          cn(
-            '-ml-2 grid size-11 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden',
-            focusRingClassName,
-          ),
-        )
-        .children(ChevronLeftIcon(h, { className: 'size-5', strokeWidth: 1.75 })),
+      h.div.class('md:hidden').children(PhoneBackButton(h, AppRoute.Inbox.href(), 'Back to Inbox')),
       h.time
         .class('mr-auto truncate text-[15px] font-medium text-muted-foreground md:text-[12px]')
         .children(formatFullTime(item.createdAt)),
