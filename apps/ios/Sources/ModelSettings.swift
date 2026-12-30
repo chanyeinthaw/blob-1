@@ -28,27 +28,49 @@ struct ModelProvider: Decodable, Identifiable, Hashable {
     let models: [ModelInfo]
 
     var title: String { name }
-    var icon: ProviderIcon { ProviderIcon(id: id, api: api, isAccount: account != nil) }
+    var hasLogo: Bool { account != nil || api == "opencode-go" }
 }
 
-/// The logo of ChatGPT or OpenCode, or a plug for any other API. Another ChatGPT account has its number.
+/// The letters for a provider without a logo of its own: the first of its name, or two when `others` start with the same.
+/// Has to match `providerMark` on the web and `provider_mark` in the Mac app.
+func providerMark(_ name: String, among others: [String]) -> String {
+    let letters = { (name: String) in name.uppercased().filter { $0.isLetter || $0.isNumber } }
+    let own = letters(name)
+    let same = others.filter { $0 != name }.map(letters).filter { $0.prefix(1) == own.prefix(1) }
+    if same.isEmpty { return String(own.prefix(1)) }
+    return same.contains { $0.prefix(2) == own.prefix(2) } ? "\(own.prefix(1))\(own.suffix(1))" : String(own.prefix(2))
+}
+
+/// The logo of ChatGPT or OpenCode, or the letters of any other provider. Another ChatGPT account has its number.
 struct ProviderIcon: View {
     let id: String
     let api: String
     let isAccount: Bool
+    /// See `providerMark`.
+    let mark: String
 
     var body: some View {
-        mark.resizable().scaledToFit()
-            .overlay(alignment: .bottomTrailing) {
-                if isAccount, id.hasPrefix("chatgpt-") {
-                    Text(id.dropFirst(8)).font(.caption2.weight(.bold)).padding(.horizontal, 2)
-                        .background(Color(.systemBackground), in: .rect(cornerRadius: 3)).offset(x: 5, y: 5)
+        if isAccount || api == "opencode-go" {
+            Image(isAccount ? "ChatGPT" : "OpenCode").resizable().scaledToFit()
+                .overlay(alignment: .bottomTrailing) {
+                    if isAccount, id.hasPrefix("chatgpt-") {
+                        Text(id.dropFirst(8)).font(.caption2.weight(.bold)).padding(.horizontal, 2)
+                            .background(Color(.systemBackground), in: .rect(cornerRadius: 3)).offset(x: 5, y: 5)
+                    }
                 }
+                .accessibilityHidden(true)
+        } else {
+            GeometryReader { space in
+                let side = min(space.size.width, space.size.height)
+                RoundedRectangle(cornerRadius: side * 0.3).fill(.foreground)
+                    // Cut out, so that they are right on any background.
+                    .overlay { Text(mark).font(.system(size: side * (mark.count > 1 ? 0.46 : 0.62), weight: .bold, design: .rounded)).blendMode(.destinationOut) }
+                    .compositingGroup()
             }
+            .aspectRatio(1, contentMode: .fit)
             .accessibilityHidden(true)
+        }
     }
-
-    private var mark: Image { isAccount ? Image("ChatGPT") : api == "opencode-go" ? Image("OpenCode") : Image(systemName: "powerplug") }
 }
 
 struct Models: Decodable {
@@ -61,6 +83,10 @@ struct Models: Decodable {
     /// The provider's name for a model, or its id.
     func name(_ slot: ModelSlot) -> String {
         providers.first { $0.id == slot.provider }?.models.first { $0.id == slot.model }?.name ?? slot.model
+    }
+
+    func icon(_ p: ModelProvider) -> ProviderIcon {
+        ProviderIcon(id: p.id, api: p.api, isAccount: p.account != nil, mark: providerMark(p.name, among: providers.filter { !$0.hasLogo }.map(\.name)))
     }
 
     /// What to call a provider, with whose account it is.
@@ -119,12 +145,14 @@ struct ModelSettings: View {
             Section("Providers") {
                 ForEach(providers.value?.providers ?? []) { item in
                     NavigationLink { ProviderPage(id: item.id, models: data, providers: providers) } label: {
-                        LabeledContent { Text("\(item.modelCount)") } label: {
-                            HStack(spacing: 10) {
-                                ProviderIcon(id: item.id, api: item.api, isAccount: item.account != nil).frame(width: 18, height: 18)
-                                Text(item.title)
+                        HStack(spacing: 14) {
+                            ProviderIcon(id: item.id, api: item.api, isAccount: item.account != nil, mark: providerMark(item.name, among: lettered)).frame(width: 24, height: 24).foregroundStyle(Color.primary).iconTile()
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title).foregroundStyle(Color.primary)
+                                Text("\(item.connection) · \(item.status)").font(.footnote).foregroundStyle(Color.secondary).lineLimit(1).truncationMode(.middle)
                             }
-                            Text("\(item.connection) · \(item.status)").lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(item.modelCount, format: .number).foregroundStyle(Color.secondary)
                         }
                     }
                 }
@@ -132,7 +160,7 @@ struct ModelSettings: View {
             }
         }
         .task(id: server.revision("models")) { await providers.refresh(server) }
-        .sheet(item: $choosing) { ModelSheet(data: data, role: $0) }
+        .sheet(item: $choosing) { ModelSheet(data: data, role: $0, isTitled: true) }
         .sheet(isPresented: $isAdding) {
             NewProvider {
                 await data.refresh(server)
@@ -140,6 +168,9 @@ struct ModelSettings: View {
             }
         }
     }
+
+    /// The names of the providers without a logo.
+    private var lettered: [String] { (providers.value?.providers ?? []).filter { $0.account == nil && $0.api != "opencode-go" }.map(\.name) }
 
     private func row(_ role: ModelRole, _ models: Models) -> some View {
         let slot = models[keyPath: role.slot]

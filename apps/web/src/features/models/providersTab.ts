@@ -191,7 +191,7 @@ export function renderProvidersTable(
             h.span
               .class('flex min-w-0 items-center gap-2.5 text-sm font-medium text-foreground')
               .children(
-                ProviderIcon(h, provider, 'size-4'),
+                ProviderIcon(h, provider, providers, 'size-7 md:size-4'),
                 h.span.class('truncate').children(providerName(provider)),
               ),
             provider.account != null

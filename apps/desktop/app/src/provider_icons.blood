@@ -1,4 +1,4 @@
-/// How a provider is shown: the logo of ChatGPT or OpenCode, or a plug for any other API.
+/// How a provider is shown: the logo of ChatGPT or OpenCode, or the letters of any other one.
 namespace app
 
 /// The logos' shapes as 40 by 40 bytes of coverage, twice the size they are drawn at. Made from
@@ -37,6 +37,27 @@ pub fn provider_tip(g: llm.ProviderModels) -> str {
     if who.is_empty() { name } else { "$name · $who" }
 }
 
+priv fn letters_of(name: str) -> str {
+    let out = ""
+    for c in name.upper().chars() { if c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' { out.push_char(c) } }
+    out
+}
+
+/// The letters for a provider without a logo of its own: the first of its name, or two when another one starts with the
+/// same. Has to match `providerMark` on the web and the iPhone.
+priv fn provider_mark(data: llm.Models, id: str) -> str {
+    let own = letters_of(provider_label(data, id))
+    if own.len() < 2 { return own }
+    let (shares_one, shares_two) = (false, false)
+    for g in data.providers {
+        if g.id == id || g.account.is_some() || g.api == "opencode-go" { continue }
+        let other = letters_of(g.name)
+        shares_one = shares_one || other.starts_with(own[0..1])
+        shares_two = shares_two || other.starts_with(own[0..2])
+    }
+    if shares_two { "${own[0..1]}${own[own.len() - 1..]}" } else if shares_one { own[0..2].clone() } else { own[0..1].clone() }
+}
+
 /// The provider's icon. Another ChatGPT account has its number at the corner.
 pub fn provider_icon(s: App, mut v: ui.View<Msg>, key: str, id: str, side: f32) {
     let api = ""
@@ -58,7 +79,10 @@ pub fn provider_icon(s: App, mut v: ui.View<Msg>, key: str, id: str, side: f32) 
         } else if api == "opencode-go" {
             v.image("logo", ui.Size { w: side, h: side }, s.logos.opencode)
         } else {
-            v.row("plug", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", I_PLUG, side * 0.9, FOREGROUND) }
+            let mark = provider_mark(s.models.data, id)
+            let box = v.style(ui.Style { radius: side * 0.3, bg: .Some(rgb(FOREGROUND)) })
+            let size = side * (if mark.len() > 1 { 0.5 } else { 0.64 })
+            v.row("letters", ui.Box { style: box, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => line(mut v, "t", mark, size, BOLD, CARD, side) }
         }
     }
 }

@@ -67,6 +67,8 @@ struct ModelPill: View {
 struct ModelSheet: View {
     let data: Loaded<Models>
     var role = ModelRole.main
+    /// Not in the chat, where there is only one model to choose.
+    var isTitled = false
     @Environment(Server.self) private var server
     /// The provider listed, or nil for the favourites.
     @State private var provider: String?
@@ -85,7 +87,7 @@ struct ModelSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(role.name).font(.headline).padding(.bottom, 12)
+            if isTitled { Text(role.name).font(.headline).padding(.bottom, 12) }
             if let none = data.value.flatMap(role.none) { noModel(none) }
             HStack(spacing: 0) {
                 rail
@@ -145,7 +147,7 @@ struct ModelSheet: View {
             VStack(spacing: 8) {
                 tile(nil, "Favourites") { Image(systemName: "star.fill").font(.title3) }
                 ForEach(providers) { item in
-                    tile(item.id, data.value?.provider(item.id) ?? item.title) { item.icon.frame(width: 24, height: 24) }
+                    tile(item.id, data.value?.provider(item.id) ?? item.title) { data.value?.icon(item).frame(width: 24, height: 24) }
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 8)

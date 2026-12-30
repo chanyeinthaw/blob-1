@@ -170,6 +170,7 @@ export const ModelPicker = Html.component({
           ProviderIcon(
             h,
             data.providers.find(provider => provider.id === main.provider),
+            data.providers,
             'size-[15px]',
           ),
           h.span
@@ -267,7 +268,11 @@ function popover(h: H, data: ModelsPayload, model: PickerState) {
             filter(FAVORITES, 'Favorites', '★'),
             h.span.class('h-px w-full bg-border'),
             ...providers.map(provider =>
-              filter(provider.id, providerLabel(provider), ProviderIcon(h, provider)),
+              filter(
+                provider.id,
+                providerLabel(provider),
+                ProviderIcon(h, provider, data.providers),
+              ),
             ),
           ),
         h.div.class('flex min-w-0 flex-1 flex-col gap-1 p-1.5').children(
@@ -455,7 +460,11 @@ function sheet(h: H, data: ModelsPayload, main: MainSlot, model: PickerState) {
                 ...chatProviders(data)
                   .filter(provider => provider.models.some(item => item.enabled))
                   .map(provider =>
-                    tile(provider.id, providerLabel(provider), ProviderIcon(h, provider, 'size-6')),
+                    tile(
+                      provider.id,
+                      providerLabel(provider),
+                      ProviderIcon(h, provider, data.providers, 'size-6'),
+                    ),
                   ),
               ),
             h.div.class('flex min-w-0 flex-1 flex-col px-2.5').children(
