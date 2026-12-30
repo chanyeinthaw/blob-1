@@ -279,6 +279,8 @@ struct BlobFace: View {
     var color = Color.brand
     /// Whether it moves by itself: at rest it looks up now and then, and at work it looks around.
     var isLively = false
+    /// When something went wrong.
+    var looksDown = false
     @Environment(\.accessibilityReduceMotion) private var isStill
     @State private var isPeeking = false
     @State private var isBlinking = false
@@ -289,14 +291,14 @@ struct BlobFace: View {
     private struct Mood: Hashable { let isAwake, moves: Bool }
 
     private var eyes: Color { color == .brand ? .white : Color(.systemBackground) }
-    private var isOpen: Bool { (isAwake || isPeeking) && !isBlinking }
+    private var isOpen: Bool { (isAwake || isPeeking || looksDown) && !isBlinking }
 
     var body: some View {
         BlobMark().fill(color).overlay {
             GeometryReader { space in
                 let side = min(space.size.width, space.size.height)
                 HStack(spacing: side * 0.12) { eye(side); eye(side) }
-                    .frame(maxWidth: .infinity).offset(x: gaze * side * 0.07, y: side * 0.38)
+                    .frame(maxWidth: .infinity).offset(x: gaze * side * 0.07, y: side * (looksDown ? 0.5 : 0.38))
             }
         }
         .scaleEffect(x: stretch, y: 2 - stretch, anchor: .bottom)
@@ -307,6 +309,7 @@ struct BlobFace: View {
             while !Task.isCancelled { if isAwake { await work() } else { await rest() } }
         }
         .animation(.snappy(duration: 0.25), value: isAwake)
+        .animation(.snappy(duration: 0.25), value: looksDown)
         .accessibilityElement()
         .accessibilityLabel(isAwake ? "Blob-1 is working" : "Blob-1")
     }
