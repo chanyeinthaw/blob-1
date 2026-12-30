@@ -3,6 +3,7 @@ import SwiftUI
 /// Messages of one channel that nobody sent to Blob-1, summarized.
 struct CatchUpItem: Decodable, Identifiable, Hashable {
     let id: Int
+    let via: String
     let server: String
     let channel: String
     let url: String
@@ -22,22 +23,50 @@ struct CatchUpPage: Decodable {
 }
 
 struct CatchUpOverview: Decodable {
-    struct Place: Decodable, Identifiable {
-        let server: String
+    struct Place: Decodable {
         let channelId: String
         let channel: String
         let unread: Int
-
-        var id: String { channelId }
     }
 
-    let places: [Place]
+    /// A server or workspace as one connection has it. One that is connected twice is there twice.
+    struct Group: Decodable, Identifiable {
+        let id: String
+        let source: String
+        let via: String
+        let server: String
+        var folded: Bool
+        let unread: Int
+        let channels: [Place]
+    }
+
+    var groups: [Group]
     let unread: Int
     let messages: Int
     let channels: Int
     let woke: Int
     let told: Int
     var since: Double?
+}
+
+/// A channel of one connection.
+private struct CaughtChannel: Hashable {
+    let source: String
+    let id: String
+}
+
+/// How Blob-1 reads a server. Has to match `ViaIcon` on the web and `via_look` in the Mac app.
+private struct ViaIcon: View {
+    let via: String
+
+    var body: some View {
+        switch via {
+        case "app": Label("Slack app", systemImage: "powerplug")
+        case "browser": Label("Blob-1's browser", systemImage: "globe")
+        case "extension": Label("Browser extension", systemImage: "puzzlepiece.extension")
+        default: Label("Discord", systemImage: "bubble.left")
+        }
+    }
 }
 
 private struct CatchUpMessages: Decodable {
@@ -71,14 +100,15 @@ private func short(_ date: Date) -> String {
 
 /// The Inbox's last tab.
 struct CatchUpList: View {
-    let overview: CatchUpOverview?
+    @Binding var overview: CatchUpOverview?
     @Environment(Server.self) private var server
     @Environment(Navigator.self) private var navigator
     @State private var items: [CatchUpItem] = []
     @State private var hasMore = false
     @State private var isLoaded = false
-    /// The channel shown, or "" for every one.
-    @State private var channel = ""
+    /// The channel shown, or none for every one.
+    @State private var channel: CaughtChannel?
+    @State private var isChoosing = false
     @State private var opened: Set<Int> = []
     @State private var brief: Brief?
     @State private var isWriting = false
@@ -88,7 +118,7 @@ struct CatchUpList: View {
 
     private struct Wanted: Hashable {
         let revision: Int
-        let channel: String
+        let channel: CaughtChannel?
     }
 
     var body: some View {
@@ -110,7 +140,8 @@ struct CatchUpList: View {
                 ContentUnavailableView("Nothing Here Yet", systemImage: "tray")
             }
         }
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { channels } }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Channels", systemImage: "line.3.horizontal.decrease") { isChoosing = true } } }
+        .sheet(isPresented: $isChoosing) { ChannelSheet(overview: $overview, channel: $channel) }
         .refreshable { await refresh() }
         .onChange(of: channel) {
             items = []
@@ -155,34 +186,17 @@ struct CatchUpList: View {
         return o.woke == 0 ? seen : "\(seen) · woke Blob-1 \(o.woke == 1 ? "once" : "\(o.woke) times")"
     }
 
-    private var channels: some View {
-        Menu("Channels", systemImage: "line.3.horizontal.decrease") {
-            Picker("Channels", selection: $channel) {
-                Text("Everything").tag("")
-                ForEach(servers, id: \.self) { name in
-                    Section(name) {
-                        ForEach((overview?.places ?? []).filter { $0.server == name }) { place in
-                            Text(place.unread > 0 ? "\(place.channel) (\(place.unread))" : place.channel).tag(place.channelId)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var servers: [String] { Array(Set((overview?.places ?? []).map(\.server))).sorted() }
-
     private func payload(before: Int? = nil) -> JSON {
-        var fields: [String: JSON] = ["limit": .number(40), "channelId": channel.isEmpty ? .null : .text(channel)]
+        var fields: [String: JSON] = ["limit": .number(40), "source": channel.map { .text($0.source) } ?? .null, "channelId": channel.map { .text($0.id) } ?? .null]
         if let before { fields["before"] = .number(before) }
         return .object(fields)
     }
 
     private func refresh() async {
         let asking = channel
-        if !isLoaded, asking.isEmpty, let kept = server.kept("catchup", as: CatchUpPage.self) { show(kept) }
+        if !isLoaded, asking == nil, let kept = server.kept("catchup", as: CatchUpPage.self) { show(kept) }
         do {
-            let page = try await server.call("catchup.list", payload(), as: CatchUpPage.self, keep: asking.isEmpty ? "catchup" : nil)
+            let page = try await server.call("catchup.list", payload(), as: CatchUpPage.self, keep: asking == nil ? "catchup" : nil)
             if asking == channel, !Task.isCancelled { show(page) }
         } catch { if !isLoaded { problem = error.localizedDescription } }
     }
@@ -236,6 +250,70 @@ struct CatchUpList: View {
     }
 }
 
+/// Which channel to show. Folding a server here folds it in every app.
+private struct ChannelSheet: View {
+    @Binding var overview: CatchUpOverview?
+    @Binding var channel: CaughtChannel?
+    @Environment(Server.self) private var server
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                row("Everything", overview?.unread ?? 0, nil)
+                ForEach(overview?.groups ?? []) { group in
+                    Section {
+                        if !group.folded { ForEach(group.channels, id: \.channelId) { row($0.channel, $0.unread, CaughtChannel(source: group.source, id: $0.channelId)) } }
+                    } header: { header(group) }
+                }
+            }
+            .navigationTitle("Channels")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func row(_ name: String, _ unread: Int, _ place: CaughtChannel?) -> some View {
+        Button {
+            channel = place
+            dismiss()
+        } label: {
+            HStack {
+                Text(name).foregroundStyle(Color.primary)
+                Spacer()
+                if unread > 0 { Text("\(unread)").foregroundStyle(Color.secondary) }
+                if channel == place { Image(systemName: "checkmark").fontWeight(.semibold) }
+            }
+        }
+        .accessibilityAddTraits(channel == place ? .isSelected : [])
+    }
+
+    private func header(_ group: CatchUpOverview.Group) -> some View {
+        Button { fold(group) } label: {
+            HStack(spacing: 6) {
+                ViaIcon(via: group.via).labelStyle(.iconOnly)
+                Text(group.server.isEmpty ? "Direct" : group.server).lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).rotationEffect(.degrees(group.folded ? -90 : 0)).accessibilityHidden(true)
+                Spacer()
+                if group.folded, group.unread > 0 {
+                    Text("\(group.unread)").font(.caption.weight(.semibold)).foregroundStyle(Color.brand)
+                        .padding(.horizontal, 7).padding(.vertical, 2).background(Color.brand.opacity(0.12), in: .capsule)
+                }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(group.folded ? "Folded" : "Unfolded")
+    }
+
+    private func fold(_ group: CatchUpOverview.Group) {
+        guard let at = overview?.groups.firstIndex(where: { $0.id == group.id }) else { return }
+        withAnimation { overview?.groups[at].folded.toggle() }
+        Task { try? await server.run("catchup.fold", ["id": .text(group.id), "folded": .flag(!group.folded)] as JSON) }
+    }
+}
+
 private struct CatchUpRow: View {
     let item: CatchUpItem
     let isOpen: Bool
@@ -259,6 +337,7 @@ private struct CatchUpRow: View {
                 }
                 Markdown(item.summary.isEmpty ? "Summarizing…" : item.summary, selects: false).font(.subheadline)
                 HStack(spacing: 8) {
+                    ViaIcon(via: item.via).labelStyle(.iconOnly).foregroundStyle(.secondary)
                     Text([item.server, isOpen ? "Hide messages" : counted(item.count, "message")].filter { !$0.isEmpty }.joined(separator: " · "))
                         .foregroundStyle(.secondary).lineLimit(1)
                     Spacer()

@@ -1,6 +1,11 @@
-import { InboxIcon } from '~/components/icons'
+import { ChevronDownIcon, ChevronRightIcon, InboxIcon } from '~/components/icons'
 import { Api } from '@blob-1/client/api'
-import { CatchUpItem, CatchUpMessage, type CatchUpOverview } from '@blob-1/contracts'
+import {
+  type CatchUpGroup,
+  CatchUpItem,
+  CatchUpMessage,
+  type CatchUpOverview,
+} from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
@@ -29,19 +34,30 @@ import { cn } from '~/lib/utils'
 import { AppNavigation, AppRoute } from '~/routes'
 
 import { filterOptions, inboxTabClass, inboxTabCountClass, inboxTabsClassName } from './inboxTabs'
+import { ViaIcon } from './ViaIcon'
 
 const PAGE_SIZE = 40
+
+/** A channel of one connection. */
+const Place = Schema.Struct({ source: Schema.String, channelId: Schema.String })
+type Place = typeof Place.Type
+
+const wanted = (place: Place | null) => place ?? { source: null, channelId: null }
+
+const isSame = (a: Place | null, b: Place | null) =>
+  a?.source === b?.source && a?.channelId === b?.channelId
 
 const Brief = Schema.Struct({ text: Schema.String, upToId: Schema.Int })
 
 const CatchUpMessages = UiSchema.TaggedEnum({
   RetryRequested: {},
-  PickedChannel: { channelId: Schema.NullOr(Schema.String) },
+  PickedChannel: { place: Schema.NullOr(Place) },
+  Folded: { id: Schema.String, folded: Schema.Boolean },
   Toggled: { id: Schema.Int },
   LoadedMessages: { id: Schema.Int, messages: Schema.Array(CatchUpMessage) },
   ClickedLoadOlder: {},
   LoadedOlder: {
-    channelId: Schema.NullOr(Schema.String),
+    place: Schema.NullOr(Place),
     items: Schema.Array(CatchUpItem),
     hasMore: Schema.Boolean,
   },
@@ -75,16 +91,16 @@ export class FetchCatchUpMessages extends Command.Service<FetchCatchUpMessages>(
 }
 
 export class FetchCatchUpOlder extends Command.Service<FetchCatchUpOlder>()('catchup/FetchOlder', {
-  args: { before: Schema.Int, channelId: Schema.NullOr(Schema.String) },
+  args: { before: Schema.Int, place: Schema.NullOr(Place) },
   success: CatchUpMessages,
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
-      return ({ before, channelId }) =>
-        api.request('catchup.list', { before, limit: PAGE_SIZE, channelId }).pipe(
+      return ({ before, place }) =>
+        api.request('catchup.list', { before, limit: PAGE_SIZE, ...wanted(place) }).pipe(
           Effect.match({
-            onSuccess: page => CatchUpMessages.LoadedOlder({ channelId, ...page }),
+            onSuccess: page => CatchUpMessages.LoadedOlder({ place, ...page }),
             onFailure: err => CatchUpMessages.Failed({ error: formatApiError(err) }),
           }),
         )
@@ -96,7 +112,6 @@ export class MarkCatchUpRead extends Command.Service<MarkCatchUpRead>()('catchup
   args: {
     id: Schema.optional(Schema.Int),
     upToId: Schema.optional(Schema.Int),
-    channelId: Schema.optional(Schema.String),
   },
   invalidates: () => [CatchUpListQuery, CatchUpOverviewQuery],
 }) {
@@ -104,6 +119,24 @@ export class MarkCatchUpRead extends Command.Service<MarkCatchUpRead>()('catchup
     Effect.gen(function* () {
       const api = yield* Api
       return args => api.request('catchup.markRead', args).pipe(Effect.ignore)
+    }),
+  )
+}
+
+export class FoldCatchUp extends Command.Service<FoldCatchUp>()('catchup/Fold', {
+  args: { id: Schema.String, folded: Schema.Boolean },
+  invalidates: () => [CatchUpOverviewQuery],
+  optimistic: ({ id, folded }) => [
+    CatchUpOverviewQuery.patch({}, overview => ({
+      ...overview,
+      groups: overview.groups.map(group => (group.id === id ? { ...group, folded } : group)),
+    })),
+  ],
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* Api
+      return args => api.request('catchup.fold', args).pipe(Effect.ignore)
     }),
   )
 }
@@ -188,14 +221,14 @@ function tabs(h: H, unread: number) {
 function channelButton(
   h: H,
   options: {
-    readonly channelId: string | null
+    readonly place: Place | null
     readonly label: string
     readonly unread: number
     readonly active: boolean
   },
 ) {
   return h.button
-    .key(options.channelId ?? 'every')
+    .key(options.place?.channelId ?? 'every')
     .attrs({ type: 'button', 'aria-pressed': options.active ? 'true' : 'false' })
     .class(
       cn(
@@ -206,7 +239,7 @@ function channelButton(
           : 'text-muted-foreground hover:bg-accent hover:text-foreground',
       ),
     )
-    .on('click', CatchUpMessages.PickedChannel({ channelId: options.channelId }))
+    .on('click', CatchUpMessages.PickedChannel({ place: options.place }))
     .children(
       h.span.class('min-w-0 flex-1 truncate').children(options.label),
       options.unread > 0
@@ -217,38 +250,62 @@ function channelButton(
     )
 }
 
-function channelList(h: H, overview: CatchUpOverview, channelId: string | null) {
-  const servers = [...new Set(overview.places.map(place => place.server))]
+function groupSection(h: H, group: CatchUpGroup, chosen: Place | null) {
+  return h.div
+    .key(group.id)
+    .class('mt-3')
+    .children(
+      h.div
+        .class('flex items-center pr-2.5 pl-2.5 text-[11px] font-medium text-muted-foreground')
+        .children(
+          ViaIcon(h, { key: 'via', props: { via: group.via } }),
+          h.button
+            .attrs({ type: 'button', 'aria-expanded': group.folded ? 'false' : 'true' })
+            .class(
+              cn(
+                'flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[5px] pl-1.5 text-left transition-colors hover:text-foreground',
+                focusRingClassName,
+              ),
+            )
+            .on('click', CatchUpMessages.Folded({ id: group.id, folded: !group.folded }))
+            .children(
+              h.span.class('min-w-0 truncate').children(group.server || 'Direct'),
+              (group.folded ? ChevronRightIcon : ChevronDownIcon)(h, {
+                className: 'mr-auto size-3 shrink-0',
+              }),
+              group.folded && group.unread > 0
+                ? h.span
+                    .class('rounded-full bg-primary/10 px-1.5 text-primary tabular-nums')
+                    .children(String(group.unread))
+                : null,
+            ),
+        ),
+      ...(group.folded
+        ? []
+        : group.channels.map(({ channelId, channel, unread }) => {
+            const place = { source: group.source, channelId }
+            return channelButton(h, {
+              place,
+              label: channel,
+              unread,
+              active: isSame(chosen, place),
+            })
+          })),
+    )
+}
+
+function channelList(h: H, overview: CatchUpOverview, chosen: Place | null) {
   return h.nav
     .attrs({ 'aria-label': 'Channels' })
     .class('hidden min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-2 md:flex')
     .children(
       channelButton(h, {
-        channelId: null,
+        place: null,
         label: 'Everything',
         unread: overview.unread,
-        active: channelId === null,
+        active: chosen === null,
       }),
-      ...servers.map(server =>
-        h.div
-          .key(server)
-          .class('mt-3')
-          .children(
-            h.h2
-              .class('truncate px-2.5 pb-1 text-[11px] font-medium text-muted-foreground')
-              .children(server || 'Direct'),
-            ...overview.places
-              .filter(place => place.server === server)
-              .map(place =>
-                channelButton(h, {
-                  channelId: place.channelId,
-                  label: place.channel,
-                  unread: place.unread,
-                  active: channelId === place.channelId,
-                }),
-              ),
-          ),
-      ),
+      ...overview.groups.map(group => groupSection(h, group, chosen)),
     )
 }
 
@@ -363,11 +420,14 @@ function itemRow(
                 .class('size-2 shrink-0 rounded-full bg-primary'),
           h.p
             .class('min-w-0 truncate text-[14px] font-medium md:text-[13px]')
+            .children(item.channel),
+          h.span
+            .class(
+              'flex min-w-0 items-center gap-1 text-[14px] text-muted-foreground md:text-[13px]',
+            )
             .children(
-              item.channel,
-              item.server === ''
-                ? null
-                : h.span.class('font-normal text-muted-foreground').children(` · ${item.server}`),
+              ViaIcon(h, { key: 'via', props: { via: item.via } }),
+              h.span.class('truncate').children(item.server),
             ),
           h.span
             .class('mr-auto shrink-0 text-xs text-muted-foreground')
@@ -498,7 +558,7 @@ function mergeItems(items: ReadonlyArray<CatchUpItem>, older: ReadonlyArray<Catc
 export const CatchUpPage = Html.component({
   name: 'CatchUpPage',
   model: Schema.Struct({
-    channelId: Schema.NullOr(Schema.String),
+    place: Schema.NullOr(Place),
     openIds: Schema.Array(Schema.Int),
     messages: Schema.Record(Schema.String, Schema.Array(CatchUpMessage)),
     older: Schema.Array(CatchUpItem),
@@ -516,12 +576,12 @@ export const CatchUpPage = Html.component({
     overview: { query: CatchUpOverviewQuery, args: () => ({}) },
     list: {
       query: CatchUpListQuery,
-      args: ({ model }) => ({ limit: PAGE_SIZE, channelId: model.channelId }),
+      args: ({ model }) => ({ limit: PAGE_SIZE, ...wanted(model.place) }),
     },
   },
 }).make({
   init: () => ({
-    channelId: null,
+    place: null,
     openIds: [],
     messages: {},
     older: [],
@@ -536,8 +596,9 @@ export const CatchUpPage = Html.component({
   }),
   update: {
     RetryRequested: $ => $.run(InvalidateQueries.make({ keys: ['catchup'] })),
-    PickedChannel: ($, { channelId }) =>
-      $.evolve({ channelId, openIds: [], older: [], olderHasMore: null, askingId: null }),
+    Folded: ($, args) => $.run(FoldCatchUp.make(args)),
+    PickedChannel: ($, { place }) =>
+      $.evolve({ place, openIds: [], older: [], olderHasMore: null, askingId: null }),
     Toggled: ($, { id }) => {
       if ($.model.openIds.includes(id))
         return $.evolve({ openIds: $.model.openIds.filter(other => other !== id) })
@@ -552,11 +613,11 @@ export const CatchUpPage = Html.component({
       const last = $.model.older.at(-1) ?? listed.at(-1)
       if (last === undefined || $.model.loadingOlder) return $.model
       return $.evolve({ loadingOlder: true }).run(
-        FetchCatchUpOlder.make({ before: last.id, channelId: $.model.channelId }),
+        FetchCatchUpOlder.make({ before: last.id, place: $.model.place }),
       )
     },
-    LoadedOlder: ($, { channelId, items, hasMore }) =>
-      channelId === $.model.channelId
+    LoadedOlder: ($, { place, items, hasMore }) =>
+      isSame(place, $.model.place)
         ? $.evolve({
             older: [...$.model.older, ...items],
             olderHasMore: hasMore,
@@ -607,7 +668,7 @@ export const CatchUpPage = Html.component({
             .children(
               PhoneHeader(h, { middle: h.h1.children('Inbox') }),
               tabs(h, overview?.unread ?? 0),
-              overview === undefined ? null : channelList(h, overview, model.channelId),
+              overview === undefined ? null : channelList(h, overview, model.place),
             ),
           h.div
             .class(

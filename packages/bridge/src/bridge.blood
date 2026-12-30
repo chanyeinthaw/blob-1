@@ -20,6 +20,9 @@ pub fn is_bridge(messenger: str) -> bool { messenger.starts_with("bridge:") }
 /// The accounts Blob-1 reads, as messengers.
 pub fn ids() -> Vec<str> needs { State } { [messenger_of(a.id) for a in State.accounts() if a.config.on] }
 
+/// Those of them that an extension in the owner's browser reads.
+pub fn by_extension() -> Vec<str> needs { State } { [messenger_of(a.id) for a in State.accounts() if a.config.on && !a.config.via.is_empty()] }
+
 pub fn is_on() -> bool needs { State } { !ids().is_empty() }
 
 pub fn origins(messenger: str) -> Vec<str> needs { State } {

@@ -8,13 +8,13 @@ priv struct CuBrief { priv blocks: Vec<MdBlock>, priv up_to: i64 }
 
 pub struct CatchUp {
     priv loaded: bool = false
-    priv overview: automation.CaughtOverview = automation.CaughtOverview { places: [], unread: 0, messages: 0, channels: 0, woke: 0, told: 0, since: .None }
+    priv overview: automation.CaughtOverview = automation.CaughtOverview { groups: [], unread: 0, messages: 0, channels: 0, woke: 0, told: 0, since: .None }
     priv items: Vec<automation.CaughtItem> = []
     /// The summary of each item, ready to draw.
     priv texts: Vec<Vec<MdBlock>> = []
     priv has_more: bool = false
     priv loading_older: bool = false
-    /// The channel shown, or "" for every one.
+    /// The channel shown as `<source> <id>`, or "" for every one.
     priv channel: str = ""
     priv opened: Vec<CuOpened> = []
     priv briefing: bool = false
@@ -28,6 +28,7 @@ pub struct CatchUp {
 
 pub enum CatchUpMsg {
     Channel { id: str },
+    Fold { id: str, on: bool },
     Toggle { id: i64 },
     Older,
     Brief,
@@ -42,9 +43,10 @@ pub enum CatchUpMsg {
 pub fn catchup_unread(s: App) -> u64 { std.num.max(s.catchup.overview.unread, 0i64).to_u64() }
 
 priv fn cu_list(mut s: App, before: i64) needs { Rust } {
-    let channel = if s.catchup.channel.is_empty() { "null" } else { std.json.encode(s.catchup.channel) }
+    let parts = s.catchup.channel.split(" ")
+    let place = if parts.len() < 2 { "\"source\":null,\"channelId\":null" } else { "\"source\":${std.json.encode(parts[0])},\"channelId\":${std.json.encode(parts[1])}" }
     let start = if before > 0 { "\"before\":$before," } else { "" }
-    net_call(mut s.net, .CatchUp, "catchup.list", if before > 0 { "older" } else { s.catchup.channel }, "{$start\"limit\":40,\"channelId\":$channel}")
+    net_call(mut s.net, .CatchUp, "catchup.list", if before > 0 { "older" } else { s.catchup.channel }, "{$start\"limit\":40,$place}")
 }
 
 pub fn catchup_open(mut s: App) needs { Rust } {
@@ -93,6 +95,7 @@ pub fn catchup_reply(mut s: App, reply: Reply) needs { Rust } {
             s.catchup.briefing = false
             s.catchup.brief = .Some(CuBrief { blocks: parse_markdown(if b.text.is_empty() { "Nothing new." } else { b.text }), up_to: b.up_to_id })
         },
+        "catchup.fold" => (),
         "chat.send" => {
             s.catchup.sending = false
             s.catchup.asking = 0
@@ -115,6 +118,10 @@ pub fn catchup_update(mut s: App, m: CatchUpMsg) needs { Rust } {
             s.catchup.loaded = false
             s.catchup.asking = 0
             cu_list(mut s, 0)
+        },
+        .Fold { id, on } => {
+            for i in 0..s.catchup.overview.groups.len() { if s.catchup.overview.groups[i].id == id { s.catchup.overview.groups[i].folded = on } }
+            net_call(mut s.net, .CatchUp, "catchup.fold", "", "{\"id\":${std.json.encode(id)},\"folded\":$on}")
         },
         .Toggle { id } => {
             let was_open = false
@@ -186,19 +193,61 @@ priv fn cu_place(s: App, mut v: ui.View<Msg>, ix: u64, id: str, label: str, unre
     }
 }
 
+/// How Blob-1 reads a server. Has to match `ViaIcon` on the web and the iPhone.
+priv fn via_look(via: str) -> (u32, str) {
+    match via {
+        "app" => (I_PLUG, "Slack app"),
+        "browser" => (I_GLOBE, "Blob-1's browser"),
+        "extension" => (I_PUZZLE, "Browser extension"),
+        _ => (I_CHAT, "Discord"),
+    }
+}
+
+/// Its icon, and on hover what that means. A click does what one on the row around it does.
+priv fn via_icon(mut v: ui.View<Msg>, via: str, move msg: Msg) {
+    let (code, label) = via_look(via)
+    let id = v.scope_id().child("via")
+    v.col("via", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } }) { mut v =>
+        v.row("i", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(msg.clone())
+            icon(mut v, "i", code, 12.0, MUTED_FOREGROUND)
+        }
+        tip(mut v, id, label, 0.0, 1.0, 5.0)
+    }
+}
+
+/// A server's name, which hides and shows its channels.
+priv fn cu_group(mut v: ui.View<Msg>, ix: u64, g: automation.CaughtGroup) {
+    v.col_at("group", ix, ui.Box { w: .Fill, pad: pad(0.0, 8.0, 0.0, 0.0) }) { mut v =>
+        let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(rgb(ACCENT)) })
+        v.row("head", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+            v.on_click(.CatchUp { m: .Fold { id: g.id.clone(), on: !g.folded } })
+            via_icon(mut v, g.via, .CatchUp { m: .Fold { id: g.id.clone(), on: !g.folded } })
+            line(mut v, "l", if g.server.is_empty() { "Direct" } else { g.server }, 11.0, MEDIUM, MUTED_FOREGROUND, 16.0)
+            icon(mut v, "fold", if g.folded { I_CHEVRON_RIGHT } else { I_CHEVRON_DOWN }, 11.0, SUBTLE)
+            if g.folded && g.unread > 0 {
+                grow(mut v, "grow")
+                let badge = v.style(ui.Style { radius: 8.0, bg: .Some(rgba(PRIMARY, 0.1)) })
+                v.row("badge", ui.Box { style: badge, w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v => line(mut v, "n", "${g.unread}", 11.0, MEDIUM, PRIMARY, 16.0) }
+            }
+        }
+    }
+}
+
 /// The channels, in the Inbox's list.
 pub fn catchup_places(s: App, mut v: ui.View<Msg>) {
     v.scroll("places", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("list", ui.Box { w: .Fill, gap: 1.0, pad: pad_xy(8.0, 6.0) }) { mut v =>
             cu_place(s, mut v, 0, "", "Everything", s.catchup.overview.unread)
-            let server = "\n"
-            for i in 0..s.catchup.overview.places.len() {
-                let p = s.catchup.overview.places[i].clone()
-                if p.server != server {
-                    server = p.server.clone()
-                    v.row_at("server", i, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .End, pad: pad(10.0, 0.0, 10.0, 4.0) }) { mut v => line_fill(mut v, "l", if server.is_empty() { "Discord" } else { server }, 11.0, MEDIUM, SUBTLE, 16.0) }
+            let n: u64 = 1
+            for i in 0..s.catchup.overview.groups.len() {
+                let g = s.catchup.overview.groups[i].clone()
+                cu_group(mut v, i, g)
+                if g.folded { continue }
+                for p in g.channels {
+                    cu_place(s, mut v, n, "${g.source} ${p.channel_id}", p.channel, p.unread)
+                    n += 1
                 }
-                cu_place(s, mut v, i + 1, p.channel_id, p.channel, p.unread)
             }
         }
     }
@@ -253,6 +302,7 @@ priv fn cu_item(s: App, mut v: ui.View<Msg>, item: automation.CaughtItem, text: 
             v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
         }
         line(mut v, "channel", item.channel, 13.0, MEDIUM, FOREGROUND, 20.0)
+        via_icon(mut v, item.via, .CatchUp { m: .Toggle { id: item.id } })
         if !item.server.is_empty() { line(mut v, "server", item.server, 12.0, SANS, SUBTLE, 18.0) }
         line(mut v, "time", cu_time(s, item.last_date), 12.0, SANS, MUTED_FOREGROUND, 18.0)
         grow(mut v, "grow")

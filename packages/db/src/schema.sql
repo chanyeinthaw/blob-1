@@ -432,6 +432,11 @@ CREATE TABLE IF NOT EXISTS pinned (
     until INTEGER
 ) STRICT;
 
+-- The servers and workspaces that the owner folded in Catch Up.
+CREATE TABLE IF NOT EXISTS catchup_folds (
+    id TEXT PRIMARY KEY
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS messenger_cursors (
     destination INTEGER PRIMARY KEY REFERENCES destinations(id) ON DELETE CASCADE,
     message TEXT NOT NULL

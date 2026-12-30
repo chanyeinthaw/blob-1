@@ -57,7 +57,11 @@ priv fn note_account(service: str, via: str, team: Team, me: Option<contracts.Pe
     db.bridge.put_account(db.bridge.Account { id: id.clone(), service: next.service.clone(), name: next.name.clone(), url: next.url.clone(), me: std.json.encode(next.me), config: std.json.encode(next.config), last_at: 0 }, shared.now())?
     if has_moved { db.bridge.set_config(id, std.json.encode(next.config))? }
     State.put(next)
-    if has_moved && next.config.on { tell_lines() }
+    if has_moved && next.config.on {
+        tell_lines()
+        // It shows by which browser a workspace is read.
+        shared.Changes.publish("catchup")
+    }
     shared.Changes.publish("bridges")
 }
 

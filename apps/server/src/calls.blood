@@ -176,7 +176,7 @@ priv fn conversation(move starter: Option<messenger.ChatMessage>, move messages:
     std.json.encode(Conversation { starter, messages, has_more, last_read_id, unread_count, working: now.working, working_tasks: now.working_tasks, typing_until: now.typing_until, typing_thread_id: now.typing_thread_id })
 }
 
-priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, native.Ffi, native.Crypto, native.Http, native.PushCrypto, harness.Board, harness.MemoryState, llm.Language, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn call_messages(name: str, p: std.json.Value) -> str needs { bridge.State, sql.Db, native.Ffi, native.Crypto, native.Http, native.PushCrypto, harness.Board, harness.MemoryState, llm.Language, messenger.Chores, messenger.Inbox, messenger.Presence, secrets.Keyring, shared.Changes, shared.Log, shared.Settings, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "chat.history" => {
             let page = match opt_int(p, "after")? {
@@ -200,11 +200,12 @@ priv fn call_messages(name: str, p: std.json.Value) -> str needs { sql.Db, nativ
             one_of(status, ["open", "done", "all"])?
             return std.json.encode(messenger.web_inbox(opt_int(p, "before")?, opt_int(p, "limit")?, status, opt_text(p, "query")? ?? "")?)
         },
-        "catchup.list" => return std.json.encode(automation.caught_list(opt_int(p, "before")?, opt_text(p, "channelId")? ?? "", shared.field(p, "unread").as_bool() ?? false, opt_int(p, "limit")?)?),
-        "catchup.overview" => return std.json.encode(automation.caught_overview()?),
+        "catchup.list" => return std.json.encode(automation.caught_list(bridge.by_extension(), opt_int(p, "before")?, opt_text(p, "source")? ?? "", opt_text(p, "channelId")? ?? "", shared.field(p, "unread").as_bool() ?? false, opt_int(p, "limit")?)?),
+        "catchup.overview" => return std.json.encode(automation.caught_overview(bridge.by_extension())?),
         "catchup.messages" => return std.json.encode(CaughtMessages { messages: automation.caught_messages(int(p, "id")?)? }),
         "catchup.brief" => return std.json.encode(automation.brief()?),
-        "catchup.markRead" => automation.mark_caught(opt_int(p, "id")?, opt_int(p, "upToId")?, opt_text(p, "channelId")? ?? "")?,
+        "catchup.markRead" => automation.mark_caught(opt_int(p, "id")?, opt_int(p, "upToId")?, opt_text(p, "source")? ?? "", opt_text(p, "channelId")? ?? "")?,
+        "catchup.fold" => automation.fold_caught(text(p, "id")?, flag(p, "folded")?)?,
         "inbox.followUps" => return std.json.encode(messenger.web_follow_ups(int(p, "id")?)?),
         "inbox.get" => return std.json.encode(InboxOne { item: messenger.web_inbox_item(int(p, "id")?)? }),
         "inbox.seen" => messenger.mark_inbox(int(p, "id")?, .Seen)?,

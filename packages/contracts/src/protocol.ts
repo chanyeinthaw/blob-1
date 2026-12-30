@@ -22,7 +22,7 @@ import { updateRequests } from './updates.ts'
  * What the server and its apps speak. The server says its number in `/api/session`, and an app that has another asks
  * for an update. Keep it equal to `PROTOCOL` in `apps/server/src/replies.blood`, where it says when to raise it.
  */
-export const PROTOCOL = 4
+export const PROTOCOL = 5
 
 export { OkReply, EmptyPayload } from './shared.ts'
 export { Instructions, GeneralPayload } from './general.ts'
@@ -87,7 +87,13 @@ export { BrowserAsk, BrowserAsks, BrowserInstall, BrowserStatus } from './browse
 export { BridgeAccount, BridgesStatus, DIRECT_CHANNEL } from './bridge.ts'
 export { Machine, MachineAsk, MachinesPayload } from './machines.ts'
 export { StoredFile, FileDetail, FileUse, FilesPage, UploadStep } from './files.ts'
-export { CatchUpItem, CatchUpOverview, CatchUpMessage } from './catchup.ts'
+export {
+  CatchUpGroup,
+  CatchUpItem,
+  CatchUpMessage,
+  CatchUpOverview,
+  CatchUpVia,
+} from './catchup.ts'
 export {
   DiscordPerson,
   DiscordStatus,

@@ -2,14 +2,16 @@
 namespace simulation.catchup
 
 /// A message, by the text only it has. `batch` is where it ended up, or 0 while it waits.
-priv struct Said { priv id: str, priv channel: str, priv text: str, priv at: i64, priv is_seen: bool, priv batch: i64 = 0 }
+priv struct Said { priv id: str, priv source: str, priv channel: str, priv text: str, priv at: i64, priv is_seen: bool, priv batch: i64 = 0 }
 
 /// What the owner sees as one item.
-priv struct Item { priv id: i64, priv channel: str, priv at: i64, priv is_read: bool }
+priv struct Item { priv id: i64, priv source: str, priv channel: str, priv at: i64, priv is_read: bool }
 
-priv struct World { priv said: Vec<Said> = [], priv items: Vec<Item> = [] }
+priv struct World { priv said: Vec<Said> = [], priv items: Vec<Item> = [], priv folds: Set<str> = Set.new() }
 
 priv const CHANNELS: [str; 3] = ["one", "two", "three"]
+/// Two connections of the same workspace, which are apart.
+priv const SOURCES: [str; 2] = ["slack:T1", "bridge:slack:T1"]
 priv const GATHER: i64 = 600
 priv const KEEP: i64 = 180 * 86400
 
@@ -17,41 +19,45 @@ priv const KEEP: i64 = 180 * 86400
 priv enum Trouble { None, Model, Database }
 
 priv enum Act {
-    Write { channel: str, is_seen: bool, copies: u64 },
+    Write { source: str, channel: str, is_seen: bool, copies: u64 },
     /// The owner writes in a channel, so they saw what was there.
-    See { channel: str },
+    See { source: str, channel: str },
     Wait { seconds: i64, trouble: Trouble, at: u64 },
     Brief { trouble: Trouble },
     ReadOne { index: u64 },
-    ReadAll { channel: str },
+    ReadAll { source: str, channel: str },
+    Fold { source: str, on: bool },
     /// The agent told the owner about an item.
     Tell { index: u64 },
 }
 
 priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
     let channel = CHANNELS[r.below(3)].clone()
+    let source = SOURCES[r.below(2)].clone()
     let trouble = match r.below(8) { 0 => Trouble.Model, 1 => Trouble.Database, _ => Trouble.None }
-    let kind = simulation.weighted(mut r, [9, 1, 5, 1, 2, 1, 1])
+    let kind = simulation.weighted(mut r, [9, 1, 5, 1, 2, 1, 1, 1])
     if w.items.is_empty() && (kind == 4 || kind == 6) { return .Wait { seconds: GATHER, trouble: .None, at: 1 } }
     match kind {
-        0 => .Write { channel, is_seen: r.below(5) == 0, copies: if r.below(8) == 0 { 2 } else { 1 } },
-        1 => .See { channel },
+        0 => .Write { source, channel, is_seen: r.below(5) == 0, copies: if r.below(8) == 0 { 2 } else { 1 } },
+        1 => .See { source, channel },
         2 => .Wait { seconds: if r.below(12) == 0 { KEEP / 2 } else { 1 + r.below(900).to_i64() }, trouble, at: 1 + r.below(8) },
         3 => .Brief { trouble },
         4 => .ReadOne { index: r.below(w.items.len()) },
-        5 => .ReadAll { channel: if r.below(2) == 0 { "" } else { channel } },
+        5 => .ReadAll { source, channel: if r.below(2) == 0 { "" } else { channel } },
+        7 => .Fold { source, on: r.below(2) == 0 },
         _ => .Tell { index: r.below(w.items.len()) },
     }
 }
 
 priv fn describe(w: World, a: Act) -> simulation.Move {
     match a {
-        .Write { channel, is_seen, copies } => simulation.Move { who: if is_seen { "owner" } else { "mate" }, does: "writes in #$channel${if copies > 1 { ", kept twice" } else { "" }}" },
-        .See { channel } => simulation.Move { who: "owner", does: "is seen in #$channel" },
+        .Write { source, channel, is_seen, copies } => simulation.Move { who: if is_seen { "owner" } else { "mate" }, does: "writes in #$channel of $source${if copies > 1 { ", kept twice" } else { "" }}" },
+        .See { source, channel } => simulation.Move { who: "owner", does: "is seen in #$channel of $source" },
         .Wait { seconds, trouble, at } => simulation.Move { who: "time", does: "passes, ${simulation.length(seconds)}${match trouble { .None => "", .Model => ", and the model is down", .Database => ", and database statement $at fails" }}" },
         .Brief { trouble } => simulation.Move { who: "owner", does: "asks for a brief${if trouble == .Model { ", and the model is down" } else { "" }}" },
         .ReadOne { index } => simulation.Move { who: "owner", does: "reads item ${w.items[index].id}" },
-        .ReadAll { channel } => simulation.Move { who: "owner", does: "marks everything${if channel.is_empty() { "" } else { " of #$channel" }} as read" },
+        .ReadAll { source, channel } => simulation.Move { who: "owner", does: "marks everything${if channel.is_empty() { "" } else { " of #$channel of $source" }} as read" },
+        .Fold { source, on } => simulation.Move { who: "owner", does: "${if on { "folds" } else { "unfolds" }} $source" },
         .Tell { index } => simulation.Move { who: "agent", does: "tells the owner about item ${w.items[index].id}" },
     }
 }
@@ -60,7 +66,7 @@ priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing 
 
 /// Learns which items were made, and checks what is in each.
 priv fn learn(mut w: World) needs { sql.Db, std.sys.Clock } fails { simulation.Broken } {
-    let page = automation.caught_list(.None, "", false, .Some(100)) catch { _ => fail unexpected("Cannot list Catch Up") }
+    let page = automation.caught_list([], .None, "", "", false, .Some(100)) catch { _ => fail unexpected("Cannot list Catch Up") }
     for i in 0..page.items.len() {
         // Oldest first, as they were made.
         let item = page.items[page.items.len() - 1 - i].clone()
@@ -76,7 +82,7 @@ priv fn learn(mut w: World) needs { sql.Db, std.sys.Clock } fails { simulation.B
             for n in from..w.said.len() {
                 if w.said[n].text != m.text { continue }
                 if w.said[n].batch != 0 { fail simulation.broken("a message is in one item", "\"${m.text}\" is in ${w.said[n].batch} and ${item.id}") }
-                if w.said[n].channel != item.channel_id { fail simulation.broken("an item is about one channel", "\"${m.text}\" is in one of #${item.channel_id}") }
+                if w.said[n].channel != item.channel_id || w.said[n].source != item.source { fail simulation.broken("an item is about one channel", "\"${m.text}\" is in one of #${item.channel_id}") }
                 w.said[n].batch = item.id
                 is_read = is_read && w.said[n].is_seen
                 found = true
@@ -86,7 +92,7 @@ priv fn learn(mut w: World) needs { sql.Db, std.sys.Clock } fails { simulation.B
             if !found { fail simulation.broken("an item holds its channel's messages in order", "\"${m.text}\" in item ${item.id}") }
             if !item.summary.contains(m.text) { fail simulation.broken("a summary is about every message", "\"${m.text}\" is not in item ${item.id}") }
         }
-        w.items.push(Item { id: item.id, channel: item.channel_id.clone(), at: std.sys.Clock.wall().ns / 1_000_000_000, is_read })
+        w.items.push(Item { id: item.id, source: item.source.clone(), channel: item.channel_id.clone(), at: std.sys.Clock.wall().ns / 1_000_000_000, is_read })
     }
 }
 
@@ -104,7 +110,7 @@ priv fn check(mut w: World, is_tended: bool) needs { sql.Db, std.sys.Clock } fai
         if s.batch != 0 && count != 0 { fail simulation.broken("a message is in one item", "\"${s.text}\" is in ${s.batch} and still waits") }
         if s.batch == 0 && is_tended && now - s.at >= GATHER { fail simulation.broken("nothing waits longer than its time", "\"${s.text}\" waits since ${now - s.at} s") }
     }
-    let page = automation.caught_list(.None, "", false, .Some(100)) catch { _ => fail unexpected("Cannot list Catch Up") }
+    let page = automation.caught_list([], .None, "", "", false, .Some(100)) catch { _ => fail unexpected("Cannot list Catch Up") }
     let unread: i64 = 0
     let messages: i64 = 0
     for x in w.items {
@@ -118,28 +124,43 @@ priv fn check(mut w: World, is_tended: bool) needs { sql.Db, std.sys.Clock } fai
             for s in w.said { if s.batch == x.id { messages += 1 } }
         }
     }
-    let o = automation.caught_overview() catch { _ => fail unexpected("Cannot sum up Catch Up") }
+    let o = automation.caught_overview([]) catch { _ => fail unexpected("Cannot sum up Catch Up") }
     if o.unread != unread || o.messages != messages { fail simulation.broken("the overview counts what is unread", "It says ${o.unread} items with ${o.messages} messages, and there are $unread with $messages") }
     let by_place: i64 = 0
-    for p in o.places { by_place += p.unread }
+    let listed: Set<str> = Set.new()
+    for g in o.groups {
+        if !listed.insert(g.source.clone()) { fail simulation.broken("each connection is one group", "${g.source} is there twice") }
+        if g.folded != w.folds.contains(g.source) { fail simulation.broken("a group stays as the owner folded it", "${g.source} is ${if g.folded { "folded" } else { "unfolded" }}") }
+        let in_group: i64 = 0
+        for p in g.channels {
+            if !listed.insert("${g.source} ${p.channel_id}") { fail simulation.broken("a channel is once in its group", "#${p.channel_id} of ${g.source} is there twice") }
+            let own: i64 = 0
+            for x in w.items { if x.source == g.source && x.channel == p.channel_id && !x.is_read && now - x.at <= KEEP { own += 1 } }
+            // One that is too old counts until the inbox is tended.
+            if is_tended && p.unread != own { fail simulation.broken("the overview counts what is unread", "#${p.channel_id} of ${g.source} says ${p.unread}, and there are $own") }
+            in_group += p.unread
+        }
+        if in_group != g.unread { fail simulation.broken("the overview counts what is unread", "${g.source} says ${g.unread}, and its channels have $in_group") }
+        by_place += g.unread
+    }
     if by_place != unread { fail simulation.broken("the overview counts what is unread", "Its channels have $by_place, and there are $unread") }
 }
 
 priv fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared.Changes, shared.Log, simulation.Errors, simulation.Faults, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
     let now = simulation.Time.now()
     match act {
-        .Write { channel, is_seen, copies } => {
+        .Write { source, channel, is_seen, copies } => {
             let n = w.said.len()
             let text = "message $n."
-            for _ in 0..copies { db.inbox.push(db.inbox.Message { messenger: "chat", server_id: "s", server: "Server", channel: channel.clone(), location: "#$channel", kept: db.inbox.Kept { message_id: "m$n", author: "{\"name\":\"Ann\"}", date: "d", text: text.clone(), url: "u" }, is_seen, now }) catch { _ => fail unexpected("Cannot keep a message") } }
-            w.said.push(Said { id: "m$n", channel: channel.clone(), text, at: now, is_seen })
+            for _ in 0..copies { db.inbox.push(db.inbox.Message { messenger: source.clone(), server_id: "s", server: "Server", channel: channel.clone(), location: "#$channel", kept: db.inbox.Kept { message_id: "m$n", author: "{\"name\":\"Ann\"}", date: "d", text: text.clone(), url: "u" }, is_seen, now }) catch { _ => fail unexpected("Cannot keep a message") } }
+            w.said.push(Said { id: "m$n", source: source.clone(), channel: channel.clone(), text, at: now, is_seen })
             check(mut w, false)?
             "ok: writes"
         },
-        .See { channel } => {
-            let _ = db.inbox.see("chat", channel, now) catch { _ => fail unexpected("Cannot mark a channel") }
-            for i in 0..w.said.len() { if w.said[i].channel == channel { w.said[i].is_seen = true } }
-            for i in 0..w.items.len() { if w.items[i].channel == channel { w.items[i].is_read = true } }
+        .See { source, channel } => {
+            let _ = db.inbox.see(source, channel, now) catch { _ => fail unexpected("Cannot mark a channel") }
+            for i in 0..w.said.len() { if w.said[i].source == source && w.said[i].channel == channel { w.said[i].is_seen = true } }
+            for i in 0..w.items.len() { if w.items[i].source == source && w.items[i].channel == channel { w.items[i].is_read = true } }
             check(mut w, false)?
             "ok: is seen"
         },
@@ -168,16 +189,22 @@ priv fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared
             if found.is_some() { "ok: writes a brief" } else { "failed: writes a brief" }
         },
         .ReadOne { index } => {
-            automation.mark_caught(.Some(w.items[index].id), .None, "") catch { _ => fail unexpected("Cannot mark an item") }
+            automation.mark_caught(.Some(w.items[index].id), .None, "", "") catch { _ => fail unexpected("Cannot mark an item") }
             w.items[index].is_read = true
             check(mut w, false)?
             "ok: reads one"
         },
-        .ReadAll { channel } => {
+        .Fold { source, on } => {
+            automation.fold_caught("$source/s", on) catch { _ => fail unexpected("Cannot fold a group") }
+            let _ = if on { w.folds.insert(source.clone()) } else { w.folds.remove(source) }
+            check(mut w, false)?
+            "ok: folds"
+        },
+        .ReadAll { source, channel } => {
             let newest: i64 = 0
             for x in w.items { newest = std.num.max(newest, x.id) }
-            automation.mark_caught(.None, .Some(newest), channel) catch { _ => fail unexpected("Cannot mark the items") }
-            for i in 0..w.items.len() { if channel.is_empty() || w.items[i].channel == channel { w.items[i].is_read = true } }
+            automation.mark_caught(.None, .Some(newest), source, channel) catch { _ => fail unexpected("Cannot mark the items") }
+            for i in 0..w.items.len() { if channel.is_empty() || w.items[i].source == source && w.items[i].channel == channel { w.items[i].is_read = true } }
             check(mut w, false)?
             "ok: reads all"
         },

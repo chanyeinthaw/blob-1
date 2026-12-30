@@ -24,6 +24,7 @@ import {
   AskAboutCatchUp,
   FetchCatchUpMessages,
   FetchCatchUpOlder,
+  FoldCatchUp,
   MarkCatchUpRead,
   WriteBrief,
 } from '~/features/inbox/CatchUpPage'
@@ -141,6 +142,7 @@ const AllCommandsLayer = Layer.mergeAll(
   AskAboutCatchUp.layer,
   FetchCatchUpMessages.layer,
   FetchCatchUpOlder.layer,
+  FoldCatchUp.layer,
   MarkCatchUpRead.layer,
   WriteBrief.layer,
   MarkInboxRead.layer,

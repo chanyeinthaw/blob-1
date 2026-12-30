@@ -135,6 +135,8 @@ priv fn kept(id: i64) -> Vec<db.inbox.Kept> needs { sql.Db } fails { sql.Error }
 pub struct CaughtItem {
     pub id: i64
     pub source: str
+    /// How Blob-1 reads the server: `discord`, `app` for a Slack app, or `browser` or `extension` for a sign-in.
+    pub via: str
     pub server_id: str
     pub server: str
     pub channel_id: str
@@ -157,12 +159,26 @@ pub struct CaughtPage { pub items: Vec<CaughtItem>, pub has_more: bool }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct CaughtPlace { pub source: str, pub server_id: str, pub server: str, pub channel_id: str, pub channel: str, pub unread: i64 }
+pub struct CaughtPlace { pub channel_id: str, pub channel: str, pub unread: i64 }
+
+/// A server or workspace as one connection has it, and its channels. One that is connected twice is there twice.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CaughtGroup {
+    /// What `catchup.fold` takes.
+    pub id: str
+    pub source: str
+    pub via: str
+    pub server: str
+    pub folded: bool
+    pub unread: i64
+    pub channels: Vec<CaughtPlace>
+}
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct CaughtOverview {
-    pub places: Vec<CaughtPlace>
+    pub groups: Vec<CaughtGroup>
     /// Unread batches, and the messages and channels in them.
     pub unread: i64
     pub messages: i64
@@ -181,21 +197,61 @@ pub struct CaughtMessage { pub author: str, pub date: str, pub text: str, pub ur
 @std.Json(rename_all: "camelCase")
 pub struct Brief { pub text: str, pub up_to_id: i64 }
 
-pub fn caught_list(before: Option<i64>, channel: str, only_unread: bool, limit: Option<i64>) -> CaughtPage needs { sql.Db } fails { sql.Error } {
+priv fn via_of(source: str, by_extension: Vec<str>) -> str {
+    if source.starts_with("slack:") { return "app" }
+    if !source.starts_with("bridge:") { return "discord" }
+    if by_extension.contains(source) { "extension" } else { "browser" }
+}
+
+/// `by_extension` are the sources that a browser extension reads.
+pub fn caught_list(by_extension: Vec<str>, before: Option<i64>, source: str, channel: str, only_unread: bool, limit: Option<i64>) -> CaughtPage needs { sql.Db } fails { sql.Error } {
     let size = std.num.clamp(limit ?? 40, 1i64, 100i64)
-    let rows = db.inbox.list(before ?? std.i64.MAX, channel, only_unread, size + 1)?
+    let rows = db.inbox.list(before ?? std.i64.MAX, source, channel, only_unread, size + 1)?
     let items: Vec<CaughtItem> = []
     for i in 0..std.num.min(rows.len(), size.to_u64()) {
         let b = rows[i].clone()
-        items.push(CaughtItem { id: b.id, source: b.messenger.clone(), server_id: b.guild_id.clone(), server: b.server.clone(), channel_id: b.channel_id.clone(), channel: b.location.clone(), url: b.url.clone(), count: b.message_count, first_date: b.first_date.clone(), last_date: b.last_date.clone(), summary: without_ids(b.summary), woke: b.woke != 0, told_id: b.told_id, read: b.read_at.is_some() })
+        items.push(CaughtItem { id: b.id, source: b.messenger.clone(), via: via_of(b.messenger, by_extension), server_id: b.guild_id.clone(), server: b.server.clone(), channel_id: b.channel_id.clone(), channel: b.location.clone(), url: b.url.clone(), count: b.message_count, first_date: b.first_date.clone(), last_date: b.last_date.clone(), summary: without_ids(b.summary), woke: b.woke != 0, told_id: b.told_id, read: b.read_at.is_some() })
     }
     CaughtPage { items, has_more: rows.len() > size.to_u64() }
 }
 
-pub fn caught_overview() -> CaughtOverview needs { sql.Db } fails { sql.Error } {
+/// The channels by server. Old Discord batches know their server only by name.
+priv fn caught_groups(by_extension: Vec<str>) -> Vec<CaughtGroup> needs { sql.Db } fails { sql.Error } {
+    let groups: Vec<CaughtGroup> = []
+    let ids: Vec<str> = []
+    for p in db.inbox.places()? {
+        let at = groups.len()
+        for i in 0..groups.len() {
+            if groups[i].source == p.messenger && (groups[i].server == p.server || !p.guild_id.is_empty() && ids[i] == p.guild_id) { at = i }
+        }
+        if at == groups.len() {
+            groups.push(CaughtGroup { id: "", source: p.messenger.clone(), via: via_of(p.messenger, by_extension), server: p.server.clone(), folded: false, unread: 0, channels: [] })
+            ids.push("")
+        }
+        if ids[at].is_empty() { ids[at] = p.guild_id.clone() }
+        groups[at].unread += p.unread
+        groups[at].channels.push(CaughtPlace { channel_id: p.channel_id.clone(), channel: p.location.clone(), unread: p.unread })
+    }
+    let folds = db.inbox.folds()?
+    for i in 0..groups.len() {
+        groups[i].id = "${groups[i].source}/${if ids[i].is_empty() { groups[i].server } else { ids[i] }}"
+        groups[i].folded = folds.contains(groups[i].id)
+        groups[i].channels.sort_by { a, b => std.Ord.cmp(a.channel, b.channel) }
+    }
+    groups.sort_by { a, b => std.Ord.cmp("${a.server}\n${a.via}", "${b.server}\n${b.via}") }
+    groups
+}
+
+/// Remembers for every app whether a server's channels are hidden.
+pub fn fold_caught(id: str, on: bool) needs { sql.Db, shared.Changes } fails { sql.Error } {
+    db.inbox.fold(id, on)?
+    shared.Changes.publish("catchup")
+}
+
+pub fn caught_overview(by_extension: Vec<str>) -> CaughtOverview needs { sql.Db } fails { sql.Error } {
     let t = db.inbox.totals()?
     CaughtOverview {
-        places: [CaughtPlace { source: p.messenger.clone(), server_id: p.guild_id.clone(), server: p.server.clone(), channel_id: p.channel_id.clone(), channel: p.location.clone(), unread: p.unread } for p in db.inbox.places()?],
+        groups: caught_groups(by_extension)?,
         unread: t.batches,
         messages: t.messages,
         channels: t.channels,
@@ -213,7 +269,7 @@ pub fn caught_messages(id: i64) -> Vec<CaughtMessage> needs { sql.Db } fails { s
 pub fn brief() -> Brief needs { sql.Db, llm.Language, shared.Changes, shared.Log, std.sys.Clock } fails { sql.Error, shared.Problem } {
     // What still waits belongs in it too.
     let _ = tend_inbox(0)?
-    let rows = db.inbox.list(std.i64.MAX, "", true, BRIEF_BATCHES)?
+    let rows = db.inbox.list(std.i64.MAX, "", "", true, BRIEF_BATCHES)?
     if rows.is_empty() { return Brief { text: "", up_to_id: 0 } }
     let lines: Vec<str> = []
     for i in 0..rows.len() {
@@ -226,8 +282,8 @@ pub fn brief() -> Brief needs { sql.Db, llm.Language, shared.Changes, shared.Log
     Brief { text: reply.text().trim().clone(), up_to_id: rows[0].id }
 }
 
-/// Marks one batch as read, or every one up to `up_to`, of one channel when it is given.
-pub fn mark_caught(id: Option<i64>, up_to: Option<i64>, channel: str) needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
-    let is_changed = match id { .Some(one) => db.inbox.read_one(one, shared.now())?, .None => db.inbox.read(up_to ?? 0, channel, shared.now())? }
+/// Marks one batch as read, or every one up to `up_to`, of one channel of `source` when it is given.
+pub fn mark_caught(id: Option<i64>, up_to: Option<i64>, source: str, channel: str) needs { sql.Db, shared.Changes, std.sys.Clock } fails { sql.Error } {
+    let is_changed = match id { .Some(one) => db.inbox.read_one(one, shared.now())?, .None => db.inbox.read(up_to ?? 0, source, channel, shared.now())? }
     if is_changed { shared.Changes.publish("catchup") }
 }
