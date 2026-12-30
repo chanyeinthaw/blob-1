@@ -29,6 +29,47 @@ pub fn added_servers() -> (bool, Option<Vec<(str, str)>>) needs { sql.Db, State 
     (db.secrets.bot_token(ME)?.is_some(), servers)
 }
 
+/// Where a channel or thread is in its server.
+pub struct Place {
+    pub id: str
+    pub server: str
+    pub name: str
+    /// A thread's channel, or "".
+    pub parent: str
+    /// Its category, or "".
+    pub section: str
+    pub section_name: str
+    /// Channels in the order Discord shows them.
+    pub rank: i64
+}
+
+/// Every channel and thread of the servers the bot is in, in Discord's order.
+pub fn arrangement() -> Vec<Place> needs { State } {
+    let spots = State.spots()
+    let categories: Map<str, Spot> = Map.new()
+    for s in spots { if s.kind == CATEGORY { categories.insert(s.id.clone(), s.clone()) } }
+    let out: Vec<Place> = []
+    let keyed: Vec<((i64, i64), (i64, i64, i64), Spot)> = []
+    for s in spots {
+        if s.kind == CATEGORY { continue }
+        if is_thread(s.kind) {
+            out.push(Place { id: s.id.clone(), server: s.guild.clone(), name: s.name.clone(), parent: s.parent.clone(), section: "", section_name: "", rank: 0 })
+            continue
+        }
+        // Those outside a category come first, and voice channels after the others.
+        let (above, above_id) = match categories.get_view(s.parent) { .Some(c) => (c.position, std.num.parse_i64(c.id) ?? 0), .None => (-1i64, 0i64) }
+        let voice = if s.kind == 2 || s.kind == 13 { 1i64 } else { 0i64 }
+        keyed.push(((above, above_id), (voice, s.position, std.num.parse_i64(s.id) ?? 0), s.clone()))
+    }
+    keyed.sort_by { a, b => std.Ord.cmp((a.0, a.1), (b.0, b.1)) }
+    for i in 0..keyed.len() {
+        let s = keyed[i].2.clone()
+        let category = categories.get_cloned(s.parent)
+        out.push(Place { id: s.id.clone(), server: s.guild.clone(), name: s.name.clone(), parent: "", section: if category.is_some() { s.parent.clone() } else { "" }, section_name: match category { .Some(c) => c.name.clone(), .None => "" }, rank: i.to_i64() + 1 })
+    }
+    out
+}
+
 pub fn is_on() -> bool needs { State } { State.token().is_some() }
 
 priv fn is_id(s: str) -> bool { is_digits(s) && s.len() >= 15 && s.len() <= 22 }

@@ -102,7 +102,7 @@ priv fn caught_connections() -> Vec<automation.Connection> needs { sql.Db, disco
     let out = [automation.Connection { source: source.clone(), via: "app" } for source in slack.added_messengers()?]
     for (source, by_extension) in bridge.added_messengers()? { out.push(automation.Connection { source: source.clone(), via: if by_extension { "extension" } else { "browser" } }) }
     let (has_bot, servers) = discord.added_servers()?
-    if has_bot { out.push(automation.Connection { source: "discord", via: "discord", servers }) }
+    if has_bot { out.push(automation.Connection { source: "discord", via: "discord", servers, spots: [automation.Spot { id: p.id.clone(), server: p.server.clone(), name: p.name.clone(), parent: p.parent.clone(), section: p.section.clone(), section_name: p.section_name.clone(), rank: p.rank } for p in discord.arrangement()] }) }
     out
 }
 

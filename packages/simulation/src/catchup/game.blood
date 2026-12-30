@@ -9,10 +9,40 @@ priv struct Item { priv id: i64, priv source: str, priv channel: str, priv at: i
 
 priv struct World { priv said: Vec<Said> = [], priv items: Vec<Item> = [], priv folds: Set<str> = Set.new(), priv gone: Set<str> = Set.new() }
 
-priv const CHANNELS: [str; 3] = ["one", "two", "three"]
+/// "talk" is a thread of "one".
+priv const CHANNELS: [str; 4] = ["one", "two", "three", "talk"]
 /// Two connections of the same workspace, which are apart.
 priv const SOURCES: [str; 2] = ["slack:T1", "bridge:slack:T1"]
-priv fn everything() -> Vec<automation.Connection> { [automation.Connection { source: s.clone(), via: "app" } for s in SOURCES] }
+/// The first connection's server lists its channels: "two" without a heading, then "one" under one. "three" is gone.
+priv fn everything() -> Vec<automation.Connection> {
+    let spots: Vec<automation.Spot> = [
+        automation.Spot { id: "two", server: "s", name: "two", parent: "", section: "", section_name: "", rank: 1 },
+        automation.Spot { id: "one", server: "s", name: "one", parent: "", section: "c", section_name: "Work", rank: 2 },
+        automation.Spot { id: "talk", server: "s", name: "talk", parent: "one", section: "", section_name: "", rank: 0 },
+    ]
+    [automation.Connection { source: SOURCES[0].clone(), via: "app", spots }, automation.Connection { source: SOURCES[1].clone(), via: "app" }]
+}
+
+priv fn joined(parts: Vec<Vec<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in parts { for line in p { out.push(line.clone()) } }
+    out
+}
+
+/// How a group should read, line by line, when it has these channels.
+priv fn expected(source: str, has: Vec<str>) -> Vec<str> {
+    let work: Vec<str> = []
+    // A thread keeps its channel above it, which leads nowhere when it said nothing itself.
+    if has.contains("one") { work.push("#one=one") } else if has.contains("talk") { work.push("#one=") }
+    if has.contains("talk") { work.push("  talk=talk") }
+    let two: Vec<str> = if has.contains("two") { ["#two=two"] } else { [] }
+    let three: Vec<str> = if has.contains("three") { ["#three=three"] } else { [] }
+    if source != SOURCES[0] { return joined([work, three, two]) }
+    if !work.is_empty() { work.insert(0, "[Work]") catch { std.NotFound { .. } => return [] } }
+    // Without another heading, "Other" says nothing.
+    if !three.is_empty() && !work.is_empty() { three = ["[Other]", "#three=three"] }
+    joined([two, work, three])
+}
 priv fn connected(w: World) -> Vec<automation.Connection> { [c.clone() for c in everything() if !w.gone.contains(c.source)] }
 
 priv const GATHER: i64 = 600
@@ -37,7 +67,7 @@ priv enum Act {
 }
 
 priv fn choose(mut r: std.rand.Rng, w: World) -> Act {
-    let channel = CHANNELS[r.below(3)].clone()
+    let channel = CHANNELS[r.below(4)].clone()
     let source = SOURCES[r.below(2)].clone()
     let trouble = match r.below(8) { 0 => Trouble.Model, 1 => Trouble.Database, _ => Trouble.None }
     let kind = simulation.weighted(mut r, [9, 1, 5, 1, 2, 1, 1, 1, 1])
@@ -144,7 +174,21 @@ priv fn check(mut w: World, is_tended: bool) needs { sql.Db, std.sys.Clock } fai
         if !listed.insert(g.source.clone()) { fail simulation.broken("each connection is one group", "${g.source} is there twice") }
         if g.folded != w.folds.contains(g.source) { fail simulation.broken("a group stays as the owner folded it", "${g.source} is ${if g.folded { "folded" } else { "unfolded" }}") }
         let in_group: i64 = 0
-        for p in g.channels {
+        let lines: Vec<str> = []
+        let places: Vec<automation.CaughtPlace> = []
+        let in_sections: i64 = 0
+        for part in g.sections {
+            if !part.name.is_empty() { lines.push("[${part.name}]") }
+            in_sections += part.unread
+            for p in part.channels {
+                lines.push("${if p.nested { "  " } else { "" }}${p.channel}=${p.channel_id}")
+                if !p.channel_id.is_empty() { places.push(p.clone()) }
+            }
+        }
+        if in_sections != g.unread { fail simulation.broken("the overview counts what is unread", "${g.source} says ${g.unread}, and its headings have $in_sections") }
+        let want = expected(g.source, [p.channel_id.clone() for p in places])
+        if std.text.join(lines, "\n") != std.text.join(want, "\n") { fail simulation.broken("channels are listed as their server does", "${g.source} reads ${std.text.join(lines, " / ")}, and not ${std.text.join(want, " / ")}") }
+        for p in places {
             if !listed.insert("${g.source} ${p.channel_id}") { fail simulation.broken("a channel is once in its group", "#${p.channel_id} of ${g.source} is there twice") }
             let own: i64 = 0
             for x in w.items { if x.source == g.source && x.channel == p.channel_id && !x.is_read && now - x.at <= KEEP { own += 1 } }
@@ -164,7 +208,7 @@ priv fn make(mut w: World, act: Act) -> str needs { sql.Db, llm.Language, shared
         .Write { source, channel, is_seen, copies } => {
             let n = w.said.len()
             let text = "message $n."
-            for _ in 0..copies { db.inbox.push(db.inbox.Message { messenger: source.clone(), server_id: "s", server: "Server", channel: channel.clone(), location: "#$channel", kept: db.inbox.Kept { message_id: "m$n", author: "{\"name\":\"Ann\"}", date: "d", text: text.clone(), url: "u" }, is_seen, now }) catch { _ => fail unexpected("Cannot keep a message") } }
+            for _ in 0..copies { db.inbox.push(db.inbox.Message { messenger: source.clone(), server_id: "s", server: "Server", channel: channel.clone(), location: if channel == "talk" { "#one › talk" } else { "#$channel" }, kept: db.inbox.Kept { message_id: "m$n", author: "{\"name\":\"Ann\"}", date: "d", text: text.clone(), url: "u" }, is_seen, now }) catch { _ => fail unexpected("Cannot keep a message") } }
             w.said.push(Said { id: "m$n", source: source.clone(), channel: channel.clone(), text, at: now, is_seen })
             check(mut w, false)?
             "ok: writes"

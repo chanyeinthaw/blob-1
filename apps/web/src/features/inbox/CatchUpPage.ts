@@ -5,6 +5,7 @@ import {
   CatchUpItem,
   CatchUpMessage,
   type CatchUpOverview,
+  type CatchUpSection,
 } from '@blob-1/contracts'
 import { Effect, Schema } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
@@ -129,7 +130,16 @@ export class FoldCatchUp extends Command.Service<FoldCatchUp>()('catchup/Fold', 
   optimistic: ({ id, folded }) => [
     CatchUpOverviewQuery.patch({}, overview => ({
       ...overview,
-      groups: overview.groups.map(group => (group.id === id ? { ...group, folded } : group)),
+      groups: overview.groups.map(group =>
+        group.id === id
+          ? { ...group, folded }
+          : {
+              ...group,
+              sections: group.sections.map(section =>
+                section.id === id ? { ...section, folded } : section,
+              ),
+            },
+      ),
     })),
   ],
 }) {
@@ -225,6 +235,7 @@ function channelButton(
     readonly label: string
     readonly unread: number
     readonly active: boolean
+    readonly nested?: boolean
   },
 ) {
   return h.button
@@ -237,6 +248,7 @@ function channelButton(
         options.active
           ? 'bg-nav-active text-foreground'
           : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+        options.nested === true && 'pl-6',
       ),
     )
     .on('click', CatchUpMessages.PickedChannel({ place: options.place }))
@@ -248,6 +260,56 @@ function channelButton(
             .children(String(options.unread))
         : null,
     )
+}
+
+/** What a folded group or section still says. */
+function foldEnd(h: H, { folded, unread }: { readonly folded: boolean; readonly unread: number }) {
+  return [
+    (folded ? ChevronRightIcon : ChevronDownIcon)(h, { className: 'mr-auto size-3 shrink-0' }),
+    folded && unread > 0
+      ? h.span
+          .class('rounded-full bg-primary/10 px-1.5 text-primary tabular-nums')
+          .children(String(unread))
+      : null,
+  ]
+}
+
+function sectionRows(h: H, source: string, section: CatchUpSection, chosen: Place | null) {
+  return [
+    section.name === ''
+      ? null
+      : h.button
+          .key(section.id)
+          .attrs({ type: 'button', 'aria-expanded': section.folded ? 'false' : 'true' })
+          .class(
+            cn(
+              'mt-1 flex h-6 w-full items-center gap-1 rounded-[7px] px-2.5 text-left text-[11px] text-muted-foreground transition-colors hover:text-foreground',
+              focusRingClassName,
+            ),
+          )
+          .on('click', CatchUpMessages.Folded({ id: section.id, folded: !section.folded }))
+          .children(
+            h.span.class('min-w-0 truncate').children(section.name),
+            ...foldEnd(h, section),
+          ),
+    ...(section.name !== '' && section.folded
+      ? []
+      : section.channels.map(({ channelId, channel, unread, nested }) => {
+          if (channelId === '')
+            return h.p
+              .key(`${section.id} ${channel}`)
+              .class('flex h-7 items-center truncate px-2.5 text-xs text-muted-foreground/70')
+              .children(channel)
+          const place = { source, channelId }
+          return channelButton(h, {
+            place,
+            label: channel,
+            unread,
+            nested,
+            active: isSame(chosen, place),
+          })
+        })),
+  ]
 }
 
 function groupSection(h: H, group: CatchUpGroup, chosen: Place | null) {
@@ -270,27 +332,12 @@ function groupSection(h: H, group: CatchUpGroup, chosen: Place | null) {
             .on('click', CatchUpMessages.Folded({ id: group.id, folded: !group.folded }))
             .children(
               h.span.class('min-w-0 truncate').children(group.server || 'Direct'),
-              (group.folded ? ChevronRightIcon : ChevronDownIcon)(h, {
-                className: 'mr-auto size-3 shrink-0',
-              }),
-              group.folded && group.unread > 0
-                ? h.span
-                    .class('rounded-full bg-primary/10 px-1.5 text-primary tabular-nums')
-                    .children(String(group.unread))
-                : null,
+              ...foldEnd(h, group),
             ),
         ),
       ...(group.folded
         ? []
-        : group.channels.map(({ channelId, channel, unread }) => {
-            const place = { source: group.source, channelId }
-            return channelButton(h, {
-              place,
-              label: channel,
-              unread,
-              active: isSame(chosen, place),
-            })
-          })),
+        : group.sections.flatMap(section => sectionRows(h, group.source, section, chosen))),
     )
 }
 

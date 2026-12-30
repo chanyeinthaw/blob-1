@@ -57,6 +57,7 @@ priv struct Channel {
     priv guild_id: Option<str>
     priv name: Option<str>
     priv parent_id: Option<str>
+    priv position: Option<i64> = .None
 }
 
 @derive(std.Json)
@@ -68,6 +69,7 @@ priv struct Member { priv user: Option<User>, priv nick: Option<str>, priv roles
 @derive(std.Json)
 priv struct Role { priv id: str, priv name: str }
 
+priv const CATEGORY: i64 = 4
 priv fn is_thread(kind: i64) -> bool { kind >= 10 && kind <= 12 }
 priv fn is_text(kind: i64) -> bool { kind == 0 || kind == 5 || kind == 15 || is_thread(kind) }
 priv fn is_conversation(kind: Option<i64>) -> bool { match kind { .None => true, .Some(k) => k == 0 || k == 19 } }

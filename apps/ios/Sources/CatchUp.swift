@@ -24,9 +24,20 @@ struct CatchUpPage: Decodable {
 
 struct CatchUpOverview: Decodable {
     struct Place: Decodable {
+        /// Empty for a channel that is only there because its threads are.
         let channelId: String
         let channel: String
         let unread: Int
+        let nested: Bool
+    }
+
+    /// Channels under one heading, such as a Discord category. `name` is empty for those without.
+    struct Part: Decodable, Identifiable {
+        let id: String
+        let name: String
+        let folded: Bool
+        let unread: Int
+        let channels: [Place]
     }
 
     /// A server or workspace as one connection has it. One that is connected twice is there twice.
@@ -37,7 +48,7 @@ struct CatchUpOverview: Decodable {
         let server: String
         let folded: Bool
         let unread: Int
-        let channels: [Place]
+        let sections: [Part]
     }
 
     let groups: [Group]
@@ -261,6 +272,7 @@ private struct ChannelSheet: View {
     @State private var folds: [String: Bool] = [:]
 
     private func isFolded(_ group: CatchUpOverview.Group) -> Bool { folds[group.id] ?? group.folded }
+    private func isFolded(_ part: CatchUpOverview.Part) -> Bool { !part.name.isEmpty && folds[part.id] ?? part.folded }
 
     var body: some View {
         NavigationStack {
@@ -268,7 +280,7 @@ private struct ChannelSheet: View {
                 row("Everything", overview?.unread ?? 0, nil)
                 ForEach(overview?.groups ?? []) { group in
                     Section {
-                        if !isFolded(group) { ForEach(group.channels, id: \.channelId) { row($0.channel, $0.unread, CaughtChannel(source: group.source, id: $0.channelId)) } }
+                        if !isFolded(group) { ForEach(group.sections) { rows($0, of: group) } }
                     } header: { header(group) }
                 }
             }
@@ -279,13 +291,36 @@ private struct ChannelSheet: View {
         .presentationDetents([.medium, .large])
     }
 
+    @ViewBuilder private func rows(_ part: CatchUpOverview.Part, of group: CatchUpOverview.Group) -> some View {
+        if !part.name.isEmpty {
+            Button { fold(part.id, !isFolded(part)) } label: {
+                HStack(spacing: 6) {
+                    Text(part.name).lineLimit(1)
+                    FoldEnd(isFolded: isFolded(part), unread: part.unread)
+                }
+                .font(.subheadline).foregroundStyle(Color.secondary).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isFolded(part) ? "Folded" : "Unfolded")
+        }
+        if !isFolded(part) {
+            ForEach(Array(part.channels.enumerated()), id: \.offset) { _, place in
+                if place.channelId.isEmpty {
+                    Text(place.channel).foregroundStyle(Color.secondary)
+                } else {
+                    row(place.channel, place.unread, CaughtChannel(source: group.source, id: place.channelId)).padding(.leading, place.nested ? 18 : 0)
+                }
+            }
+        }
+    }
+
     private func row(_ name: String, _ unread: Int, _ place: CaughtChannel?) -> some View {
         Button {
             channel = place
             dismiss()
         } label: {
             HStack {
-                Text(name).foregroundStyle(Color.primary)
+                Text(name).foregroundStyle(Color.primary).lineLimit(1)
                 Spacer()
                 if unread > 0 { Text("\(unread)").foregroundStyle(Color.secondary) }
                 if channel == place { Image(systemName: "checkmark").fontWeight(.semibold) }
@@ -295,16 +330,11 @@ private struct ChannelSheet: View {
     }
 
     private func header(_ group: CatchUpOverview.Group) -> some View {
-        Button { fold(group) } label: {
+        Button { fold(group.id, !isFolded(group)) } label: {
             HStack(spacing: 6) {
                 ViaIcon(via: group.via).labelStyle(.iconOnly)
                 Text(group.server.isEmpty ? "Direct" : group.server).lineLimit(1)
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).rotationEffect(.degrees(isFolded(group) ? -90 : 0)).accessibilityHidden(true)
-                Spacer()
-                if isFolded(group), group.unread > 0 {
-                    Text("\(group.unread)").font(.caption.weight(.semibold)).foregroundStyle(Color.brand)
-                        .padding(.horizontal, 7).padding(.vertical, 2).background(Color.brand.opacity(0.12), in: .capsule)
-                }
+                FoldEnd(isFolded: isFolded(group), unread: group.unread)
             }
             .contentShape(.rect)
         }
@@ -312,10 +342,24 @@ private struct ChannelSheet: View {
         .accessibilityValue(isFolded(group) ? "Folded" : "Unfolded")
     }
 
-    private func fold(_ group: CatchUpOverview.Group) {
-        let next = !isFolded(group)
-        withAnimation(.snappy(duration: 0.2)) { folds[group.id] = next }
-        Task { try? await server.run("catchup.fold", ["id": .text(group.id), "folded": .flag(next)] as JSON) }
+    private func fold(_ id: String, _ next: Bool) {
+        withAnimation(.snappy(duration: 0.2)) { folds[id] = next }
+        Task { try? await server.run("catchup.fold", ["id": .text(id), "folded": .flag(next)] as JSON) }
+    }
+}
+
+/// The end of a row that folds: its arrow, and what is unread in it while it is folded.
+private struct FoldEnd: View {
+    let isFolded: Bool
+    let unread: Int
+
+    var body: some View {
+        Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).rotationEffect(.degrees(isFolded ? -90 : 0)).accessibilityHidden(true)
+        Spacer()
+        if isFolded, unread > 0 {
+            Text("\(unread)").font(.caption.weight(.semibold)).foregroundStyle(Color.brand)
+                .padding(.horizontal, 7).padding(.vertical, 2).background(Color.brand.opacity(0.12), in: .capsule)
+        }
     }
 }
 

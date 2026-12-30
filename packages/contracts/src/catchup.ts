@@ -27,6 +27,25 @@ export const CatchUpItem = Schema.Struct({
 })
 export type CatchUpItem = typeof CatchUpItem.Type
 
+/** Channels under one heading, such as a Discord category. `name` is empty for those without. */
+export const CatchUpSection = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  folded: Schema.Boolean,
+  unread: Schema.Finite,
+  channels: Schema.Array(
+    Schema.Struct({
+      /** Empty for a channel that is only there because its threads are. */
+      channelId: Schema.String,
+      channel: Schema.String,
+      unread: Schema.Finite,
+      /** A thread of the channel above it. */
+      nested: Schema.Boolean,
+    }),
+  ),
+})
+export type CatchUpSection = typeof CatchUpSection.Type
+
 /** A server or workspace as one connection has it. One that is connected twice is there twice. */
 export const CatchUpGroup = Schema.Struct({
   id: Schema.String,
@@ -35,13 +54,7 @@ export const CatchUpGroup = Schema.Struct({
   server: Schema.String,
   folded: Schema.Boolean,
   unread: Schema.Finite,
-  channels: Schema.Array(
-    Schema.Struct({
-      channelId: Schema.String,
-      channel: Schema.String,
-      unread: Schema.Finite,
-    }),
-  ),
+  sections: Schema.Array(CatchUpSection),
 })
 export type CatchUpGroup = typeof CatchUpGroup.Type
 
@@ -86,7 +99,7 @@ export const catchUpRequests = {
     request: EmptyPayload,
     reply: Schema.Struct({ text: Schema.String, upToId: Schema.Int }),
   },
-  /** Whether a group's channels are hidden, in every app. */
+  /** Whether the channels of a group or section are hidden, in every app. */
   'catchup.fold': {
     request: Schema.Struct({ id: Schema.String, folded: Schema.Boolean }),
     reply: OkReply,

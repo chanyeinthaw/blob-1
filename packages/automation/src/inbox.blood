@@ -159,7 +159,26 @@ pub struct CaughtPage { pub items: Vec<CaughtItem>, pub has_more: bool }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct CaughtPlace { pub channel_id: str, pub channel: str, pub unread: i64 }
+pub struct CaughtPlace {
+    /// Empty for a channel that is only there because its threads are.
+    pub channel_id: str
+    pub channel: str
+    pub unread: i64
+    /// A thread of the channel above it.
+    pub nested: bool
+}
+
+/// Channels under one heading, such as a Discord category. `name` is empty for those without.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CaughtSection {
+    /// What `catchup.fold` takes.
+    pub id: str
+    pub name: str
+    pub folded: bool
+    pub unread: i64
+    pub channels: Vec<CaughtPlace>
+}
 
 /// A server or workspace as one connection has it, and its channels. One that is connected twice is there twice.
 @derive(std.Json)
@@ -172,7 +191,7 @@ pub struct CaughtGroup {
     pub server: str
     pub folded: bool
     pub unread: i64
-    pub channels: Vec<CaughtPlace>
+    pub sections: Vec<CaughtSection>
 }
 
 @derive(std.Json)
@@ -203,6 +222,87 @@ pub struct Connection {
     pub via: str
     /// The (id, name) of each server it is in, or none for every one it had.
     pub servers: Option<Vec<(str, str)>> = .None
+    /// How its servers list their channels, where they have an order of their own.
+    pub spots: Vec<Spot> = []
+}
+
+/// Where a channel is in its server's own list.
+pub struct Spot {
+    pub id: str
+    pub server: str
+    pub name: str
+    /// A thread's channel, or "".
+    pub parent: str
+    pub section: str
+    pub section_name: str
+    pub rank: i64
+}
+
+/// A channel with its threads.
+priv struct Root { priv id: str, priv place: CaughtPlace, priv section: str, priv section_name: str, priv rank: i64, priv threads: Vec<CaughtPlace> }
+
+priv const OTHER: str = "other"
+
+priv fn root_of(id: str, label: str, spot: Option<Spot>, is_ordered: bool) -> Root {
+    let place = CaughtPlace { channel_id: "", channel: label.clone(), unread: 0, nested: false }
+    match spot {
+        .Some(s) => Root { id: id.clone(), place, section: s.section.clone(), section_name: s.section_name.clone(), rank: s.rank, threads: [] },
+        // The server has a list, and this is not on it anymore.
+        .None => Root { id: id.clone(), place, section: if is_ordered { OTHER } else { "" }, section_name: if is_ordered { "Other" } else { "" }, rank: std.i64.MAX, threads: [] },
+    }
+}
+
+/// Puts a server's channels in its own order under its own headings, and threads under their channel. `spots` are those
+/// of this server; without them the channels are in one list by name.
+priv fn arrange(group: str, places: Vec<CaughtPlace>, spots: Vec<Spot>, folds: Vec<str>) -> Vec<CaughtSection> {
+    let by_id: Map<str, Spot> = Map.new()
+    for s in spots { by_id.insert(s.id.clone(), s.clone()) }
+    let roots: Vec<Root> = []
+    let threads: Vec<CaughtPlace> = []
+    for p in places {
+        let spot = by_id.get_cloned(p.channel_id)
+        let is_thread = match spot { .Some(s) => !s.parent.is_empty(), .None => p.channel.contains(" › ") }
+        if is_thread {
+            threads.push(p.clone())
+            continue
+        }
+        let r = root_of(p.channel_id, p.channel, spot, !spots.is_empty())
+        r.place = p.clone()
+        roots.push(r)
+    }
+    for t in threads {
+        // One that ended is known only by its name, `#channel › thread`.
+        let words = t.channel.split(" › ")
+        let above = if words.len() > 1 { words[0].clone() } else { "" }
+        let parent = match by_id.get_cloned(t.channel_id) { .Some(s) => by_id.get_cloned(s.parent), .None => Option<Spot>.None }
+        if parent.is_none() && !above.is_empty() { for s in spots { if s.parent.is_empty() && "#${s.name}" == above { parent = .Some(s.clone()) } } }
+        let label = match parent { .Some(s) => "#${s.name}", .None => above }
+        let own = if words.len() > 1 { t.channel[above.len() + " › ".len()..].clone() } else if t.channel.starts_with("#") { t.channel[1..].clone() } else { t.channel.clone() }
+        let id = match parent { .Some(s) => s.id.clone(), .None => "" }
+        let at = roots.len()
+        for i in 0..roots.len() { if if id.is_empty() { roots[i].place.channel == label } else { roots[i].id == id } { at = i } }
+        if at == roots.len() { roots.push(root_of(id, if label.is_empty() { "Threads" } else { label }, parent, !spots.is_empty())) }
+        roots[at].threads.push(CaughtPlace { channel: own, nested: true, ..t.clone() })
+    }
+    roots.sort_by { a, b => if a.rank == b.rank { std.Ord.cmp(a.place.channel, b.place.channel) } else { std.Ord.cmp(a.rank, b.rank) } }
+    // "Other" means nothing when there is no heading beside it.
+    let has_headings = false
+    for r in roots { has_headings = has_headings || r.section != OTHER && !r.section_name.is_empty() }
+    let out: Vec<CaughtSection> = []
+    for r in mut roots { r.threads.sort_by { a, b => std.Ord.cmp(a.channel, b.channel) } }
+    for r in roots {
+        let is_plain = r.section == OTHER && !has_headings
+        let id = "$group/${if is_plain { "" } else { r.section }}"
+        if out.is_empty() || out[out.len() - 1].id != id { out.push(CaughtSection { id: id.clone(), name: if is_plain { "" } else { r.section_name.clone() }, folded: folds.contains(id), unread: 0, channels: [] }) }
+        let last = out.len() - 1
+        out[last].unread += r.place.unread
+        out[last].channels.push(r.place.clone())
+        for t in r.threads {
+            out[last].unread += t.unread
+            out[last].channels.push(t.clone())
+        }
+    }
+    out
 }
 
 /// What the database calls the places of these connections.
@@ -243,24 +343,32 @@ pub fn caught_list(connections: Vec<Connection>, before: Option<i64>, source: st
 priv fn caught_groups(connections: Vec<Connection>) -> Vec<CaughtGroup> needs { sql.Db } fails { sql.Error } {
     let groups: Vec<CaughtGroup> = []
     let ids: Vec<str> = []
+    let found: Vec<Vec<CaughtPlace>> = []
     for p in db.inbox.places(shown_places(connections))? {
         let at = groups.len()
         for i in 0..groups.len() {
             if groups[i].source == p.messenger && (groups[i].server == p.server || !p.guild_id.is_empty() && ids[i] == p.guild_id) { at = i }
         }
         if at == groups.len() {
-            groups.push(CaughtGroup { id: "", source: p.messenger.clone(), via: via_of(p.messenger, connections), server: p.server.clone(), folded: false, unread: 0, channels: [] })
+            groups.push(CaughtGroup { id: "", source: p.messenger.clone(), via: via_of(p.messenger, connections), server: p.server.clone(), folded: false, unread: 0, sections: [] })
             ids.push("")
+            found.push([])
         }
         if ids[at].is_empty() { ids[at] = p.guild_id.clone() }
         groups[at].unread += p.unread
-        groups[at].channels.push(CaughtPlace { channel_id: p.channel_id.clone(), channel: p.location.clone(), unread: p.unread })
+        found[at].push(CaughtPlace { channel_id: p.channel_id.clone(), channel: p.location.clone(), unread: p.unread, nested: false })
     }
     let folds = db.inbox.folds()?
     for i in 0..groups.len() {
+        let spots: Vec<Spot> = []
+        for c in connections {
+            if c.source != groups[i].source { continue }
+            if ids[i].is_empty() && c.servers is .Some(servers) { for (id, name) in servers { if name == groups[i].server { ids[i] = id.clone() } } }
+            spots = [s.clone() for s in c.spots if s.server == ids[i]]
+        }
         groups[i].id = "${groups[i].source}/${if ids[i].is_empty() { groups[i].server } else { ids[i] }}"
         groups[i].folded = folds.contains(groups[i].id)
-        groups[i].channels.sort_by { a, b => std.Ord.cmp(a.channel, b.channel) }
+        groups[i].sections = arrange(groups[i].id, found[i], spots, folds)
     }
     groups.sort_by { a, b => std.Ord.cmp("${a.server}\n${a.via}", "${b.server}\n${b.via}") }
     groups

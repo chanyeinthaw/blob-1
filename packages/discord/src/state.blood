@@ -44,6 +44,10 @@ pub struct Person { pub id: str, pub name: str, pub username: str, pub bot: bool
 
 priv struct Listed { priv kind: i64, priv id: str, priv name: str, priv server: str, priv guild: str, priv parent: Option<str>, priv is_thread: bool }
 
+/// Where a channel, thread or category is in its server's list. `parent` is a channel's category or a thread's channel.
+@derive(Eq)
+priv struct Spot { priv guild: str, priv id: str, priv name: str, priv kind: i64, priv position: i64, priv parent: str }
+
 /// Every server, channel and member the bot can see.
 priv struct Directory {
     priv at: i64
@@ -74,6 +78,7 @@ priv struct Memory {
     priv directory: Option<Directory>
     /// The servers the bot is in, from the first time they were read.
     priv joined: Option<Vec<Guild>>
+    priv spots: Map<str, Spot>
 }
 
 pub shareable service State {
@@ -111,6 +116,11 @@ pub shareable service State {
     fn drop_channel(id: str)
     fn joined() -> Option<Vec<Guild>>
     fn leave_guild(id: str)
+    /// Replaces the whole list of a server.
+    fn set_spots(guild: str, spots: Vec<Spot>)
+    /// Notes one that is new or was changed. False when nothing changed.
+    fn put_spot(spot: Spot) -> bool
+    fn spots() -> Vec<Spot>
 }
 
 priv fn add_message(mut r: Recent, m: contracts.Missed) {
@@ -147,7 +157,7 @@ priv fn seed_recent(mut m: Memory, channel: str, messages: Vec<contracts.Missed>
 priv fn label(name: str, username: str) -> str { if name == username { name.clone() } else { "$name (@$username)" } }
 
 pub layer State.Live: State {
-    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory { config: Config {}, connection: .Off, token: .None, channels: Map.new(), guilds: Map.new(), recent: Map.new(), activity: Map.new(), users: Map.new(), directory: .None, joined: .None })
+    let held: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory { config: Config {}, connection: .Off, token: .None, channels: Map.new(), guilds: Map.new(), recent: Map.new(), activity: Map.new(), users: Map.new(), directory: .None, joined: .None, spots: Map.new() })
 
     fn config() -> Config { held.with { m => m.config.clone() } }
     fn set_config(config: Config) { held.with { m => m.config = config.clone() } }
@@ -254,15 +264,42 @@ pub layer State.Live: State {
         }
     }
     fn expire_directory() { held.with { m => if m.directory is .Some(d) { m.directory = .Some(Directory { at: 0, ..d.clone() }) } } }
-    fn drop_channel(id: str) { held.with { m => { let _ = m.channels.remove(id) } } }
+    fn drop_channel(id: str) {
+        held.with { m =>
+            let _ = m.channels.remove(id)
+            let _ = m.spots.remove(id)
+        }
+    }
     fn joined() -> Option<Vec<Guild>> { held.with { m => m.joined.clone() } }
     fn leave_guild(id: str) {
         held.with { m =>
             let _ = m.guilds.remove(id)
             if m.joined is .Some(all) { m.joined = .Some([g.clone() for g in all if g.id != id]) }
+            forget_spots(mut m, id)
         }
     }
+    fn set_spots(guild: str, spots: Vec<Spot>) {
+        held.with { m =>
+            forget_spots(mut m, guild)
+            for s in spots { m.spots.insert(s.id.clone(), s.clone()) }
+        }
+    }
+    fn put_spot(spot: Spot) -> bool {
+        held.with { m =>
+            if m.spots.get_cloned(spot.id) == .Some(spot.clone()) { return false }
+            m.spots.insert(spot.id.clone(), spot.clone())
+            true
+        }
+    }
+    fn spots() -> Vec<Spot> { held.with { m => [s.clone() for s in m.spots.values()] } }
 }
+
+priv fn forget_spots(mut m: Memory, guild: str) {
+    let old = [s.id.clone() for s in m.spots.values() if s.guild == guild]
+    for id in old { let _ = m.spots.remove(id) }
+}
+
+priv fn spot_of(c: Channel, guild: str) -> Spot { Spot { guild: or_text(c.guild_id, guild), id: c.id.clone(), name: or_text(c.name, c.id), kind: c.kind, position: c.position ?? 0, parent: or_text(c.parent_id, "") } }
 
 priv fn guild_name(id: str) -> str needs { State } { or_text(State.guild(id), id) }
 

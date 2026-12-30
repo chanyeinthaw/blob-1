@@ -73,6 +73,9 @@ priv fn dispatch(kind: str, data: str, mut s: Session) needs { State, Work, shar
     handle(kind, data, mut s) catch { e => shared.Log.error("Cannot read a $kind event from Discord: ${e.field ?? "its form"} is not what was expected") }
 }
 
+/// Catch Up lists channels as their server does.
+priv fn note_spot(c: Channel) needs { State, shared.Changes } { if State.put_spot(spot_of(c, "")) { shared.Changes.publish("folds") } }
+
 /// A server or channel is new, renamed or gone, so that lists of them are read again.
 priv fn directory_changed() needs { State, shared.Changes } {
     State.expire_directory()
@@ -106,6 +109,10 @@ priv fn handle(kind: str, data: str, mut s: Session) needs { State, Work, shared
             if g.name is .Some(name) { State.remember_guild(g.id, name) }
             for c in g.channels.clone() ?? [] { remember(c, .Some(g.id.clone())) }
             for c in g.threads.clone() ?? [] { remember(c, .Some(g.id.clone())) }
+            let spots = [spot_of(c, g.id) for c in g.channels.clone() ?? []]
+            for c in g.threads.clone() ?? [] { spots.push(spot_of(c, g.id)) }
+            State.set_spots(g.id, spots)
+            shared.Changes.publish("catchup")
         },
         "GUILD_DELETE" => {
             let gone = std.json.decode<Gone>(data)?
@@ -120,13 +127,18 @@ priv fn handle(kind: str, data: str, mut s: Session) needs { State, Work, shared
             // An update can also be about its topic or who may see it.
             let is_same = State.channel(c.id) is .Some(old) && c.name == .Some(old.name.clone())
             remember(c, .None)
+            note_spot(c)
             if !is_same { directory_changed() }
         },
         "CHANNEL_DELETE" => {
             State.drop_channel(std.json.decode<Gone>(data)?.id)
             directory_changed()
         },
-        "THREAD_CREATE" | "THREAD_UPDATE" => remember(std.json.decode<Channel>(data)?, .None),
+        "THREAD_CREATE" | "THREAD_UPDATE" => {
+            let c = std.json.decode<Channel>(data)?
+            remember(c, .None)
+            note_spot(c)
+        },
         "THREAD_DELETE" => State.drop_channel(std.json.decode<Gone>(data)?.id),
         "THREAD_LIST_SYNC" => {
             let t = std.json.decode<ThreadSync>(data)?
