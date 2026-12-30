@@ -361,7 +361,7 @@ export const NotificationsRow = Html.component({
                 .children(
                   h.p
                     .attrs({ id: 'general-push-timeout-label' })
-                    .class('text-[13px] font-medium text-foreground')
+                    .class('text-[17px] text-foreground md:text-[13px] md:font-medium')
                     .children('Push inactive timeout'),
                 ),
             ),
@@ -402,7 +402,7 @@ function renderIphoneAppRow(h: Html.H<typeof NotifMessage.Type>, checked: boolea
           )
           .children(ExternalLinkIcon(h, { className: 'size-4' })),
         h.p
-          .class('text-[13px] font-medium text-foreground')
+          .class('text-[17px] text-foreground md:text-[13px] md:font-medium')
           .children('Open notifications in the iPhone app'),
       ),
     Switch(h, {
@@ -443,9 +443,15 @@ function renderBrowserNotificationsRow(
         h.div
           .class('min-w-0')
           .children(
-            h.p.class('text-[13px] font-medium text-foreground').children('Notifications'),
             h.p
-              .class(model.error ? 'text-xs text-destructive' : 'text-xs text-muted-foreground')
+              .class('text-[17px] text-foreground md:text-[13px] md:font-medium')
+              .children('Notifications'),
+            h.p
+              .class(
+                model.error
+                  ? 'text-xs text-destructive'
+                  : 'text-[14px] text-muted-foreground md:text-xs',
+              )
               .children(
                 model.error ??
                   statusSummary(

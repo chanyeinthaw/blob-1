@@ -14,6 +14,8 @@ import {
   FieldRow,
   Page,
   PageError,
+  rowClassName,
+  rowsClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
 import { TableSkeleton } from '~/components/layout/Skeleton'
@@ -157,16 +159,18 @@ export const WebhooksPage = Html.component({
     const row = (webhook: Webhook) =>
       h.li
         .key(webhook.id)
-        .class(
-          cn(gridClassName, '-mx-2 min-h-11 rounded-[6px] px-2 py-1.5', tableRowHoverClassName),
-        )
+        .class(cn(gridClassName, rowClassName, tableRowHoverClassName))
         .children(
-          h.span.class('truncate text-sm font-medium text-foreground').children(webhook.name),
+          h.span
+            .class('truncate text-[17px] text-foreground md:text-sm md:font-medium')
+            .children(webhook.name),
           h.code
-            .class('hidden truncate font-mono text-xs text-muted-foreground md:block')
+            .class(
+              'hidden truncate font-mono text-[14px] text-muted-foreground md:text-xs md:block',
+            )
             .children(webhook.url),
           h.span
-            .class('hidden text-xs text-muted-foreground tabular-nums md:block')
+            .class('hidden text-[14px] text-muted-foreground md:text-xs tabular-nums md:block')
             .children(expiryLabel(webhook)),
           Switch(h, {
             key: `webhook-switch-${webhook.id}`,
@@ -235,7 +239,7 @@ export const WebhooksPage = Html.component({
                 .class(
                   cn(
                     gridClassName,
-                    'h-9 border-b border-border text-[12px] font-medium text-muted-foreground',
+                    'h-9 border-border px-4 text-[14px] font-medium text-muted-foreground md:border-b md:px-0 md:text-[12px]',
                   ),
                 )
                 .children(
@@ -245,7 +249,7 @@ export const WebhooksPage = Html.component({
                   h.span.children('On'),
                   h.span,
                 ),
-              h.ul.class('flex flex-col divide-y').children(data.webhooks.map(row)),
+              h.ul.class(rowsClassName).children(data.webhooks.map(row)),
             ),
         Dialog(h, {
           props: { open: model.addOpen },

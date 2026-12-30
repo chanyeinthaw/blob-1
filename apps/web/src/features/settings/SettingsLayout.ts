@@ -40,7 +40,7 @@ const SECTION_TITLES = {
   index: 'General',
   general: 'General',
   models: 'Models',
-  providers: 'Providers',
+  providers: 'Models',
   attention: 'Attention',
   discord: 'Discord',
   slack: 'Slack',
@@ -193,7 +193,7 @@ export const SettingsLayout = Html.component({
       h.section
         .class(
           cn(
-            'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background md:bg-transparent',
+            'relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background md:bg-transparent',
             isIndex ? 'hidden md:flex' : 'flex',
           ),
         )

@@ -44,7 +44,9 @@ export const ReadFilesRow = Html.component({
               'grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground',
             )
             .children(FolderIcon(h, { className: 'size-4' })),
-          h.p.class('text-[13px] font-medium text-foreground').children('Read my files'),
+          h.p
+            .class('text-[17px] text-foreground md:text-[13px] md:font-medium')
+            .children('Read my files'),
         ),
       Switch(h, {
         key: 'switch',

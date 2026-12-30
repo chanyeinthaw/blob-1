@@ -336,7 +336,7 @@ function botSection(h: H, status: DiscordStatus, busy: boolean) {
             .children(status.botName ?? 'Bot'),
           h.p
             .attrs({ role: 'status' })
-            .class('flex items-center gap-1.5 text-xs text-muted-foreground')
+            .class('flex items-center gap-1.5 text-[14px] text-muted-foreground md:text-xs')
             .children(
               h.span
                 .attrs({ 'aria-hidden': 'true' })
@@ -535,7 +535,7 @@ function serversSection(
                           .class('block truncate text-[15px] font-medium md:text-[13px]')
                           .children(guild.name),
                         h.span
-                          .class('block truncate text-xs text-muted-foreground')
+                          .class('block truncate text-[14px] text-muted-foreground md:text-xs')
                           .children(channelCount(channels.length, own)),
                       ),
                   ),

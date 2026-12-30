@@ -6,7 +6,14 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { DownloadIcon, KeyRoundIcon, ListIcon, PlayIcon, RefreshCwIcon } from '~/components/icons'
-import { EmptyLine, FieldRow, Page, PageError, Section } from '~/components/layout/Page'
+import {
+  EmptyLine,
+  FieldRow,
+  Page,
+  PageError,
+  Section,
+  cardClassName,
+} from '~/components/layout/Page'
 import { SettingsSkeleton } from '~/components/layout/Skeleton'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { Select } from '~/components/ui/Select'
@@ -21,6 +28,7 @@ import {
 } from '~/lib/queries'
 import type { DisplayableError } from '~/lib/runtime'
 import { CopyFilesRow } from './CopyFilesRow'
+import { cn } from '~/lib/utils'
 
 const INTERVAL_OPTIONS = [
   { value: '21600', label: 'Every 6 hours' },
@@ -405,9 +413,7 @@ export const BackupsPage = Html.component({
           h,
           'Rotate Encryption Key',
           h.form
-            .class(
-              'flex flex-col gap-1 rounded-[10px] border border-border bg-card px-4 py-3 shadow-[var(--shadow-card)]',
-            )
+            .class(cn(cardClassName, 'flex flex-col gap-1 px-4 py-3'))
             .on('submit', BackupsMessage.SubmittedRekey())
             .children(
               FieldRow(
@@ -455,9 +461,7 @@ export const BackupsPage = Html.component({
           h,
           'Dashboard Password',
           h.form
-            .class(
-              'flex flex-col gap-1 rounded-[10px] border border-border bg-card px-4 py-3 shadow-[var(--shadow-card)]',
-            )
+            .class(cn(cardClassName, 'flex flex-col gap-1 px-4 py-3'))
             .on('submit', BackupsMessage.SubmittedPassword())
             .children(
               FieldRow(
@@ -532,147 +536,137 @@ function renderS3ScheduledSection(
   },
 ) {
   const { cfg, status, form, intervalOptions, model } = opts
-  return h.div
-    .class('rounded-[10px] border border-border bg-card px-4 py-3 shadow-[var(--shadow-card)]')
-    .children(
-      h.form
-        .class('flex flex-col gap-1')
-        .on('submit', BackupsMessage.SubmittedS3())
-        .children(
-          FieldRow(
-            h,
-            { labelId: 'bk-enabled-label', label: 'Enabled' },
-            Switch(h, {
-              key: 'bk-enabled',
-              props: { checked: form.enabled, ariaLabelledby: 'bk-enabled-label' },
-              onEmit: {
-                CheckedChanged: ({ checked }) =>
-                  BackupsMessage.UpdatedS3Bool({ field: 'enabled', value: checked }),
-              },
-            }),
-          ),
-          FieldRow(
-            h,
-            { id: 'bk-endpoint', label: 'Endpoint' },
-            h.input
-              .attrs({ id: 'bk-endpoint', placeholder: 'https://s3.amazonaws.com' })
-              .value(form.endpoint)
-              .class(inputClass('font-mono'))
-              .on('input', ({ value }) =>
-                BackupsMessage.UpdatedS3Field({ field: 'endpoint', value }),
-              ),
-          ),
-          FieldRow(
-            h,
-            { id: 'bk-region', label: 'Region' },
-            h.input
-              .attrs({ id: 'bk-region', placeholder: 'auto' })
-              .value(form.region)
-              .class(inputClass('font-mono'))
-              .on('input', ({ value }) =>
-                BackupsMessage.UpdatedS3Field({ field: 'region', value }),
-              ),
-          ),
-          FieldRow(
-            h,
-            { id: 'bk-bucket', label: 'Bucket' },
-            h.input
-              .attrs({ id: 'bk-bucket', placeholder: 'my-backups' })
-              .value(form.bucket)
-              .class(inputClass('font-mono'))
-              .on('input', ({ value }) =>
-                BackupsMessage.UpdatedS3Field({ field: 'bucket', value }),
-              ),
-          ),
-          FieldRow(
-            h,
-            { id: 'bk-prefix', label: 'Prefix' },
-            h.input
-              .attrs({ id: 'bk-prefix', placeholder: 'blob-1' })
-              .value(form.prefix)
-              .class(inputClass('font-mono'))
-              .on('input', ({ value }) =>
-                BackupsMessage.UpdatedS3Field({ field: 'prefix', value }),
-              ),
-          ),
-          FieldRow(
-            h,
-            { id: 'bk-access-key', label: 'Access key ID' },
-            h.input
-              .attrs({ id: 'bk-access-key', placeholder: 'AKIA...' })
-              .value(form.accessKeyId)
-              .class(inputClass('font-mono'))
-              .on('input', ({ value }) =>
-                BackupsMessage.UpdatedS3Field({ field: 'accessKeyId', value }),
-              ),
-          ),
-          FieldRow(
-            h,
-            { id: 'bk-secret-key', label: 'Secret access key' },
-            h.input
-              .attrs({
-                id: 'bk-secret-key',
-                type: 'password',
-                placeholder: cfg?.hasSecretAccessKey
-                  ? 'Leave blank to keep existing key'
-                  : 'Secret key',
-              })
-              .value(form.secretAccessKey)
-              .class(inputClass())
-              .on('input', ({ value }) =>
-                BackupsMessage.UpdatedS3Field({ field: 'secretAccessKey', value }),
-              ),
-          ),
-          FieldRow(
-            h,
-            { labelId: 'bk-interval-label', label: 'Schedule' },
-            Select(h, {
-              key: 'bk-interval',
-              props: {
-                items: intervalOptions,
-                value: form.everySeconds,
-                ariaLabelledby: 'bk-interval-label',
-                triggerClassName: 'w-full sm:w-48',
-              },
-              onEmit: {
-                Changed: ({ value }) =>
-                  value
-                    ? BackupsMessage.UpdatedS3Field({ field: 'everySeconds', value })
-                    : undefined,
-              },
-            }),
-          ),
-          FieldRow(
-            h,
-            { id: 'bk-keep', label: 'Keep snapshots' },
-            h.input
-              .attrs({ id: 'bk-keep', type: 'number', min: '0', placeholder: '14' })
-              .value(form.keep)
-              .class(inputClass('w-full font-mono sm:w-28'))
-              .on('input', ({ value }) => BackupsMessage.UpdatedS3Field({ field: 'keep', value })),
-          ),
-          FieldRow(
-            h,
-            { labelId: 'bk-path-style-label', label: 'Path-style URLs' },
-            Switch(h, {
-              key: 'bk-path-style',
-              props: { checked: form.pathStyle, ariaLabelledby: 'bk-path-style-label' },
-              onEmit: {
-                CheckedChanged: ({ checked }) =>
-                  BackupsMessage.UpdatedS3Bool({ field: 'pathStyle', value: checked }),
-              },
-            }),
-          ),
-          renderS3StatusSummary(h, status),
-          renderS3FormActions(h, cfg !== null, model.s3Action),
+  return h.div.class(cn(cardClassName, 'px-4 py-3')).children(
+    h.form
+      .class('flex flex-col gap-1')
+      .on('submit', BackupsMessage.SubmittedS3())
+      .children(
+        FieldRow(
+          h,
+          { labelId: 'bk-enabled-label', label: 'Enabled' },
+          Switch(h, {
+            key: 'bk-enabled',
+            props: { checked: form.enabled, ariaLabelledby: 'bk-enabled-label' },
+            onEmit: {
+              CheckedChanged: ({ checked }) =>
+                BackupsMessage.UpdatedS3Bool({ field: 'enabled', value: checked }),
+            },
+          }),
         ),
-      cfg
-        ? h.div
-            .class('mt-4 border-t border-border pt-2')
-            .children(CopyFilesRow(h, { key: 'copy-files' }))
-        : null,
-      cfg ? renderRemoteSnapshots(h, model) : null,
-    )
+        FieldRow(
+          h,
+          { id: 'bk-endpoint', label: 'Endpoint' },
+          h.input
+            .attrs({ id: 'bk-endpoint', placeholder: 'https://s3.amazonaws.com' })
+            .value(form.endpoint)
+            .class(inputClass('font-mono'))
+            .on('input', ({ value }) =>
+              BackupsMessage.UpdatedS3Field({ field: 'endpoint', value }),
+            ),
+        ),
+        FieldRow(
+          h,
+          { id: 'bk-region', label: 'Region' },
+          h.input
+            .attrs({ id: 'bk-region', placeholder: 'auto' })
+            .value(form.region)
+            .class(inputClass('font-mono'))
+            .on('input', ({ value }) => BackupsMessage.UpdatedS3Field({ field: 'region', value })),
+        ),
+        FieldRow(
+          h,
+          { id: 'bk-bucket', label: 'Bucket' },
+          h.input
+            .attrs({ id: 'bk-bucket', placeholder: 'my-backups' })
+            .value(form.bucket)
+            .class(inputClass('font-mono'))
+            .on('input', ({ value }) => BackupsMessage.UpdatedS3Field({ field: 'bucket', value })),
+        ),
+        FieldRow(
+          h,
+          { id: 'bk-prefix', label: 'Prefix' },
+          h.input
+            .attrs({ id: 'bk-prefix', placeholder: 'blob-1' })
+            .value(form.prefix)
+            .class(inputClass('font-mono'))
+            .on('input', ({ value }) => BackupsMessage.UpdatedS3Field({ field: 'prefix', value })),
+        ),
+        FieldRow(
+          h,
+          { id: 'bk-access-key', label: 'Access key ID' },
+          h.input
+            .attrs({ id: 'bk-access-key', placeholder: 'AKIA...' })
+            .value(form.accessKeyId)
+            .class(inputClass('font-mono'))
+            .on('input', ({ value }) =>
+              BackupsMessage.UpdatedS3Field({ field: 'accessKeyId', value }),
+            ),
+        ),
+        FieldRow(
+          h,
+          { id: 'bk-secret-key', label: 'Secret access key' },
+          h.input
+            .attrs({
+              id: 'bk-secret-key',
+              type: 'password',
+              placeholder: cfg?.hasSecretAccessKey
+                ? 'Leave blank to keep existing key'
+                : 'Secret key',
+            })
+            .value(form.secretAccessKey)
+            .class(inputClass())
+            .on('input', ({ value }) =>
+              BackupsMessage.UpdatedS3Field({ field: 'secretAccessKey', value }),
+            ),
+        ),
+        FieldRow(
+          h,
+          { labelId: 'bk-interval-label', label: 'Schedule' },
+          Select(h, {
+            key: 'bk-interval',
+            props: {
+              items: intervalOptions,
+              value: form.everySeconds,
+              ariaLabelledby: 'bk-interval-label',
+              triggerClassName: 'w-full sm:w-48',
+            },
+            onEmit: {
+              Changed: ({ value }) =>
+                value ? BackupsMessage.UpdatedS3Field({ field: 'everySeconds', value }) : undefined,
+            },
+          }),
+        ),
+        FieldRow(
+          h,
+          { id: 'bk-keep', label: 'Keep snapshots' },
+          h.input
+            .attrs({ id: 'bk-keep', type: 'number', min: '0', placeholder: '14' })
+            .value(form.keep)
+            .class(inputClass('w-full font-mono sm:w-28'))
+            .on('input', ({ value }) => BackupsMessage.UpdatedS3Field({ field: 'keep', value })),
+        ),
+        FieldRow(
+          h,
+          { labelId: 'bk-path-style-label', label: 'Path-style URLs' },
+          Switch(h, {
+            key: 'bk-path-style',
+            props: { checked: form.pathStyle, ariaLabelledby: 'bk-path-style-label' },
+            onEmit: {
+              CheckedChanged: ({ checked }) =>
+                BackupsMessage.UpdatedS3Bool({ field: 'pathStyle', value: checked }),
+            },
+          }),
+        ),
+        renderS3StatusSummary(h, status),
+        renderS3FormActions(h, cfg !== null, model.s3Action),
+      ),
+    cfg
+      ? h.div
+          .class('mt-4 border-t border-border pt-2')
+          .children(CopyFilesRow(h, { key: 'copy-files' }))
+      : null,
+    cfg ? renderRemoteSnapshots(h, model) : null,
+  )
 }
 
 function resolveIntervalOptions(everySeconds: string) {
@@ -698,7 +692,7 @@ function renderS3StatusSummary(
         : null,
       status.lastBackupKey
         ? h.p
-            .class('pt-2 text-xs text-muted-foreground')
+            .class('pt-2 text-[14px] text-muted-foreground md:text-xs')
             .children(
               'Last backup: ',
               h.span.class('font-mono').children(status.lastBackupKey),

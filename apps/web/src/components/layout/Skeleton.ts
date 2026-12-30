@@ -1,5 +1,6 @@
 import type { Html } from 'effect/ui/html'
 
+import { cardClassName } from '~/components/layout/Page'
 import { cn } from '~/lib/utils'
 
 /** Different widths, so the bars look like words. */
@@ -29,18 +30,14 @@ export function SettingsSkeleton<M>(h: Html.H<M>) {
         .class('flex flex-col gap-3')
         .children(
           bar(h, 'w-[72px]'),
-          h.div
-            .class(
-              'divide-y divide-border/70 rounded-[10px] border border-border bg-card shadow-[var(--shadow-card)]',
-            )
-            .children(
-              range(rows).map(row =>
-                h.div
-                  .key(String(row))
-                  .class('flex h-12 items-center justify-between gap-4 px-4')
-                  .children(bar(h, word(card + row)), bar(h, 'h-[22px] w-28 rounded-[6px]')),
-              ),
+          h.div.class(cn(cardClassName, 'divide-y divide-border/70')).children(
+            range(rows).map(row =>
+              h.div
+                .key(String(row))
+                .class('flex h-12 items-center justify-between gap-4 px-4')
+                .children(bar(h, word(card + row)), bar(h, 'h-[22px] w-28 rounded-[6px]')),
             ),
+          ),
         ),
     ),
   )

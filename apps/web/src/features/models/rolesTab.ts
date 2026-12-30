@@ -1,5 +1,6 @@
 import { ModelsPayload, Reasoning } from '@blob-1/contracts'
 import { Html } from 'effect/ui/html'
+import { cardClassName } from '~/components/layout/Page'
 import {
   ArchiveIcon,
   SlidersHorizontalIcon,
@@ -170,12 +171,12 @@ function renderRoleRow(
           .children(
             h.p
               .attrs({ id: opts.labelId })
-              .class('truncate text-[13px] font-medium text-foreground')
+              .class('truncate text-[17px] text-foreground md:text-[13px] md:font-medium')
               .children(opts.label),
             h.p
               .class(
                 cn(
-                  'truncate text-xs text-muted-foreground',
+                  'truncate text-[14px] text-muted-foreground md:text-xs',
                   opts.subtitleMono ? 'font-mono' : undefined,
                 ),
               )
@@ -261,80 +262,76 @@ export function renderRolesSection(
 
   const showDecision = decisionModels.length > 0 || models.decision !== null
 
-  return h.div
-    .class(
-      'divide-y divide-border rounded-[10px] border border-border bg-card shadow-[var(--shadow-card)]',
-    )
-    .children(
-      renderRoleRow(h, {
-        keyPrefix: 'role-main',
-        labelId: 'role-main',
-        label: 'Main',
-        subtitle: ROLE_NOTES.main,
-        subtitleMono: false,
-        icon: SparklesIcon,
-        primary: true,
-        placeholder: 'Choose main model',
-        kind: 'setMain',
-        slot: models.main,
-        items: enabledModels,
-        allowNone: false,
-        supportsReasoning: true,
-        defaultReasoning: 'medium',
-        busy,
-      }),
-      renderRoleRow(h, {
-        keyPrefix: 'role-comp',
-        labelId: 'role-compaction',
-        label: 'Compaction',
-        subtitle: ROLE_NOTES.compaction,
-        subtitleMono: false,
-        icon: ArchiveIcon,
-        placeholder: 'Same as main',
-        kind: 'setCompaction',
-        slot: models.compaction,
-        items: compactionItems,
-        allowNone: true,
-        supportsReasoning: true,
-        defaultReasoning: 'medium',
-        busy,
-      }),
-      renderRoleRow(h, {
-        keyPrefix: 'role-util',
-        labelId: 'role-utility',
-        label: 'Utility',
-        subtitle: ROLE_NOTES.utility,
-        subtitleMono: false,
-        icon: lineIcon('models'),
-        placeholder: 'None',
-        kind: 'setUtility',
-        slot: models.utility,
-        items: utilityItems,
-        allowNone: true,
-        supportsReasoning: true,
-        defaultReasoning: 'off',
-        busy,
-      }),
-      showDecision
-        ? renderRoleRow(h, {
-            keyPrefix: 'role-dec',
-            labelId: 'role-decision',
-            label: 'Decision',
-            subtitle: models.decision
-              ? models.decision.provider
-              : models.utility
-                ? 'Uses utility'
-                : 'Off',
-            subtitleMono: models.decision !== null,
-            icon: SlidersHorizontalIcon,
-            placeholder: models.utility ? 'Same as utility' : 'None',
-            kind: 'setDecision',
-            slot: models.decision,
-            items: decisionItems,
-            allowNone: true,
-            supportsReasoning: false,
-            busy,
-          })
-        : null,
-    )
+  return h.div.class(cn(cardClassName, 'divide-y divide-border')).children(
+    renderRoleRow(h, {
+      keyPrefix: 'role-main',
+      labelId: 'role-main',
+      label: 'Main',
+      subtitle: ROLE_NOTES.main,
+      subtitleMono: false,
+      icon: SparklesIcon,
+      primary: true,
+      placeholder: 'Choose main model',
+      kind: 'setMain',
+      slot: models.main,
+      items: enabledModels,
+      allowNone: false,
+      supportsReasoning: true,
+      defaultReasoning: 'medium',
+      busy,
+    }),
+    renderRoleRow(h, {
+      keyPrefix: 'role-comp',
+      labelId: 'role-compaction',
+      label: 'Compaction',
+      subtitle: ROLE_NOTES.compaction,
+      subtitleMono: false,
+      icon: ArchiveIcon,
+      placeholder: 'Same as main',
+      kind: 'setCompaction',
+      slot: models.compaction,
+      items: compactionItems,
+      allowNone: true,
+      supportsReasoning: true,
+      defaultReasoning: 'medium',
+      busy,
+    }),
+    renderRoleRow(h, {
+      keyPrefix: 'role-util',
+      labelId: 'role-utility',
+      label: 'Utility',
+      subtitle: ROLE_NOTES.utility,
+      subtitleMono: false,
+      icon: lineIcon('models'),
+      placeholder: 'None',
+      kind: 'setUtility',
+      slot: models.utility,
+      items: utilityItems,
+      allowNone: true,
+      supportsReasoning: true,
+      defaultReasoning: 'off',
+      busy,
+    }),
+    showDecision
+      ? renderRoleRow(h, {
+          keyPrefix: 'role-dec',
+          labelId: 'role-decision',
+          label: 'Decision',
+          subtitle: models.decision
+            ? models.decision.provider
+            : models.utility
+              ? 'Uses utility'
+              : 'Off',
+          subtitleMono: models.decision !== null,
+          icon: SlidersHorizontalIcon,
+          placeholder: models.utility ? 'Same as utility' : 'None',
+          kind: 'setDecision',
+          slot: models.decision,
+          items: decisionItems,
+          allowNone: true,
+          supportsReasoning: false,
+          busy,
+        })
+      : null,
+  )
 }

@@ -113,6 +113,35 @@
       opacity 0.32s;
   }
 
+  /* A page's buttons lie in the header over it, as icons. Their words are for desktops and screen readers. */
+  .phone-actions {
+    position: absolute;
+    top: 10px;
+    right: 16px;
+    z-index: 30;
+    display: flex;
+    gap: 6px;
+  }
+
+  .phone-actions :is(a, button) {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    gap: 0;
+    border: 1px solid rgba(0, 0, 0, 0.06);
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--card) 75%, transparent);
+    color: var(--foreground);
+    font-size: 0;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
+    backdrop-filter: blur(18px) saturate(1.8);
+  }
+
+  .phone-actions :is(a, button) svg {
+    width: 21px;
+    height: 21px;
+  }
+
   /* A page under More grows out of the tile that opened it. */
   .grows {
     animation: grow 0.34s cubic-bezier(0.2, 0.9, 0.25, 1);

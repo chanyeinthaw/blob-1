@@ -14,6 +14,7 @@ import {
   FieldRow,
   Page,
   PageError,
+  rowsClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
 import { TableSkeleton } from '~/components/layout/Skeleton'
@@ -388,7 +389,7 @@ export const McpPage = Html.component({
                     h.span,
                   ),
                 h.ul
-                  .class('flex flex-col divide-y')
+                  .class(rowsClassName)
                   .children(servers.map(server => renderMcpRow(h, server, model.busy))),
               ),
         Dialog(h, {
@@ -583,7 +584,7 @@ function renderCodeModeSwitch(
           McpMessage.ToggledCodeMode({ id: server.id, enabled: checked }),
       },
     }),
-    h.span.class('text-xs text-muted-foreground @2xl:hidden').children('Code mode'),
+    h.span.class('text-[14px] text-muted-foreground md:text-xs @2xl:hidden').children('Code mode'),
   )
 }
 
@@ -593,7 +594,7 @@ function renderMcpRow(h: Html.H<typeof McpMessage.Type>, server: McpServerStatus
     .key(server.id)
     .class(
       cn(
-        '-mx-2 grid grid-cols-1 items-center gap-x-3 gap-y-2 rounded-[6px] px-2 py-2 @2xl:min-h-11 @2xl:py-1.5',
+        'grid grid-cols-1 items-center gap-x-3 gap-y-2 px-4 py-3 md:-mx-2 md:rounded-[6px] md:px-2 md:py-2 @2xl:min-h-11 @2xl:py-1.5',
         server.inCodeMode === undefined ? gridClassName : codeModeGridClassName,
         tableRowHoverClassName,
       ),
@@ -606,13 +607,15 @@ function renderMcpRow(h: Html.H<typeof McpMessage.Type>, server: McpServerStatus
             ? Link2Icon(h, { className: 'size-3.5 shrink-0 text-muted-foreground' })
             : TerminalIcon(h, { className: 'size-3.5 shrink-0 text-muted-foreground' }),
           h.span
-            .class('truncate font-mono text-sm font-medium text-foreground')
+            .class('truncate md:font-mono text-[17px] text-foreground md:text-sm md:font-medium')
             .children(server.id),
         ),
       h.div
         .class('min-w-0')
         .children(
-          h.p.class('truncate font-mono text-xs text-muted-foreground').children(target),
+          h.p
+            .class('truncate font-mono text-[14px] text-muted-foreground md:text-xs')
+            .children(target),
           server.error
             ? h.p
                 .attrs({ role: 'alert' })

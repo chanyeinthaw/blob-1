@@ -14,6 +14,9 @@ import {
   FieldRow,
   Page,
   PageError,
+  cardClassName,
+  rowClassName,
+  rowsClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
 import { TableSkeleton } from '~/components/layout/Skeleton'
@@ -42,7 +45,8 @@ import { cn } from '~/lib/utils'
 
 export const SECRET_NAME = /^(?!\.)[A-Za-z0-9._-]+$/
 
-const gridClassName = 'grid grid-cols-[minmax(0,1fr)_160px_56px] items-center gap-x-3'
+const gridClassName =
+  'grid grid-cols-[minmax(0,1fr)_auto_44px] items-center gap-x-3 md:grid-cols-[minmax(0,1fr)_160px_56px]'
 
 function formatUpdatedAt(ts: number): string {
   return new Date(ts * 1000).toLocaleDateString(undefined, {
@@ -267,9 +271,7 @@ export const SecretsPage = Html.component({
       h.div.class('contents').children(
         model.linkUrl !== null
           ? h.div
-              .class(
-                'mb-5 flex items-center gap-2 rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-xs shadow-[var(--shadow-card)]',
-              )
+              .class(cn(cardClassName, 'mb-5 flex items-center gap-2 px-3.5 py-2.5 text-xs'))
               .children(
                 h.span.class('font-medium text-muted-foreground').children('One-time link'),
                 h.code.class('flex-1 truncate font-mono text-foreground').children(model.linkUrl),
@@ -292,27 +294,27 @@ export const SecretsPage = Html.component({
                 .class(
                   cn(
                     gridClassName,
-                    'h-9 border-b border-border text-[12px] font-medium text-muted-foreground',
+                    'h-9 border-border px-4 text-[14px] font-medium text-muted-foreground md:border-b md:px-0 md:text-[12px]',
                   ),
                 )
-                .children(h.span.children('Name'), h.span.children('Updated'), h.span),
-              h.ul.class('flex flex-col divide-y').children(
+                .children(
+                  h.span.children('Name'),
+                  h.span.class('hidden md:block').children('Updated'),
+                  h.span,
+                ),
+              h.ul.class(rowsClassName).children(
                 secrets.map(secret =>
                   h.li
                     .key(secret.name)
-                    .class(
-                      cn(
-                        gridClassName,
-                        '-mx-2 min-h-11 rounded-[6px] px-2 py-1.5',
-                        tableRowHoverClassName,
-                      ),
-                    )
+                    .class(cn(gridClassName, rowClassName, tableRowHoverClassName))
                     .children(
                       h.span
-                        .class('truncate font-mono text-sm font-medium text-foreground')
+                        .class(
+                          'truncate md:font-mono text-[17px] text-foreground md:text-sm md:font-medium',
+                        )
                         .children(secret.name),
                       h.span
-                        .class('text-xs text-muted-foreground tabular-nums')
+                        .class('text-[14px] text-muted-foreground md:text-xs tabular-nums')
                         .children(formatUpdatedAt(secret.updatedAt)),
                       h.div.class('flex justify-end').children(
                         ConfirmDialog(h, {
@@ -447,7 +449,7 @@ function openLinks(
         'flex h-9 items-center border-b border-border text-[12px] font-medium text-muted-foreground',
       )
       .children('Open links'),
-    h.ul.class('flex flex-col divide-y').children(
+    h.ul.class(rowsClassName).children(
       links.map(link =>
         h.li
           .key(link.id)
@@ -459,8 +461,12 @@ function openLinks(
             h.div
               .class('flex min-w-0 flex-1 flex-col md:flex-row md:items-center md:gap-3')
               .children(
-                h.span.class('truncate text-sm font-medium text-foreground').children(link.title),
-                h.span.class('truncate text-xs text-muted-foreground').children(linkState(link)),
+                h.span
+                  .class('truncate text-[17px] text-foreground md:text-sm md:font-medium')
+                  .children(link.title),
+                h.span
+                  .class('truncate text-[14px] text-muted-foreground md:text-xs')
+                  .children(linkState(link)),
               ),
             h.button
               .attrs({ type: 'button', 'aria-label': `Cancel ${link.title}` })

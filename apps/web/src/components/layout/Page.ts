@@ -16,6 +16,18 @@ export const panelClassName = 'flex min-w-0 min-h-0 flex-1 bg-background'
 export const scrollClassName =
   'min-w-0 flex-1 px-4 pb-[max(2.5rem,env(safe-area-inset-bottom))] flex min-h-0 flex-col overflow-y-auto pt-4 md:pb-10 md:px-8 md:pt-5'
 
+/** A card of settings. A phone's are rounder, like the iPhone app's. */
+export const cardClassName =
+  'rounded-[26px] border border-black/[0.08] bg-card md:rounded-[10px] md:border-border md:shadow-[var(--shadow-card)]'
+
+/** A table's rows, which are in a card on a phone. */
+export const rowsClassName =
+  'flex flex-col divide-y max-md:overflow-hidden max-md:rounded-[26px] max-md:border max-md:border-black/[0.08] max-md:bg-card'
+
+/** One of those rows. */
+export const rowClassName =
+  'min-h-14 px-4 py-2.5 md:-mx-2 md:min-h-11 md:rounded-[6px] md:px-2 md:py-1.5'
+
 export type ColumnWidth = 'form' | 'wide' | 'full'
 
 export const columnClassName = {
@@ -89,14 +101,15 @@ export function Page<M, R = never>(
     options.hideHeader === true
       ? null
       : hasActions
-        ? PanelNavigation(
+        ? // A phone has them as round buttons in the header over the page.
+          PanelNavigation(
             h,
             h.div
               .class('contents')
               .children(
                 title,
                 h.div
-                  .class('flex min-w-0 flex-1 items-center justify-end gap-1.5')
+                  .class('phone-actions min-w-0 flex-1 items-center justify-end gap-1.5 md:flex')
                   .children(options.actions),
               ),
           )
@@ -131,7 +144,7 @@ export function Section<M, R = never>(
         .children(
           h.h2
             .class(
-              'flex items-center gap-1.5 text-[15px] font-semibold text-secondary-foreground md:text-[13px] md:font-medium',
+              'flex items-center gap-1.5 text-[17px] font-semibold text-muted-foreground max-md:px-4 md:text-[13px] md:font-medium md:text-secondary-foreground',
             )
             .children(title),
           options?.action ?? null,

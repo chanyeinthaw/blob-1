@@ -5,7 +5,7 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 import { GlobeIcon } from '~/components/icons'
-import { Page, PageError, Section } from '~/components/layout/Page'
+import { Page, PageError, Section, cardClassName } from '~/components/layout/Page'
 import { SettingsSkeleton } from '~/components/layout/Skeleton'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { Switch } from '~/components/ui/Switch'
@@ -22,6 +22,7 @@ import {
 import { ReadFilesRow } from '~/features/files/ReadFilesRow'
 import { NotificationsRow } from './NotificationsSection'
 import { UsageSection } from './UsageSection'
+import { cn } from '~/lib/utils'
 
 function listTimezones(): ReadonlyArray<{ readonly value: string; readonly label: string }> {
   const zones = Intl.supportedValuesOf('timeZone')
@@ -159,26 +160,24 @@ export const GeneralPage = Html.component({
         Section(
           h,
           'Instructions',
-          h.div
-            .class('rounded-[10px] border border-border bg-card shadow-[var(--shadow-card)]')
-            .children(
-              h.textarea
-                .attrs({
-                  rows: '10',
-                  'aria-label': 'Instructions',
-                })
-                .value(draftValue)
-                .disabled(model.saving)
-                .class(
-                  'min-h-48 w-full resize-y border-0 bg-transparent px-4 py-3 font-mono text-[15px] leading-relaxed text-foreground shadow-none outline-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-50 md:text-xs',
-                )
-                .on('input', ({ value }) => GeneralMessage.UpdatedDraft({ value }))
-                .on('blur', GeneralMessage.SavedInstructions()),
-            ),
+          h.div.class(cardClassName).children(
+            h.textarea
+              .attrs({
+                rows: '10',
+                'aria-label': 'Instructions',
+              })
+              .value(draftValue)
+              .disabled(model.saving)
+              .class(
+                'min-h-48 w-full resize-y border-0 bg-transparent px-4 py-3 font-mono text-[15px] leading-relaxed text-foreground shadow-none outline-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-50 md:text-xs',
+              )
+              .on('input', ({ value }) => GeneralMessage.UpdatedDraft({ value }))
+              .on('blur', GeneralMessage.SavedInstructions()),
+          ),
           {
             action: h.div.class('flex items-center gap-2').children(
               model.saving
-                ? h.span.class('text-xs text-muted-foreground').children('Saving…')
+                ? h.span.class('text-[14px] text-muted-foreground md:text-xs').children('Saving…')
                 : changed
                   ? h.button
                       .attrs({ type: 'button' })
@@ -209,68 +208,64 @@ export const GeneralPage = Html.component({
         Section(
           h,
           'Preferences',
-          h.div
-            .class(
-              'divide-y divide-border rounded-[10px] border border-border bg-card shadow-[var(--shadow-card)]',
-            )
-            .children(
-              h.div
-                .class(
-                  'flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between',
-                )
-                .children(
-                  h.div
-                    .class('flex min-w-0 items-center gap-3')
-                    .children(
-                      h.div
-                        .class(
-                          'grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground',
-                        )
-                        .children(GlobeIcon(h, { className: 'size-4' })),
-                      h.div
-                        .class('min-w-0')
-                        .children(
-                          h.p
-                            .attrs({ id: 'general-tz-label' })
-                            .class('text-[13px] font-medium text-foreground')
-                            .children('Timezone'),
-                          h.p.class('text-xs text-muted-foreground').children('IANA timezone'),
-                        ),
-                    ),
-                  h.div.class('w-full sm:w-56').children(
-                    Picker(h, {
-                      key: 'general-tz',
-                      props: {
-                        items: TIMEZONE_ITEMS,
-                        value: data.timezone,
-                        placeholder: 'Search timezone',
-                        emptyText: 'No timezone matches.',
-                        ariaLabelledby: 'general-tz-label',
-                        disabled: model.saving,
-                        triggerClassName: 'h-10 font-mono text-[14px] md:h-8 md:text-xs',
-                      },
-                      onEmit: {
-                        Changed: ({ value }) =>
-                          value !== null
-                            ? GeneralMessage.ChangedTimezone({ timezone: value })
-                            : undefined,
-                      },
-                    }),
+          h.div.class(cn(cardClassName, 'divide-y divide-border')).children(
+            h.div
+              .class('flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between')
+              .children(
+                h.div
+                  .class('flex min-w-0 items-center gap-3')
+                  .children(
+                    h.div
+                      .class(
+                        'grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground',
+                      )
+                      .children(GlobeIcon(h, { className: 'size-4' })),
+                    h.div
+                      .class('min-w-0')
+                      .children(
+                        h.p
+                          .attrs({ id: 'general-tz-label' })
+                          .class('text-[17px] text-foreground md:text-[13px] md:font-medium')
+                          .children('Timezone'),
+                        h.p
+                          .class('text-[14px] text-muted-foreground md:text-xs')
+                          .children('IANA timezone'),
+                      ),
                   ),
+                h.div.class('w-full sm:w-56').children(
+                  Picker(h, {
+                    key: 'general-tz',
+                    props: {
+                      items: TIMEZONE_ITEMS,
+                      value: data.timezone,
+                      placeholder: 'Search timezone',
+                      emptyText: 'No timezone matches.',
+                      ariaLabelledby: 'general-tz-label',
+                      disabled: model.saving,
+                      triggerClassName: 'h-10 font-mono text-[14px] md:h-8 md:text-xs',
+                    },
+                    onEmit: {
+                      Changed: ({ value }) =>
+                        value !== null
+                          ? GeneralMessage.ChangedTimezone({ timezone: value })
+                          : undefined,
+                    },
+                  }),
                 ),
-              NotificationsRow(h, { key: 'notifications' }),
-              ReadFilesRow(h, { key: 'read-files' }),
-            ),
+              ),
+            NotificationsRow(h, { key: 'notifications' }),
+            ReadFilesRow(h, { key: 'read-files' }),
+          ),
         ),
         Section(
           h,
           'Experimental',
           h.div
-            .class(
-              'flex items-center justify-between gap-3 rounded-[10px] border border-border bg-card px-4 py-3 shadow-[var(--shadow-card)]',
-            )
+            .class(cn(cardClassName, 'flex items-center justify-between gap-3 px-4 py-3'))
             .children(
-              h.p.class('text-[13px] font-medium text-foreground').children('Code mode for tasks'),
+              h.p
+                .class('text-[17px] text-foreground md:text-[13px] md:font-medium')
+                .children('Code mode for tasks'),
               Switch(h, {
                 key: 'code-mode',
                 props: {

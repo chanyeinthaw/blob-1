@@ -5,7 +5,7 @@ import { AsyncResult } from 'effect/reactivity'
 import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import { EmptyState, PageError, Section } from '~/components/layout/Page'
+import { EmptyState, PageError, Section, cardClassName } from '~/components/layout/Page'
 import { BlockSkeleton } from '~/components/layout/Skeleton'
 import { InvalidateQueries, UsageQuery, queryErrorMessage, queryValue } from '~/lib/queries'
 import { cn } from '~/lib/utils'
@@ -75,41 +75,34 @@ export const UsageSection = Html.component({
             )
           : BlockSkeleton(h)
 
-    return Section(
-      h,
-      'Usage',
-      h.div
-        .class('rounded-[10px] border border-border bg-card p-5 shadow-[var(--shadow-card)]')
-        .children(body),
-      {
-        action: h.div
-          .attrs({ role: 'group', 'aria-label': 'Usage range' })
-          .class(
-            'inline-flex h-9 items-center gap-0.5 rounded-[9px] bg-secondary p-0.5 md:h-7 md:rounded-[8px]',
-          )
-          .children(
-            RANGES.map(range => {
-              const active = model.days === range.days
-              return h.button
-                .key(String(range.days))
-                .attrs({
-                  type: 'button',
-                  'aria-pressed': active ? 'true' : 'false',
-                })
-                .class(
-                  cn(
-                    'h-full rounded-[7px] px-3 text-[14px] font-medium transition-colors md:rounded-[6px] md:px-2.5 md:text-xs',
-                    active
-                      ? 'bg-card text-foreground shadow-[var(--shadow-card)]'
-                      : 'text-muted-foreground hover:text-foreground',
-                  ),
-                )
-                .on('click', UsageMessage.SelectedDays({ days: range.days }))
-                .children(range.label)
-            }),
-          ),
-      },
-    )
+    return Section(h, 'Usage', h.div.class(cn(cardClassName, 'p-5')).children(body), {
+      action: h.div
+        .attrs({ role: 'group', 'aria-label': 'Usage range' })
+        .class(
+          'inline-flex h-9 items-center gap-0.5 rounded-[9px] bg-secondary p-0.5 md:h-7 md:rounded-[8px]',
+        )
+        .children(
+          RANGES.map(range => {
+            const active = model.days === range.days
+            return h.button
+              .key(String(range.days))
+              .attrs({
+                type: 'button',
+                'aria-pressed': active ? 'true' : 'false',
+              })
+              .class(
+                cn(
+                  'h-full rounded-[7px] px-3 text-[14px] font-medium transition-colors md:rounded-[6px] md:px-2.5 md:text-xs',
+                  active
+                    ? 'bg-card text-foreground shadow-[var(--shadow-card)]'
+                    : 'text-muted-foreground hover:text-foreground',
+                ),
+              )
+              .on('click', UsageMessage.SelectedDays({ days: range.days }))
+              .children(range.label)
+          }),
+        ),
+    })
   },
 })
 
@@ -117,7 +110,7 @@ function renderStat<M>(h: Html.H<M>, label: string, value: string) {
   return h.div
     .class('min-w-0')
     .children(
-      h.div.class('text-xs text-muted-foreground').children(label),
+      h.div.class('text-[14px] text-muted-foreground md:text-xs').children(label),
       h.div.class('mt-1 text-[18px] font-medium tracking-[-0.01em] tabular-nums').children(value),
     )
 }
@@ -149,11 +142,13 @@ function renderBreakdownRow<M>(
             .children(
               h.span.class('font-medium text-foreground').children(opts.label),
               opts.sublabel
-                ? h.span.class('ml-1.5 text-xs text-muted-foreground').children(opts.sublabel)
+                ? h.span
+                    .class('ml-1.5 text-[14px] text-muted-foreground md:text-xs')
+                    .children(opts.sublabel)
                 : null,
             ),
           h.div
-            .class('shrink-0 font-mono text-xs text-muted-foreground tabular-nums')
+            .class('shrink-0 font-mono text-[14px] text-muted-foreground md:text-xs tabular-nums')
             .children(
               h.span.children(`${formatCompact(opts.inputTokens)} in`),
               h.span.class('mx-1.5 text-border').children('·'),

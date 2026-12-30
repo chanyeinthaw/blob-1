@@ -2,7 +2,7 @@ import { type ModelInfo, ModelsPayload, ProviderApi } from '@blob-1/contracts'
 import { Html } from 'effect/ui/html'
 import { lineIcon } from '~/components/Icon'
 import { PlusIcon, SearchIcon, XIcon } from '~/components/icons'
-import { EmptyState, tableRowHoverClassName } from '~/components/layout/Page'
+import { EmptyState, rowsClassName, tableRowHoverClassName } from '~/components/layout/Page'
 import { PanelNavigation, ToolbarSearch } from '~/components/layout/PanelToolbar'
 import { Select } from '~/components/ui/Select'
 import { Switch } from '~/components/ui/Switch'
@@ -30,14 +30,16 @@ export function renderModelsToolbar(
   const { tab, providerIds } = opts
   return PanelNavigation(
     h,
-    h.div.class('flex min-w-0 flex-1 items-center gap-2 md:gap-3').children(
+    h.div.class('contents min-w-0 flex-1 items-center gap-3 md:flex').children(
       h.h1
-        .class('hidden shrink-0 truncate text-[13px] font-medium text-foreground md:block')
+        .class(
+          'hidden shrink-0 truncate text-[17px] text-foreground md:text-[13px] md:font-medium md:block',
+        )
         .children('Models'),
       h.div
         .attrs({ role: 'tablist', 'aria-label': 'Model settings' })
         .class(
-          'inline-flex h-10 items-center gap-0.5 rounded-[10px] bg-secondary p-1 md:h-7 md:rounded-[8px] md:p-0.5',
+          'flex items-center gap-0.5 px-3.5 pb-2 md:h-7 md:rounded-[8px] md:bg-secondary md:p-0.5',
         )
         .children(
           (['providers', 'models', 'roles'] as const).map(t => {
@@ -48,9 +50,9 @@ export function renderModelsToolbar(
               .attrs({ type: 'button', role: 'tab', 'aria-selected': active ? 'true' : 'false' })
               .class(
                 cn(
-                  'h-full rounded-[7px] px-3 text-[14px] font-medium transition-colors md:rounded-[6px] md:px-2.5 md:text-[12px]',
+                  'h-11 rounded-full px-4 text-[17px] font-medium transition-colors md:h-full md:rounded-[6px] md:px-2.5 md:text-[12px]',
                   active
-                    ? 'bg-card text-foreground shadow-[var(--shadow-card)]'
+                    ? 'bg-[#ededf0] text-foreground md:bg-card md:shadow-[var(--shadow-card)]'
                     : 'text-muted-foreground hover:text-foreground',
                 ),
               )
@@ -59,14 +61,16 @@ export function renderModelsToolbar(
           }),
         ),
       tab === 'providers'
-        ? h.button
-            .attrs({ type: 'button' })
-            .class(buttonClass({ size: 'sm', className: 'ml-auto' }))
-            .on('click', ModelsMessage.OpenedAddProvider())
-            .children(PlusIcon(h, { className: 'size-3.5' }), 'Add provider')
+        ? h.div.class('phone-actions ml-auto').children(
+            h.button
+              .attrs({ type: 'button' })
+              .class(buttonClass({ size: 'sm' }))
+              .on('click', ModelsMessage.OpenedAddProvider())
+              .children(PlusIcon(h, { className: 'size-3.5' }), 'Add provider'),
+          )
         : null,
       tab === 'models'
-        ? h.div.class('ml-auto flex min-w-0 items-center gap-1.5').children(
+        ? h.div.class('ml-auto flex min-w-0 items-center gap-1.5 max-md:px-4 max-md:pb-2').children(
             opts.enabledFilter !== null
               ? h.button
                   .attrs({ type: 'button' })
@@ -88,7 +92,7 @@ export function renderModelsToolbar(
                     value: opts.providerFilter,
                     ariaLabel: 'Filter by provider',
                     size: 'sm',
-                    triggerClassName: 'h-7 w-36 text-xs',
+                    triggerClassName: 'w-full md:h-7 md:w-36 md:text-xs',
                   },
                   onEmit: {
                     Changed: ({ value }) =>
@@ -96,15 +100,17 @@ export function renderModelsToolbar(
                   },
                 })
               : null,
-            ToolbarSearch(h, {
-              key: 'models-search',
-              props: {
-                label: 'Filter models',
-                value: opts.search,
-                active: opts.providerFilter !== '',
-              },
-              onEmit: { Changed: ({ value }) => ModelsMessage.UpdatedSearch({ value }) },
-            }),
+            h.div.class('phone-actions').children(
+              ToolbarSearch(h, {
+                key: 'models-search',
+                props: {
+                  label: 'Filter models',
+                  value: opts.search,
+                  active: opts.providerFilter !== '',
+                },
+                onEmit: { Changed: ({ value }) => ModelsMessage.UpdatedSearch({ value }) },
+              }),
+            ),
           )
         : null,
     ),
@@ -168,7 +174,7 @@ export function renderModelsCatalog(
         h.span.class('text-right').children('Images'),
         h.span.class('text-right').children('On'),
       ),
-    h.ul.class('flex flex-col divide-y').children(
+    h.ul.class(rowsClassName).children(
       slice.map(({ provider, info }) => {
         const key = `${provider}/${info.id}`
         const limitValue = state.limitDrafts[key] ?? (info.limit !== null ? String(info.limit) : '')
@@ -176,17 +182,21 @@ export function renderModelsCatalog(
           .key(key)
           .class(
             cn(
-              '-mx-2 grid grid-cols-1 items-center gap-x-3 gap-y-2 rounded-[6px] px-2 py-2 @xl:min-h-11 @xl:py-1.5',
+              'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:-mx-2 md:rounded-[6px] md:px-2 md:py-2 @xl:min-h-11 @xl:gap-x-3 @xl:py-1.5',
               modelsGridClass(showProvider),
               tableRowHoverClassName,
             ),
           )
           .children(
             h.span
-              .class('truncate font-mono text-sm font-medium text-foreground')
+              .class('truncate md:font-mono text-[17px] text-foreground md:text-sm md:font-medium')
               .children(info.id),
             showProvider
-              ? h.span.class('truncate font-mono text-xs text-muted-foreground').children(provider)
+              ? h.span
+                  .class(
+                    'truncate text-[14px] text-muted-foreground md:font-mono md:text-xs @max-xl:col-span-2 @max-xl:-mt-2',
+                  )
+                  .children(provider)
               : null,
             h.input
               .attrs({
@@ -195,13 +205,15 @@ export function renderModelsCatalog(
               })
               .value(limitValue)
               .disabled(state.busy)
-              .class(inputClass('h-7 font-mono text-xs'))
+              .class(inputClass('h-10 font-mono md:h-7 md:text-xs'))
               .on('input', ({ value }) => ModelsMessage.UpdatedLimitDraft({ key, value }))
               .on('blur', () =>
                 ModelsMessage.CommittedLimit({ provider, model: info.id, raw: limitValue }),
               ),
             h.div.class('flex items-center justify-between gap-2 @xl:justify-end').children(
-              h.span.class('text-xs text-muted-foreground @xl:hidden').children('Images'),
+              h.span
+                .class('text-[14px] text-muted-foreground md:text-xs @xl:hidden')
+                .children('Images'),
               Switch(h, {
                 key: `m-img-${key}`,
                 props: {
@@ -217,8 +229,7 @@ export function renderModelsCatalog(
                 },
               }),
             ),
-            h.div.class('flex items-center justify-between gap-2 @xl:justify-end').children(
-              h.span.class('text-xs text-muted-foreground @xl:hidden').children('Enabled'),
+            h.div.class('flex justify-end @max-xl:col-start-2 @max-xl:row-start-1').children(
               Switch(h, {
                 key: `m-en-${key}`,
                 props: {
@@ -240,7 +251,7 @@ export function renderModelsCatalog(
     totalPages > 1
       ? h.div
           .class(
-            'flex items-center justify-between border-t border-border pt-3 text-xs text-muted-foreground',
+            'flex items-center justify-between border-t border-border pt-3 text-[14px] text-muted-foreground md:text-xs',
           )
           .children(
             h.span.children(

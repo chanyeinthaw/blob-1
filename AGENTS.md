@@ -69,4 +69,4 @@
 - Keep dashboard payloads and calls together in the feature files under `packages/contracts/src`, compose them in `protocol.ts`, and answer them in `apps/server/src/calls.blood`.
 - Features live in `apps/web/src/features/<feature>`. Queries are in `apps/web/src/lib/queries.ts`, and commands register in `main.ts`.
 - No native `title` tooltips; use `Tooltip`.
-- Below 768px the web app looks like the iPhone app: the tabs, menu and headers are in `components/layout/Phone.ts`, and what only a phone has is `md:hidden`. A change to one belongs in the other.
+- Below 768px the web app looks like the iPhone app: the tabs, menu and headers are in `components/layout/Phone.ts`, and what only a phone has is `md:hidden`. Cards and lists in Settings take `cardClassName`, `rowsClassName` and `rowClassName` from `Page.ts`, and a page's `actions` become round buttons in its header there. A change to one belongs in the other.

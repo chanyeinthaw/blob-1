@@ -271,8 +271,8 @@ export const ModelsPage = Html.component({
       h.div
         .class(
           cn(
-            'scrollbar-gutter-both min-h-0 flex-1 overflow-auto',
-            tab === 'roles' ? 'px-5 py-5 md:px-8 md:py-6' : 'px-4 pt-2 pb-10 md:px-6',
+            'min-h-0 md:scrollbar-gutter-both flex-1 overflow-auto',
+            tab === 'roles' ? 'px-4 py-2 md:px-8 md:py-6' : 'px-4 pt-2 pb-10 md:px-6',
           ),
         )
         .children(

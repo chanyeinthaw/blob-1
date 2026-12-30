@@ -3,9 +3,10 @@ import { Schema } from 'effect'
 import type { View } from 'effect/ui'
 import type { Html } from 'effect/ui/html'
 
-import { Section } from '~/components/layout/Page'
+import { Section, cardClassName } from '~/components/layout/Page'
 import { Select, type SelectOption } from '~/components/ui/Select'
 import { Switch } from '~/components/ui/Switch'
+import { cn } from '~/lib/utils'
 
 /* Rows and choices that the settings of Discord, Slack and Attention share. */
 
@@ -30,8 +31,7 @@ export const levelLabel = (level: WatchLevel) =>
 
 export const isLevel = Schema.is(WatchLevel)
 
-export const optionListClass =
-  'mb-2 divide-y divide-border rounded-[10px] border border-border bg-card shadow-[var(--shadow-card)]'
+export const optionListClass = cn(cardClassName, 'mb-2 divide-y divide-border')
 
 export function optionRow<M, R = never>(h: Html.H<M>, label: string, control: View.Content<M, R>) {
   return h.div

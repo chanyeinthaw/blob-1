@@ -228,7 +228,7 @@ function tokenBox(
   options: { readonly field: Field; readonly label: string; readonly start: string },
 ) {
   return h.label.class('block').children(
-    h.span.class('mb-1 block text-xs text-muted-foreground').children(options.label),
+    h.span.class('mb-1 block text-[14px] text-muted-foreground md:text-xs').children(options.label),
     h.input
       .attrs({ type: 'password', autocomplete: 'off', placeholder: options.start })
       .value(adding[options.field])
@@ -245,7 +245,9 @@ function adminRequest(h: H, adding: Adding, request: string) {
       .on('click', SlackMessage.ShowedRequest())
       .children('I can’t install apps here')
   return h.div.class('flex flex-col items-start gap-2').children(
-    h.p.class('text-xs text-muted-foreground').children('Send this to a workspace admin:'),
+    h.p
+      .class('text-[14px] text-muted-foreground md:text-xs')
+      .children('Send this to a workspace admin:'),
     h.textarea
       .attrs({ rows: '7', readonly: 'readonly', 'aria-label': 'Message for an admin' })
       .value(request)
@@ -540,7 +542,7 @@ function workspaceItem(
                 .class('block truncate text-[15px] font-medium md:text-[13px]')
                 .children(workspace.name),
               h.span
-                .class('flex items-center gap-1.5 text-xs text-muted-foreground')
+                .class('flex items-center gap-1.5 text-[14px] text-muted-foreground md:text-xs')
                 .children(
                   h.span
                     .attrs({ 'aria-hidden': 'true' })

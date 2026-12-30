@@ -14,6 +14,8 @@ import {
   FieldRow,
   Page,
   PageError,
+  rowClassName,
+  rowsClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
 import { TableSkeleton } from '~/components/layout/Skeleton'
@@ -154,17 +156,14 @@ export const BrowserPage = Html.component({
     const row = ({ name, isRunning }: BrowserStatus['profiles'][number]) =>
       h.li
         .key(name)
-        .class(
-          cn(
-            '-mx-2 flex min-h-11 items-center gap-2 rounded-[6px] px-2 py-1.5',
-            tableRowHoverClassName,
-          ),
-        )
+        .class(cn(rowClassName, 'flex items-center gap-2', tableRowHoverClassName))
         .children(
           h.span
-            .class('truncate text-sm font-medium text-foreground')
+            .class('truncate text-[17px] text-foreground md:text-sm md:font-medium')
             .children(name === 'default' ? 'Default' : name),
-          isRunning ? h.span.class('text-xs text-muted-foreground').children('In use') : null,
+          isRunning
+            ? h.span.class('text-[14px] text-muted-foreground md:text-xs').children('In use')
+            : null,
           h.div.class('ml-auto flex shrink-0 gap-1').children(
             confirm('clearProfile', name, {
               title: `Clear ${name === 'default' ? 'Default' : name}?`,
@@ -193,7 +192,7 @@ export const BrowserPage = Html.component({
             'flex h-9 items-center border-b border-border text-[12px] font-medium text-muted-foreground',
           )
           .children('Profiles'),
-        h.ul.class('flex flex-col divide-y').children(data.profiles.map(row)),
+        h.ul.class(rowsClassName).children(data.profiles.map(row)),
         h.div
           .class(
             'mt-6 flex items-center gap-2 border-t border-border pt-3 text-sm text-muted-foreground',

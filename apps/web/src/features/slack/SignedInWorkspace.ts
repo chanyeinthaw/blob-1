@@ -221,7 +221,7 @@ export const SignedInWorkspace = Html.component({
                   .class('block truncate text-[15px] font-medium md:text-[13px]')
                   .children(account.name),
                 h.span
-                  .class('flex items-center gap-1.5 text-xs text-muted-foreground')
+                  .class('flex items-center gap-1.5 text-[14px] text-muted-foreground md:text-xs')
                   .children(
                     h.span
                       .attrs({ 'aria-hidden': 'true' })

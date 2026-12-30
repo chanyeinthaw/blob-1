@@ -22,6 +22,8 @@ import {
   Page,
   PageError,
   focusRingClassName,
+  rowClassName,
+  rowsClassName,
   tableRowHoverClassName,
 } from '~/components/layout/Page'
 import { lineIcon } from '~/components/Icon'
@@ -375,7 +377,7 @@ export const SkillsPage = Html.component({
                   .class(
                     cn(
                       gridClassName,
-                      'h-9 border-b border-border text-[12px] font-medium text-muted-foreground',
+                      'h-9 border-border px-4 text-[14px] font-medium text-muted-foreground md:border-b md:px-0 md:text-[12px]',
                     ),
                   )
                   .children(
@@ -385,7 +387,7 @@ export const SkillsPage = Html.component({
                     h.span,
                   ),
                 h.ul
-                  .class('flex flex-col divide-y')
+                  .class(rowsClassName)
                   .children(filtered.map(skill => renderSkillRow(h, skill, model.busy))),
               ),
         renderSkillDetailSheet(h, detailView),
@@ -418,7 +420,7 @@ function renderSkillRow(h: Html.H<typeof SkillsMessage.Type>, skill: BotSkill, b
   const managed = skill.source === 'managed'
   return h.li
     .key(skill.name)
-    .class(cn(gridClassName, '-mx-2 min-h-11 rounded-[6px] px-2 py-1.5', tableRowHoverClassName))
+    .class(cn(gridClassName, rowClassName, tableRowHoverClassName))
     .children(
       h.div.class('flex min-w-0 items-center gap-2.5').children(
         h.span
@@ -439,9 +441,11 @@ function renderSkillRow(h: Html.H<typeof SkillsMessage.Type>, skill: BotSkill, b
           .on('click', SkillsMessage.OpenedDetail({ skill }))
           .children(
             h.p
-              .class('truncate font-mono text-sm font-medium text-foreground')
+              .class('truncate md:font-mono text-[17px] text-foreground md:text-sm md:font-medium')
               .children(skill.name),
-            h.p.class('truncate text-xs text-muted-foreground').children(skill.description),
+            h.p
+              .class('truncate text-[14px] text-muted-foreground md:text-xs')
+              .children(skill.description),
           ),
       ),
       h.div.class('flex justify-end').children(
@@ -584,7 +588,7 @@ function renderSkillDetailSheet(
                                             h.li
                                               .key(file)
                                               .class(
-                                                'flex items-center gap-2 font-mono text-xs text-muted-foreground',
+                                                'flex items-center gap-2 font-mono text-[14px] text-muted-foreground md:text-xs',
                                               )
                                               .children(
                                                 FileTextIcon(h, { className: 'size-3.5 shrink-0' }),
@@ -712,7 +716,7 @@ function renderGithubImportDialog(
                           .children(
                             h.span.class('font-medium').children(preview.repo),
                             h.span
-                              .class('ml-2 font-mono text-xs text-muted-foreground')
+                              .class('ml-2 font-mono text-[14px] text-muted-foreground md:text-xs')
                               .children(preview.commit.slice(0, 7)),
                           ),
                         h.button
@@ -754,7 +758,9 @@ function renderGithubImportDialog(
                                             .class('min-w-0 truncate font-mono text-sm font-medium')
                                             .children(skill.name),
                                           h.span
-                                            .class('ml-auto shrink-0 text-xs text-muted-foreground')
+                                            .class(
+                                              'ml-auto shrink-0 text-[14px] text-muted-foreground md:text-xs',
+                                            )
                                             .children(
                                               `${
                                                 skill.conflict === null
@@ -767,7 +773,9 @@ function renderGithubImportDialog(
                                         ),
                                       skill.description !== ''
                                         ? h.p
-                                            .class('mt-0.5 truncate text-xs text-muted-foreground')
+                                            .class(
+                                              'mt-0.5 truncate text-[14px] text-muted-foreground md:text-xs',
+                                            )
                                             .children(skill.description)
                                         : null,
                                     ),

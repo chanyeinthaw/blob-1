@@ -1,7 +1,13 @@
 import { ProviderApi, ProviderItem } from '@blob-1/contracts'
 import { Html } from 'effect/ui/html'
 import { lineIcon } from '~/components/Icon'
-import { EmptyState, FieldError, FieldRow, tableRowHoverClassName } from '~/components/layout/Page'
+import {
+  EmptyState,
+  FieldError,
+  FieldRow,
+  rowsClassName,
+  tableRowHoverClassName,
+} from '~/components/layout/Page'
 import { ProviderIcon, providerName } from '~/components/ProviderIcon'
 import { ConfirmDialog } from '~/components/ui/ConfirmDialog'
 import { Select } from '~/components/ui/Select'
@@ -138,10 +144,12 @@ function statusLabel(provider: ProviderItem): string {
 /** Whose account it is, or the address: only its host, with the whole of it on hover. */
 function connectionCell(h: Html.H<typeof ModelsMessage.Type>, provider: ProviderItem) {
   if (provider.account != null)
-    return h.span.class('truncate text-xs text-muted-foreground').children(provider.account)
+    return h.span
+      .class('truncate text-[14px] text-muted-foreground md:text-xs')
+      .children(provider.account)
   const host = URL.canParse(provider.baseUrl) ? new URL(provider.baseUrl).host : provider.baseUrl
   return h.span
-    .class('group/tip relative min-w-0 text-xs text-muted-foreground')
+    .class('group/tip relative min-w-0 text-[14px] text-muted-foreground md:text-xs')
     .children(
       h.span.class('block truncate').children(host),
       h.span
@@ -176,48 +184,55 @@ export function renderProvidersTable(
         h.span.class('text-right').children('Models'),
         h.span,
       ),
-    h.ul.class('flex flex-col divide-y').children(
+    h.ul.class(rowsClassName).children(
       providers.map(provider =>
         h.li
           .key(provider.id)
           .class(
             cn(
-              '-mx-2 grid grid-cols-1 items-center gap-x-3 gap-y-2 rounded-[6px] px-2 py-2 @2xl:min-h-11 @2xl:py-1.5',
+              'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3 md:-mx-2 md:rounded-[6px] md:px-2 md:py-2 @2xl:min-h-11 @2xl:py-1.5',
               providersGridClass,
               tableRowHoverClassName,
             ),
           )
           .children(
             h.span
-              .class('flex min-w-0 items-center gap-2.5 text-sm font-medium text-foreground')
+              .class(
+                'flex min-w-0 items-center gap-2.5 text-[17px] text-foreground md:text-sm md:font-medium',
+              )
               .children(
                 ProviderIcon(h, provider, providers, 'size-7 md:size-4'),
                 h.span.class('truncate').children(providerName(provider)),
+                h.span
+                  .class('text-[14px] font-normal text-muted-foreground tabular-nums @2xl:hidden')
+                  .children(String(provider.modelCount)),
               ),
             provider.account != null
-              ? h.span.class('text-xs').children('Subscription')
-              : Select(h, {
-                  key: `prov-api-${provider.id}`,
-                  props: {
-                    items: API_ITEMS,
-                    value: provider.api,
-                    disabled: busy,
-                    ariaLabel: `API for ${provider.id}`,
-                    size: 'sm',
-                    triggerClassName: 'h-7 w-full text-xs',
-                  },
-                  onEmit: {
-                    Changed: ({ value }) =>
-                      value && isProviderApi(value) && value !== provider.api
-                        ? ModelsMessage.RunMutation({
-                            mutation: { kind: 'setProviderApi', id: provider.id, api: value },
-                          })
-                        : undefined,
-                  },
-                }),
+              ? h.span.class('text-[14px] md:text-xs').children('Subscription')
+              : h.div.class('@max-2xl:col-span-2').children(
+                  Select(h, {
+                    key: `prov-api-${provider.id}`,
+                    props: {
+                      items: API_ITEMS,
+                      value: provider.api,
+                      disabled: busy,
+                      ariaLabel: `API for ${provider.id}`,
+                      size: 'sm',
+                      triggerClassName: 'h-10 w-full md:h-7 md:text-xs',
+                    },
+                    onEmit: {
+                      Changed: ({ value }) =>
+                        value && isProviderApi(value) && value !== provider.api
+                          ? ModelsMessage.RunMutation({
+                              mutation: { kind: 'setProviderApi', id: provider.id, api: value },
+                            })
+                          : undefined,
+                    },
+                  }),
+                ),
             connectionCell(h, provider),
             h.span
-              .class('inline-flex items-center gap-1.5 text-xs')
+              .class('inline-flex items-center gap-1.5 text-[14px] md:text-xs')
               .children(
                 h.span
                   .attrs({ 'aria-hidden': 'true' })
@@ -227,77 +242,78 @@ export function renderProvidersTable(
                 h.span.class('text-muted-foreground').children(statusLabel(provider)),
               ),
             h.span
-              .class('text-xs text-muted-foreground tabular-nums @2xl:text-right')
+              .class('hidden text-right text-xs text-muted-foreground tabular-nums @2xl:block')
+              .children(String(provider.modelCount)),
+            h.div
+              .class(
+                'flex items-center justify-end gap-1 @max-2xl:col-start-2 @max-2xl:row-start-1',
+              )
               .children(
-                String(provider.modelCount),
-                h.span.class('@2xl:hidden').children(' models'),
+                provider.api !== 'decision'
+                  ? TipButton(h, {
+                      key: `prov-ref-${provider.id}`,
+                      props: {
+                        tip: 'Refresh models',
+                        ariaLabel: `Refresh models for ${provider.id}`,
+                        icon: 'refresh-cw',
+                        variant: 'ghost',
+                        size: 'icon-xs',
+                        disabled: refreshingId === provider.id || busy,
+                      },
+                      onEmit: {
+                        Clicked: () =>
+                          ModelsMessage.RunMutation({
+                            mutation: { kind: 'refreshProvider', id: provider.id },
+                          }),
+                      },
+                    })
+                  : null,
+                provider.account == null
+                  ? TipButton(h, {
+                      key: `prov-key-${provider.id}`,
+                      props: {
+                        tip: 'API key',
+                        ariaLabel: `Edit API key for ${provider.id}`,
+                        icon: 'key-round',
+                        variant: 'ghost',
+                        size: 'icon-xs',
+                        disabled: busy,
+                      },
+                      onEmit: { Clicked: () => ModelsMessage.OpenedKeyDialog({ provider }) },
+                    })
+                  : provider.apiKey === 'set'
+                    ? null
+                    : h.button
+                        .attrs({ type: 'button' })
+                        .class(buttonClass({ variant: 'outline', size: 'xs' }))
+                        .on('click', ModelsMessage.OpenedPlan({ provider: provider.id }))
+                        .children('Sign In'),
+                ConfirmDialog(h, {
+                  key: `prov-rm-${provider.id}`,
+                  props: {
+                    title: `Remove ${providerName(provider)}?`,
+                    detail:
+                      provider.account != null
+                        ? 'Blob-1 signs out and stops using this account.'
+                        : 'Its stored API key and discovered models will be removed.',
+                    confirmLabel: 'Remove',
+                    triggerAriaLabel: `Remove ${provider.id}`,
+                    triggerVariant: 'ghost',
+                    triggerSize: 'icon-xs',
+                    icon: 'trash-2',
+                    tooltip: provider.account == null ? 'Remove provider' : 'Sign out and remove',
+                    disabled: busy,
+                    triggerClassName:
+                      'text-muted-foreground hover:bg-destructive/10 hover:text-destructive',
+                  },
+                  onEmit: {
+                    Confirmed: () =>
+                      ModelsMessage.RunMutation({
+                        mutation: { kind: 'removeProvider', id: provider.id },
+                      }),
+                  },
+                }),
               ),
-            h.div.class('flex items-center justify-end gap-1').children(
-              provider.api !== 'decision'
-                ? TipButton(h, {
-                    key: `prov-ref-${provider.id}`,
-                    props: {
-                      tip: 'Refresh models',
-                      ariaLabel: `Refresh models for ${provider.id}`,
-                      icon: 'refresh-cw',
-                      variant: 'ghost',
-                      size: 'icon-xs',
-                      disabled: refreshingId === provider.id || busy,
-                    },
-                    onEmit: {
-                      Clicked: () =>
-                        ModelsMessage.RunMutation({
-                          mutation: { kind: 'refreshProvider', id: provider.id },
-                        }),
-                    },
-                  })
-                : null,
-              provider.account == null
-                ? TipButton(h, {
-                    key: `prov-key-${provider.id}`,
-                    props: {
-                      tip: 'API key',
-                      ariaLabel: `Edit API key for ${provider.id}`,
-                      icon: 'key-round',
-                      variant: 'ghost',
-                      size: 'icon-xs',
-                      disabled: busy,
-                    },
-                    onEmit: { Clicked: () => ModelsMessage.OpenedKeyDialog({ provider }) },
-                  })
-                : provider.apiKey === 'set'
-                  ? null
-                  : h.button
-                      .attrs({ type: 'button' })
-                      .class(buttonClass({ variant: 'outline', size: 'xs' }))
-                      .on('click', ModelsMessage.OpenedPlan({ provider: provider.id }))
-                      .children('Sign In'),
-              ConfirmDialog(h, {
-                key: `prov-rm-${provider.id}`,
-                props: {
-                  title: `Remove ${providerName(provider)}?`,
-                  detail:
-                    provider.account != null
-                      ? 'Blob-1 signs out and stops using this account.'
-                      : 'Its stored API key and discovered models will be removed.',
-                  confirmLabel: 'Remove',
-                  triggerAriaLabel: `Remove ${provider.id}`,
-                  triggerVariant: 'ghost',
-                  triggerSize: 'icon-xs',
-                  icon: 'trash-2',
-                  tooltip: provider.account == null ? 'Remove provider' : 'Sign out and remove',
-                  disabled: busy,
-                  triggerClassName:
-                    'text-muted-foreground hover:bg-destructive/10 hover:text-destructive',
-                },
-                onEmit: {
-                  Confirmed: () =>
-                    ModelsMessage.RunMutation({
-                      mutation: { kind: 'removeProvider', id: provider.id },
-                    }),
-                },
-              }),
-            ),
           ),
       ),
     ),
