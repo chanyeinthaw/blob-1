@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 root=$PWD
 scripts/setup.sh
 
-blood_version=0.0.26
+blood_version=0.0.28
 src=.toolchain/blood-src-$blood_version
 if [ ! -d "$src" ]; then
   rm -rf "$src.tmp"

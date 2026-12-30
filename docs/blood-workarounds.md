@@ -2,7 +2,7 @@
 
 Code we carry because of a bug or limit in Blood. Check every entry when the compiler version changes, and drop the ones Blood has fixed.
 
-Last checked with Blood 0.0.26.
+Last checked with Blood 0.0.28.
 
 ## Setting a spawned program's working directory
 

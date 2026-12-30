@@ -1,6 +1,6 @@
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -4182,7 +4182,10 @@
+@@ -4255,7 +4255,10 @@
          // with UI_RUN_TRIM_CAP), so defer vertical culling until cur_font metrics are loaded.
          bool defer_vclip = untrimmed && pitch > 0.0f;
          float box_y = tr->rect[1] + shift_y, box_h = tr->rect[3];
@@ -12,7 +12,7 @@
          if (has_clip) {
              float x0 = fmaxf(cx, rclip[0]);
              float y0 = fmaxf(cy, rclip[1]);
-@@ -6088,7 +6091,8 @@
+@@ -6170,7 +6173,8 @@
          m->layer.contentsScale = m->scale;
          m->layer.drawableSize = CGSizeMake(width_pt * m->scale, height_pt * m->scale);
          // Keep 3 on the main layer to match RING_COUNT for stall-free 120 Hz ProMotion triple buffering.
@@ -24,7 +24,7 @@
          fprintf(stderr, "ui metal: windowed renderer without a CAMetalLayer\n");
 --- a/pkg/ui/mac/shell_mac.m
 +++ b/pkg/ui/mac/shell_mac.m
-@@ -1516,6 +1516,9 @@
+@@ -1552,6 +1552,9 @@
  #endif
  
  - (void)pushNonPanelMouseDown:(NSEvent *)e button:(uint32_t)button {
@@ -34,7 +34,7 @@
      {
          BORROW_SHELL(s, self.shellHandle);
          if (s && !s->is_panel) {
-@@ -1523,7 +1526,7 @@
+@@ -1559,7 +1562,7 @@
              double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
              NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
              inbox_push(s, (HostEvent){
@@ -43,7 +43,7 @@
                  .mods = translate_mods(e.modifierFlags) | (button << UI_BUTTON_SHIFT),
                  .a = (int32_t)lround(pt.x * inv_ui * 16.0),
                  .b = (int32_t)lround(pt.y * inv_ui * 16.0),
-@@ -1533,14 +1536,24 @@
+@@ -1569,14 +1572,24 @@
      }
  }
  - (void)mouseDown:(NSEvent *)e {
@@ -68,7 +68,7 @@
      if (e.buttonNumber == 2) [self pushNonPanelMouseDown:e button:UI_BUTTON_MIDDLE];
      [super otherMouseDown:e];
  }
-@@ -2094,6 +2107,8 @@
+@@ -2130,6 +2143,8 @@
                withReplyEvent:(NSAppleEventDescriptor *)replyEvent;
  @end
  
@@ -77,7 +77,7 @@
  @implementation UiAppDelegate
  - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
      (void)sender;
-@@ -2105,6 +2120,8 @@
+@@ -2141,6 +2156,8 @@
  }
  - (void)cmdQuit:(id)sender {
      (void)sender;
@@ -86,7 +86,7 @@
      (void)fan_out_quit_app();
  }
  - (void)handleQuitAppleEvent:(NSAppleEventDescriptor *)event
-@@ -2127,6 +2144,7 @@
+@@ -2163,6 +2180,7 @@
  }
  - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
      (void)sender;
@@ -94,7 +94,7 @@
      PickReopenCtx ctx = { .handle = 0uLL, .prio = 0u };
      (void)ui_host_table_for_each(&g_shells, visit_pick_reopen_shell, &ctx);
      if (ctx.handle != 0uLL) {
-@@ -2235,6 +2253,7 @@
+@@ -2271,6 +2289,7 @@
  - (void)windowWillEnterFullScreen:(NSNotification *)n {
      NSWindow *target = n ? (NSWindow *)n.object : nil;
      if (!target) return;
@@ -102,7 +102,7 @@
      bool wake = false;
      {
          BORROW_SHELL(s, self.shellHandle);
-@@ -2271,7 +2290,12 @@
+@@ -2307,7 +2326,12 @@
      }
      if (wake) post_wakeup_event();
  }
@@ -115,7 +115,7 @@
      notify_fullscreen_transition_failed(
          self.shellHandle, window, @UI_MAC_WINDOW_DID_FAIL_TO_ENTER_FULLSCREEN_NOTIFICATION
      );
-@@ -2314,6 +2338,11 @@
+@@ -2350,6 +2374,11 @@
      if (have) sync_close_menu_item(tabbed);
  }
  - (BOOL)windowShouldClose:(NSWindow *)sender {
@@ -127,7 +127,7 @@
      (void)sender;
      bool live = false;
      bool wake = false;
-@@ -2809,7 +2838,7 @@
+@@ -2939,7 +2968,7 @@
  #pragma clang diagnostic pop
                  toolbar.displayMode = NSToolbarDisplayModeIconOnly;
                  if (@available(macOS 11.0, *)) {
@@ -136,7 +136,7 @@
                  }
                  win.toolbar = toolbar;
                  [win setContentSize:rect.size];
-@@ -3882,6 +3911,8 @@
+@@ -4030,6 +4059,8 @@
      bool offscreen_only = (flags & UI_PRESENT_OFFSCREEN) != 0;
      bool on_main = [NSThread isMainThread];
      bool caller_sync_tx = ((flags & UI_PRESENT_SYNC_TX) != 0) && on_main;
@@ -147,7 +147,7 @@
  
 --- a/pkg/ui/slab/field.blood
 +++ b/pkg/ui/slab/field.blood
-@@ -245,6 +245,15 @@
+@@ -300,6 +300,15 @@
      shown.ime_cursor = ui.ImeCursor.inactive()
      let carried_scroll = shown.field_scroll
      shown.field_scroll = .None
@@ -165,7 +165,7 @@
      for f in fields {
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -228,6 +228,15 @@
+@@ -233,6 +233,15 @@
      priv last_projects_paint: bool = false
      /// `auto_confirm` recorded at the latest full commit.
      priv last_commit_auto_confirm: bool = true
@@ -181,7 +181,7 @@
      /// `eph.scroll_clock` recorded at the latest full commit.
      priv last_commit_scroll_clock: u64 = 0u64
      /// `eph.pixel_scale.to_bits()` recorded at the latest full commit (NaN-safe for direct writes).
-@@ -768,7 +777,7 @@
+@@ -779,7 +788,7 @@
  
  @budget(max_heap_allocs: 0)
  priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
@@ -190,7 +190,7 @@
  }
  
  /// Internal to `pkg/ui`: swaps `w.slab.v` and `w.draft` so single-site inline pump loops always
-@@ -1507,6 +1516,8 @@
+@@ -1552,6 +1561,8 @@
          if build && w.eph.clear_list_scrolls(w.slab.v.decl, w.now_ns) { w.scroll_moved = true }
          if w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, w.now_ns) { w.scroll_moved = true }
          w.slab.ran.push(ui.engine.Phase.Layout)
@@ -199,7 +199,7 @@
      }
      w.surfaces_dirty = false
      if paint {
-@@ -1557,6 +1568,7 @@
+@@ -1614,6 +1625,7 @@
              w.slab.swap_shown()
              w.prev_pose_gen = old_shown_gen
              ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
@@ -207,7 +207,7 @@
              w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
              let focus_before = w.eph.focus
              let vis_before = w.slab.shown.focus_visible
-@@ -4649,6 +4661,8 @@
+@@ -4744,6 +4756,8 @@
  }
  
  @budget(max_heap_allocs: 0)
@@ -216,9 +216,9 @@
  priv fn on_wheel<Msg>(
      mut w: Scene<Msg>,
      x: f32,
-@@ -4659,6 +4673,11 @@
-     momentum_phase: ui.ScrollPhase,
-     precise: bool,
+@@ -4756,6 +4770,11 @@
+     notch: bool,
+     page: bool,
  ) -> ui.engine.FrameKind {
 +    // The frame clock stands still between frames, so the event's own time comes first.
 +    let sent = if w.wheel_time_ns > 0 { w.wheel_time_ns } else { w.now_ns }
@@ -228,13 +228,20 @@
      w.hover_only_paint = false
      w.eph.pointer_x = x
      w.eph.pointer_y = y
-@@ -4683,7 +4702,13 @@
+@@ -4788,7 +4807,20 @@
          true
      }
      let moved = false
 -    if (has_dy || (is_direct && phase is .Began)) && can_scroll {
 +    if has_dy && can_scroll && w.wheel_owner != 0 && w.scroll_range_for(w.wheel_owner) is .Some(s) && !(s.overscroll is ui.Overscroll.Stretch) {
-+        moved = w.eph.scroll_by(ui.Id { bits: s.key }, dy, s.most, w.now_ns)
++        let id = ui.Id { bits: s.key }
++        let step_dy = if page { scale_page_wheel_dy(dy, s.height, w.slab.v.vh) } else { dy }
++        if use_ease {
++            moved = w.eph.scroll_wheel_notch(id, step_dy, s.most, w.now_ns)
++        } else {
++            let was_easing = precise && w.eph.cancel_wheel_ease(id, w.now_ns)
++            moved = w.eph.scroll_by(id, step_dy, s.most, w.now_ns) || was_easing
++        }
 +        if moved {
 +            w.thumb_key = s.key
 +            w.thumb_ns = 0
@@ -243,19 +250,29 @@
          let rem = if has_dy { dy } else { 0.0 }
          let cursor = w.pointer_routes_len()
          let stretch_target: Option<ui.engine.ScrollRange> = .None
-@@ -4707,6 +4732,9 @@
-                 let before = w.eph.scroll_at(id, w.now_ns).x
-                 if w.eph.scroll_by(id, rem, s.most, w.now_ns) {
-                     moved = true
-+                    w.wheel_owner = s.key
-+                    w.thumb_key = s.key
-+                    w.thumb_ns = 0
-                     if (is_direct || is_fling)
-                         && live_scroll_target(w.authority, s.key) is .Some(t) {
-                         w.fling = if is_fling { .Active(t) } else { .Direct(t) }
-@@ -4998,6 +5026,9 @@
-         }
-         ui.Input.Tick { now_ns } => {
+@@ -4820,6 +4852,9 @@
+                     if has_room {
+                         if w.eph.scroll_wheel_notch(id, step_dy, s.most, w.now_ns) {
+                             moved = true
++                            w.wheel_owner = s.key
++                            w.thumb_key = s.key
++                            w.thumb_ns = 0
+                             if can_stretch && w.eph.stretch_active(id) {
+                                 let _ = w.eph.stretch_release(id, w.now_ns)
+                             }
+@@ -4831,6 +4866,9 @@
+                     let before = w.eph.scroll_at(id, w.now_ns).x
+                     if w.eph.scroll_by(id, step_dy, s.most, w.now_ns) {
+                         moved = true
++                        w.wheel_owner = s.key
++                        w.thumb_key = s.key
++                        w.thumb_ns = 0
+                         if (is_direct || is_fling)
+                             && live_scroll_target(w.authority, s.key) is .Some(t) {
+                             w.fling = if is_fling { .Active(t) } else { .Direct(t) }
+@@ -5127,6 +5165,9 @@
+                 return .Skip
+             }
              w.now_ns = now_ns
 +            if w.thumb_key != 0 {
 +                if w.thumb_ns == 0 { w.thumb_ns = now_ns } else if now_ns > w.thumb_ns + ui.THUMB_NS + 100_000_000 { w.thumb_key = 0 }
