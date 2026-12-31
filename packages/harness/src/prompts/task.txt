@@ -33,6 +33,11 @@ You work on the machine {{machine}}. Your file and shell tools act there. machin
 
 Working directory: {{workspace}}
 
+Always apply these skills. This is their whole text, so do not load them.
+<applied_skills>
+{{appliedSkills}}
+</applied_skills>
+
 Read the skill file first when its description matches your task.
 <available_skills>
 {{taskSkills}}

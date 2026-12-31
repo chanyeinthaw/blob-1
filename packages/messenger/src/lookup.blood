@@ -74,19 +74,19 @@ priv fn scope_of(method: str, a: LookupArgs) -> Scope needs { sql.Db, Peers } fa
 }
 
 /// Runs `message`, `history`, `search`, `participants` or `channels`, and answers with JSON.
-pub fn lookup(method: str, p: std.json.Value) -> str needs { sql.Db, Peers } fails { sql.Error, shared.Problem } {
+pub fn lookup(method: str, p: std.json.Value) -> str needs { std.sys.Fs, sql.Db, Peers } fails { sql.Error, shared.Problem } {
     let a = std.json.decode<LookupArgs>(p.encode()) catch { e => fail shared.bad_arguments(e) }
     for given in [a.to.clone(), a.messenger.clone(), a.link.clone(), a.message.clone(), a.before.clone()] { if given == .Some("") { fail shared.problem("Invalid arguments: text cannot be empty") } }
     let limit = a.limit ?? 20
     if limit < 1 || limit > 50 { fail shared.problem("Invalid arguments: limit goes from 1 to 50") }
     if method == "search" && (a.query.clone() ?? "").is_empty() { fail shared.problem("Specify a search query") }
     let s = scope_of(method, a)?
-    if s.messenger == "web" { return lookup_web(method, a, s.place, limit)? }
+    if s.messenger == "web" { return lookup_web(method, a, limit)? }
     if !Peers.ids().contains(s.messenger) { fail shared.problem("Messenger unavailable: ${s.messenger}") }
     lookup_peer(method, a, s, limit)?
 }
 
-priv fn lookup_peer(method: str, a: LookupArgs, s: Scope, limit: i64) -> str needs { sql.Db, Peers } fails { sql.Error, shared.Problem } {
+priv fn lookup_peer(method: str, a: LookupArgs, s: Scope, limit: i64) -> str needs { std.sys.Fs, sql.Db, Peers } fails { sql.Error, shared.Problem } {
     let place = std.json.Value.parse(s.place) catch { _ => fail shared.problem("Unknown conversation") }
     let kind = "messenger.$method"
     let frame = match method {
@@ -102,7 +102,7 @@ priv fn lookup_peer(method: str, a: LookupArgs, s: Scope, limit: i64) -> str nee
     let answer = Peers.request(s.messenger, std.json.encode(frame))?
     let bad = shared.problem("${s.messenger} sent an unexpected answer")
     match method {
-        "message" => std.json.encode(std.json.decode<contracts.Missed>(answer) catch { _ => fail bad }),
+        "message" => std.json.encode(in_local_time(std.json.decode<contracts.Missed>(answer) catch { _ => fail bad }, db.settings.timezone()?)),
         "participants" => std.json.encode(std.json.decode<Vec<contracts.Person>>(answer) catch { _ => fail bad }),
         "channels" => {
             let out: Vec<contracts.Channel> = []
@@ -112,30 +112,26 @@ priv fn lookup_peer(method: str, a: LookupArgs, s: Scope, limit: i64) -> str nee
             }
             std.json.encode(out)
         },
-        _ => std.json.encode(std.json.decode<Vec<contracts.Missed>>(answer) catch { _ => fail bad }),
+        _ => {
+            let zone = db.settings.timezone()?
+            let found = std.json.decode<Vec<contracts.Missed>>(answer) catch { _ => fail bad }
+            std.json.encode([in_local_time(m, zone) for m in found])
+        },
     }
 }
 
-priv fn lookup_web(method: str, a: LookupArgs, place_json: str, limit: i64) -> str needs { sql.Db } fails { sql.Error, shared.Problem } {
+/// With the owner's time in place of UTC, as zoom shows it. A date that cannot be read stays as it came.
+priv fn in_local_time(m: contracts.Missed, zone: str) -> contracts.Missed needs { std.sys.Fs } {
+    contracts.Missed { date: memory.local_date(m.date, zone) ?? m.date.clone(), ..m.clone() }
+}
+
+/// The chat in the app has no search: it is the agent's memory, whose ids differ from those of the messages here.
+priv fn lookup_web(method: str, a: LookupArgs, limit: i64) -> str needs { sql.Db } fails { sql.Error, shared.Problem } {
     let query = std.text.lower(a.query.clone() ?? "")
-    let place: Option<contracts.Place> = try std.json.decode<contracts.Place>(place_json)
-    let thread: Option<i64> = if place is .Some(p) && p.thread is .Some(id) { .Some(web_id(id)?) } else { .None }
     match method {
         "channels" => web_channels(query, !(a.server.clone() ?? "").is_empty(), limit)?,
         "participants" => if "owner".contains(query) { "[{\"id\":\"owner\",\"name\":\"Owner\",\"bot\":false}]" } else { "[]" },
-        "history" => {
-            let before: Option<i64> = if a.before is .Some(id) { .Some(web_id(id)?) } else { .None }
-            if thread is .Some(id) { std.json.encode(web_thread_history(id, before, .Some(limit))?) } else { std.json.encode(web_history(before, .Some(limit))?) }
-        },
-        "search" => {
-            let scope: db.messenger.Scope = if place.is_none() { .Everywhere } else if thread is .Some(id) { .Thread(id) } else { .MainChat }
-            std.json.encode(db.messenger.search(query, limit, scope)?)
-        },
-        _ => {
-            let out: Vec<db.messenger.RawMessage> = []
-            if db.messenger.message(web_id(a.message.clone() ?? "")?)? is .Some(m) { out.push(m.clone()) }
-            std.json.encode(out)
-        },
+        _ => fail shared.problem("The chat in the Blob-1 app is in memory. Find it with zoom."),
     }
 }
 

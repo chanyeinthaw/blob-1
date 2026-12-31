@@ -57,11 +57,32 @@ priv fn to_prompt(system: str, entries: Vec<db.sessions.Entry>, takes_images: bo
     out
 }
 
-/// A page of a task's chat as stored, from character `at`.
-priv fn task_transcript(name: str, at: i64) -> str needs { sql.Db } fails { sql.Error, shared.Problem } {
+/// The most of a tool call or its result that a transcript shows, in bytes.
+priv const SHOWN_OUTPUT: u64 = 1000
+
+priv fn shown_output(name: str, m: db.sessions.Line, text: str) -> str {
+    let size = shared.char_count(text)
+    if size <= SHOWN_OUTPUT { return text.clone() }
+    "${shared.clip_bytes(text, SHOWN_OUTPUT)}\n[$size characters in all: zoom(\"$name/${m.position}\")]"
+}
+
+/// A task's chat with long tool output cut short. `name/position` gives one entry whole.
+priv fn task_transcript(id: str, at: i64) -> str needs { sql.Db } fails { sql.Error, shared.Problem } {
+    let parts = id.split("/")
+    let name = parts[0].clone()
+    let wanted: Option<i64> = if parts.len() == 2 { .Some(std.text.parse_i64(parts[1]) catch { _ => fail shared.problem("Unknown task: $id") }) } else { .None }
     let lines: Vec<str> = []
     for m in db.sessions.transcript(name)? {
-        lines.push(match m.role { "tool_call" => "tool: ${m.tool_name ?? "null"} ${m.content}", "tool_result" => "echo: ${m.content}", role => "$role: ${m.content}" })
+        if wanted is .Some(position) {
+            if m.position == position { return memory.page(m.content, at) }
+            continue
+        }
+        lines.push(match m.role {
+            "tool_call" => "tool: ${m.tool_name ?? "null"} ${shown_output(name, m, m.content)}",
+            "tool_result" => "echo: ${shown_output(name, m, m.content)}",
+            role => "$role: ${m.content}",
+        })
     }
+    if wanted.is_some() { fail shared.problem("Unknown entry: $id") }
     memory.page(std.text.join(lines, "\n\n"), at)
 }

@@ -2,7 +2,7 @@
   "chat": [
     {
       "name": "zoom",
-      "description": "Use the exact id+n from the view or a previous zoom. Check both returned halves for relevant details; n = 1 gives the message whole. With a task id, give that task's chat as stored, with older parts summarized if compacted. With an inbox id like i12, give that batch's full messages. Single-message zoom at offset zero also returns attached images. A long text comes in pages from character at, saying where to go on.",
+      "description": "Use the exact id+n from the view or a previous zoom. Check both returned halves for relevant details; n = 1 gives the message whole. With a task id, give that task's chat as stored, with older parts summarized if compacted and long tool output cut short; id/entry, as shown there, gives one entry whole. With an inbox id like i12, give that batch's full messages. Single-message zoom at offset zero also returns attached images. A long text comes in pages from character at, saying where to go on.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -916,7 +916,7 @@
   "task": [
     {
       "name": "zoom",
-      "description": "Use the exact id+n from the view or a previous zoom. Check both returned halves for relevant details; n = 1 gives the message whole. With a task id, give that task's chat as stored, with older parts summarized if compacted. With an inbox id like i12, give that batch's full messages. Single-message zoom at offset zero also returns attached images. A long text comes in pages from character at, saying where to go on.",
+      "description": "Use the exact id+n from the view or a previous zoom. Check both returned halves for relevant details; n = 1 gives the message whole. With a task id, give that task's chat as stored, with older parts summarized if compacted and long tool output cut short; id/entry, as shown there, gives one entry whole. With an inbox id like i12, give that batch's full messages. Single-message zoom at offset zero also returns attached images. A long text comes in pages from character at, saying where to go on.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1262,7 +1262,7 @@
     },
     {
       "name": "messenger",
-      "description": "Read-only messenger lookups. message: read one message by link or by to + message id. history: read earlier messages of a conversation (to, optional before/limit 1-50). search: search messages (query, plus to or messenger, optional limit). participants: list users and ids (to, or messenger + query). channels: list visible servers/channels/threads (optional messenger, server, query). Set channel: true to target the parent channel of a d-token thread.",
+      "description": "Read-only lookups in messengers such as Slack and Discord. The chat in the Blob-1 app is not here but in memory: use zoom. Dates are in the owner's time zone. message: read one message by link or by to + message id. history: read earlier messages of a conversation (to, optional before/limit 1-50). search: search messages (query, plus to or messenger, optional limit). participants: list users and ids (to, or messenger + query). channels: list visible servers/channels/threads (optional messenger, server, query). Set channel: true to target the parent channel of a d-token thread.",
       "parameters": {
         "type": "object",
         "properties": {

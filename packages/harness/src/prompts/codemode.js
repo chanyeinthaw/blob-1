@@ -36,6 +36,21 @@ const { fetch, search, __miss } = (() => {
     }
     return reply.value
   }
+
+  // ---- Dates ----
+  // The interpreter ignores `timeZone` and writes UTC, so a date is first moved to what clocks there show.
+  for (const name of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
+    const inUtc = Date.prototype[name]
+    Date.prototype[name] = function (locales, options) {
+      const zone = options?.timeZone
+      if (zone === undefined || Number.isNaN(this.getTime()))
+        return inUtc.call(this, locales, options)
+      const there = sync('zone', { zone: String(zone), at: this.toISOString() })
+      if (there === null) throw new RangeError(`Invalid time zone specified: ${zone}`)
+      return inUtc.call(new Date(there), locales)
+    }
+  }
+
   const supports = (api, options, known) => {
     const other = Object.keys(options ?? {}).find(key => !known.includes(key))
     if (other !== undefined)

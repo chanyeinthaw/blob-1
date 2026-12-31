@@ -30,6 +30,7 @@ pub struct Skills {
 pub enum SkillsMsg {
     Search { text: str },
     Mode { name: str, mode: str },
+    Always { name: str, on: bool },
     Adopt { name: str },
     AskRemove { name: str },
     Remove,
@@ -83,6 +84,7 @@ pub fn skills_update(mut s: App, m: SkillsMsg, mut cmds: ui.Cmds<Msg>) needs { R
     match m {
         .Search { text } => s.skills.search = text.clone(),
         .Mode { name, mode } => { if !s.skills.busy { skill_action(mut s, "skills.setMode", "{\"name\":${std.json.encode(name)},\"mode\":${std.json.encode(mode)}}") } },
+        .Always { name, on } => { if !s.skills.busy { skill_action(mut s, "skills.setAlways", "{\"name\":${std.json.encode(name)},\"enabled\":$on}") } },
         .Adopt { name } => { if !s.skills.busy { skill_action(mut s, "skills.adopt", "{\"name\":${std.json.encode(name)}}") } },
         .AskRemove { name } => s.skills.removing = name.clone(),
         .Remove => {
@@ -288,6 +290,15 @@ priv fn skill_sheet(s: App, mut v: ui.View<Msg>) {
         }
     }
     divider(mut v, "line")
+    for skill in s.skills.rows {
+        if skill.name != s.skills.open || skill.mode == "off" { continue }
+        v.row("always", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, align: .Center, pad: pad_xy(20.0, 0.0) }) { mut v =>
+            line(mut v, "l", "Always apply", 13.0, MEDIUM, FOREGROUND, 20.0)
+            grow(mut v, "grow")
+            toggle(mut v, "on", skill.always, .Skills { m: .Always { name: skill.name.clone(), on: !skill.always } })
+        }
+        divider(mut v, "above-text")
+    }
     v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("content", ui.Box { w: .Fill, gap: 12.0, pad: pad(20.0, 14.0, 20.0, 32.0) }) { mut v =>
             if !s.skills.detail_error.is_empty() {

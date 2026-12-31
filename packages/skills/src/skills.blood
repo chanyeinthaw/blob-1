@@ -13,6 +13,8 @@ pub struct Skill {
     pub mode: str
     /// Its `SKILL.md`.
     pub location: str
+    /// Whether its whole text is in the instructions. A machine leaves it out for the skills of its own.
+    pub always: bool = false
 }
 
 @derive(std.Json)
@@ -23,6 +25,7 @@ pub struct Detail {
     pub source: str
     pub mode: str
     pub location: str
+    pub always: bool
     pub content: str
     pub files: Vec<str>
 }
@@ -182,14 +185,15 @@ pub fn restore() needs { sql.Db, shared.Settings, std.sys.Fs, std.sys.Random } f
 pub fn list() -> Vec<Skill> needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let modes: Map<str, str> = Map.new()
     for m in db.skills.modes()? { modes.insert(m.name.clone(), m.mode.clone()) }
+    let always = db.skills.always()?
     let out: Vec<Skill> = []
     let names: Set<str> = Set.new()
     let home = managed_folder()
     for s in db.skills.list()? {
         let _ = names.insert(s.name.clone())
-        out.push(Skill { name: s.name.clone(), folder: s.name.clone(), description: s.description.clone(), source: "managed", mode: modes.get_cloned(s.name) ?? "both", location: "$home/${s.name}/SKILL.md" })
+        out.push(Skill { name: s.name.clone(), folder: s.name.clone(), description: s.description.clone(), source: "managed", mode: modes.get_cloned(s.name) ?? "both", location: "$home/${s.name}/SKILL.md", always: always.contains(s.name) })
     }
-    for s in detected()? { if names.insert(s.name.clone()) { out.push(Skill { mode: modes.get_cloned(s.name) ?? "both", ..s.clone() }) } }
+    for s in detected()? { if names.insert(s.name.clone()) { out.push(Skill { mode: modes.get_cloned(s.name) ?? "both", always: always.contains(s.name), ..s.clone() }) } }
     out
 }
 
@@ -221,7 +225,7 @@ pub fn read(name: str) -> Detail needs { sql.Db, shared.Settings, std.sys.Fs } f
     let files: Vec<db.skills.Asset> = []
     if s.source == "managed" { files = db.skills.files(name)? } else { read_folder(std.path.parent(s.location) ?? "/", "", mut files)? }
     let .Some(content) = find_content(files) else { fail shared.problem("Missing SKILL.md") }
-    Detail { name: s.name.clone(), folder: s.folder.clone(), description: s.description.clone(), source: s.source.clone(), mode: s.mode.clone(), location: s.location.clone(), content: shared.text(content), files: [f.path.clone() for f in files] }
+    Detail { name: s.name.clone(), folder: s.folder.clone(), description: s.description.clone(), source: s.source.clone(), mode: s.mode.clone(), location: s.location.clone(), always: s.always, content: shared.text(content), files: [f.path.clone() for f in files] }
 }
 
 /// Saves a folder as a skill. A relative path starts in the workspace.
@@ -247,6 +251,7 @@ pub fn remove(name: str) needs { sql.Db, shared.Settings, std.sys.Fs } fails { s
         provide { sql.InTx(tx.id()) } {
             db.skills.remove(name)?
             db.skills.clear_mode(name)?
+            db.skills.set_always(name, false)?
         }
         remove_folder(folder) catch { e => fail failed("Cannot remove $folder", e) }
     }?
@@ -254,6 +259,14 @@ pub fn remove(name: str) needs { sql.Db, shared.Settings, std.sys.Fs } fails { s
 
 pub fn set_mode(name: str, mode: str) needs { sql.Db } fails { sql.Error } {
     if mode == "both" { db.skills.clear_mode(name)? } else { db.skills.set_mode(name, mode)? }
+}
+
+/// A skill's instructions without the name and description at their top.
+pub fn body(content: str) -> str {
+    let text = content.replace("\r\n", "\n")
+    if !text.starts_with("---\n") { return text.trim() }
+    let end = text.find_from("\n---\n", 3) catch { std.NotFound { .. } => return text.trim() }
+    text[end + 5..].trim()
 }
 
 /// What a GitHub address offers.

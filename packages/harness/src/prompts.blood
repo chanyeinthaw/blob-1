@@ -6,9 +6,22 @@ priv fn skill_list(all: Vec<skills.Skill>, modes: [str], with_location: bool) ->
     for s in all {
         let is_shown = false
         for m in modes { is_shown = is_shown || s.mode == m }
-        if !is_shown { continue }
+        if !is_shown || s.always { continue }
         let place = if with_location { "\n    <location>${shared.escape(s.location)}</location>" } else { "" }
         out.push("  <skill>\n    <name>${shared.escape(s.name)}</name>\n    <description>${shared.escape(s.description)}</description>$place\n  </skill>")
+    }
+    std.text.join(out, "\n")
+}
+
+/// The whole text of the skills that always apply. The database has it, also for a task on another machine.
+priv fn applied_skills(all: Vec<skills.Skill>, modes: [str], with_location: bool) -> str needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
+    let out: Vec<str> = []
+    for s in all {
+        let is_used = false
+        for m in modes { is_used = is_used || s.mode == m }
+        if !is_used || !s.always { continue }
+        let place = if with_location { " location=\"${shared.escape(s.location)}\"" } else { "" }
+        out.push("<skill name=\"${shared.escape(s.name)}\"$place>\n${skills.body(skills.read(s.name)?.content)}\n</skill>")
     }
     std.text.join(out, "\n")
 }
@@ -46,7 +59,8 @@ priv fn open_context(kind: str, task: Option<str>, place: Option<machines.Place>
     let fields: Map<str, str> = Map.new()
     fields.insert("instructions", owner.text.clone())
     fields.insert("chatSkills", chat_skills.clone())
-    describe_place(mut fields, place, all, !is_chat)
+    describe_place(mut fields, place, all, !is_chat)?
+    if is_chat { fields.insert("appliedSkills", applied_skills(all, ["both", "chat"], false)?) }
     fields.insert("servers", std.text.join(servers, ", "))
     let template = native.Assets.text(if is_chat { "memory.txt" } else { "task.txt" }) catch { e => fail shared.problem(e.message) }
     let parts: Vec<str> = [fill_template(template, fields)?]
@@ -57,9 +71,10 @@ priv fn open_context(kind: str, task: Option<str>, place: Option<machines.Place>
 }
 
 /// Fills in where a task works and the skills it has there.
-priv fn describe_place(mut fields: Map<str, str>, place: Option<machines.Place>, own: Vec<skills.Skill>, with_location: bool) needs { shared.Settings } {
+priv fn describe_place(mut fields: Map<str, str>, place: Option<machines.Place>, own: Vec<skills.Skill>, with_location: bool) needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let (name, folder, all) = match place { .Some(p) => (p.name.clone(), p.home.clone(), p.skills.clone()), .None => ("", shared.Settings.workspace(), own.clone()) }
     fields.insert("machine", name)
     fields.insert("workspace", folder)
     fields.insert("taskSkills", skill_list(all, ["both", "task"], with_location))
+    fields.insert("appliedSkills", applied_skills(all, ["both", "task"], with_location)?)
 }

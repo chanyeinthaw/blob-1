@@ -124,10 +124,6 @@ pub struct NewMessage {
     pub thread_id: Option<i64> = .None
 }
 
-/// Where a chat search looks.
-@derive(Copy)
-pub enum Scope { Everywhere, MainChat, Thread(i64) }
-
 /// Drops queued inbox messages that reached the agent another way.
 pub fn forget_inbox(messenger: str, messages: Vec<str>) needs { sql.Db } fails { sql.Error } {
     if messages.is_empty() { return }
@@ -136,16 +132,6 @@ pub fn forget_inbox(messenger: str, messages: Vec<str>) needs { sql.Db } fails {
 
 pub fn save_message(m: NewMessage) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"insert into web_messages(bot,text,created_at,home,quote_id,title,thread_id) values(${m.bot},${m.text},${m.now},${m.home},${m.quote_id},${m.title},${m.thread_id}) returning id".scalar<i64>()?
-}
-
-/// Newest matches first. `query` must already be lowercase.
-pub fn search(query: str, limit: i64, scope: Scope) -> Vec<RawMessage> needs { sql.Db } fails { sql.Error } {
-    let within: sql.Query = match scope {
-        .Everywhere => sql.frag(""),
-        .MainChat => sql.frag(" and thread_id is null"),
-        .Thread(id) => sql" and (thread_id=$id or id=$id)",
-    }
-    sql"select id,bot,title,text,created_at,thread_id,home,read_at,quote_id from web_messages where home=0$within and instr(lower(text),$query)>0 order by id desc limit $limit".query_as<RawMessage>()?
 }
 
 /// Returns the id of a conversation, adding it on first use.

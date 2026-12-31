@@ -27,7 +27,7 @@ pub struct Choice { pub id: str, pub provider: str, pub model: str, pub reasonin
 pub struct Usage { pub tokens: i64, pub boundary: i64 }
 
 @derive(sql.Row, std.Json)
-pub struct Line { pub role: str, pub content: str, pub tool_name: Option<str> }
+pub struct Line { pub position: i64, pub role: str, pub content: str, pub tool_name: Option<str> }
 
 @derive(sql.Row)
 priv struct EntryRow {
@@ -146,7 +146,7 @@ pub fn append_entry(name: str, m: Entry) needs { sql.Db } fails { sql.Error } {
 
 pub fn transcript(name: str) -> Vec<Line> needs { sql.Db } fails { sql.Error, shared.Problem } {
     let session = "task:$name"
-    let rows = sql"select role,content,tool_name from messages where session_id=$session order by position".query_as<Line>()?
+    let rows = sql"select position,role,content,tool_name from messages where session_id=$session order by position".query_as<Line>()?
     if rows.is_empty() { fail shared.problem("Unknown task: $name") }
     rows
 }

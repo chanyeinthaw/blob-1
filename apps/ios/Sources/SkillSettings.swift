@@ -6,6 +6,7 @@ struct SkillList: Decodable {
         let description: String
         let source: String
         let mode: String
+        let always: Bool
 
         var id: String { name }
         var inChat: Bool { mode == "both" || mode == "chat" }
@@ -46,7 +47,7 @@ struct SkillSettings: View {
             if list.skills.isEmpty { EmptySection(title: "No Skills Yet", icon: "skills") { Button("Import") { isImporting = true } } }
             ForEach(list.skills.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.description.localizedCaseInsensitiveContains(query) }) { skill in
                 NavigationLink { SkillPage(name: skill.name, data: data) } label: {
-                    LabeledContent { Text(["both": "On", "chat": "Chat", "task": "Tasks"][skill.mode] ?? "Off") } label: {
+                    LabeledContent { Text(skill.always && skill.mode != "off" ? "Always" : ["both": "On", "chat": "Chat", "task": "Tasks"][skill.mode] ?? "Off") } label: {
                         Text(skill.name)
                         Text(skill.description).lineLimit(2)
                     }
@@ -71,6 +72,11 @@ private struct SkillPage: View {
                 Section {
                     Toggle("Chat", isOn: .init { skill.inChat } set: { set(chat: $0, tasks: skill.inTasks) })
                     Toggle("Tasks", isOn: .init { skill.inTasks } set: { set(chat: skill.inChat, tasks: $0) })
+                    if skill.mode != "off" {
+                        Toggle("Always apply", isOn: .init { skill.always } set: { on in
+                            Task { await data.run(server, "skills.setAlways", ["name": .text(name), "enabled": .flag(on)]) }
+                        })
+                    }
                 }
                 Section {
                     if skill.source == "detected" {

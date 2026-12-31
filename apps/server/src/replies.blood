@@ -4,7 +4,7 @@ namespace server
 
 /// Raise this in `packages/contracts/src/protocol.ts` and `apps/ios/Sources/Server.swift` too, when a call or its
 /// reply changes so that an older app or server could not go on. They then ask for an update first.
-pub const PROTOCOL: i64 = 8
+pub const PROTOCOL: i64 = 9
 
 /// A page of the server's browser that a screen can show, by the id it asks for.
 @derive(std.Json)
@@ -55,7 +55,7 @@ pub struct Webhooks { pub webhooks: Vec<webhooks.Linked> }
 pub struct SharedItems { pub items: Vec<share.Shared> }
 
 @derive(std.Json)
-pub struct SkillView { pub name: str, pub description: str, pub folder: str, pub source: str, pub mode: str }
+pub struct SkillView { pub name: str, pub description: str, pub folder: str, pub source: str, pub mode: str, pub always: bool }
 @derive(std.Json)
 pub struct SkillList { pub skills: Vec<SkillView> }
 @derive(std.Json)

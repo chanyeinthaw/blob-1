@@ -87,6 +87,7 @@ const SkillsMessage = UiSchema.TaggedEnum({
   RefreshRequested: {},
   UpdatedSearch: { value: Schema.String },
   ChangedMode: { name: Schema.String, mode: BotSkillMode },
+  ToggledAlways: { name: Schema.String, enabled: Schema.Boolean },
   AdoptedSkill: { name: Schema.String },
   RemovedSkill: { name: Schema.String },
   ActionDone: {},
@@ -110,6 +111,11 @@ export class RunSkillAction extends Command.Service<RunSkillAction>()('skills/Ac
   args: {
     action: Schema.Union([
       Schema.Struct({ kind: Schema.Literal('setMode'), name: Schema.String, mode: BotSkillMode }),
+      Schema.Struct({
+        kind: Schema.Literal('setAlways'),
+        name: Schema.String,
+        enabled: Schema.Boolean,
+      }),
       Schema.Struct({ kind: Schema.Literal('adopt'), name: Schema.String }),
       Schema.Struct({ kind: Schema.Literal('remove'), name: Schema.String }),
     ]),
@@ -126,9 +132,13 @@ export class RunSkillAction extends Command.Service<RunSkillAction>()('skills/Ac
             ? api
                 .request('skills.setMode', { name: action.name, mode: action.mode })
                 .pipe(Effect.asVoid)
-            : action.kind === 'adopt'
-              ? api.request('skills.adopt', { name: action.name }).pipe(Effect.asVoid)
-              : api.request('skills.remove', { name: action.name }).pipe(Effect.asVoid)
+            : action.kind === 'setAlways'
+              ? api
+                  .request('skills.setAlways', { name: action.name, enabled: action.enabled })
+                  .pipe(Effect.asVoid)
+              : action.kind === 'adopt'
+                ? api.request('skills.adopt', { name: action.name }).pipe(Effect.asVoid)
+                : api.request('skills.remove', { name: action.name }).pipe(Effect.asVoid)
         return write.pipe(
           Effect.match({
             onSuccess: () => SkillsMessage.ActionDone(),
@@ -231,6 +241,10 @@ export const SkillsPage = Html.component({
     ChangedMode: ($, { name, mode }) =>
       $.evolve({ busy: true }).run(
         RunSkillAction.make({ action: { kind: 'setMode', name, mode } }),
+      ),
+    ToggledAlways: ($, { name, enabled }) =>
+      $.evolve({ busy: true }).run(
+        RunSkillAction.make({ action: { kind: 'setAlways', name, enabled } }),
       ),
     AdoptedSkill: ($, { name }) =>
       $.evolve({ busy: true }).run(RunSkillAction.make({ action: { kind: 'adopt', name } })),
@@ -354,7 +368,9 @@ export const SkillsPage = Html.component({
               skill.name.toLowerCase().includes(needle) ||
               skill.description.toLowerCase().includes(needle),
           )
-    const detailView = buildSkillDetailView(model.detailSkill, h.queries.detail)
+    // The list knows what changed since the sheet was opened.
+    const opened = skills.find(skill => skill.name === model.detailSkill?.name) ?? null
+    const detailView = buildSkillDetailView(opened, h.queries.detail)
 
     return Page(
       h,
@@ -390,7 +406,7 @@ export const SkillsPage = Html.component({
                   .class(rowsClassName)
                   .children(filtered.map(skill => renderSkillRow(h, skill, model.busy))),
               ),
-        renderSkillDetailSheet(h, detailView),
+        renderSkillDetailSheet(h, { ...detailView, busy: model.busy }),
         renderGithubImportDialog(h, model),
       ),
     )
@@ -503,6 +519,26 @@ function renderSkillRow(h: Html.H<typeof SkillsMessage.Type>, skill: BotSkill, b
     )
 }
 
+function renderAlwaysRow(h: Html.H<typeof SkillsMessage.Type>, skill: BotSkill, busy: boolean) {
+  return h.div
+    .class('flex items-center justify-between gap-3 border-b border-border px-5 py-3')
+    .children(
+      h.p.class('text-[17px] md:text-[13px] md:font-medium').children('Always apply'),
+      Switch(h, {
+        key: 'always',
+        props: {
+          checked: skill.always,
+          disabled: busy || skill.mode === 'off',
+          ariaLabel: `Always apply ${skill.name}`,
+        },
+        onEmit: {
+          CheckedChanged: ({ checked }) =>
+            SkillsMessage.ToggledAlways({ name: skill.name, enabled: checked }),
+        },
+      }),
+    )
+}
+
 function renderSkillDetailSheet(
   h: Html.H<typeof SkillsMessage.Type>,
   model: {
@@ -510,6 +546,7 @@ function renderSkillDetailSheet(
     readonly detailStatus: 'idle' | 'loading' | 'ready' | 'error'
     readonly detailData: BotSkillDetail | null
     readonly detailError: string | null
+    readonly busy: boolean
   },
 ) {
   const skill = model.detailSkill
@@ -565,6 +602,7 @@ function renderSkillDetailSheet(
                             )
                             .children(XIcon(h, { className: 'size-4' })),
                         ),
+                      renderAlwaysRow(h, skill, model.busy),
                       h.div.class('min-h-0 flex-1 overflow-y-auto px-5 py-4').children(
                         model.detailStatus === 'loading'
                           ? null

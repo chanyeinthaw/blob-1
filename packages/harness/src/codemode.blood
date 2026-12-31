@@ -44,10 +44,22 @@ priv struct Ran { priv text: str, priv images: Vec<db.sessions.Image> }
 
 // ---- What the interpreter runs on ----
 
+/// `at`, a date in UTC, as clocks in `zone` show it, or null for a zone there is not.
+priv fn clock_in(input: str) -> str needs { std.sys.Fs } {
+    let asked = std.json.decode<ZoneAsk>(input) catch { std.json.Bad { .. } => return "{\"value\":null}" }
+    let zone = shared.zone(asked.zone) catch { shared.Problem { .. } => return "{\"value\":null}" }
+    let at = std.time.parse_rfc3339(asked.at) catch { std.Malformed { .. } => return "{\"value\":null}" }
+    "{\"value\":\"${std.time.format_civil(zone.date_time_at(at), "%Y-%m-%dT%H:%M:%SZ")}\"}"
+}
+
+@derive(std.Json)
+priv struct ZoneAsk { priv zone: str, priv at: str }
+
 /// Answers `__sync`.
-priv layer Files: ps.Host needs { environment.Environment } {
+priv layer Files: ps.Host needs { environment.Environment, std.sys.Fs } {
     fn call(_name: str, args: Vec<ps.Value>) -> ps.Return {
         if args.len() != 2 { return .Fail { failure: ps.failure("TypeError", "Expected an operation and its input") } }
+        if ps.Value.text(args[0]) == .Some("zone") { return .Value { value: ps.str(clock_in(ps.Value.text(args[1]) ?? "")) } }
         .Value { value: ps.str(environment.Environment.files(ps.Value.text(args[0]) ?? "", ps.Value.text(args[1]) ?? "")) }
     }
     fn decide(_d: ps.Decision) -> ps.Verdict { .Allow }
@@ -202,7 +214,7 @@ priv fn explain_miss(tools: Vec<CodeTool>, path: str) -> (str, str) needs { nati
 
 /// Runs a program to its end. `answer` carries out one call, in a task of its own.
 @inline
-priv fn run_program(name: str, tools: Vec<CodeTool>, workspace: str, given: str, answer: |Asked| -> Answer) -> Ran needs { native.Assets, environment.Environment, Board, std.sys.Clock, std.tasks.Tasks } fails { shared.Problem } {
+priv fn run_program(name: str, tools: Vec<CodeTool>, workspace: str, given: str, answer: |Asked| -> Answer) -> Ran needs { native.Assets, environment.Environment, Board, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { shared.Problem } {
     let source = read_source(given)?
     // On its own first, so that a syntax error shows the program's text and not ours.
     match ps.compile_script(ps.Script { name: "<program>", code: source.code.clone() }, false, .Some(PROGRAM_BYTES)) { .Err(e) => fail shared.problem(e.message), .Ok(_) => () }

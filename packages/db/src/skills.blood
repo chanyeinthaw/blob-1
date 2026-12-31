@@ -50,3 +50,13 @@ pub fn clear_mode(name: str) needs { sql.Db } fails { sql.Error } {
 pub fn set_mode(name: str, mode: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"insert or replace into bot_skill_modes values('default',$name,$mode)".exec()?
 }
+
+/// Skills whose whole text is in the instructions.
+pub fn always() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select name id from always_skills".query_as<db.Name>()?
+    [r.id.clone() for r in rows]
+}
+
+pub fn set_always(name: str, enabled: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = if enabled { sql"insert or ignore into always_skills values($name)".exec()? } else { sql"delete from always_skills where name=$name".exec()? }
+}

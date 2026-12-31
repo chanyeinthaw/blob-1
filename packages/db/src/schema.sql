@@ -333,6 +333,9 @@ CREATE TABLE IF NOT EXISTS bot_models (
     FOREIGN KEY (decision_provider, decision_model) REFERENCES models (provider, id) ON DELETE SET NULL
 ) STRICT;
 
+-- Skills whose whole text is in the instructions, for whoever may use them.
+CREATE TABLE IF NOT EXISTS always_skills (name TEXT PRIMARY KEY) STRICT;
+
 CREATE TABLE IF NOT EXISTS bot_skill_modes (
     bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
     name TEXT NOT NULL,

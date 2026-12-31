@@ -160,7 +160,7 @@ priv fn call_shared(name: str, p: std.json.Value) -> str needs { sql.Db, native.
             automation.set_checkin(c)?
         },
         "checkin.clear" => db.automation.clear_checkin()?,
-        "skills.list" => return std.json.encode(SkillList { skills: [SkillView { name: s.name.clone(), description: s.description.clone(), folder: s.folder.clone(), source: s.source.clone(), mode: s.mode.clone() } for s in skills.list()?] }),
+        "skills.list" => return std.json.encode(SkillList { skills: [SkillView { name: s.name.clone(), description: s.description.clone(), folder: s.folder.clone(), source: s.source.clone(), mode: s.mode.clone(), always: s.always } for s in skills.list()?] }),
         "skills.read" => {
             let d = skills.read(text(p, "name")?)?
             return std.json.encode(SkillDetail { name: d.name.clone(), description: d.description.clone(), source: d.source.clone(), content: d.content.clone(), files: d.files.clone() })
@@ -172,6 +172,7 @@ priv fn call_shared(name: str, p: std.json.Value) -> str needs { sql.Db, native.
             one_of(mode, ["both", "chat", "task", "off"])?
             skills.set_mode(text(p, "name")?, mode)?
         },
+        "skills.setAlways" => db.skills.set_always(text(p, "name")?, flag(p, "enabled")?)?,
         "skills.githubPreview" => return std.json.encode(skills.preview(text(p, "url")?, text(p, "path")?)?),
         "skills.githubImport" => {
             let i = read<Import>(p)?

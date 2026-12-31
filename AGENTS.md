@@ -20,6 +20,7 @@
 ## Blood
 
 - `.agents/skills/blood` is Blood's own skill for the pinned compiler, copied from `skills/blood` in `anomalyco/blood`. Copy it again when the compiler changes.
+- A skill the owner sets to "Always apply" is in the prompt with its whole text (`applied_skills`), for the chat, tasks or both as its mode says. Any other is only listed, and the agent loads it when it fits.
 - `docs/blood-workarounds.md` lists code we carry because of Blood bugs. When the compiler changes, check each entry and switch back to Blood's own call where it is fixed.
 - `packages/harness` holds two agents. The memory harness (`memory.blood`, `memory.txt`) is the one conversation with the owner and works from long-term memory. The task harness (`tasks.blood`, `sessions.blood`, `task.txt`) runs background tasks on a transcript. With "Code mode for tasks" on, tasks run in `task_codemode.blood` instead, where the model writes JavaScript that `codemode.blood` runs on psychoscript; `prompts/codemode.js` is what programs find around them. Keep the two harnesses apart: a change to code mode must not change tasks for those who have it off. Stored values and API names still say `chat`.
 - Sources are in `packages/<name>/src/*.blood`, one namespace per package, with `package.blood` listing dependencies and capabilities.

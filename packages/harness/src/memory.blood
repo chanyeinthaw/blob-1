@@ -74,6 +74,8 @@ pub fn run_feed() needs { sql.Db, messenger.Inbox, shared.Changes, shared.Topics
 priv fn memory_skill(name: str, offset: i64) -> str needs { sql.Db, shared.Settings, std.sys.Fs } fails { sql.Error, shared.Problem } {
     let s = skills.read(name)?
     if s.mode != "both" && s.mode != "chat" { fail shared.problem("Skill disabled in chat") }
+    // Memory shows that it was loaded each time before.
+    if s.always { return "Its whole text is in your instructions already." }
     let lines = s.content.split("\n")
     let from = std.num.min(std.num.max(offset - 1, 0i64).to_u64(), lines.len())
     let to = std.num.min(from + 2000, lines.len())

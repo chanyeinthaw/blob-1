@@ -137,7 +137,7 @@ priv fn code_prompt(own: Vec<CodeTool>, spaces: Vec<str>, place: Option<machines
     listed.push("\nOther tools (look up the signature with `search(...)` before calling):")
     for t in own { if t.signature.is_none() { listed.push("- tools.${t.path[0]} // ${first_sentence(t.description)}") } }
     let fields: Map<str, str> = Map.new()
-    describe_place(mut fields, place, skills.list()?, true)
+    describe_place(mut fields, place, skills.list()?, true)?
     // The namespaces below say which servers there are.
     fields.insert("servers", "")
     fields.insert("tools", std.text.join(listed, "\n"))

@@ -13,6 +13,8 @@ export const BotSkill = Schema.Struct({
   folder: Schema.String,
   source: Schema.Literals(['managed', 'detected']),
   mode: SkillMode,
+  /** Whether its whole text is in the instructions, for whoever may use it. */
+  always: Schema.Boolean,
 })
 export type BotSkill = typeof BotSkill.Type
 
@@ -58,6 +60,10 @@ export const skillRequests = {
   'skills.remove': { request: Schema.Struct({ name: Schema.String }), reply: OkReply },
   'skills.setMode': {
     request: Schema.Struct({ name: Schema.String, mode: SkillMode }),
+    reply: OkReply,
+  },
+  'skills.setAlways': {
+    request: Schema.Struct({ name: Schema.String, enabled: Schema.Boolean }),
     reply: OkReply,
   },
   'skills.githubPreview': {
