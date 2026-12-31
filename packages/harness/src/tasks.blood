@@ -37,12 +37,12 @@ priv fn launch(t: Running) needs { shared.Changes, Board } {
     shared.Changes.publish("chat")
 }
 
-priv fn new_task(name: str, title: str, choice: db.sessions.Slot, reply: Option<str>, in_app: bool) -> Running needs { std.sys.Clock } {
+priv fn new_task(name: str, title: str, choice: db.sessions.Slot, reply: Option<str>, in_app: bool) -> Running needs { MemoryState, std.sys.Clock } {
     let now = shared.now()
-    Running { name: name.clone(), title: title.clone(), choice: choice.clone(), reply: reply.clone(), in_app, started: now, activity: now }
+    Running { name: name.clone(), title: title.clone(), choice: choice.clone(), reply: reply.clone(), in_app, thread: MemoryState.get().home, started: now, activity: now }
 }
 
-priv fn spawn_tasks(p: std.json.Value, in_app: bool) -> str needs { shared.Settings, sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn spawn_tasks(p: std.json.Value, in_app: bool) -> str needs { harness.MemoryState, shared.Settings, sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let specs = std.json.decode<Vec<TaskSpec>>(shared.field(p, "tasks").encode()) catch { _ => fail shared.problem("Supply the tasks to spawn") }
     if specs.is_empty() { fail shared.problem("Expected a value with a length of at least 1") }
     let all = llm.models()?
@@ -80,12 +80,12 @@ priv fn spawn_tasks(p: std.json.Value, in_app: bool) -> str needs { shared.Setti
     std.text.join([t.name.clone() for t in ready], "\n")
 }
 
-priv fn tell_task(p: std.json.Value, in_app: bool) -> str needs { shared.Log, memory.Memory, sql.Db, shared.Changes, Board, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn tell_task(p: std.json.Value, in_app: bool) -> str needs { harness.MemoryState, shared.Log, memory.Memory, sql.Db, shared.Changes, Board, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     let name = shared.text_field(p, "task")
     let text = shared.text_field(p, "text")
     let .Some(choice) = db.sessions.choice(name)? else { fail shared.problem("Unknown task") }
     db.sessions.add_text(name, text)?
-    if Board.steer(name, in_app) { return "Sent to $name" }
+    if Board.steer(name, in_app, MemoryState.get().home) { return "Sent to $name" }
     // One that is just ending starts again once it is off the board.
     while Board.get(name).is_some() { std.tasks.sleep(std.time.millis(10)) catch { _ => fail shared.problem("Cancelled") } }
     let view = memory.settle()?
@@ -146,7 +146,7 @@ priv fn list_models(search: str) -> str needs { sql.Db } fails { sql.Error } {
 }
 
 /// The `task` tool of the memory harness. `in_app` says that the owner asked for it in the app.
-pub fn task_actions(p: std.json.Value, in_app: bool) -> str needs { shared.Settings, sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+pub fn task_actions(p: std.json.Value, in_app: bool) -> str needs { harness.MemoryState, shared.Settings, sql.Db, memory.Memory, shared.Changes, shared.Log, Board, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match shared.text_field(p, "action") {
         "spawn" => spawn_tasks(p, in_app)?,
         "list" => list_tasks()?,

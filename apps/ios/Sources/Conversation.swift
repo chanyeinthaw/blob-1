@@ -5,6 +5,8 @@ import SwiftUI
 final class Conversation {
     let thread: Int?
     private(set) var starter: Message?
+    /// What a thread is called, once it has a name.
+    var title: String? { starter?.threadTitle.flatMap { $0.trimmed.isEmpty ? nil : $0 } }
     private(set) var messages: [Message] = []
     private(set) var hasMore = false
     private(set) var isLoaded = false

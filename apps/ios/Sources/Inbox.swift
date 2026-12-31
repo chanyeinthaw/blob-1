@@ -258,8 +258,11 @@ private struct FollowUpBox: View {
     @Environment(Server.self) private var server
 
     var body: some View {
-        Composer(chat: chat) { chat.quoted = message }
-            .veiled()
+        VStack(spacing: 0) {
+            Composer(chat: chat) { chat.quoted = message }
+            TabSpace()
+        }
+        .veiled()
             .onChange(of: chat.sending) { _, now in if now == nil { Task { await sent() } } }
     }
 

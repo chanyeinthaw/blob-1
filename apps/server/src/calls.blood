@@ -200,7 +200,7 @@ priv fn call_backups(name: str, p: std.json.Value) -> str needs { sql.Db, native
 /// Two JSON objects as one.
 /// A page of the chat, or of the thread that `starter` began.
 priv fn conversation(move starter: Option<messenger.ChatMessage>, move messages: Vec<messenger.ChatMessage>, has_more: bool, last_read_id: i64, unread_count: Option<i64>) -> str needs { harness.Jobs, harness.Board, harness.MemoryState, std.sys.Clock } {
-    let now = harness.status()
+    let now = harness.status(match starter { .Some(m) => .Some(m.id), .None => .None })
     std.json.encode(Conversation { starter, messages, has_more, last_read_id, unread_count, working: now.working, working_tasks: now.working_tasks, running_jobs: now.running_jobs, typing_until: now.typing_until, typing_thread_id: now.typing_thread_id })
 }
 

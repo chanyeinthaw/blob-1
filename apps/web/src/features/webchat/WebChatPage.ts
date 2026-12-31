@@ -643,7 +643,6 @@ function renderSidePane(
       props: { threadId, variant: 'split' },
       onEmit: {
         Closed: () => WebChatMessage.ClosedThread(),
-        OpenedInChat: () => undefined,
         MarkedDone: () => undefined,
         Reopened: () => undefined,
       },

@@ -27,8 +27,9 @@ func thinkingWord(_ now: Date) -> String {
     thinkingWords[Int(now.timeIntervalSince1970 / 3) * 37 % thinkingWords.count] + "…"
 }
 
-/// Under the face in the chat's header: the model that answers. A tap opens the choice.
+/// Under the face in the chat's header: the model that answers, or in a thread its title. A tap opens the choice of the model.
 struct ModelPill: View {
+    var title: String?
     @Environment(Server.self) private var server
     @State private var data = Loaded<Models>("models.get", keep: "models")
     @State private var isChoosing = false
@@ -45,6 +46,9 @@ struct ModelPill: View {
         HStack(spacing: 6) {
             if !server.isConnected {
                 Text(server.isOffline ? "Offline" : "Connecting…").foregroundStyle(Color.secondary)
+            } else if let title {
+                Text(title).truncationMode(.tail)
+                Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(Color.secondary)
             } else {
                 Text(data.value.flatMap { models in models.main.map(models.name) } ?? "Choose a model").truncationMode(.middle)
                 if let effort = data.value?.main?.reasoning, effort != "off" {

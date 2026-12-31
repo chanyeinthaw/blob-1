@@ -31,6 +31,23 @@ final class Navigator {
         }
     }
 
+    /// Whether the chat shows its search or what that found, which have no tabs.
+    var isFinding: Bool {
+        switch chat.last {
+        case .search, .found: true
+        default: false
+        }
+    }
+
+    /// Closes the pages over the first one of the tab.
+    func goToRoot() {
+        switch place {
+        case .chat: chat = []
+        case .inbox: inbox = []
+        case .more: more = []
+        }
+    }
+
     func setMenu(_ shows: Bool) { withAnimation(.snappy(duration: 0.32)) { showsMenu = shows } }
 
     /// Shows a tab with pages open over its first one, and closes the menu.

@@ -246,14 +246,16 @@ export function PhoneHeader<M, R = never>(
 
 type Tab = 'blob' | 'inbox' | 'more'
 
-/** The tab that a page is under. The tabs show unless the page ends in a message box. */
+/** The tab that a page is under. */
 export function tabOf(route: AppRoute): Tab {
   if (isInboxRoute(route)) return 'inbox'
   return ['Chat', 'Thread', 'Search'].includes(route._tag) ? 'blob' : 'more'
 }
 
-export const showsTabs = (route: AppRoute): boolean =>
-  !['InboxItem', 'Thread', 'Search', 'File'].includes(route._tag)
+export const showsTabs = (route: AppRoute): boolean => !['Search', 'File'].includes(route._tag)
+
+/** Pages that end in a message box, behind which the tabs lie. */
+const endsInBox = (route: AppRoute): boolean => ['Chat', 'Thread', 'InboxItem'].includes(route._tag)
 
 const countLabel = (count: number) => (count > 99 ? '99+' : String(count))
 
@@ -292,7 +294,7 @@ export const AttachTabLine = Mount.makeStream('AttachTabLine', {}, (node: HTMLEl
   ),
 )
 
-/** The tabs. Over the chat they lie on the fade behind its message box, and elsewhere on a solid bar. */
+/** The tabs. With a message box they lie on the fade behind that, and elsewhere on a solid bar. */
 export function PhoneTabs<M>(
   h: Html.H<M>,
   options: { readonly route: AppRoute; readonly chatUnread: number; readonly inboxUnread: number },
@@ -327,7 +329,7 @@ export function PhoneTabs<M>(
   const mark = (name: 'inbox' | 'more') =>
     LineIcon(h, name, 'size-[25px]', tab === name ? 'solid' : 'line')
   return h.nav
-    .attrs({ 'aria-label': 'Tabs', 'data-over': options.route._tag === 'Chat' ? '' : undefined })
+    .attrs({ 'aria-label': 'Tabs', 'data-over': endsInBox(options.route) ? '' : undefined })
     .class('phone-tabs z-40 shrink-0 justify-center md:hidden')
     .onMount(AttachTabLine())
     .children(

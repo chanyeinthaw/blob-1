@@ -87,8 +87,7 @@ struct Shell: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in withAnimation(.snappy(duration: 0.25)) { navigator.isTyping = false } }
     }
 
-    /// Not in a conversation or something from the Inbox, which have a message box there.
-    private var showsTabs: Bool { !navigator.isTyping && (navigator.place == .more || navigator.isAtRoot) }
+    private var showsTabs: Bool { !navigator.isTyping && !(navigator.place == .chat && navigator.isFinding) }
 
     private func endEditing() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -134,7 +133,12 @@ struct TabBar: View {
                     moves += 1
                     withAnimation(.spring(duration: 0.25, bounce: 0.2)) { (held, isGlass) = (x, true) }
                 }
-                .onEnded { drag in choose(Self.nearest(drag.location.x - Self.size.width / 2)) }
+                .onEnded { drag in
+                    let index = Self.nearest(drag.location.x - Self.size.width / 2)
+                    // A tap on the tab one is in goes back to its first page.
+                    if held == nil, index == chosen { withAnimation { navigator.goToRoot() } }
+                    choose(index)
+                }
         )
         .padding(.top, 4).padding(.bottom, 0)
         .frame(maxWidth: .infinity)
@@ -178,7 +182,10 @@ struct TabBar: View {
             .accessibilityLabel(name)
             .accessibilityValue(count > 0 ? "\(count) unread" : "")
             .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { choose(index) }
+            .accessibilityAction {
+                if index == chosen { navigator.goToRoot() }
+                choose(index)
+            }
     }
 }
 

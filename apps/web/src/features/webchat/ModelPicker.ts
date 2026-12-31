@@ -101,12 +101,13 @@ interface PickerState {
 
 /**
  * The model and effort the chat uses, chosen from one popover: providers, models, efforts. A phone
- * shows it as a pill, and chooses in a sheet.
+ * shows it as a pill, which in a thread has the thread's title, and chooses in a sheet.
  */
 export const ModelPicker = Html.component({
   name: 'ModelPicker',
   props: Schema.Struct({
     phone: Schema.optional(Schema.Boolean),
+    title: Schema.optional(Schema.String),
   }),
   model: Schema.Struct({
     open: Schema.Boolean,
@@ -154,7 +155,7 @@ export const ModelPicker = Html.component({
     const data = queryValue(h.queries.models)
     const main = data?.main
     if (data === undefined || !main) return h.div
-    if (h.props.phone) return phonePicker(h, data, main, model)
+    if (h.props.phone) return phonePicker(h, data, main, model, h.props.title)
     return h.div.class('relative').children(
       h.button
         .attrs({ type: 'button', 'aria-expanded': model.open ? 'true' : 'false' })
@@ -371,12 +372,18 @@ function popover(h: H, data: ModelsPayload, model: PickerState) {
 
 type MainSlot = NonNullable<ModelsPayload['main']>
 
-function phonePicker(h: H, data: ModelsPayload, main: MainSlot, model: PickerState) {
+function phonePicker(
+  h: H,
+  data: ModelsPayload,
+  main: MainSlot,
+  model: PickerState,
+  title: string | undefined,
+) {
   return h.div.class('min-w-0').children(
     h.button
       .attrs({
         type: 'button',
-        'aria-label': `Model: ${modelName(data, main)}`,
+        'aria-label': `${title === undefined ? '' : `${title}. `}Model: ${modelName(data, main)}`,
         'aria-expanded': model.open ? 'true' : 'false',
       })
       .class(
@@ -387,8 +394,8 @@ function phonePicker(h: H, data: ModelsPayload, main: MainSlot, model: PickerSta
       )
       .on('click', PickerMessage.Toggled())
       .children(
-        h.span.class('truncate').children(modelName(data, main)),
-        main.reasoning === 'off'
+        h.span.class('truncate').children(title ?? modelName(data, main)),
+        title !== undefined || main.reasoning === 'off'
           ? null
           : h.span.class('shrink-0 text-muted-foreground').children(effortName(main.reasoning)),
         ChevronDownIcon(h, {

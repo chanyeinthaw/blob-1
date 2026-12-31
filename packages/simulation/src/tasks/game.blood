@@ -51,7 +51,7 @@ priv fn describe(a: Act, w: World) -> simulation.Move {
 
 priv fn args(text: str) -> std.json.Value fails { simulation.Broken } { std.json.Value.parse(text) catch { _ => fail unexpected("Bad arguments") } }
 
-priv fn spawn(mut w: World, count: u64, statement: u64) -> str needs { shared.Settings, sql.Db, memory.Memory, shared.Changes, shared.Log, harness.Board, simulation.Faults, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+priv fn spawn(mut w: World, count: u64, statement: u64) -> str needs { harness.MemoryState, shared.Settings, sql.Db, memory.Memory, shared.Changes, shared.Log, harness.Board, simulation.Faults, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
     let briefs = std.text.join(["{\"task\":\"Brief $i\"}" for i in 0..count], ",")
     let p = args("{\"action\":\"spawn\",\"tasks\":[$briefs]}")?
     let before = harness.Board.all().len()
@@ -72,7 +72,7 @@ priv fn spawn(mut w: World, count: u64, statement: u64) -> str needs { shared.Se
 }
 
 /// The memory harness's side: tells or stops the task when its script says so, until cancelled.
-priv fn act_as_chat(database: str, name: str, run: u64) needs { shared.Settings, native.Ffi, memory.Memory, shared.Changes, shared.Log, harness.Board, Script, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+priv fn act_as_chat(database: str, name: str, run: u64) needs { harness.MemoryState, shared.Settings, native.Ffi, memory.Memory, shared.Changes, shared.Log, harness.Board, Script, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     loop {
         let asked = Script.asked()
         if asked == .Nothing {
@@ -92,7 +92,7 @@ priv fn act_as_chat(database: str, name: str, run: u64) needs { shared.Settings,
 }
 
 /// Works on the first queued task, with whatever its script brings.
-priv fn work(mut w: World, steps: Vec<Step>, statement: u64) -> str needs { native.Images, sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, harness.Board, harness.Features, simulation.Faults, Script, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+priv fn work(mut w: World, steps: Vec<Step>, statement: u64) -> str needs { harness.MemoryState, native.Images, sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, harness.Board, harness.Features, simulation.Faults, Script, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
     let .Some(name) = harness.Board.next() else { fail unexpected("The queue is closed") }
     if name != w.queue[0] { fail simulation.broken("tasks run in order", "$name came before ${w.queue[0]}") }
     let _ = w.queue.remove(0) ?? ""
@@ -144,7 +144,7 @@ priv fn restart(mut w: World) -> str needs { sql.Db, shared.Changes, harness.Boa
     "ok: restarts"
 }
 
-priv fn make(mut w: World, act: Act) -> str needs { native.Images, sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, harness.Board, harness.Features, simulation.Faults, Script, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
+priv fn make(mut w: World, act: Act) -> str needs { harness.MemoryState, native.Images, sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, harness.Board, harness.Features, simulation.Faults, Script, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { simulation.Broken } {
     match act {
         .Spawn { count, statement } => spawn(mut w, count, statement)?,
         .Work { steps, statement } => work(mut w, steps, statement)?,
@@ -175,7 +175,7 @@ priv fn make(mut w: World, act: Act) -> str needs { native.Images, sql.Db, nativ
     }
 }
 
-pub fn play(run: simulation.Run, database: str) -> simulation.Diary needs { native.Images, sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, harness.Board, harness.Features, simulation.Faults, simulation.Time, Script, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+pub fn play(run: simulation.Run, database: str) -> simulation.Diary needs { harness.MemoryState, native.Images, sql.Db, native.Ffi, native.Assets, native.Crypto, native.Http, native.Rpc, mcp.Links, llm.Language, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, environment.Environment, harness.Board, harness.Features, simulation.Faults, simulation.Time, Script, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let diary = simulation.Diary { run }
     let r = std.rand.seeded(run.seed)
     let w = World { database: database.clone() }

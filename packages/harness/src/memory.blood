@@ -108,7 +108,7 @@ priv fn notify_tool(p: std.json.Value, woken_by: Vec<i64>) -> str needs { native
     out
 }
 
-priv fn memory_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { native.Archives, sql.Db, native.Assets, native.Crypto, native.Images, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn memory_tool(c: Context, name: str, p: std.json.Value, origin: Origin) -> environment.Shown needs { harness.MemoryState, native.Archives, sql.Db, native.Assets, native.Crypto, native.Images, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     match name {
         "task" => shown(task_actions(p, origin.in_app)?),
         "job" => shown(job_actions(p)?),
@@ -124,7 +124,7 @@ priv fn memory_tool(c: Context, name: str, p: std.json.Value, origin: Origin) ->
     }
 }
 
-priv fn run_memory_call(c: Context, call: llm.ToolCall, origin: Origin) -> environment.Shown needs { native.Archives, sql.Db, native.Assets, native.Crypto, native.Images, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+priv fn run_memory_call(c: Context, call: llm.ToolCall, origin: Origin) -> environment.Shown needs { harness.MemoryState, native.Archives, sql.Db, native.Assets, native.Crypto, native.Images, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     try {
         let p = check_call(c.tools, call)?
         memory_tool(c, call.name, p, origin)?
@@ -235,7 +235,7 @@ priv fn next_pending(mut held: Held, room: Room, zone: str) -> Option<messenger.
 }
 
 /// Answers one input, and whatever else arrives meanwhile.
-priv fn take_turn(i: messenger.Input, move origin: Origin, mut held: Held) needs { native.Archives, sql.Db, native.Assets, native.Crypto, native.Images, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
+priv fn take_turn(i: messenger.Input, move origin: Origin, mut held: Held) needs { harness.MemoryState, native.Archives, sql.Db, native.Assets, native.Crypto, native.Images, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem } {
     origin.woken_by = woken_by(i)
     // The input is stored even when the agent cannot answer now.
     let room = Room {}
@@ -275,7 +275,10 @@ priv fn take_turn(i: messenger.Input, move origin: Origin, mut held: Held) needs
                 _ => .Err(shared.problem("Database error")),
             }
             for id in woken_by(extra) { origin.woken_by.push(id) }
-            origin.in_app = origin.in_app || (origin_of(extra)?).in_app
+            let also = origin_of(extra)?
+            origin.in_app = origin.in_app || also.in_app
+            // The owner waits for an answer to what they wrote last.
+            if also.in_app && extra.meta is .Message { .. } { show_turn(also) }
             match shown { .Ok(m) => prompt.push(m), .Err(e) => failure = .Some(e) }
         }
         if failure is .Some(e) { fail e }
@@ -294,34 +297,49 @@ priv fn keep_typing(path: str, to: i64) needs { native.Ffi, messenger.Peers, sha
     } catch { e => shared.Log.warn("Cannot show typing: $e") }
 }
 
-/// Whether a reply token like `m12` names a message the owner wrote in the app.
-priv fn is_from_app(token: Option<str>) -> bool needs { sql.Db } fails { sql.Error } {
+/// The origin of what the owner wrote in the app under a reply token like `m12`. Anything else has none.
+priv fn origin_of_token(token: Option<str>) -> Origin needs { sql.Db } fails { sql.Error } {
     let text = token.clone() ?? ""
-    if !text.starts_with("m") { return false }
+    if !text.starts_with("m") { return Origin {} }
     let id = std.text.parse_i64(text[1..]) ?? 0
-    let .Some(row) = db.memory.message(id)? else { return false }
+    let .Some(row) = db.memory.message(id)? else { return Origin {} }
     let meta: Option<memory.Meta> = try memory.decode_meta(row.meta ?? "")
-    meta is .Some(.Message { from }) && from.messenger == "web"
+    if meta is .Some(.Message { from }) { origin_of_message(from)? } else { Origin {} }
 }
 
-/// Where an input came from. What follows from a request counts as that request.
+priv fn is_from_app(token: Option<str>) -> bool needs { sql.Db } fails { sql.Error } { (origin_of_token(token)?).in_app }
+
+priv fn origin_of_message(from: memory.Incoming) -> Origin needs { sql.Db } fails { sql.Error } {
+    if from.messenger != "web" { return Origin {} }
+    let thread: Option<i64> = .None
+    if db.messenger.resolve(from.to)? is .Some(d) && !d.thread.is_empty() { thread = try std.text.parse_i64(d.thread) }
+    let home = thread
+    // Its answer opens a thread under it.
+    if home.is_none() && !(from.r#inline ?? true) { home = try std.text.parse_i64(from.message ?? "") }
+    Origin { in_app: true, thread, home }
+}
+
+/// Where an input came from. What follows from a request counts as that request, and shows where its answer is.
 priv fn origin_of(i: messenger.Input) -> Origin needs { sql.Db } fails { sql.Error } {
     match i.meta {
-        .Message { from } => {
-            if from.messenger != "web" { return Origin {} }
-            let thread: Option<i64> = .None
-            if db.messenger.resolve(from.to)? is .Some(d) && !d.thread.is_empty() { thread = try std.text.parse_i64(d.thread) }
-            Origin { in_app: true, thread }
+        .Message { from } => origin_of_message(from)?,
+        .Report { reply, .. } | .Reminder { reply, .. } | .Event { reply, .. } | .Scheduled { reply, .. } => {
+            let asked = origin_of_token(reply)?
+            Origin { thread: asked.home, ..asked }
         },
-        .Report { reply, .. } | .Reminder { reply, .. } | .Event { reply, .. } | .Scheduled { reply, .. } => Origin { in_app: is_from_app(reply)? },
         .Checkin { .. } => Origin { is_checkin: true },
     }
 }
 
+/// Shows the turn at work where `o` came from.
+priv fn show_turn(o: Origin) needs { MemoryState, shared.Changes } {
+    MemoryState.set(TurnState { is_busy: true, thread: o.thread, home: o.home })
+    shared.Changes.publish("chat")
+}
+
 priv fn process(path: str, i: messenger.Input, mut held: Held) needs { native.Archives, sql.Db, native.Ffi, native.Assets, native.Crypto, native.Images, llm.Language, mcp.Links, memory.Memory, secrets.Keyring, shared.Actions, shared.Settings, shared.Changes, shared.Log, messenger.Inbox, messenger.Presence, messenger.Chores, messenger.Peers, messenger.Turn, Board, Jobs, Features, MemoryState, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
     let origin = origin_of(i) ?? Origin {}
-    MemoryState.set(TurnState { is_busy: true, thread: origin.thread })
-    shared.Changes.publish("chat")
+    show_turn(origin)
     let failure: Option<shared.Problem> = .None
     scope {
         let to = if i.meta is .Message { from } && from.messenger != "web" { from.to } else { 0i64 }

@@ -65,13 +65,11 @@ export function renderInboxDetailPane(
               threadId: selectedItem.id,
               variant: 'inbox',
               archived: Boolean(selectedItem.archived),
-              showOpenInChat: true,
               showMarkDone: true,
               showReopen: true,
             },
             onEmit: {
               Closed: () => InboxMessage.ClosedDetail(),
-              OpenedInChat: () => InboxMessage.OpenedThreadInChat({ id: selectedItem.id }),
               MarkedDone: () => InboxMessage.MarkedDone({ id: selectedItem.id }),
               Reopened: () => InboxMessage.ReopenedItem({ id: selectedItem.id }),
             },

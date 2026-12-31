@@ -12,24 +12,30 @@ struct ChatPlace: View {
                 .navigationTitle("Blob-1")
                 .toolbar {
                     MenuButton()
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { navigator.chat = [.search] } label: { Label { Text("Search") } icon: { Icon(name: "search", style: .line, side: 25) } }.tint(Color.primary)
-                    }
+                    searchButton
                     ToolbarItem(placement: .principal) { ChatFace(chat: main) }
                 }
                 .navigationDestination(for: Navigator.Page.self) { page in
+                    // Another page in the same place starts anew.
                     switch page {
-                    case .thread(let id): ThreadPage(id: id)
+                    case .thread(let id): ThreadPage(id: id).id(id).toolbar { searchButton }
                     case .found(let id): FoundPage(id: id)
-                    case .inbox(let id): InboxDetail(id: id)
+                    case .inbox(let id): InboxDetail(id: id).id(id)
                     case .search: SearchList()
                     }
                 }
                 .task(id: main.isLoaded ? server.revision("chat") : -1) { if server.isConnected { await main.keepThreads(server) } }
         }
     }
+
+    private var searchButton: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { navigator.chat.append(.search) } label: { Label { Text("Search") } icon: { Icon(name: "search", style: .line, side: 25) } }.tint(Color.primary)
+        }
+    }
 }
 
+/// A thread, which looks like the main chat with its own title.
 struct ThreadPage: View {
     @State private var chat: Conversation
 
@@ -37,7 +43,8 @@ struct ThreadPage: View {
 
     var body: some View {
         ConversationView(chat: chat)
-            .navigationTitle(chat.starter?.threadTitle ?? "Thread")
+            .navigationTitle(chat.title ?? "Thread")
+            .toolbar { ToolbarItem(placement: .principal) { ChatFace(chat: chat) } }
     }
 }
 
@@ -50,7 +57,7 @@ struct ConversationView: View {
     @State private var isAway = false
     @State private var isShown = false
 
-    /// The main chat has the tabs below it and the model above it.
+    /// What waits for the owner shows only here.
     private var isMain: Bool { chat.thread == nil }
 
     var body: some View {
@@ -95,14 +102,14 @@ struct ConversationView: View {
                     .padding(.trailing, 16).padding(.bottom, 10)
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { if isMain { ModelPill().padding(.horizontal, 76).padding(.top, -5).frame(maxWidth: .infinity) } }
+        .safeAreaInset(edge: .top, spacing: 0) { ModelPill(title: isMain ? nil : chat.title ?? "Thread").padding(.horizontal, 76).padding(.top, -5).frame(maxWidth: .infinity) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 OwnerPills()
                 if isMain, !navigator.isTyping { WaitingCards(running: chat.tasks + chat.jobs) }
                 VStack(spacing: 0) {
                     Composer(chat: chat, prompt: isMain ? "Message Blob-1" : "Reply") { position.scrollTo(edge: .bottom) }
-                    if isMain { TabSpace() }
+                    TabSpace()
                 }
                 .veiled()
             }

@@ -44,6 +44,8 @@ priv struct Origin {
     priv in_app: bool = false
     priv is_checkin: bool = false
     priv thread: Option<i64> = .None
+    /// The thread the answer goes to, which may not be there yet.
+    priv home: Option<i64> = .None
     priv woken_by: Vec<i64> = []
 }
 

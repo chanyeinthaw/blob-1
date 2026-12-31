@@ -5,23 +5,20 @@ import { AsyncResult } from 'effect/reactivity'
 import { Command, Mount, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import {
-  ArrowUpRightIcon,
-  ChevronLeftIcon,
-  MessageSquareIcon,
-  RotateCcwIcon,
-} from '~/components/icons'
+import { CheckIcon, ChevronLeftIcon, MessageSquareIcon, RotateCcwIcon } from '~/components/icons'
 import { PageError } from '~/components/layout/Page'
 import { ChatSkeleton } from '~/components/layout/Skeleton'
 import { TipButton } from '~/components/ui/TipButton'
-import { buttonClass } from '~/components/ui/styles'
 import {
   ChatThreadQuery,
   ChatUnreadQuery,
   InvalidateQueries,
   queryErrorMessage,
 } from '~/lib/queries'
-import { phoneButtonClass } from '~/components/layout/Phone'
+import { BlobFace } from '~/components/BlobMark'
+import { LineIcon } from '~/components/Icon'
+import { PhoneHeader, phoneButtonClass } from '~/components/layout/Phone'
+import { AppRoute } from '~/routes'
 import { cn } from '~/lib/utils'
 
 import { afterSending, Attached, Mention, mentionFile, mergeFiles, uploadedTo } from './attached'
@@ -43,6 +40,7 @@ import {
   latestBotId,
 } from './ChatParts'
 import { retryFor } from './FailedReply'
+import { ModelPicker } from './ModelPicker'
 import { SendEvent, SendMessage } from './sendMessage'
 
 const pendingReply = (
@@ -91,14 +89,12 @@ const ThreadMessage = UiSchema.TaggedEnum({
   Sending: { event: SendEvent },
   TypingExpired: {},
   ClickedClose: {},
-  ClickedOpenInChat: {},
   ClickedMarkDone: {},
   ClickedReopen: {},
 })
 
 export const ThreadPaneEvents = UiSchema.TaggedEnum({
   Closed: {},
-  OpenedInChat: {},
   MarkedDone: {},
   Reopened: {},
 })
@@ -155,7 +151,8 @@ const TypingTimeout = Command.make(
     ),
 )
 
-const splitPaneClassName = 'linear-canvas flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+const splitPaneClassName =
+  'linear-canvas relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
 const inboxPaneClassName = 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background'
 
 export const ThreadPane = Html.component({
@@ -164,7 +161,6 @@ export const ThreadPane = Html.component({
     threadId: Schema.Int,
     variant: Schema.optional(Schema.Literals(['split', 'inbox'])),
     archived: Schema.optional(Schema.Boolean),
-    showOpenInChat: Schema.optional(Schema.Boolean),
     showMarkDone: Schema.optional(Schema.Boolean),
     showReopen: Schema.optional(Schema.Boolean),
   }),
@@ -328,7 +324,6 @@ export const ThreadPane = Html.component({
     },
     TypingExpired: $ => $.evolve({ typingNow: Date.now() / 1000 }),
     ClickedClose: $ => $.emit(ThreadPaneEvents.Closed()),
-    ClickedOpenInChat: $ => $.emit(ThreadPaneEvents.OpenedInChat()),
     ClickedMarkDone: $ => $.emit(ThreadPaneEvents.MarkedDone()),
     ClickedReopen: $ => $.emit(ThreadPaneEvents.Reopened()),
   },
@@ -339,7 +334,7 @@ export const ThreadPane = Html.component({
     const { page, starter, messages, replyCount } = extractThreadSummary(threadResult, model)
     const header = renderThreadHeader(
       h,
-      buildThreadHeaderOpts(h.props, variant, starter, replyCount),
+      buildThreadHeaderOpts(h.props, variant, starter, replyCount, isAwake(page, model.typingNow)),
     )
 
     if (AsyncResult.isInitial(threadResult)) {
@@ -392,23 +387,29 @@ function extractThreadSummary(
   return { page, starter, messages, replyCount }
 }
 
+/** Whether it writes in this thread, or a task for it runs. */
+const isAwake = (page: ThreadPage | null, now: number): boolean =>
+  page !== null &&
+  ((page.workingTasks ?? 0) > 0 ||
+    (page.typingThreadId === page.starter.id && (page.typingUntil ?? 0) > now))
+
 function buildThreadHeaderOpts(
   props: {
     readonly archived?: boolean | undefined
-    readonly showOpenInChat?: boolean | undefined
     readonly showMarkDone?: boolean | undefined
     readonly showReopen?: boolean | undefined
   },
   variant: 'split' | 'inbox',
   starter: ChatMessage | null,
   replyCount: number,
+  awake: boolean,
 ) {
   return {
+    awake,
     title: starter?.threadTitle?.trim() || 'Thread',
     replyCount,
     variant,
     archived: props.archived === true,
-    showOpenInChat: props.showOpenInChat === true,
     showMarkDone: props.showMarkDone === true,
     showReopen: props.showReopen === true,
   }
@@ -623,7 +624,7 @@ function renderThreadTimeline(
       h.div
         .class(
           cn(
-            'mx-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-4',
+            'mx-auto flex w-full max-w-2xl shrink-0 flex-col px-4 pt-32 md:pt-4',
             floatingComposerPaddingClass(opts.hasReply, opts.hasFiles),
           ),
         )
@@ -684,18 +685,70 @@ function renderThreadTimeline(
     )
 }
 
-function renderThreadHeader(
-  h: Html.H<typeof ThreadMessage.Type>,
-  options: {
-    readonly title: string
-    readonly replyCount: number
-    readonly variant: 'split' | 'inbox'
-    readonly archived: boolean
-    readonly showOpenInChat: boolean
-    readonly showMarkDone: boolean
-    readonly showReopen: boolean
-  },
-) {
+interface ThreadHeader {
+  readonly title: string
+  readonly replyCount: number
+  readonly variant: 'split' | 'inbox'
+  readonly archived: boolean
+  readonly showMarkDone: boolean
+  readonly showReopen: boolean
+  /** Whether Blob-1 writes here or works on something for this thread. */
+  readonly awake: boolean
+}
+
+type H = Html.H<typeof ThreadMessage.Type>
+
+/** On a phone, the main chat's header with the thread's title. On a computer, a strip over the pane. */
+function renderThreadHeader(h: H, options: ThreadHeader) {
+  return h.div.class('contents').children(phoneThreadHeader(h, options), threadStrip(h, options))
+}
+
+function phoneThreadHeader(h: H, options: ThreadHeader) {
+  const inInbox = options.variant === 'inbox'
+  return PhoneHeader(h, {
+    floating: true,
+    left: h.button
+      .attrs({ type: 'button', 'aria-label': inInbox ? 'Back to Inbox' : 'Back to chat' })
+      .class(phoneButtonClass)
+      .on('click', ThreadMessage.ClickedClose())
+      .children(ChevronLeftIcon(h, { className: 'mr-0.5 size-[22px]', strokeWidth: 2.2 })),
+    middle: h.div.class('flex min-w-0 flex-col items-center').children(
+      BlobFace(h, {
+        mood: options.awake ? 'awake' : 'asleep',
+        lively: true,
+        className: 'size-[46px] text-primary',
+      }),
+      ModelPicker(h, {
+        key: 'thread-model-picker',
+        props: { phone: true, title: options.title },
+      }),
+    ),
+    right: h.div
+      .class('contents')
+      .children(inInbox ? phoneInboxAction(h, options) : phoneSearch(h)),
+  })
+}
+
+const phoneSearch = (h: H) =>
+  h.a
+    .attrs({ href: AppRoute.Search.href(), 'aria-label': 'Search messages' })
+    .class(phoneButtonClass)
+    .children(LineIcon(h, 'search', 'size-[25px]'))
+
+/** Marks a thread in the Inbox as done, or opens it again. */
+function phoneInboxAction(h: H, options: ThreadHeader) {
+  const [shown, label, icon, message] = options.archived
+    ? [options.showReopen, 'Reopen', RotateCcwIcon, ThreadMessage.ClickedReopen()]
+    : [options.showMarkDone, 'Mark as done', CheckIcon, ThreadMessage.ClickedMarkDone()]
+  if (!shown) return null
+  return h.button
+    .attrs({ type: 'button', 'aria-label': label })
+    .class(phoneButtonClass)
+    .on('click', message)
+    .children(icon(h, { className: 'size-[22px]', strokeWidth: 2 }))
+}
+
+function threadStrip(h: H, options: ThreadHeader) {
   const countLabel =
     options.replyCount === 0
       ? null
@@ -703,38 +756,28 @@ function renderThreadHeader(
         ? '1 reply'
         : `${options.replyCount} replies`
 
+  // The Inbox's title strip carries its actions on a computer.
   return h.header
     .class(
-      'flex h-16 shrink-0 items-center gap-1.5 border-border/70 bg-background px-3 md:h-11 md:gap-2 md:border-b md:px-3.5',
+      'hidden h-11 shrink-0 items-center gap-2 border-b border-border/70 bg-background px-3.5 md:flex',
     )
     .children(
-      h.button
-        .attrs({
-          type: 'button',
-          'aria-label': options.variant === 'inbox' ? 'Back to Inbox' : 'Back to chat',
-        })
-        .class(cn(phoneButtonClass, 'mr-1 md:hidden'))
-        .on('click', ThreadMessage.ClickedClose())
-        .children(ChevronLeftIcon(h, { className: 'mr-0.5 size-[22px]', strokeWidth: 2.2 })),
-      MessageSquareIcon(h, {
-        className: 'hidden size-3.5 shrink-0 text-muted-foreground md:block',
-      }),
+      MessageSquareIcon(h, { className: 'size-3.5 shrink-0 text-muted-foreground' }),
       h.div
         .class('flex min-w-0 flex-1 items-baseline gap-2')
         .children(
           h.h2
-            .class(
-              'truncate text-[17px] font-semibold tracking-[-0.01em] text-foreground md:text-[13px] md:font-medium',
-            )
+            .class('truncate text-[13px] font-medium tracking-[-0.01em] text-foreground')
             .children(options.title),
           countLabel
             ? h.span
-                .class('shrink-0 text-[13px] text-muted-foreground tabular-nums md:text-xs')
+                .class('shrink-0 text-xs text-muted-foreground tabular-nums')
                 .children(countLabel)
             : null,
         ),
-      options.variant !== 'inbox'
-        ? TipButton(h, {
+      options.variant === 'inbox'
+        ? null
+        : TipButton(h, {
             key: 'close-thread',
             props: {
               tip: 'Close thread',
@@ -742,66 +785,12 @@ function renderThreadHeader(
               icon: 'x',
               variant: 'ghost',
               size: 'icon-sm',
-              className: 'hidden shrink-0 md:inline-flex',
+              className: 'shrink-0',
               iconClassName: 'size-4',
               side: 'left',
               sideOffset: 8,
             },
             onEmit: { Clicked: () => ThreadMessage.ClickedClose() },
-          })
-        : // The Inbox's title strip carries these on desktop.
-          h.div.class('flex shrink-0 items-center gap-1 md:hidden').children(
-            options.showOpenInChat
-              ? h.button
-                  .attrs({ type: 'button' })
-                  .class(
-                    buttonClass({
-                      variant: 'ghost',
-                      size: 'xs',
-                      className:
-                        'h-9 shrink-0 gap-1 rounded-full px-3 text-[13px] text-muted-foreground hover:text-foreground md:h-7 md:rounded-[7px] md:px-2 md:text-xs',
-                    }),
-                  )
-                  .on('click', ThreadMessage.ClickedOpenInChat())
-                  .children(
-                    h.span.class('hidden sm:inline').children('Open in chat'),
-                    h.span.class('sm:hidden').children('Chat'),
-                    ArrowUpRightIcon(h, { className: 'size-3.5' }),
-                  )
-              : null,
-            options.archived && options.showReopen
-              ? h.button
-                  .attrs({ type: 'button' })
-                  .class(
-                    buttonClass({
-                      variant: 'outline',
-                      size: 'sm',
-                      className:
-                        'h-9 shrink-0 rounded-full px-3.5 text-[14px] md:h-7 md:rounded-[7px] md:px-2.5 md:text-xs',
-                    }),
-                  )
-                  .on('click', ThreadMessage.ClickedReopen())
-                  .children(
-                    RotateCcwIcon(h, { className: 'size-4 md:size-3.5', strokeWidth: 1.75 }),
-                    'Reopen',
-                  )
-              : !options.archived && options.showMarkDone
-                ? TipButton(h, {
-                    key: 'thread-done',
-                    props: {
-                      tip: 'Done',
-                      ariaLabel: 'Mark as done',
-                      icon: 'check',
-                      variant: 'ghost',
-                      size: 'icon-sm',
-                      className: 'shrink-0',
-                      iconClassName: 'size-4',
-                      side: 'left',
-                      sideOffset: 8,
-                    },
-                    onEmit: { Clicked: () => ThreadMessage.ClickedMarkDone() },
-                  })
-                : null,
-          ),
+          }),
     )
 }
