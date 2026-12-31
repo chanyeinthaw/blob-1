@@ -5,7 +5,7 @@ namespace db.telemetry
 @derive(sql.Row)
 pub struct Choice { pub id: str, pub enabled: i64, pub created_at: i64, pub sent_day: str }
 
-/// The owner's choice, or none when they were never asked. Then nothing is sent.
+/// The owner's choice, or none before there was one, which counts as yes.
 pub fn choice() -> Option<Choice> needs { sql.Db } fails { sql.Error } {
     sql"select install_id id,enabled,created_at,sent_day from telemetry".query_opt<Choice>()?
 }

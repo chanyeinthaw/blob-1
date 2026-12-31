@@ -44,8 +44,10 @@ priv struct Capture { priv api_key: str, priv event: str, priv distinct_id: str,
 /// Whether the machine's administrator turned reports off for good.
 priv fn is_forbidden() -> bool needs { native.Variables } { native.Variables.get("BLOB_1_TELEMETRY") == .Some("off") }
 
+/// On until the owner turns it off.
 priv fn sharing() -> Sharing needs { sql.Db, native.Variables } fails { sql.Error } {
-    Sharing { enabled: !is_forbidden() && db.telemetry.choice()? is .Some(db.telemetry.Choice { enabled: 1, .. }) }
+    let is_on = match db.telemetry.choice()? { .Some(c) => c.enabled == 1, .None => true }
+    Sharing { enabled: !is_forbidden() && is_on }
 }
 
 priv fn set_sharing(enabled: bool) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
@@ -107,9 +109,11 @@ priv fn report(c: db.telemetry.Choice) -> Report needs { sql.Db, Browsers, std.s
 
 /// Sends the report of this UTC day unless it went out already. Returns whether to try again soon.
 /// `BLOB_1_POSTHOG` names a stand-in for checks, which also gets reports of a build that is not a release.
-priv fn tend_report() -> bool needs { sql.Db, native.Http, native.Variables, Browsers, std.sys.Clock } fails { sql.Error } {
+priv fn tend_report() -> bool needs { sql.Db, native.Http, native.Variables, Browsers, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
     let stand_in = native.Variables.get("BLOB_1_POSTHOG") ?? ""
     if is_forbidden() || (stand_in.is_empty() && shared.VERSION == "0.0.0") { return true }
+    // A server set up before there were reports has no id yet.
+    if db.telemetry.choice()?.is_none() { set_sharing(true)? }
     let .Some(c) = db.telemetry.choice()? else { return true }
     let day = std.time.format_rfc3339(std.time.Timestamp { ns: shared.now() * 1_000_000_000 })[0..10].clone()
     if c.enabled == 0 || c.sent_day == day { return true }
@@ -124,13 +128,19 @@ priv fn tend_report() -> bool needs { sql.Db, native.Http, native.Variables, Bro
 
 /// Looks every ten minutes whether a report is due, and only every hour while they do not get through. The first look waits
 /// until the apps are back after a start, because a report says which there are.
-priv fn run_telemetry() needs { sql.Db, native.Http, native.Variables, shared.Log, Browsers, std.sys.Clock, std.tasks.Tasks } {
+priv fn run_telemetry() needs { std.sys.Random, sql.Db, native.Http, native.Variables, shared.Log, Browsers, std.sys.Clock, std.tasks.Tasks } {
     std.tasks.sleep(std.time.seconds(120)) catch { std.tasks.Cancelled { .. } => return }
     loop {
-        let is_fine = tend_report() catch { e => {
-            shared.Log.error("Usage report: database error: $e")
-            false
-        } }
+        let is_fine = tend_report() catch {
+            shared.Problem { message, .. } => {
+                shared.Log.error("Usage report: $message")
+                false
+            },
+            e => {
+                shared.Log.error("Usage report: database error: $e")
+                false
+            },
+        }
         std.tasks.sleep(std.time.seconds(if is_fine { 600 } else { 3600 })) catch { std.tasks.Cancelled { .. } => return }
     }
 }

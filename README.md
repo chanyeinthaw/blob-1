@@ -54,7 +54,7 @@ To connect Discord, paste the bot's token in Settings → Discord.
 
 ## Usage data
 
-While "Share anonymous usage data" is on, the server sends one report a day to PostHog in the US. The first setup asks, and Settings → General changes it. A server set up before this existed sends nothing until it is turned on there. `BLOB_1_TELEMETRY=off` in the server's environment turns it off for good.
+While "Share anonymous usage data" is on, the server sends one report a day to PostHog in the US. It is on unless you turn it off, in the first setup or in Settings → General. `BLOB_1_TELEMETRY=off` in the server's environment turns it off for good.
 
 | Sent | Example |
 | --- | --- |

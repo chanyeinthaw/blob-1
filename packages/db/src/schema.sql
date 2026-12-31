@@ -134,7 +134,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
 
 CREATE INDEX IF NOT EXISTS usage_events_ts_idx ON usage_events (ts);
 
--- Whether the owner shares usage data. There is no row until they were asked.
+-- Whether the owner shares usage data. Without a row they do.
 CREATE TABLE IF NOT EXISTS telemetry (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     install_id TEXT NOT NULL,

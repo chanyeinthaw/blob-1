@@ -128,7 +128,7 @@ priv fn route(q: native.WebRequest) -> native.Answer needs { bridge.State, nativ
         "POST /api/setup" => {
             let p = body_of(q)?
             secrets.unlock(text(p, "appKey")?, .Some(text(p, "password")?), false)?
-            // Apps from before this did not ask.
+            // Apps from before this do not say, which leaves it on.
             if shared.field(p, "shareUsage").as_bool() is .Some(on) { set_sharing(on)? }
             return sign_in(text(p, "password")?)?
         },
