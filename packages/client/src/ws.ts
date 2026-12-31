@@ -11,6 +11,8 @@ const SessionStateReply = Schema.Struct({
   state: Schema.optional(Schema.String),
   protocol: Schema.optional(Schema.Int),
 })
+/** Whether this is the web app on a home screen or in a dock, not a page in a browser. */
+const isInstalled = () => window.matchMedia('(display-mode: standalone)').matches
 const PRESENCE_THROTTLE_MS = 15_000
 
 const timeoutFor = ({ type }: RequestFrame): number => {
@@ -122,7 +124,7 @@ const makeWsTransport = Effect.gen(function* () {
     )
 
   const connect = () => {
-    const current = new WebSocket(socketUrl('/ws?changes=1'))
+    const current = new WebSocket(socketUrl(`/ws?changes=1&app=${isInstalled() ? 'pwa' : 'web'}`))
     socket = current
     let opened = false
 

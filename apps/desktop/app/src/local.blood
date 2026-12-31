@@ -263,7 +263,7 @@ priv fn local_next(mut s: App) needs { Rust, std.sys.Fs, std.sys.Stdio } {
         },
         .Protect => {
             s.local.draft.domain = with_scheme(s.local.draft.domain)
-            local_act(mut s, "create", std.json.encode(server.Creation { password: s.password.clone(), key: s.local.key.clone(), config: s.local.draft.clone() }))
+            local_act(mut s, "create", std.json.encode(server.Creation { password: s.password.clone(), key: s.local.key.clone(), share_usage: s.share_usage, config: s.local.draft.clone() }))
         },
         .Off => (),
     }
@@ -608,6 +608,16 @@ priv fn local_protection(s: App, mut v: ui.View<Msg>) {
                 button(mut v, "choose", "Choose…", 0, .Outline, true, .Local { m: .PickFolder })
             }
         }
+        share_choice(s, mut v)
+    }
+}
+
+/// Whether the new server sends the daily usage report.
+pub fn share_choice(s: App, mut v: ui.View<Msg>) {
+    v.row("share", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 10.0, align: .Center }) { mut v =>
+        line(mut v, "l", "Share anonymous usage data", 12.5, MEDIUM, FOREGROUND, 18.0)
+        grow(mut v, "grow")
+        toggle(mut v, "on", s.share_usage, .ShareUsage)
     }
 }
 

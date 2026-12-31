@@ -46,7 +46,12 @@ priv fn within_limit(request: Request, slot: db.sessions.Slot, paused: std.sync.
         Trouble { kind: .OutOfQuota { wait }, .. } => {
             let end = shared.now() + (wait ?? PAUSE)
             paused.with { p => p.insert(slot.provider.clone(), end) }
+            db.telemetry.note_failure(slot.provider, "quota", shared.now())?
             fail limit_trouble(slot.provider, db.chatgpt.account(slot.provider)?.is_some(), wait)
+        },
+        Trouble { message, kind } => {
+            db.telemetry.note_failure(slot.provider, kind_name(kind), shared.now())?
+            fail Trouble { message, kind }
         },
         _ => ?,
     }

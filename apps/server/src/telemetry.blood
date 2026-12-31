@@ -1,0 +1,136 @@
+/// The daily usage report. It holds counts and a random id, nothing the owner wrote and no names of theirs. README.md lists
+/// all of it: change both together.
+namespace server
+
+/// Where reports go. The key is public: it can only send.
+priv const POSTHOG_URL: str = "https://us.i.posthog.com"
+priv const POSTHOG_KEY: str = "phc_mzMWU73xEjdpgQgjjZBKZV8mB55iECGGrDqyduUXnZM3"
+
+/// Providers known by their address. Any other is "other", because its address or name may say whose it is.
+priv const KNOWN_PROVIDERS: [(str, str); 9] = [("chatgpt.com", "chatgpt"), ("api.openai.com", "openai"), ("openrouter.ai", "openrouter"), ("opencode.ai", "opencode"), ("api.anthropic.com", "anthropic"), ("generativelanguage.googleapis.com", "google"), ("api.groq.com", "groq"), ("localhost", "local"), ("127.0.0.1", "local")]
+
+/// What apps call themselves when they connect. Anything else is not counted.
+priv fn is_app(name: str) -> bool { match name { "web" | "pwa" | "mac" | "iphone" => true, _ => false } }
+
+@derive(std.Json, Copy)
+pub struct Sharing { pub enabled: bool }
+
+@derive(std.Json)
+priv struct Report {
+    @std.Json(rename: "$$process_person_profile") priv profile: bool = false
+    @std.Json(rename: "$$geoip_disable") priv no_place: bool = true
+    priv version: str
+    priv os: str
+    priv age_days: i64
+    priv has_model: bool
+    priv apps: Vec<str>
+    priv connected: Vec<str>
+    priv providers: Vec<str>
+    priv messages: i64
+    priv chat_calls: i64
+    priv task_calls: i64
+    priv tasks: i64
+    priv jobs: i64
+    priv schedules: i64
+    priv files: i64
+    priv failed_calls: i64
+    /// Such as "openai rate_limit".
+    priv failures: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Capture { priv api_key: str, priv event: str, priv distinct_id: str, priv properties: Report }
+
+/// Whether the machine's administrator turned reports off for good.
+priv fn is_forbidden() -> bool needs { native.Variables } { native.Variables.get("BLOB_1_TELEMETRY") == .Some("off") }
+
+priv fn sharing() -> Sharing needs { sql.Db, native.Variables } fails { sql.Error } {
+    Sharing { enabled: !is_forbidden() && db.telemetry.choice()? is .Some(db.telemetry.Choice { enabled: 1, .. }) }
+}
+
+priv fn set_sharing(enabled: bool) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    db.telemetry.choose(enabled, std.enc.hex_str(shared.random(16)?), shared.now())?
+}
+
+/// `n` rounded down to 1, 2 or 5 and zeros, so that a report does not single anyone out.
+priv fn rough(n: i64) -> i64 {
+    let step: i64 = 1
+    while n >= step * 10 { step *= 10 }
+    if n >= step * 5 { step * 5 } else if n >= step * 2 { step * 2 } else if n >= step { step } else { 0 }
+}
+
+priv fn provider_kind(base_url: str) -> str {
+    let from = base_url.find("://") catch { std.NotFound { .. } => return "other" }
+    let rest = base_url[from + 3..].clone().split("/")[0].clone().split(":")[0].clone()
+    for known in KNOWN_PROVIDERS {
+        let (host, kind) = known
+        if rest == host { return kind.clone() }
+    }
+    "other"
+}
+
+priv fn add_once(mut to: Vec<str>, word: str) { if !to.contains(word) { to.push(word.clone()) } }
+
+priv fn report(c: db.telemetry.Choice) -> Report needs { sql.Db, Browsers, std.sys.Clock } fails { sql.Error } {
+    let now = shared.now()
+    let since = now - 86400
+    let n = db.telemetry.counts(since)?
+    let connected: Vec<str> = []
+    for (name, count) in [("discord", n.discord), ("slack", n.slack), ("slack_browser", n.slack_browser), ("webhooks", n.webhooks), ("mcp", n.mcp), ("devices", n.devices), ("backups", n.backups)] { if count > 0 { connected.push(name.clone()) } }
+    let providers: Vec<str> = []
+    for url in db.telemetry.provider_urls()? { add_once(mut providers, provider_kind(url)) }
+    let failures: Vec<str> = []
+    let failed: i64 = 0
+    for f in db.telemetry.failures(since)? {
+        failed += f.count
+        add_once(mut failures, "${provider_kind(f.base_url)} ${f.kind}")
+    }
+    Report {
+        version: shared.VERSION.clone(),
+        os: if std.os.target() is .MacOs { "macos" } else { "linux" },
+        age_days: (now - c.created_at) / 86400,
+        has_model: n.has_model > 0,
+        apps: Browsers.take_apps(),
+        connected,
+        providers,
+        messages: rough(n.messages),
+        chat_calls: rough(n.chat_calls),
+        task_calls: rough(n.task_calls),
+        tasks: rough(n.tasks),
+        jobs: rough(n.jobs),
+        schedules: rough(n.schedules),
+        files: rough(n.files),
+        failed_calls: rough(failed),
+        failures,
+    }
+}
+
+/// Sends the report of this UTC day unless it went out already. Returns whether to try again soon.
+/// `BLOB_1_POSTHOG` names a stand-in for checks, which also gets reports of a build that is not a release.
+priv fn tend_report() -> bool needs { sql.Db, native.Http, native.Variables, Browsers, std.sys.Clock } fails { sql.Error } {
+    let stand_in = native.Variables.get("BLOB_1_POSTHOG") ?? ""
+    if is_forbidden() || (stand_in.is_empty() && shared.VERSION == "0.0.0") { return true }
+    let .Some(c) = db.telemetry.choice()? else { return true }
+    let day = std.time.format_rfc3339(std.time.Timestamp { ns: shared.now() * 1_000_000_000 })[0..10].clone()
+    if c.enabled == 0 || c.sent_day == day { return true }
+    let body = std.json.encode(Capture { api_key: POSTHOG_KEY.clone(), event: "daily_report", distinct_id: c.id.clone(), properties: report(c)? })
+    let url = if stand_in.is_empty() { POSTHOG_URL.clone() } else { stand_in }
+    // A report that does not arrive is no fault the owner could do something about.
+    let r = native.Http.send(native.HttpRequest { method: "POST", url: "$url/i/v0/e/", headers: [("content-type", "application/json")], body: shared.bytes(body), timeout_ms: 20000 }) catch { native.Failure { .. } => return false }
+    if r.status < 200 || r.status > 299 { return false }
+    db.telemetry.mark_sent(day)?
+    true
+}
+
+/// Looks every ten minutes whether a report is due, and only every hour while they do not get through. The first look waits
+/// until the apps are back after a start, because a report says which there are.
+priv fn run_telemetry() needs { sql.Db, native.Http, native.Variables, shared.Log, Browsers, std.sys.Clock, std.tasks.Tasks } {
+    std.tasks.sleep(std.time.seconds(120)) catch { std.tasks.Cancelled { .. } => return }
+    loop {
+        let is_fine = tend_report() catch { e => {
+            shared.Log.error("Usage report: database error: $e")
+            false
+        } }
+        std.tasks.sleep(std.time.seconds(if is_fine { 600 } else { 3600 })) catch { std.tasks.Cancelled { .. } => return }
+    }
+}

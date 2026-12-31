@@ -139,6 +139,8 @@ pub struct App {
     pub page: Page = .Chat
     pub password: str = ""
     pub app_key: str = ""
+    /// The choice on the setup screens.
+    pub share_usage: bool = true
     pub server_draft: str = ""
     /// Whether the connect screen was opened to change server, so it can be left again.
     pub changing: bool = false
@@ -260,6 +262,7 @@ pub enum Msg {
     Server { text: str },
     Password { text: str },
     AppKey { text: str },
+    ShareUsage,
     Submit,
     ServerMenu,
     ChangeServer,
@@ -575,7 +578,7 @@ fn submit(mut s: App) needs { Rust, std.sys.Fs, std.sys.Stdio } {
         return check_session(mut s)
     }
     let (path, step, body) = match s.auth {
-        .Setup => ("/api/setup", "setup", "{\"password\":${std.json.encode(s.password)},\"appKey\":${std.json.encode(s.app_key)}}"),
+        .Setup => ("/api/setup", "setup", "{\"password\":${std.json.encode(s.password)},\"appKey\":${std.json.encode(s.app_key)},\"shareUsage\":${s.share_usage}}"),
         .Locked => ("/api/unlock", "unlock", "{\"appKey\":${std.json.encode(s.app_key)}}"),
         .SignedOut => ("/api/login", "login", "{\"password\":${std.json.encode(s.password)}}"),
         _ => return,
@@ -736,6 +739,7 @@ fn obey(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.De
         .Server { text } => s.server_draft = text.clone(),
         .Password { text } => s.password = text.clone(),
         .AppKey { text } => s.app_key = text.clone(),
+        .ShareUsage => s.share_usage = !s.share_usage,
         .Submit => submit(mut s),
         .ServerMenu => s.server_menu = !s.server_menu,
         .ChangeServer => change_server(mut s),
@@ -954,6 +958,7 @@ fn auth_screen(s: App, mut v: ui.View<Msg>) {
                     .Setup => {
                         secret_input(mut v, "password", "New password", s.password, |move t| .Password { text: t.clone() })
                         secret_input(mut v, "key", "Encryption key", s.app_key, |move t| .AppKey { text: t.clone() })
+                        share_choice(s, mut v)
                     },
                     .Locked => secret_input(mut v, "key", "Encryption key", s.app_key, |move t| .AppKey { text: t.clone() }),
                     .SignedOut => secret_input(mut v, "password", "Password", s.password, |move t| .Password { text: t.clone() }),

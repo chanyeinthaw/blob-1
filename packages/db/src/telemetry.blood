@@ -1,0 +1,66 @@
+/// What the daily usage report needs: the owner's choice, an id for this Blob-1, and counts.
+namespace db.telemetry
+
+/// `sent_day` is the last UTC day a report went out, such as "2026-12-31", or "".
+@derive(sql.Row)
+pub struct Choice { pub id: str, pub enabled: i64, pub created_at: i64, pub sent_day: str }
+
+/// The owner's choice, or none when they were never asked. Then nothing is sent.
+pub fn choice() -> Option<Choice> needs { sql.Db } fails { sql.Error } {
+    sql"select install_id id,enabled,created_at,sent_day from telemetry".query_opt<Choice>()?
+}
+
+/// Keeps the choice. `id` becomes this Blob-1's random id with the first one, and stays after that.
+pub fn choose(enabled: bool, id: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let value: i64 = if enabled { 1 } else { 0 }
+    let _ = sql"insert into telemetry(id,install_id,enabled,created_at) values(1,$id,$value,$now) on conflict(id) do update set enabled=excluded.enabled".exec()?
+}
+
+pub fn mark_sent(day: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update telemetry set sent_day=$day".exec()?
+}
+
+/// Notes that a model call failed. `kind` is one of the few names `llm` has for that, never what a provider said.
+pub fn note_failure(provider: str, kind: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into model_failures(ts,provider,kind) values($now,$provider,$kind)".exec()?
+    let _ = sql"delete from model_failures where ts<${now - 7 * 86400}".exec()?
+}
+
+@derive(sql.Row)
+pub struct Failure { pub base_url: str, pub kind: str, pub count: i64 }
+
+pub fn failures(since: i64) -> Vec<Failure> needs { sql.Db } fails { sql.Error } {
+    sql"select case when p.id in (select provider from chatgpt_accounts) then 'https://chatgpt.com' else coalesce(p.base_url,'') end base_url,f.kind,count(*) count from model_failures f left join providers p on p.id=f.provider where f.ts>=$since group by 1,2".query_as<Failure>()?
+}
+
+/// How much there is of each thing. The first five are since a time, the others are what there is now.
+@derive(sql.Row)
+pub struct Counts {
+    pub messages: i64
+    pub chat_calls: i64
+    pub task_calls: i64
+    pub tasks: i64
+    pub jobs: i64
+    pub schedules: i64
+    pub files: i64
+    pub has_model: i64
+    pub discord: i64
+    pub slack: i64
+    pub slack_browser: i64
+    pub webhooks: i64
+    pub mcp: i64
+    pub devices: i64
+    pub backups: i64
+}
+
+pub fn counts(since: i64) -> Counts needs { sql.Db } fails { sql.Error } {
+    sql"select (select count(*) from web_messages where bot=0 and created_at>=$since) messages,(select count(*) from usage_events where kind='chat' and ts>=$since) chat_calls,(select count(*) from usage_events where kind='task' and ts>=$since) task_calls,(select count(*) from task_log where started>=$since) tasks,(select count(*) from job_log where started>=$since) jobs,(select count(*) from schedules) schedules,(select count(*) from files where deleted_at is null) files,(select count(*) from bot_models where bot_id='default' and default_model is not null) has_model,(select count(*) from messenger_tokens where messenger='discord') discord,(select count(*) from slack_workspaces) slack,(select count(*) from bridge_accounts) slack_browser,(select count(*) from webhooks) webhooks,(select count(*) from mcp_servers where enabled=1) mcp,(select count(*) from machines) devices,(select count(*) from backup_config where enabled=1) backups".query_one<Counts>()?
+}
+
+/// ChatGPT accounts use OpenAI's address, so they get one of their own here.
+@derive(sql.Row)
+priv struct Address { priv base_url: str }
+
+pub fn provider_urls() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    [row.base_url.clone() for row in sql"select distinct case when id in (select provider from chatgpt_accounts) then 'https://chatgpt.com' else base_url end base_url from providers p".query_as<Address>()?]
+}

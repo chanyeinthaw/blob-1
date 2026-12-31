@@ -8,6 +8,7 @@ import { Html } from 'effect/ui/html'
 import { BlobFace } from '~/components/BlobMark'
 import { ArrowRightIcon, CopyIcon, KeyRoundIcon, LockIcon, RefreshCwIcon } from '~/components/icons'
 import { FieldError } from '~/components/layout/Page'
+import { Switch } from '~/components/ui/Switch'
 import { buttonClass, inputClass, labelClass } from '~/components/ui/styles'
 import { checkAuthState, markSignedIn } from '~/lib/session'
 import { cn } from '~/lib/utils'
@@ -39,6 +40,7 @@ const SignInMessage = UiSchema.TaggedEnum({
   UpdatedConfirm: { value: Schema.String },
   ClickedGenerateKey: {},
   ClickedCopyKey: {},
+  ToggledSharing: { enabled: Schema.Boolean },
   SubmittedSetup: {},
   SubmittedUnlock: {},
   SubmittedLogin: {},
@@ -64,15 +66,15 @@ export class LoadAuthState extends Command.Service<LoadAuthState>()('session/Loa
 }
 
 export class SubmitSetup extends Command.Service<SubmitSetup>()('session/SubmitSetup', {
-  args: { password: Schema.String, appKey: Schema.String },
+  args: { password: Schema.String, appKey: Schema.String, shareUsage: Schema.Boolean },
   success: SignInMessage,
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* Api
       const session = yield* Session
-      return ({ password, appKey }) =>
-        session.setup(password, appKey).pipe(
+      return ({ password, appKey, shareUsage }) =>
+        session.setup(password, appKey, shareUsage).pipe(
           Effect.tap(() => api.reconnect),
           Effect.match({
             onSuccess: () => SignInMessage.SucceededAuth({}),
@@ -150,6 +152,7 @@ export const SignInScreen = Html.component({
     appKey: Schema.String,
     password: Schema.String,
     confirmPassword: Schema.String,
+    shareUsage: Schema.Boolean,
     submitting: Schema.Boolean,
     error: Schema.NullOr(Schema.String),
   }),
@@ -162,6 +165,7 @@ export const SignInScreen = Html.component({
       appKey: '',
       password: '',
       confirmPassword: '',
+      shareUsage: true,
       submitting: false,
       error: null,
     }).run(LoadAuthState.make()),
@@ -179,12 +183,17 @@ export const SignInScreen = Html.component({
     UpdatedConfirm: ($, { value }) => $.evolve({ confirmPassword: value }),
     ClickedGenerateKey: $ => $.evolve({ appKey: generateEncryptionKey() }),
     ClickedCopyKey: $ => $.run(CopyEncryptionKey.make({ value: $.model.appKey })),
+    ToggledSharing: ($, { enabled }) => $.evolve({ shareUsage: enabled }),
     SubmittedSetup: $ => {
       if ($.model.password !== $.model.confirmPassword) {
         return $.evolve({ error: 'Passwords do not match.' })
       }
       return $.evolve({ submitting: true, error: null }).run(
-        SubmitSetup.make({ password: $.model.password, appKey: $.model.appKey }),
+        SubmitSetup.make({
+          password: $.model.password,
+          appKey: $.model.appKey,
+          shareUsage: $.model.shareUsage,
+        }),
       )
     },
     SubmittedUnlock: $ =>
@@ -278,6 +287,7 @@ function renderSetupForm(
     readonly appKey: string
     readonly password: string
     readonly confirmPassword: string
+    readonly shareUsage: boolean
     readonly submitting: boolean
     readonly error: string | null
   },
@@ -343,6 +353,20 @@ function renderSetupForm(
           .value(model.confirmPassword)
           .class(inputClass())
           .on('input', ({ value }) => SignInMessage.UpdatedConfirm({ value })),
+      ),
+      h.div.class('flex items-center justify-between gap-3').children(
+        h.span.class(labelClass()).children('Share anonymous usage data'),
+        Switch(h, {
+          key: 'share-usage',
+          props: {
+            checked: model.shareUsage,
+            disabled: model.submitting,
+            ariaLabel: 'Share anonymous usage data',
+          },
+          onEmit: {
+            CheckedChanged: ({ checked }) => SignInMessage.ToggledSharing({ enabled: checked }),
+          },
+        }),
       ),
       model.error ? FieldError(h, model.error) : null,
       h.button

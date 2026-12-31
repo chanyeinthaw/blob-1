@@ -52,6 +52,24 @@ Data lives in `$XDG_DATA_HOME/blob-1` (default `~/.local/share/blob-1`). Overrid
 
 To connect Discord, paste the bot's token in Settings → Discord.
 
+## Usage data
+
+While "Share anonymous usage data" is on, the server sends one report a day to PostHog in the US. The first setup asks, and Settings → General changes it. A server set up before this existed sends nothing until it is turned on there. `BLOB_1_TELEMETRY=off` in the server's environment turns it off for good.
+
+| Sent | Example |
+| --- | --- |
+| A random id, made at setup | `4f1c…` |
+| Version, system and days since setup | `0.2.0`, `linux`, `12` |
+| Whether a main model is chosen | `true` |
+| Kinds of apps that connected | `web`, `pwa`, `mac`, `iphone` |
+| Which of these are connected | Discord, Slack, webhooks, MCP, devices, backups |
+| Kinds of providers | `openai`, or `other` for one it does not know |
+| Counts of the last day, rounded down to 1, 2 or 5 and zeros | messages in the apps, model calls, tasks, background commands |
+| Counts of what there is, rounded the same way | schedules, files |
+| Failed model calls | how many, and kinds such as `openai rate_limit` |
+
+It never has messages, names, addresses, file names, accounts or error texts. The code is in [telemetry.blood](apps/server/src/telemetry.blood).
+
 ## Develop
 
 Requirements: Rust (see `native/rust-toolchain.toml`), Node.js 26 and pnpm. The Blood compiler installs itself into `.toolchain`.

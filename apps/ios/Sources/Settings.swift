@@ -262,6 +262,9 @@ struct General: Decodable {
 
 struct FileReading: Decodable { let enabled: Bool }
 
+/// Whether the server sends the daily usage report.
+struct UsageSharing: Decodable { let enabled: Bool }
+
 struct PushStatus: Decodable { let inactiveTimeoutSeconds: Int }
 
 struct Usage: Decodable {
@@ -297,6 +300,7 @@ struct GeneralSettings: View {
     @State private var data = Loaded<General>("general.get")
     @State private var push = Loaded<PushStatus>("push.status")
     @State private var reading = Loaded<FileReading>("files.reading")
+    @State private var sharing = Loaded<UsageSharing>("telemetry.get")
     @State private var usage = Loaded<Usage>("usage.get", ["days": .number(7)])
     @State private var days = 7
 
@@ -308,6 +312,11 @@ struct GeneralSettings: View {
                 if let reading = reading.value {
                     Toggle("Read my files", isOn: .init { reading.enabled } set: { on in
                         Task { await self.reading.run(server, "files.setReading", ["enabled": .flag(on)]) }
+                    })
+                }
+                if let sharing = sharing.value {
+                    Toggle("Share anonymous usage data", isOn: .init { sharing.enabled } set: { on in
+                        Task { await self.sharing.run(server, "telemetry.set", ["enabled": .flag(on)]) }
                     })
                 }
                 if let push = push.value {
@@ -330,6 +339,7 @@ struct GeneralSettings: View {
         }
         .task { await push.refresh(server) }
         .task { await reading.refresh(server) }
+        .task { await sharing.refresh(server) }
         .task(id: days) {
             usage.payload = ["days": .number(days)]
             await usage.refresh(server)

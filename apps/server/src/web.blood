@@ -2,13 +2,16 @@
 namespace server
 
 /// Browsers connected to the dashboard.
-pub struct Browser { pub id: u64, pub session: str, pub wants_changes: bool }
+/// `app` is what it calls itself, for the usage report: "web", "pwa", "mac", "iphone" or "".
+pub struct Browser { pub id: u64, pub session: str, pub wants_changes: bool, pub app: str }
 
 pub shareable service Browsers {
     fn add(browser: Browser)
     fn session(id: u64) -> Option<str>
     fn all() -> Vec<Browser>
     fn remove(id: u64)
+    /// The kinds of apps that were connected since the last call.
+    fn take_apps() -> Vec<str>
 }
 
 /// Which running server this is, so that an address can be checked to lead here. Not a secret.
@@ -17,7 +20,11 @@ layer Instance.Of(id: str): Instance { fn id() -> str { id.clone() } }
 
 layer Browsers.Live: Browsers {
     let open: std.sync.Mutex<Vec<Browser>> = std.sync.Mutex.new(Vec.new<Browser>())
-    fn add(browser: Browser) { open.with { v => v.push(browser.clone()) } }
+    let apps: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
+    fn add(browser: Browser) {
+        if is_app(browser.app) { apps.with { v => add_once(mut v, browser.app) } }
+        open.with { v => v.push(browser.clone()) }
+    }
     fn session(id: u64) -> Option<str> {
         open.with { v =>
             for b in v { if b.id == id { return .Some(b.session.clone()) } }
@@ -26,6 +33,14 @@ layer Browsers.Live: Browsers {
     }
     fn all() -> Vec<Browser> { open.with { v => v.clone() } }
     fn remove(id: u64) { open.with { v => v.retain { b => b.id != id } } }
+    fn take_apps() -> Vec<str> {
+        let seen = apps.with { v => v.clone() }
+        // Those still connected count for the next time, too.
+        let still: Vec<str> = []
+        for b in (open.with { v => v.clone() }) { if is_app(b.app) { add_once(mut still, b.app) } }
+        apps.with { v => v = still.clone() }
+        seen
+    }
 }
 
 /// Handles what arrives until the server stops. Each worker opens the database at `path` for itself.
@@ -113,6 +128,8 @@ priv fn route(q: native.WebRequest) -> native.Answer needs { bridge.State, nativ
         "POST /api/setup" => {
             let p = body_of(q)?
             secrets.unlock(text(p, "appKey")?, .Some(text(p, "password")?), false)?
+            // Apps from before this did not ask.
+            if shared.field(p, "shareUsage").as_bool() is .Some(on) { set_sharing(on)? }
             return sign_in(text(p, "password")?)?
         },
         "POST /api/unlock" => {
@@ -227,7 +244,7 @@ priv fn private_route(q: native.WebRequest, at: Place, session: str) -> native.A
         },
         "/ws" => {
             messenger.Presence.connect("${q.id}")
-            Browsers.add(Browser { id: q.id, session: session.clone(), wants_changes: at.query.contains("changes") })
+            Browsers.add(Browser { id: q.id, session: session.clone(), wants_changes: at.query.contains("changes"), app: param(at.query, "app") ?? "" })
             native.Answer { status: 101, upgrade: true }
         },
         _ => empty(404),

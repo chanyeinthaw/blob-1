@@ -318,11 +318,11 @@ priv fn configure(l: Local, mut next: LocalConfig) -> bool needs { native.Proces
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct Creation { pub password: str, pub key: str, pub config: LocalConfig }
+pub struct Creation { pub password: str, pub key: str, pub share_usage: bool, pub config: LocalConfig }
 
 /// Sets up the server and starts it. The password and the key are in place before it answers
 /// anyone, so nobody else can ever be first to set them.
-priv fn create(l: Local, c: Creation) needs { native.Ffi, native.Http, native.Process, native.Variables, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+priv fn create(l: Local, c: Creation) needs { std.sys.Clock, native.Ffi, native.Http, native.Process, native.Variables, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
     if c.password.is_empty() || c.key.is_empty() { fail shared.problem("A password and an encryption key are required") }
     let config = c.config.clone()
     let _ = configure(l, mut config)?
@@ -331,6 +331,7 @@ priv fn create(l: Local, c: Creation) needs { native.Ffi, native.Http, native.Pr
         // One left by a first try that failed later on opens with the same key.
         let fresh = db.secrets.app_key()?.is_none()
         secrets.unlock(c.key, if fresh { .Some(c.password.clone()) } else { .None }, fresh) catch { shared.Problem { .. } => fail shared.problem("This Mac already has a Blob-1 with another encryption key"), _ => ? }
+        set_sharing(c.share_usage)?
     }
     save_key(l, c.key)?
     load(l, mut config)?
@@ -428,7 +429,7 @@ priv fn update_app(l: Local, version: str) needs { native.Assets, native.Process
     fail shared.problem(lines[lines.len() - 1].trim())
 }
 
-priv fn run_local(w: Words) needs { native.Assets, native.Ffi, native.Http, native.Process, native.Server, native.Variables, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
+priv fn run_local(w: Words) needs { std.sys.Clock, native.Assets, native.Ffi, native.Http, native.Process, native.Server, native.Variables, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, shared.Problem, native.Failure } {
     let l = local_of(w)?
     match if w.rest.len() > 1 { w.rest[1].clone() } else { "" } {
         "status" => (),

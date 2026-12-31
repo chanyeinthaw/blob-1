@@ -215,7 +215,7 @@ priv fn socket_url(net: Net, path: str) -> str {
 
 pub fn net_connect(mut net: Net) needs { Rust } {
     if net.socket != 0 || net.opening || net.token.is_empty() { return }
-    let url = socket_url(net, "/ws?changes")
+    let url = socket_url(net, "/ws?changes&app=mac")
     net.opening = track(mut net, Rust.websocket_open_as(std.bytes.of_str(url), std.bytes.of_str(net.token)), .SocketOpen).is_none()
 }
 

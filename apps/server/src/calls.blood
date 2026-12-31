@@ -82,6 +82,7 @@ priv fn run_call(name: str, p: std.json.Value) -> str needs { harness.Jobs, mach
         "machines" => call_machines(name, p)?,
         "secrets" | "security" => call_secrets(name, p)?,
         "updates" => call_updates(name, p)?,
+        "telemetry" => call_telemetry(name, p)?,
         _ => fail unknown(name),
     }
     announce(name)
@@ -92,6 +93,15 @@ priv fn call_updates(name: str, p: std.json.Value) -> str needs { native.Process
     match name {
         "updates.get" => return std.json.encode(updates()?),
         "updates.install" => install_update(text(p, "version")?)?,
+        _ => fail unknown(name),
+    }
+    OK
+}
+
+priv fn call_telemetry(name: str, p: std.json.Value) -> str needs { sql.Db, native.Variables, std.sys.Clock, std.sys.Random } fails { sql.Error, shared.Problem } {
+    match name {
+        "telemetry.get" => return std.json.encode(sharing()?),
+        "telemetry.set" => set_sharing(flag(p, "enabled")?)?,
         _ => fail unknown(name),
     }
     OK

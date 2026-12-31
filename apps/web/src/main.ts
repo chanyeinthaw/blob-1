@@ -94,6 +94,7 @@ import {
 } from '~/features/files/FilesPage'
 import { SetFileCopying } from '~/features/backups/CopyFilesRow'
 import { SetFilesReading } from '~/features/files/ReadFilesRow'
+import { SetSharing } from '~/features/general/ShareUsageRow'
 import { StopTask } from '~/features/webchat/TasksPanel'
 import { DismissCard } from '~/features/webchat/WaitingCards'
 import { FetchOlderThread, MarkChatRead } from '~/features/webchat/ThreadPane'
@@ -138,6 +139,7 @@ const AllCommandsLayer = Layer.mergeAll(
   CopyFileLink.layer,
   SetFileCopying.layer,
   SetFilesReading.layer,
+  SetSharing.layer,
   FetchOlderThread.layer,
   MarkChatRead.layer,
   FetchInboxOlder.layer,

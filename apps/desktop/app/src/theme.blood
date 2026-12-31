@@ -86,6 +86,7 @@ pub const I_EYE: u32 = 0xe0be
 pub const I_REPLY: u32 = 0xe229
 pub const I_EYE_OFF: u32 = 0xe0bf
 pub const I_REPEAT: u32 = 0xe149
+pub const I_ACTIVITY: u32 = 0xe038
 pub const I_GLOBE: u32 = 0xe0eb
 pub const I_PUZZLE: u32 = 0xe29b
 pub const I_BELL_OFF: u32 = 0xe05e

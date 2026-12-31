@@ -45,7 +45,7 @@ private nonisolated final class Opened: NSObject, URLSessionWebSocketDelegate {
 @MainActor @Observable
 final class Server {
     /// What this app speaks. Keep it equal to `PROTOCOL` in `apps/server/src/replies.blood`.
-    private static let speaks = 7
+    private static let speaks = 8
     /// What the server spoke when it was last asked, or 0 for one from before there was a number.
     private var serverSpeaks = 0
     var isOlderThanServer: Bool { Self.speaks < serverSpeaks }
@@ -355,7 +355,7 @@ final class Server {
     func revision(_ topics: [String]) -> Int { topics.reduce(connections) { $0 + changes[$1, default: 0] } }
 
     private func connect() {
-        guard socket == nil, isActive, phase == .signedIn, let next = webSocket("/ws?changes=1") else { return failOpening() }
+        guard socket == nil, isActive, phase == .signedIn, let next = webSocket("/ws?changes=1&app=iphone") else { return failOpening() }
         next.delegate = Opened { [weak self] in Task { @MainActor in self?.didOpen(next) } }
         socket = next
         next.resume()

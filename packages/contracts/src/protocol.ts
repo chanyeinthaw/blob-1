@@ -17,12 +17,13 @@ import { modelRequests } from './models.ts'
 import { backupRequests } from './backups.ts'
 import { securityRequests } from './security.ts'
 import { updateRequests } from './updates.ts'
+import { telemetryRequests } from './telemetry.ts'
 
 /**
  * What the server and its apps speak. The server says its number in `/api/session`, and an app that has another asks
  * for an update. Keep it equal to `PROTOCOL` in `apps/server/src/replies.blood`, where it says when to raise it.
  */
-export const PROTOCOL = 7
+export const PROTOCOL = 8
 
 export { OkReply, EmptyPayload } from './shared.ts'
 export { Instructions, GeneralPayload } from './general.ts'
@@ -143,6 +144,7 @@ export const requests = {
   ...machineRequests,
   ...fileRequests,
   ...updateRequests,
+  ...telemetryRequests,
 } as const
 
 export type RequestType = keyof typeof requests

@@ -455,6 +455,17 @@ export class FilesReadingQuery extends Query.Service<FilesReadingQuery>()('blob1
   static readonly layer = this.toLayer(apiLayerFor('files.reading'))
 }
 
+export class SharingQuery extends Query.Service<SharingQuery>()('blob1/telemetry.get', {
+  args: requests['telemetry.get'].request,
+  success: requests['telemetry.get'].reply,
+  error: ApiError,
+  staleTime: STALE_TIME,
+  idleTimeToLive: IDLE_TTL,
+  reactivityKeys: () => ['telemetry', 'resync'],
+}) {
+  static readonly layer = this.toLayer(apiLayerFor('telemetry.get'))
+}
+
 export class FileCopyingQuery extends Query.Service<FileCopyingQuery>()('blob1/backups.copying', {
   args: requests['backups.copying'].request,
   success: requests['backups.copying'].reply,
@@ -568,6 +579,7 @@ export const AllQueryFetchersLayer = Layer.mergeAll(
   FileQuery.layer,
   FileTextQuery.layer,
   FilesReadingQuery.layer,
+  SharingQuery.layer,
   FileCopyingQuery.layer,
 )
 
@@ -633,6 +645,7 @@ export const prefetchAllQueries = Effect.all(
     AttentionQuery.prefetch({}),
     WebhooksQuery.prefetch({}),
     FilesReadingQuery.prefetch({}),
+    SharingQuery.prefetch({}),
   ],
   { concurrency: 'unbounded', discard: true },
 )

@@ -21,6 +21,7 @@ import {
 
 import { ReadFilesRow } from '~/features/files/ReadFilesRow'
 import { NotificationsRow } from './NotificationsSection'
+import { ShareUsageRow } from './ShareUsageRow'
 import { UsageSection } from './UsageSection'
 import { cn } from '~/lib/utils'
 
@@ -255,6 +256,7 @@ export const GeneralPage = Html.component({
               ),
             NotificationsRow(h, { key: 'notifications' }),
             ReadFilesRow(h, { key: 'read-files' }),
+            ShareUsageRow(h, { key: 'share-usage' }),
           ),
         ),
         Section(

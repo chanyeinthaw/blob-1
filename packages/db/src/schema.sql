@@ -134,6 +134,17 @@ CREATE TABLE IF NOT EXISTS usage_events (
 
 CREATE INDEX IF NOT EXISTS usage_events_ts_idx ON usage_events (ts);
 
+-- Whether the owner shares usage data. There is no row until they were asked.
+CREATE TABLE IF NOT EXISTS telemetry (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    install_id TEXT NOT NULL,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    sent_day TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS model_failures (ts INTEGER NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL) STRICT;
+
 CREATE TABLE IF NOT EXISTS webhooks (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

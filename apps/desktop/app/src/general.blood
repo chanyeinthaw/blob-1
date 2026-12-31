@@ -24,6 +24,7 @@ pub struct General {
     /// None when the server is from before code mode.
     pub code_mode: Option<bool> = .None
     pub reads_files: bool = true
+    pub shares_usage: bool = false
     pub zone_open: bool = false
     pub zone_query: str = ""
     pub timeout: u64 = 60
@@ -49,6 +50,7 @@ pub enum GeneralMsg {
     ZonePick { zone: str },
     CodeMode { on: bool },
     ReadFiles { on: bool },
+    ShareUsage { on: bool },
     TimeoutToggle,
     TimeoutPick { index: u64 },
     Range { index: u64 },
@@ -131,6 +133,7 @@ pub fn general_open(mut s: App) needs { Rust } {
     net_call(mut s.net, .General, "general.get", "", "{}")
     net_call(mut s.net, .General, "push.status", "", "{}")
     net_call(mut s.net, .General, "files.reading", "", "{}")
+    net_call(mut s.net, .General, "telemetry.get", "", "{}")
     fetch_usage(mut s)
 }
 
@@ -175,6 +178,11 @@ pub fn general_reply(mut s: App, reply: Reply) needs { Rust } {
             let .Some(reading) = read<Reading>(mut s, reply) else { return }
             s.general.reads_files = reading.enabled
         },
+        "telemetry.get" => {
+            let .Some(sharing) = read<server.Sharing>(mut s, reply) else { return }
+            s.general.shares_usage = sharing.enabled
+        },
+        "telemetry.set" => net_call(mut s.net, .General, "telemetry.get", "", "{}"),
         "files.setReading" => net_call(mut s.net, .General, "files.reading", "", "{}"),
         "push.status" => {
             if !reply.ok { return }
@@ -240,6 +248,10 @@ pub fn general_update(mut s: App, m: GeneralMsg, mut cmds: ui.Cmds<Msg>) needs {
         .ReadFiles { on } => {
             s.general.reads_files = on
             net_call(mut s.net, .General, "files.setReading", "", "{\"enabled\":$on}")
+        },
+        .ShareUsage { on } => {
+            s.general.shares_usage = on
+            net_call(mut s.net, .General, "telemetry.set", "", "{\"enabled\":$on}")
         },
         .TimeoutToggle => {
             s.general.timeout_open = !s.general.timeout_open
@@ -327,6 +339,13 @@ priv fn preferences(s: App, mut v: ui.View<Msg>) {
             line(mut v, "title", "Read my files", 13.0, MEDIUM, FOREGROUND, 20.0)
             grow(mut v, "grow")
             toggle(mut v, "on", s.general.reads_files, .General { m: .ReadFiles { on: !s.general.reads_files } })
+        }
+        divider(mut v, "above-sharing")
+        v.row("sharing", ui.Box { w: .Fill, gap: 12.0, align: .Center, pad: pad_xy(16.0, 12.0) }) { mut v =>
+            tile(mut v, I_ACTIVITY, MUTED_FOREGROUND)
+            line(mut v, "title", "Share anonymous usage data", 13.0, MEDIUM, FOREGROUND, 20.0)
+            grow(mut v, "grow")
+            toggle(mut v, "on", s.general.shares_usage, .General { m: .ShareUsage { on: !s.general.shares_usage } })
         }
         // Only an app that can replace itself has a channel.
         if !s.local.program.is_empty() {

@@ -33,6 +33,8 @@ export interface SessionService {
   readonly setup: (
     password: string,
     appKey: string,
+    /** Whether the server sends the daily usage report. */
+    shareUsage: boolean,
   ) => Effect.Effect<void, AuthFailure | SessionError>
   readonly unlock: (appKey: string) => Effect.Effect<AuthState, AuthFailure | SessionError>
   readonly signIn: (password: string) => Effect.Effect<void, AuthFailure | SessionError>
@@ -71,10 +73,14 @@ const makeSessionLive = Effect.gen(function* () {
     return body.state
   })
 
-  const setup = Effect.fn('Session.setup')(function* (password: string, appKey: string) {
+  const setup = Effect.fn('Session.setup')(function* (
+    password: string,
+    appKey: string,
+    shareUsage: boolean,
+  ) {
     const response = yield* execute(
       HttpClientRequest.post('/api/setup').pipe(
-        HttpClientRequest.bodyJsonUnsafe({ password, appKey }),
+        HttpClientRequest.bodyJsonUnsafe({ password, appKey, shareUsage }),
       ),
     )
     if (!isOkStatus(response.status)) return yield* readError(response, 'Setup failed.')
